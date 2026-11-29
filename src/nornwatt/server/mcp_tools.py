@@ -39,15 +39,23 @@ Good starting points:
 - list_plan_snapshots / get_plan_snapshot: every past plan (kept ~8 days),
   including the day-ahead plan of each day (made shortly before midnight).
 Savings: saving = uncontrolled cost - real cost. Both houses run on the same
-measured load, PV and prices; the uncontrolled one charges batteries from PV
-surplus only, discharges them to cover load, and charges cars as late as
-possible to reach their charge plan. Battery energy is costed when used, at
+measured load, PV and prices; the uncontrolled one is the same devices without
+optimisation, each on its own logic (its baseline behaviour, a setting per
+device; get_savings 'groups' names it): batteries store PV surplus and cover
+the load at the meter they regulate on (one at the grid connection also feeds
+a heat pump on its own tariff), a car charges as its charger would (by default
+at once when plugged in) and reaches its charge plan's target by its time at
+the latest. Battery energy is costed when used, at
 its own house's ledger cost (charging moves the cost into the ledger), so
 charging slots save nothing and the saving shows when stored energy is used.
-So a house holding more stored energy looks worse until it uses it:
-'real_with_stored' adds the change of 'stored_position' (usable stored energy
-valued at the mean import price of the last 24 h minus its ledger cost, real
-minus uncontrolled) over the window. Battery wear is a cost in both houses:
+So a house holding more stored energy looks worse until it uses it. What that
+energy is expected to bring is the planned saving: get_savings 'planned' is
+what the active plan expects per local day ('stored_at_end': energy the real
+house still holds beyond the uncontrolled one when the plan ends, at the
+plan's value of stored energy), and 'days' sets realized next to planned per
+day ('day_ahead': what the plan made as the day began expected of it). A
+planned saving is a forecast of hours the next plan forecasts again: never
+add it to a total. Battery wear is a cost in both houses:
 each kWh stored costs purchase price / (cycle life x capacity), booked when
 charged; component 'battery_wear' is uncontrolled minus real wear, and the
 totals carry 'real_wear' / 'uncontrolled_wear'. With power charges on the
@@ -102,19 +110,18 @@ def build_mcp_server(api: FastAPI) -> MCPServer:
     async def get_savings(hours: float = 720.0, bucket: str | None = None) -> dict[str, Any]:
         """Savings over the rolling window of the last *hours*: totals, one row
         per *bucket* ('hour', 'day' or 'week', local time; default by window
-        length), energy still stored in both houses and all-time totals.
-        'real' is the saving (uncontrolled cost - real cost); 'real_with_stored'
-        also counts the change of the saving still stored in the batteries."""
+        length) and all-time totals; 'real' is the realized saving
+        (uncontrolled cost - real cost). 'days': realized and planned per
+        local day for the last week and the days the plan reaches; 'planned':
+        the active plan's expected saving in detail."""
         return await get("/api/savings", hours=hours, bucket=bucket)
 
     @mcp.tool(annotations=_READ_ONLY)
     async def get_savings_slots(start: str, end: str | None = None) -> dict[str, Any]:
         """Per accounting slot in [start, end) (max 31 days): ledger-based
         cost of the real and the uncontrolled house, both plain grid bills,
-        the saving and the part booked for cars, and per slot the saving
-        still stored in the batteries ('stored_position', real minus
-        uncontrolled, at 'reference_price'). Use it to find *when* savings
-        were made or lost."""
+        the saving and the part booked for cars. Use it to find *when*
+        savings were made or lost."""
         return await get("/api/savings/slots", start=start, end=end)
 
     @mcp.tool(annotations=_READ_ONLY)

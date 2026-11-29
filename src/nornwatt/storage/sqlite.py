@@ -330,6 +330,16 @@ CREATE TABLE IF NOT EXISTS plan_snapshots (
 )
 """
 
+# What the day-ahead plan expected a day to save (the planned saving of that
+# day, frozen when the day began), to hold against what the day realised.
+_CREATE_PLANNED_SAVINGS_TABLE = """
+CREATE TABLE IF NOT EXISTS planned_savings (
+    day        TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL,
+    planned    REAL NOT NULL
+)
+"""
+
 # What the control loop did with the plan: one row per slot and device
 # (see core/execution_log.py).
 _CREATE_CONTROL_EXECUTION_TABLE = """
@@ -528,6 +538,7 @@ class SqliteStorageBackend:
             await self._db.execute(_CREATE_SAVINGS_SLOTS_TABLE.format(table=slots_table))
             await self._add_missing_columns(slots_table, _SAVINGS_SLOTS_ADDED_COLUMNS)
         await self._db.execute(_CREATE_PLAN_SNAPSHOTS_TABLE)
+        await self._db.execute(_CREATE_PLANNED_SAVINGS_TABLE)
         await self._db.execute(_CREATE_CONTROL_EXECUTION_TABLE)
         await self._add_missing_columns("control_execution", _CONTROL_EXECUTION_ADDED_COLUMNS)
         # Superseded by ev_weekly_plan + ev_day_overrides
@@ -1367,6 +1378,24 @@ class SqliteStorageBackend:
     # ------------------------------------------------------------------
     # Plan snapshots and control execution log
     # ------------------------------------------------------------------
+
+    async def save_planned_saving(self, day: date, created_at: datetime, planned: float) -> None:
+        """Keep what the day-ahead plan expected local day *day* to save."""
+        assert self._db is not None, "Call start() before save_planned_saving()"
+        await self._db.execute(
+            "INSERT OR REPLACE INTO planned_savings VALUES (?, ?, ?)",
+            (day.isoformat(), _utc_iso(created_at), planned),
+        )
+        await self._db.commit()
+
+    async def query_planned_savings(self, first: date, last: date) -> dict[str, float]:
+        """``{local day (ISO): planned saving}`` of the days *first*..*last*."""
+        assert self._db is not None, "Call start() before query_planned_savings()"
+        async with self._db.execute(
+            "SELECT day, planned FROM planned_savings WHERE day BETWEEN ? AND ? ORDER BY day",
+            (first.isoformat(), last.isoformat()),
+        ) as cursor:
+            return {row[0]: row[1] for row in await cursor.fetchall()}
 
     async def save_plan_snapshot(self, plan: EnergyPlan, day_ahead: bool = False) -> None:
         """Persist *plan*; ``day_ahead=True`` marks it as a day-ahead plan."""

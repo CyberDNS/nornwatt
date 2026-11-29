@@ -74,7 +74,7 @@ STATE_FIELDS = ("power_w", "soc_pct", "energy_kwh", "battery_power_w")
 # measurement), so they are used as a set: only when the device entry sets
 # none of them.  The self-consumption stands on its own.
 CONVERSION_FIELDS = ("charge_efficiency", "discharge_efficiency", "charge_loss_w", "discharge_loss_w")
-BATTERY_FIELDS = (*CONVERSION_FIELDS, "self_consumption_w")
+BATTERY_FIELDS = (*CONVERSION_FIELDS, "self_consumption_w", "own_meter")
 
 
 class ProfileError(ValueError):
@@ -124,9 +124,9 @@ class ModbusProfile:
     port: int = 502
     unit_id: int = 1
     word_order: codec.WordOrder = "big"
-    battery: dict[str, float] = field(default_factory=dict)
+    battery: dict[str, Any] = field(default_factory=dict)
 
-    def battery_defaults(self, cfg: Any) -> dict[str, float]:
+    def battery_defaults(self, cfg: Any) -> dict[str, Any]:
         """The profile's measured battery parameters for a device configured
         as *cfg*: efficiency and fixed loss as a set (none when *cfg* sets
         one of them itself), the self-consumption unless *cfg* sets it."""
@@ -247,7 +247,15 @@ def parse_profile(raw: Any, default_name: str = "unnamed") -> ModbusProfile:
 
     raw_battery = raw.get("battery") or {}
     _check_keys(raw_battery, set(BATTERY_FIELDS), "battery")
-    battery = {key: _as_float(value, f"battery.{key}") for key, value in raw_battery.items()}
+    battery: dict[str, Any] = {
+        key: _as_float(value, f"battery.{key}") for key, value in raw_battery.items()
+        if key != "own_meter"
+    }
+    if "own_meter" in raw_battery:
+        # The meter this device model regulates on by itself (savings baseline).
+        if raw_battery["own_meter"] not in ("zone", "grid_connection"):
+            raise ProfileError("battery.own_meter must be 'zone' or 'grid_connection'")
+        battery["own_meter"] = raw_battery["own_meter"]
     for key in ("charge_efficiency", "discharge_efficiency"):
         if key in battery and not 0 < battery[key] <= 1:
             raise ProfileError(f"battery.{key} must be in (0, 1]")

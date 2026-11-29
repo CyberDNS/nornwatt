@@ -30,10 +30,7 @@ from nornwatt.core.savings import (
     SavingsTracker,
     SlotCorrection,
     day_ahead_window_end,
-    fill_stored_values,
-    reference_prices,
     settle,
-    stored_position,
 )
 from nornwatt.plugins.mqtt_publisher import _savings_discovery_configs
 from nornwatt.storage.sqlite import SqliteStorageBackend
@@ -597,6 +594,7 @@ class TestServerWiring:
         app._dry_run_log_gate = ChangeGate()
         app._tariff_price_cache = (float("inf"), {"household": 0.30, "heatpump": 0.18})
         app._savings = SavingsTracker([BAT], step_minutes=15)
+        app._planned_saving = None
         app._storage = SqliteStorageBackend(tmp_path / "h.db")
         await app._storage.start()
         return app
@@ -657,48 +655,19 @@ class TestServerWiring:
             assert week["bucket"] == "day"
             assert week["totals"]["real"] == pytest.approx(0.60)
             assert day["all_time"]["real"] == pytest.approx(0.60)
-            assert "real" in day["stored"] and "uncontrolled" in day["stored"]
-            assert day["groups"] == [{"id": "batteries", "kind": "batteries", "label": "Batteries"}]
+            assert "stored" not in day and "real_with_stored" not in day["totals"]
+            assert day["planned"] is None      # no plan yet
+            today = [d for d in day["days"] if d["realized"] is not None][-1]
+            assert today["planned"] is None and today["day_ahead"] is None
+            assert day["groups"] == [{
+                "id": "batteries", "kind": "batteries", "label": "Batteries",
+                "baseline": [{
+                    "device_id": "bat", "label": "Bat",
+                    "text": "stores the PV surplus and covers the load at the meter it sits behind",
+                }],
+            }]
             assert len(day["slots"]) == 2 and week["slots"] is None
             assert bad.status_code == 400
-        finally:
-            await app._storage.stop()
-
-
-    async def test_api_counts_the_saving_still_stored(self, tmp_path: Path) -> None:
-        """The real house holds 2 kWh more usable energy (ledger 0.10 €/kWh,
-        price 0.30, η = 1): 0.40 € still to book, on top of a −0.10 € saving."""
-        import httpx
-
-        app = await self._app(tmp_path)
-        try:
-            now = datetime.now(UTC)
-            for h, real_kwh, real_value in ((3, MIN, 0.10), (2, MIN + 2.0, 0.30)):
-                await app._storage.save_savings_slot(SavingsSlot(
-                    now - timedelta(hours=h), 0.25, 0.30, 0.20, 0.30, 0.20, 0.0,
-                    real_stored={"bat": real_kwh}, uncontrolled_stored={"bat": MIN},
-                    real_stored_value={"bat": real_value},
-                    uncontrolled_stored_value={"bat": 0.10},
-                    price_hours=0.25 * 0.30,
-                ))
-            transport = httpx.ASGITransport(app=app._build_api(), client=("127.0.0.1", 1))
-            async with httpx.AsyncClient(transport=transport, base_url="http://ea") as c:
-                day = (await c.get("/api/savings", params={"hours": 24})).json()
-                slots = (await c.get(
-                    "/api/savings/slots", params={"start": (now - timedelta(hours=2.5)).isoformat()}
-                )).json()
-            t = day["totals"]
-            assert t["real"] == pytest.approx(-0.20)
-            assert t["stored_change"] == pytest.approx(0.40)
-            assert t["real_with_stored"] == pytest.approx(0.20)
-            assert day["all_time"]["real_with_stored"] == pytest.approx(0.20)
-            assert day["reference_price"] == pytest.approx(0.30)
-            first, second = day["buckets"]
-            assert first["stored_change"] == pytest.approx(0.0)
-            assert second["stored_change"] == pytest.approx(0.40)
-            (row,) = slots["slots"]
-            assert row["stored_position"] == pytest.approx(0.40)
-            assert slots["totals"]["stored_change"] == pytest.approx(0.40)
         finally:
             await app._storage.stop()
 
@@ -736,53 +705,15 @@ class TestServerWiring:
             await app._storage.stop()
 
 
-class TestStoredPosition:
-    def test_values_usable_energy_at_the_price_minus_ledger_cost(self) -> None:
-        bat = StorageConstraints(
-            device_id="bat", capacity_kwh=10.0, max_charge_kw=4.0, max_discharge_kw=4.0,
-            discharge_efficiency=0.9, min_soc_pct=10.0,
-        )
-        detail = {
-            "real": {"bat": 5.0}, "real_value": {"bat": 1.0},          # 0.20 €/kWh
-            "uncontrolled": {"bat": 1.0}, "uncontrolled_value": {"bat": 0.10},
-        }
-        pos = stored_position(detail, {"bat": bat}, 0.50)
-        # 4 kWh usable: 4 × 0.9 × 0.50 − 4 × 0.20; the floor is never usable.
-        assert pos["real"] == pytest.approx(4 * 0.45 - 0.8)
-        assert pos["uncontrolled"] == pytest.approx(0.0)
-        assert pos["difference"] == pytest.approx(1.0)
-
-    def test_old_slots_and_missing_prices_give_none(self) -> None:
-        assert stored_position({"real": {}, "uncontrolled": {}}, {"bat": BAT}, 0.3) is None
-        assert stored_position(None, {"bat": BAT}, 0.3) is None
-        full = {"real": {}, "uncontrolled": {}, "real_value": {}, "uncontrolled_value": {}}
-        assert stored_position(full, {"bat": BAT}, None) is None
-
-    def test_old_slots_take_the_cost_per_kwh_of_the_nearest_slot(self) -> None:
-        old = {"real": {"bat": 4.0}, "uncontrolled": {"bat": 2.0}}
-        new = {"real": {"bat": 2.0}, "real_value": {"bat": 0.40},           # 0.20 €/kWh
-               "uncontrolled": {"bat": 1.0}, "uncontrolled_value": {"bat": 0.10}}
-        later_old = {"real": {"bat": 3.0}, "uncontrolled": {"bat": 1.0}}
-        first, second, third = fill_stored_values([old, new, later_old])
-        # Before any slot with values: the first one's cost; after: the latest.
-        assert first["real_value"] == {"bat": pytest.approx(0.80)}
-        assert first["uncontrolled_value"] == {"bat": pytest.approx(0.20)}
-        assert second == new
-        assert third["real_value"] == {"bat": pytest.approx(0.60)}
-        assert stored_position(first, {"bat": BAT}, 0.3) is not None
-        # Nothing known at all: left as it is.
-        assert fill_stored_values([old, None]) == [old, None]
-
-    def test_reference_price_is_the_trailing_time_weighted_mean(self) -> None:
-        slots = [(T0 + timedelta(hours=h), 1.0, p) for h, p in enumerate((0.2, 0.4, None, 0.6))]
-        assert reference_prices(slots, hours=2) == pytest.approx([0.2, 0.3, 0.4, 0.6])
-
-
 def test_kpi_sensor_is_a_monetary_total() -> None:
-    (cfg,) = [cfg for _, cfg in _savings_discovery_configs()]
+    cfg, *planned = [cfg for _, cfg in _savings_discovery_configs()]
     assert cfg["unique_id"] == "nw_savings_real"
     assert cfg["device_class"] == "monetary"
     assert cfg["state_class"] == "total"
+    # What the plan expects is a forecast: Home Assistant must not add it up.
+    assert [c["unique_id"] for c in planned] == [
+        "nw_savings_planned_today", "nw_savings_planned_tomorrow"]
+    assert all("state_class" not in c for c in planned)
 
 
 class TestBatteryWear:

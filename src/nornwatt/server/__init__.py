@@ -96,6 +96,7 @@ from ..core.device_model import (
     DeviceSpec,
     controlled_devices,
     device_purpose,
+    parse_time_of_day,
 )
 from ..core.event import DeviceStateEvent, EventBus, PlanUpdatedEvent
 from ..core.execution_log import DeviceTick, ExecutionLog
@@ -137,6 +138,8 @@ from ..core.price_curve import PriceCurveHistory, build_price_slots
 from ..core.projection import ObservedProjection
 from ..core.registry import DeviceRegistry
 from ..core.savings import (
+    BASELINE_VERSION,
+    ChargerBaseline,
     DeviceLive,
     EvLive,
     LiveSample,
@@ -144,9 +147,7 @@ from ..core.savings import (
     SavingsState,
     SavingsTracker,
     day_ahead_window_end,
-    fill_stored_values,
-    reference_prices,
-    stored_position,
+    planned_saving,
 )
 from ..core.tariff import TariffModel
 from ..core.topology import TopologyNode
@@ -187,6 +188,23 @@ _API_GRACE_S = 2.0
 _API_SHUTDOWN_TIMEOUT_S = 5.0
 
 # Shortest interval between two SoC pushes of one vehicle to its charger system.
+# What a device does in the uncontrolled house of the savings accounting, as
+# the Savings page says it next to the saving ("Without Nornwatt: …").
+_BATTERY_BASELINE_TEXT = {
+    "zone": "stores the PV surplus and covers the load at the meter it sits behind",
+    "grid_connection": "stores the PV surplus and covers the load at the grid connection, "
+                       "also loads on another tariff",
+}
+_LAST_MOMENT = "; what is missing for the plan is charged at the last moment"
+_CHARGER_BASELINE_TEXT = {
+    "plug_in": "charges at once when the car is plugged in, up to the planned level",
+    "pv_surplus": "charges from the PV surplus the house battery leaves" + _LAST_MOMENT,
+    "pv_car_first": "charges from the PV surplus before the house battery" + _LAST_MOMENT,
+    "min_pv": "charges with its lowest power, more with PV surplus" + _LAST_MOMENT,
+    "start_at": "starts charging at {time}, up to the planned level" + _LAST_MOMENT,
+    "last_moment": "charges at the last moment that still reaches the plan",
+}
+
 _SOC_PUSH_MIN_INTERVAL_S = 60.0
 
 # A persisted shadow-site state older than this is discarded on startup: the
@@ -288,43 +306,6 @@ def _with_battery_wear(rows: list[dict], batteries: list[StorageConstraints]) ->
         out.append(new)
         prev = row
     return out
-
-
-def _stored_positions(
-    rows: list[dict], batteries: list[StorageConstraints]
-) -> tuple[list[float | None], list[float | None]]:
-    """Per slot: the reference price and the saving still stored in the real
-    house's batteries beyond the uncontrolled one's (``stored_position``
-    difference, € at the slot's end).  Slots recorded before the ledger
-    values were stored use the nearest slot's cost per kWh; None only
-    without any.  *rows*: every slot up to the window's end, oldest first."""
-    by_id = {sc.device_id: sc for sc in batteries}
-    prices = reference_prices([(r["slot_start"], r["hours"], r["import_price"]) for r in rows])
-    details = fill_stored_values([r.get("stored_detail") for r in rows])
-    positions: list[float | None] = []
-    for detail, price in zip(details, prices):
-        pos = stored_position(detail, by_id, price)
-        positions.append(pos["difference"] if pos is not None else None)
-    return prices, positions
-
-
-def _stored_change(
-    totals: dict[str, Any], first: int, last: int, positions: list[float | None]
-) -> dict[str, Any]:
-    """Add the change of the stored saving over slots *first*..*last* (indices
-    into *positions*) to *totals*: ``stored_change`` and ``real_with_stored``
-    (the saving counting energy still stored).  Before the first slot both
-    houses start level (0 €)."""
-    start = positions[first - 1] if first > 0 else 0.0
-    end = positions[last] if last >= 0 else 0.0
-    change = end - start if start is not None and end is not None else None
-    return {
-        **totals,
-        "stored_position_start": start,
-        "stored_position_end": end,
-        "stored_change": change,
-        "real_with_stored": totals["real"] + change if change is not None else None,
-    }
 
 
 _BUCKETS = ("hour", "day", "week")
@@ -790,6 +771,8 @@ class Application:
         self._history_retention: timedelta
         self._execution_log: ExecutionLog | None = None
         self._day_ahead_flagged: date | None = None
+        # Planned saving of the active plan (see _update_planned_saving).
+        self._planned_saving: dict[str, Any] | None = None
         self._dry_run: bool
         self._dry_run_log_gate = ChangeGate()
         # Devices in observe mode (control: observe, issue #134): planned,
@@ -1107,12 +1090,14 @@ class Application:
 
         # 7b' — Savings accounting: the real house vs. a simulated
         # uncontrolled house (core/savings.py).
+        charger_baselines = self._charger_baselines()
         self._savings = SavingsTracker(
             self._storage_constraints,
             step_minutes=self._optimizer._step_min,
             state=await self._load_savings_state(),
             devices=self._threshold_constraints,
             power_charges=self._power_charges,
+            chargers=charger_baselines,
         )
         # Projected savings: the same accounting for the house in which the
         # observed devices follow the control loop (core/projection.py).
@@ -1128,6 +1113,7 @@ class Application:
             if projected_state.get("tracker") else None,
             devices=self._threshold_constraints,
             power_charges=self._power_charges,
+            chargers=charger_baselines,
         )
         # Plan fidelity: what the control loop did with each slot's intent.
         self._execution_log = ExecutionLog(step_minutes=self._optimizer._step_min)
@@ -2295,10 +2281,15 @@ class Application:
         await self._bus.publish(PlanUpdatedEvent(plan=plan))
         await self._bus.flush()
 
+        day_ahead = self._is_day_ahead_plan(plan)
         try:
-            await self._storage.save_plan_snapshot(plan, day_ahead=self._is_day_ahead_plan(plan))
+            await self._storage.save_plan_snapshot(plan, day_ahead=day_ahead)
         except Exception as exc:  # noqa: BLE001 — reporting must never block planning
             _log.warning("Could not save plan snapshot: %s", exc)
+        try:
+            await self._update_planned_saving(plan, device_states, day_ahead)
+        except Exception as exc:  # noqa: BLE001 — reporting must never block planning
+            _log.warning("Could not compute the planned saving: %s", exc)
 
         if self._mqtt_publisher is not None:
             # override_active per asset = the staged deadline's local date has
@@ -2867,6 +2858,8 @@ class Application:
         sample = await self._savings_sample(now, import_price, device_states)
         if sample is None:
             return
+        if self._savings.state.baseline < BASELINE_VERSION:
+            await self._rebuild_savings(now)
         await self._track_projected_savings(sample)
         finished = self._savings.tick(sample)
         for slot in finished:
@@ -2978,6 +2971,108 @@ class Application:
                 "soc": importer.soc, **(st.to_dict() if st else {"state": "pending",
                 "message": "Not imported yet: runs in the background shortly."})}
 
+    async def _savings_days(self, rows: list[dict], now: datetime) -> list[dict[str, Any]]:
+        """Realized and planned saving per local day, for today, the days the
+        active plan reaches and the last week::
+
+            {"date", "realized", "planned", "day_ahead"}
+
+        ``realized``: booked so far that day (None for a day to come).
+        ``planned``: what the active plan expects of the rest of that day
+        (None for a past day).  ``day_ahead``: what the plan made as the day
+        began expected of the whole day (None when it was not recorded) — to
+        hold against ``realized`` once the day is over.  A past day without
+        any record is left out."""
+        today = now.astimezone().date()
+        first = today - timedelta(days=7)
+        realized: dict[str, float] = defaultdict(float)
+        for row in rows:
+            day = row["slot_start"].astimezone().date()
+            if day >= first:
+                realized[day.isoformat()] += row["uncontrolled_cost"] - row["real_cost"]
+        planned = {d["date"]: d["planned"] for d in (self._planned_saving or {}).get("days", [])}
+        last = max([today.isoformat(), *planned])
+        day_ahead = await self._storage.query_planned_savings(first, date.fromisoformat(last))
+        out = []
+        day = first
+        while day.isoformat() <= last:
+            key = day.isoformat()
+            if day < today and key not in realized and key not in day_ahead:
+                day += timedelta(days=1)
+                continue  # nothing was recorded that day
+            out.append({
+                "date": key,
+                "realized": realized.get(key, 0.0) if day <= today else None,
+                "planned": planned.get(key) if day >= today else None,
+                "day_ahead": day_ahead.get(key),
+            })
+            day += timedelta(days=1)
+        return out
+
+    async def _update_planned_saving(
+        self, plan: EnergyPlan, device_states: dict[str, Any], day_ahead: bool,
+    ) -> None:
+        """The saving *plan* is expected to make (``core/savings``: planned
+        saving): both houses run over its steps, the real one as planned.
+        Kept for the API; the day-ahead plan's figure for the coming day is
+        stored, to hold against what that day realises."""
+        self._planned_saving = self._planned_saving_of(plan, device_states)
+        await self._publish_savings()
+        if self._planned_saving is None or not day_ahead:
+            return
+        coming = (plan.created_at.astimezone() + timedelta(hours=12)).date()
+        for day in self._planned_saving["days"]:
+            if day["date"] == coming.isoformat():
+                await self._storage.save_planned_saving(coming, plan.created_at, day["planned"])
+
+    def _planned_saving_of(
+        self, plan: EnergyPlan, device_states: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        """``planned_saving`` of *plan*, or None when it carries no economics."""
+        flows = [f for f in plan.flows if f.load_kw is not None and f.hours and f.hours > 0
+                 and f.import_price is not None]
+        if not flows:
+            return None
+        battery_ids = {sc.device_id for sc in self._storage_constraints}
+        power: dict[datetime, dict[str, float]] = defaultdict(dict)
+        value: dict[str, float] = {}
+        for intent in plan.intents:
+            if intent.device_id in battery_ids:
+                power[intent.timestep][intent.device_id] = intent.power_kw
+                if intent.energy_value_eur_per_kwh is not None:
+                    value[intent.device_id] = intent.energy_value_eur_per_kwh  # the last one stays
+        plugged: dict[str, bool | None] = {}
+        for cid in self._fleet.contributors:
+            st = device_states.get(cid)
+            flag = st.extra.get("plugged") if st is not None else None
+            plugged[cid] = flag if isinstance(flag, bool) else None
+        steps: list[LiveSample] = []
+        for f in flows:
+            steps.append(LiveSample(
+                timestamp=f.timestep + timedelta(hours=f.hours),
+                site_net_kw=f.grid_import_kw - f.grid_export_kw,
+                storage_kw={b: power.get(f.timestep, {}).get(b, 0.0) for b in battery_ids},
+                stored_kwh=dict(f.stored_kwh),
+                ev={
+                    cid: EvLive(plugged=plugged[cid], power_kw=max(0.0, f.ev_kw.get(cid, 0.0)),
+                                max_kw=contrib.asset.max_charge_kw)
+                    for cid, contrib in self._fleet.contributors.items()
+                },
+                secondary=list(zip(f.secondary_kw, f.secondary_prices, strict=False)),
+                import_price=f.import_price,
+                export_price=f.export_price or 0.0,
+                pv_kw=f.pv_kw,
+            ))
+        stored_at_start = self._savings.stored()
+        slots = self._savings.forecast(flows[0].timestep, steps)
+        # A stored kWh without a value from the plan: the mean import price it
+        # would replace, after the discharge loss.
+        mean_price = sum(f.import_price * f.hours for f in flows) / sum(f.hours for f in flows)
+        for sc in self._storage_constraints:
+            value.setdefault(sc.device_id, mean_price * sc.discharge_efficiency)
+        return {"created_at": plan.created_at.isoformat(),
+                **planned_saving(slots, self._savings.batteries, value, stored_at_start)}
+
     def _savings_trackers(self) -> list[SavingsTracker]:
         """The savings accounting and the projected one (observe mode): both
         run on the same batteries, car plans and thermal models."""
@@ -2985,6 +3080,184 @@ class Application:
         if self._projected_savings is not None:
             out.append(self._projected_savings)
         return out
+
+    async def _rebuild_savings(self, now: datetime) -> None:
+        """Once after the baseline of the savings accounting changed: run
+        both houses again over the 5-minute history and replace the recorded
+        slots of that time (``core/savings_rebuild``), so the page shows one
+        baseline from its first day on.  Older slots stay as they are.  The
+        rebuilt accounting goes on live from where the history ends.
+
+        Whatever happens, it is not tried again in this run or after: a
+        failure leaves the recorded slots untouched."""
+        from zoneinfo import ZoneInfo
+
+        from ..core.savings import slot_start
+        from ..core.savings_rebuild import (
+            HistoryBucket,
+            RebuildSession,
+            rebuild_slots,
+            session_goals,
+        )
+        from ..storage.sqlite import HISTORY_5M_RETENTION, HISTORY_BUCKET
+
+        old_state = self._savings.state
+        old_state.baseline = BASELINE_VERSION
+        try:
+            old_rows = await self._storage.query_savings_slots(
+                datetime.min.replace(tzinfo=UTC), now)
+            if not old_rows or not self._grid_meter_id:
+                return
+            by_start = {r["slot_start"]: r for r in old_rows}
+            step = self._savings._step_minutes
+            bucket = HISTORY_BUCKET
+            begin = max(old_rows[0]["slot_start"], now - HISTORY_5M_RETENTION)
+            end = now - bucket   # complete buckets only
+
+            async def series(device_id: str) -> dict[datetime, Any]:
+                return {r.timestamp: r for r in await self._storage.query_history(device_id, begin, end)}
+
+            batteries = self._savings.batteries
+            chargers = list(self._fleet.contributors)
+            grid = await series(self._grid_meter_id)
+            storage = {sc.device_id: await series(sc.device_id) for sc in batteries}
+            cars = {cid: await series(cid) for cid in chargers}
+            pv = await series(self._pv_device_id) if self._pv_device_id else {}
+            prices = await self._fetch_tariff_prices(now)
+            secondary = [
+                ([await series(did) for did in device_ids], prices[tariff_id])
+                for tariff_id, device_ids in self._secondary_consumers().items()
+                if tariff_id in prices
+            ]
+            basis = self._ledger.all_cost_bases()
+
+            buckets: list[HistoryBucket] = []
+            energy: dict[str, list[tuple[datetime, float]]] = {cid: [] for cid in chargers}
+            last_stored: dict[str, float] = {}
+            hours = bucket.total_seconds() / 3600.0
+            for start in sorted(grid):
+                old = by_start.get(slot_start(start, step))
+                rows = {b: storage[b].get(start) for b in storage}
+                if (old is None or old.get("import_price") is None or grid[start].power_w is None
+                        or any(r is None or r.power_w is None for r in rows.values())):
+                    continue
+                for b, r in rows.items():
+                    sc = next(x for x in batteries if x.device_id == b)
+                    if r.soc_pct is not None:
+                        last_stored[b] = r.soc_pct * sc.capacity_kwh / 100.0
+                if len(last_stored) < len(rows):
+                    continue   # no SoC reading of a battery yet
+                ev_kw = {cid: max(0.0, (cars[cid][start].power_w or 0.0) / 1000.0)
+                         for cid in chargers if start in cars[cid]}
+                for cid, kw in ev_kw.items():
+                    energy[cid].append((start, kw * hours))
+                pv_row = pv.get(start)
+                buckets.append(HistoryBucket(
+                    start=start,
+                    site_net_kw=grid[start].power_w / 1000.0,
+                    storage_kw={b: r.power_w / 1000.0 for b, r in rows.items()},
+                    stored_kwh=dict(last_stored),
+                    ev_kw=ev_kw,
+                    secondary=[
+                        (sum(max(0.0, (s_[start].power_w or 0.0) / 1000.0) for s_ in group if start in s_),
+                         price)
+                        for group, price in secondary
+                    ],
+                    import_price=old["import_price"],
+                    export_price=self._pv_opportunity_price,
+                    pv_kw=abs(pv_row.power_w) / 1000.0 if pv_row is not None and pv_row.power_w is not None
+                    else None,
+                    cost_basis=basis,
+                ))
+            if not buckets:
+                return
+
+            # Charging sessions of that time, each with the goal its car had.
+            raw = await self._storage.query_vehicle_sessions(begin - timedelta(days=3), now)
+            sessions: list[RebuildSession] = []
+            deadlines: dict[int, datetime | None] = {}
+            for row in raw:
+                if row["charger_id"] not in energy:
+                    continue
+                plugged = _as_utc(datetime.fromisoformat(row["plugged_at"] or row["started_at"]))
+                ended = _as_utc(datetime.fromisoformat(row["ended_at"])) if row["ended_at"] else None
+                deadlines[len(sessions)] = self._session_deadline(
+                    row["vehicle_id"], plugged, ended, ZoneInfo)
+                sessions.append(RebuildSession(row["charger_id"], plugged, ended))
+            sessions = session_goals(sessions, energy, deadlines)
+
+            tracker = SavingsTracker(
+                batteries, step_minutes=step, devices=self._threshold_constraints,
+                power_charges=self._power_charges, chargers=self._charger_baselines(),
+            )
+            slots = rebuild_slots(
+                tracker, buckets, sessions, bucket,
+                {cid: contrib.asset.max_charge_kw for cid, contrib in self._fleet.contributors.items()},
+            )
+            before = after = 0.0
+            fixed = {"batteries", WEAR_COMPONENT, POWER_COMPONENT, *chargers}
+            for slot in slots:
+                old = by_start.get(slot.start)
+                if old is not None:
+                    before += old["uncontrolled_cost"] - old["real_cost"]
+                    # Threshold devices are not simulated again: what was
+                    # recorded for them stays (their energy is in the load of
+                    # both houses here).
+                    for key, value in (old.get("components") or {}).items():
+                        if key not in fixed:
+                            slot.add_component(key, value)
+                            slot.uncontrolled_cost += value
+                    slot.devices = (old.get("detail") or {}).get("devices") or {}
+                after += slot.saving
+                await self._storage.save_savings_slot(slot)
+            if not slots:
+                return
+
+            tracker.state.devices = old_state.devices
+            tracker.state.power = old_state.power      # the month's peaks as metered live
+            tracker.state.baseline = BASELINE_VERSION
+            tracker.state.rebuilt = {
+                "from": slots[0].start.isoformat(),
+                "to": (slots[-1].start + timedelta(minutes=step)).isoformat(),
+                "at": now.isoformat(), "slots": len(slots),
+                "before": round(before, 4), "after": round(after, 4),
+            }
+            for device_id, (model, ambient) in self._savings._thermal.items():
+                tracker.set_thermal_model(device_id, model, ambient)
+            self._savings = tracker
+            _log.info(
+                "Savings: %d slots from %s on recomputed against the baseline of each device "
+                "(from the 5-minute history): %+.2f € before, %+.2f € now",
+                len(slots), slots[0].start.astimezone().strftime("%Y-%m-%d %H:%M"), before, after,
+            )
+        except Exception as exc:  # noqa: BLE001 — reporting must never stop the control tick
+            _log.warning("Savings: could not recompute the recorded slots: %s", exc, exc_info=True)
+        finally:
+            await self._storage.save_savings_state(self._savings.state.to_dict())
+
+    def _session_deadline(
+        self, vehicle_id: str | None, plugged: datetime, ended: datetime | None, zone: Any,
+    ) -> datetime | None:
+        """The planned time a past session was charged for: the first enabled
+        target of the car's weekly plan after the plug-in — or the unplug,
+        when the car left before it.  None: no plan (a guest, no day enabled)."""
+        plan = self._ev_weekly_plans.get(vehicle_id or "", {})
+        spec = self._fleet.vehicles.get(vehicle_id or "")
+        if not plan or spec is None:
+            return None
+        tz = zone(str(spec.params.get("timezone", "Europe/Berlin")))
+        local = plugged.astimezone(tz)
+        for offset in range(8):
+            day = (local + timedelta(days=offset)).date()
+            target = plan.get(day.isoweekday())
+            if target is None or not target.enabled:
+                continue
+            hour, _, minute = target.target_by.partition(":")
+            due = datetime(day.year, day.month, day.day, int(hour), int(minute or 0), tzinfo=tz)
+            if due <= plugged:
+                continue
+            return ended if ended is not None and ended < due else due.astimezone(UTC)
+        return None
 
     async def _save_savings_slot(self, slot: SavingsSlot) -> None:
         await self._storage.save_savings_slot(slot)
@@ -3034,7 +3307,12 @@ class Application:
             datetime.min.replace(tzinfo=timezone.utc), datetime.max.replace(tzinfo=timezone.utc)
         )
         rows = _with_battery_wear(rows, self._savings.batteries)
-        await self._mqtt_publisher.publish_savings(_savings_totals(rows))
+        today = datetime.now(UTC).astimezone().date()
+        by_day = {d["date"]: d["planned"] for d in (self._planned_saving or {}).get("days", [])}
+        await self._mqtt_publisher.publish_savings(_savings_totals(rows), {
+            "planned_today": by_day.get(today.isoformat()),
+            "planned_tomorrow": by_day.get((today + timedelta(days=1)).isoformat()),
+        })
 
     def _update_savings_ev_needs(
         self, ev_goals: list[EvChargingGoal], device_states: dict[str, Any]
@@ -3108,31 +3386,63 @@ class Application:
             "controls": controlled_devices(spec.id, specs),
         }
 
+    def _charger_baselines(self) -> dict[str, ChargerBaseline]:
+        """What each charger does with a planned car in the uncontrolled house
+        of the savings accounting (the charger's ``baseline`` setting)."""
+        out: dict[str, ChargerBaseline] = {}
+        for cid, spec in self._fleet.chargers.items():
+            start = parse_time_of_day(spec.params.get("baseline_start", "22:00"))
+            out[cid] = ChargerBaseline(
+                profile=str(spec.params.get("baseline", "plug_in")),
+                start_minute=22 * 60 if start is None else start,
+                min_kw=float(spec.params.get("min_power_kw", 1.38)),
+            )
+        return out
+
     def _savings_groups(self) -> list[dict[str, Any]]:
         """Controlled device groups the Savings tab shows one panel each for:
         the batteries together, each car, each threshold device.  ``id`` is
-        the key in a slot's ``components`` / ``detail``."""
+        the key in a slot's ``components`` / ``detail``; ``baseline`` says
+        what the device does in the uncontrolled house (one line per device)."""
         groups: list[dict[str, Any]] = []
         if self._storage_constraints:
-            groups.append({"id": "batteries", "kind": "batteries", "label": "Batteries"})
+            specs = self._cfg.devices
+            groups.append({
+                "id": "batteries", "kind": "batteries", "label": "Batteries",
+                "baseline": [
+                    {"device_id": sc.device_id,
+                     "label": specs[sc.device_id].display_name if sc.device_id in specs else sc.device_id,
+                     "text": _BATTERY_BASELINE_TEXT.get(sc.own_meter, _BATTERY_BASELINE_TEXT["zone"])}
+                    for sc in self._storage_constraints
+                ],
+            })
         if any(sc.degradation_cost_per_kwh > 0 for sc in self._storage_constraints):
             groups.append({"id": WEAR_COMPONENT, "kind": "wear", "label": "Battery wear"})
         if self._power_charges:
             groups.append({"id": POWER_COMPONENT, "kind": "power", "label": "Power charges"})
         # Savings are kept per charger (whichever car charged there), named
         # after the charger's default vehicle.
+        baselines = self._charger_baselines()
         for cid, spec in self._fleet.chargers.items():
             default = spec.params.get("default_vehicle")
             label = (self._fleet.vehicles[default].display_name if default else spec.display_name)
             # ``vehicle_id``: the car whose page shows this group (none for a
             # charger without a default car: the charger's own page).
+            base = baselines[cid]
+            text = _CHARGER_BASELINE_TEXT.get(base.profile, _CHARGER_BASELINE_TEXT["pv_surplus"])
+            if base.profile == "start_at":
+                text = text.format(time=f"{base.start_minute // 60:02d}:{base.start_minute % 60:02d}")
             groups.append({"id": cid, "kind": "car", "label": label, "vehicle_id": default,
-                           "charger_id": cid})
+                           "charger_id": cid,
+                           "baseline": [{"device_id": cid, "label": spec.display_name,
+                                         "text": text}]})
         for tc in self._threshold_constraints:
             groups.append({
                 "id": tc.device_id, "kind": "device", "label": tc.label or tc.device_id,
                 "unit": tc.unit, "bottom_threshold": tc.bottom_threshold,
                 "top_threshold": tc.top_threshold,
+                "baseline": [{"device_id": tc.device_id, "label": tc.label or tc.device_id,
+                              "text": "a plain thermostat: on at one threshold, off at the other"}],
             })
         return groups
 
@@ -3563,7 +3873,6 @@ class Application:
                 datetime.min.replace(tzinfo=UTC), end
             )
             all_rows = _with_battery_wear(all_rows, self._savings.batteries)
-            prices, positions = _stored_positions(all_rows, self._savings.batteries)
             first = next(
                 (i for i, r in enumerate(all_rows) if r["slot_start"] >= start), len(all_rows)
             )
@@ -3571,27 +3880,22 @@ class Application:
             by_bucket: dict[datetime, list[int]] = defaultdict(list)
             for i, row in enumerate(rows, start=first):
                 by_bucket[_bucket_start(row["slot_start"], bucket)].append(i)
-            last = len(all_rows) - 1
             return {
                 "start": start.isoformat(),
                 "end": end.isoformat(),
                 "bucket": bucket,
-                "totals": _stored_change(
-                    _savings_totals(rows), first, last if rows else first - 1, positions
-                ),
+                "totals": _savings_totals(rows),
                 "buckets": [
-                    {
-                        "start": b.isoformat(),
-                        **_stored_change(
-                            _savings_totals([all_rows[i] for i in idx]), idx[0], idx[-1],
-                            positions,
-                        ),
-                    }
+                    {"start": b.isoformat(), **_savings_totals([all_rows[i] for i in idx])}
                     for b, idx in sorted(by_bucket.items())
                 ],
-                "stored": self._savings.stored(),
-                "reference_price": prices[-1] if prices else None,
-                "all_time": _stored_change(_savings_totals(all_rows), 0, last, positions),
+                "all_time": _savings_totals(all_rows),
+                # Realized and planned, per local day: today and the days the
+                # plan reaches.  A planned saving is a forecast and in no total.
+                "days": await self._savings_days(all_rows, end),
+                # Slots recomputed after a change of the baseline (None: none).
+                "recomputed": self._savings.state.rebuilt,
+                "planned": self._planned_saving,
                 "groups": self._savings_groups(),
                 "projected": await self._projected_savings_summary(start),
                 # Per-slot detail (what batteries and cars did in both
@@ -3614,23 +3918,12 @@ class Application:
                 datetime.min.replace(tzinfo=UTC), end
             )
             all_rows = _with_battery_wear(all_rows, self._savings.batteries)
-            prices, positions = _stored_positions(all_rows, self._savings.batteries)
-            idx = [i for i, r in enumerate(all_rows) if r["slot_start"] >= start]
-            rows = [all_rows[i] for i in idx]
+            rows = [r for r in all_rows if r["slot_start"] >= start]
             return {
                 "start": start.isoformat(),
                 "end": end.isoformat(),
-                "totals": _stored_change(
-                    _savings_totals(rows), idx[0] if idx else 0, idx[-1] if idx else -1,
-                    positions,
-                ),
-                "slots": [
-                    {
-                        **all_rows[i], "slot_start": all_rows[i]["slot_start"].isoformat(),
-                        "reference_price": prices[i], "stored_position": positions[i],
-                    }
-                    for i in idx
-                ],
+                "totals": _savings_totals(rows),
+                "slots": [{**r, "slot_start": r["slot_start"].isoformat()} for r in rows],
             }
 
         @api.post("/api/plan/refresh")

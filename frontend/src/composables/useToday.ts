@@ -22,8 +22,9 @@ export function useToday(status: Ref<Status | null>) {
   const planned = ref<TodayPoint[]>([])
   const prices = ref<{ t: string, price: number, estimated: boolean }[]>([])
   const energy = ref<{ solar: number, imported: number, exported: number, used: number } | null>(null)
-  /** `saving` counts the energy still stored (see the Savings page); `booked` is the part already realised. */
-  const savings = ref<{ saving: number, booked: number, cost: number } | null>(null)
+  /** `booked`: realized so far today; `planned`: what the plan expects of the rest of today (null: no plan);
+   *  `saving`: both (see the Savings page). */
+  const savings = ref<{ saving: number, booked: number, planned: number | null, cost: number } | null>(null)
   const controllable = ref<any[]>([])
   const loaded = ref(false)
   let config: any = null
@@ -114,8 +115,10 @@ export function useToday(status: Ref<Status | null>) {
     try {
       const resp = await fetchSavingsSince(startOfToday())
       const t = resp.totals
+      const today = (resp.days ?? []).find((d: any) => d.realized != null && d.planned != null)
+      const planned: number | null = today?.planned ?? null
       savings.value = t
-        ? { saving: t.real_with_stored ?? t.real ?? 0, booked: t.real ?? 0, cost: t.real_cost ?? 0 }
+        ? { saving: (t.real ?? 0) + (planned ?? 0), booked: t.real ?? 0, planned, cost: t.real_cost ?? 0 }
         : null
     } catch {
       savings.value = null

@@ -34,8 +34,12 @@ MAX_SWITCH_S = 2.0
 
 
 GROUPS = [
-    {"id": "batteries", "kind": "batteries", "label": "Batteries"},
-    {"id": "cp", "kind": "car", "label": "Family car"},
+    {"id": "batteries", "kind": "batteries", "label": "Batteries",
+     "baseline": [{"device_id": "bat", "label": "Home battery",
+                   "text": "stores the PV surplus and covers the load at the grid connection"}]},
+    {"id": "cp", "kind": "car", "label": "Family car",
+     "baseline": [{"device_id": "cp", "label": "Wallbox",
+                   "text": "charges at once when the car is plugged in, up to the planned level"}]},
     {"id": "aq", "kind": "device", "label": "Aquarium", "unit": "°C",
      "bottom_threshold": 18.0, "top_threshold": 20.5},
 ]
@@ -84,8 +88,15 @@ def _savings(hours: float, n_slots: int) -> dict:
     totals = _totals(0.4 * len(buckets), 0.45 * len(buckets), n_slots / 4)
     return {
         "bucket": bucket, "totals": totals, "buckets": buckets, "all_time": totals,
-        "stored": {"real": {"bat": {"kwh": 3.0, "value_eur": 0.6}},
-                   "uncontrolled": {"bat": {"kwh": 1.0, "value_eur": 0.1}}},
+        # Yesterday is over, today is half realized and half planned, tomorrow is planned.
+        "days": [
+            {"date": (now - timedelta(days=1)).date().isoformat(), "realized": 0.31,
+             "planned": None, "day_ahead": 0.40},
+            {"date": now.date().isoformat(), "realized": 0.12, "planned": 0.25, "day_ahead": 0.30},
+            {"date": (now + timedelta(days=1)).date().isoformat(), "realized": None,
+             "planned": 0.55, "day_ahead": None},
+        ],
+        "planned": {"created_at": now.isoformat(), "total": 0.90, "stored_at_end": 0.10, "days": []},
         "slots": slots if hours <= 72 else None,
         "groups": GROUPS,
     }
@@ -186,6 +197,47 @@ _X_RANGE = """() => {
     const a = g._fullLayout.xaxis;
     return [a.r2l(a.range[0]), a.r2l(a.range[1]), ...g._fullLayout.yaxis.range];
 }"""
+
+
+@pytest.mark.parametrize("server", [288], indirect=True, ids=["three_days"])
+def test_realized_and_planned_are_shown_per_day(server, page) -> None:
+    """Today is realized plus planned; a coming day only planned; no
+    "still stored" figure any more (#171)."""
+    page.goto(f"{server}/#/savings")
+    panel = page.locator('[data-testid="savings-days"]')
+    panel.wait_for()
+    today = page.locator('[data-testid="savings-today"]').inner_text()
+    assert "0.37" in today and "0.12" in today and "0.25" in today
+    coming = panel.locator('[data-testid="savings-day-coming"]').inner_text()
+    assert "0.55" in coming
+    row = panel.locator('[data-testid="savings-day-today"]').inner_text()
+    assert "0.12" in row and "0.25" in row and "0.30" in row
+    past = panel.locator('[data-testid="savings-day-past"]').inner_text()
+    assert "0.31" in past and "0.40" in past
+    assert "0.10" in page.locator('[data-testid="savings-stored-at-end"]').inner_text()
+    assert page.locator('[data-testid="savings-stored"]').count() == 0
+    assert "Still stored" not in page.locator(".savings-kpis").inner_text()
+
+
+@pytest.mark.parametrize("server", [288], indirect=True, ids=["three_days"])
+def test_the_baseline_of_each_device_is_named(server, page) -> None:
+    """What "without Nornwatt" means, one line per device (#170)."""
+    page.goto(f"{server}/#/savings")
+    panel = page.locator('[data-testid="savings-baseline"]')
+    panel.wait_for()
+    rows = panel.locator(".link-row-main").all_inner_texts()
+    assert len(rows) == 2
+    assert "Home battery" in rows[0] and "grid connection" in rows[0]
+    assert "Wallbox" in rows[1] and "at once when the car is plugged in" in rows[1]
+    # A row says where it leads, and leads to that device's settings.
+    assert "Change in settings" in panel.locator(".link-row").first.inner_text()
+    assert panel.locator(".link-row").nth(1).get_attribute("href").endswith("/settings/devices?device=cp")
+    # The explanation is behind the information icon.
+    assert "every device on its own" not in panel.inner_text()
+    panel.locator('[data-testid="info-hint"]').click()
+    assert "every device on its own" in panel.inner_text()
+    page.keyboard.press("Escape")
+    assert "every device on its own" not in panel.inner_text()
 
 
 @pytest.mark.parametrize("server", [288], indirect=True, ids=["three_days"])
