@@ -380,15 +380,44 @@ class TestThresholdDevices:
         # but not before the 1 h minimum either way — still on at 49 min.
         assert tracker.state.devices["cooler"].running
 
-    def test_daily_resync_drops_unmatched_energy(self) -> None:
+    def test_no_routine_resync(self) -> None:
+        # The simulated thermostat keeps running on its own, however long
+        # since the last resync: no daily jump to the measured value.
         tracker = SavingsTracker([BAT], step_minutes=60, devices=[COOLER])
-        for m in range(0, 20):
+        for m in range(20):
             tracker.tick(self._sample(m, on=True, price=0.3))
         sim = tracker.state.devices["cooler"]
-        assert sim.real_queue  # real cooler ran, the thermostat did not yet
-        sim.last_resync = (T0 - timedelta(days=1)).isoformat()
+        sim.last_resync = (T0 - timedelta(days=2)).isoformat()
+        simulated = sim.value
         tracker.tick(self._sample(20, on=False, price=0.3, value=18.7))
-        assert sim.real_queue == [] and sim.value == pytest.approx(18.7)
+        assert sim.value != pytest.approx(18.7)
+        assert sim.value == pytest.approx(simulated + 1.0 / 60, abs=1e-6)  # drifts +1 °C/h
+        assert sim.real_queue  # the real house's energy is still waiting
+
+    def test_resync_after_gap_books_the_value_difference(self) -> None:
+        # The real cooler runs 20 min at 0.30 while the thermostat waits.
+        # After a 2 h gap the thermostat is set to the measured 18.7 °C; it is
+        # behind by (simulated − 18.7) °C, which is that many hours of running
+        # (/ gain) at 1 kW for the uncontrolled house, at the price of then.
+        tracker = SavingsTracker([BAT], step_minutes=60, devices=[COOLER])
+        for m in range(21):
+            tracker.tick(self._sample(m, on=True, price=0.3))
+        sim = tracker.state.devices["cooler"]
+        real_kwh = sim.real_kwh
+        simulated = sim.value
+        gain = tracker._thermal["cooler"][0].gains["cool"]
+        tracker.tick(self._sample(140, on=False, price=0.5, value=18.7))
+        assert sim.value == pytest.approx(18.7)
+        owed_kwh = (18.7 - simulated) / gain * COOLER.rated_power_kw
+        assert owed_kwh > 0
+        matched = min(owed_kwh, real_kwh)
+        assert sim.pending_eur == pytest.approx([matched * 0.3, matched * 0.5])
+        # Booked with the next slot, which is marked as resynced.
+        slots = _run(tracker, [self._sample(m, on=False, price=0.5, value=18.7)
+                               for m in range(141, 250)])
+        assert slots[0].components["cooler"] == pytest.approx(matched * (0.5 - 0.3))
+        assert slots[0].devices["cooler"]["resync"] is True
+        assert len(slots) == 2 and "resync" not in slots[1].devices["cooler"]
 
     def test_device_energy_is_ordinary_load_before_batteries_charge(self) -> None:
         # 1 kW PV surplus while the uncontrolled cooler runs (1 kW): the

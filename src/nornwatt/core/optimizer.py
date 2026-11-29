@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Protocol
 
 from .models import (
@@ -114,6 +114,11 @@ class OptimizationContext:
     Devices without an entry use the configured constant rates."""
     ambient_forecasts: dict[str, list[ForecastPoint]] = field(default_factory=dict)
     """Ambient forecast per threshold device whose model has an ambient term."""
+    threshold_state_since: dict[str, tuple[bool, datetime]] = field(default_factory=dict)
+    """Per threshold device: the on/off state the control loop last switched
+    it to and when (``ThresholdControlContributor.state_since``).  The
+    optimizer holds a device in that state for what is left of its minimum
+    run or off time, as the control loop will.  Missing = no hold."""
     producer_device_ids: set[str] = field(default_factory=set)
     """Device IDs of category pv (PV panels).
 

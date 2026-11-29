@@ -2235,6 +2235,11 @@ class Application:
             threshold_constraints=self._threshold_constraints,
             thermal_models=thermal_models,
             ambient_forecasts=ambient_forecasts,
+            threshold_state_since={
+                c.device_id: since
+                for c in self._threshold_contributors
+                if (since := c.state_since()) is not None
+            },
             tariffs=self._tariffs,
             forecasts=forecasts,
             horizon=effective_horizon,

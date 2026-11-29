@@ -264,6 +264,110 @@ class TestThresholdMilp:
             if not running and idx > 0 and not truncated:
                 assert length >= 2, f"off block of {length} step(s) violates min_offtime"
 
+    def test_min_runtime_counts_real_slot_lengths(self) -> None:
+        """Slot 0 is partial (here 27 s): a start there must still run a
+        full 30 min, so it forces the next two 15-min slots too — the plan
+        can no longer meet the minimum with 27 s + one slot."""
+        optimizer = MilpHigsOptimizer(step_minutes=15)
+        tc = _cooler(bottom=18.0, top=20.5, active_rate=0.417, drift_rate=0.185,
+                     rated_power_kw=0.15, min_runtime_h=0.5, min_offtime_h=0.5)
+        n = 8
+        dur = [27 / 3600] + [0.25] * (n - 1)
+        now = datetime(2026, 11, 29, 13, 45, tzinfo=UTC)
+        ts = [now + timedelta(minutes=15 * t) for t in range(n)]
+        prob, v = optimizer._build_model(
+            n, 0.25, [], [0.0] * n, [0.1] * n, [0.0] * n, {},
+            timestamps=ts, threshold_devices=[tc],
+            initial_threshold_values={"cooler": 19.0},
+            initial_threshold_running={"cooler": False},
+            dur_h=dur, slot_starts=[now + timedelta(seconds=873)] + ts[1:],
+        )
+        # Force a start in the partial slot 0 and check what it implies.
+        prob += v["run"][("cooler", 0)] == 1
+        prob.solve(optimizer._get_solver())
+        runs = [round(v["run"][("cooler", t)].value()) for t in range(n)]
+        assert runs[:3] == [1, 1, 1]
+
+    def test_steps_covering(self) -> None:
+        from nornwatt.plugins.milp_highs.optimizer import _steps_covering
+        dur = [0.0075, 0.25, 0.25, 0.25]
+        assert _steps_covering(dur, 0, 0.5) == 3
+        assert _steps_covering(dur, 1, 0.5) == 2
+        assert _steps_covering(dur, 3, 0.5) == 1   # horizon end
+        assert _steps_covering(dur, 0, 0.0) == 1
+
+    async def test_plan_holds_the_remaining_min_runtime(self) -> None:
+        """Started 5 min ago with a 30 min minimum: the plan keeps it running
+        for the 25 min left (as the contributor will), even when it would
+        rather stop at once, and says why."""
+        optimizer = MilpHigsOptimizer(step_minutes=15)
+        now = datetime.now(UTC)
+        tc = _cooler(bottom=18.0, top=20.5, active_rate=0.417, drift_rate=0.185,
+                     rated_power_kw=0.15, min_runtime_h=0.5, min_offtime_h=0.5)
+        prices = [ForecastPoint(timestamp=now.replace(minute=0, second=0, microsecond=0)
+                                + timedelta(minutes=15 * i), value=0.5 if i < 8 else 0.1)
+                  for i in range(100)]
+        ctx = OptimizationContext(
+            device_states={
+                "bat": DeviceState(device_id="bat", soc_pct=50.0),
+                "cooler": DeviceState(device_id="cooler", power_w=150.0,
+                                      extra={"measured_value": 19.5}),
+            },
+            storage_constraints=[_battery()],
+            threshold_constraints=[tc],
+            threshold_state_since={"cooler": (True, now - timedelta(minutes=5))},
+            forecasts={ForecastQuantity.PRICE: prices},
+            horizon=timedelta(hours=6),
+        )
+        plan = await optimizer.optimize(ctx)
+        intents = sorted((i for i in plan.intents if i.device_id == "cooler"),
+                         key=lambda i: i.timestep)
+        held_until = now + timedelta(minutes=25)
+        held = [i for i in intents if i.timestep < held_until]
+        assert held and all(i.power_kw > 0 for i in held)
+        assert all("minimum run time" in (i.reason or "") for i in held)
+        assert "min_runtime" in held[0].binding_constraints
+
+    async def test_hold_ends_where_the_threshold_would_be_passed(self) -> None:
+        """Just above the bottom threshold, holding the cooler on for the
+        rest of its minimum would cool past it: the contributor's emergency
+        stop ends the hold there, so the plan must not force it (and stays
+        feasible)."""
+        optimizer = MilpHigsOptimizer(step_minutes=15)
+        now = datetime.now(UTC)
+        tc = _cooler(bottom=18.0, top=20.5, active_rate=0.417, drift_rate=0.185,
+                     rated_power_kw=0.15, min_runtime_h=1.0)
+        ctx = OptimizationContext(
+            device_states={
+                "bat": DeviceState(device_id="bat", soc_pct=50.0),
+                "cooler": DeviceState(device_id="cooler", power_w=150.0,
+                                      extra={"measured_value": 18.05}),
+            },
+            storage_constraints=[_battery()],
+            threshold_constraints=[tc],
+            threshold_state_since={"cooler": (True, now - timedelta(minutes=1))},
+            forecasts={ForecastQuantity.PRICE: _prices(now.replace(minute=0, second=0, microsecond=0),
+                                                       [0.3] * 8)},
+            horizon=timedelta(hours=6),
+        )
+        plan = await optimizer.optimize(ctx)
+        cooler = [i for i in plan.intents if i.device_id == "cooler"]
+        assert cooler, "plan must not collapse"
+        assert all(i.stored_energy_kwh >= 18.0 - 1e-6 for i in cooler)
+
+    async def test_no_hold_once_the_state_changed(self) -> None:
+        """A stale 'running since' (device is off now) adds no hold."""
+        from nornwatt.plugins.milp_highs.optimizer import MilpHigsOptimizer as M
+        tc = _cooler(min_runtime_h=0.5)
+        now = datetime.now(UTC)
+        ctx = OptimizationContext(
+            device_states={}, threshold_constraints=[tc],
+            threshold_state_since={"cooler": (True, now - timedelta(minutes=5))},
+        )
+        assert M._initial_threshold_hold([tc], ctx, {"cooler": False}, now) == {}
+        hold = M._initial_threshold_hold([tc], ctx, {"cooler": True}, now)
+        assert hold["cooler"] == pytest.approx(25 / 60)
+
     async def test_out_of_bounds_measured_value_does_not_collapse_plan(self) -> None:
         """A live value past the top threshold is clamped for planning instead
         of making the MILP infeasible (which would return an empty plan)."""
@@ -472,6 +576,16 @@ class TestThresholdControlContributor:
         )
         result = contrib.desired_setpoint_w(_intent("cooler", "standby"), live)
         assert result == pytest.approx(200.0), "Should keep running — min_runtime not elapsed"
+
+    def test_state_since_reports_the_last_switch(self) -> None:
+        contrib = ThresholdControlContributor(_cooler())
+        assert contrib.state_since() is None
+        start = datetime.now(UTC)
+        contrib._mark_running(start, was_already_running=False)
+        assert contrib.state_since() == (True, start)
+        stop = start + timedelta(minutes=30)
+        contrib._mark_stopped(stop, was_running=True)
+        assert contrib.state_since() == (False, stop)
 
     def test_min_offtime_keeps_device_off(self) -> None:
         """Device stays off if min_offtime_h not yet elapsed, even on run intent."""

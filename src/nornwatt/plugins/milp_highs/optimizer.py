@@ -83,7 +83,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import math
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -386,6 +385,9 @@ class MilpHigsOptimizer:
         threshold_devices = context.threshold_constraints
         initial_threshold_values = self._initial_threshold_values(threshold_devices, context)
         initial_threshold_running = self._initial_threshold_running(threshold_devices, context)
+        initial_threshold_hold = self._initial_threshold_hold(
+            threshold_devices, context, initial_threshold_running, real_now
+        )
         thermal_models = {
             tc.device_id: context.thermal_models.get(tc.device_id) or ThermalModel.from_constraints(tc)
             for tc in threshold_devices
@@ -405,6 +407,7 @@ class MilpHigsOptimizer:
             threshold_devices=threshold_devices,
             initial_threshold_values=initial_threshold_values,
             initial_threshold_running=initial_threshold_running,
+            initial_threshold_hold_h=initial_threshold_hold,
             thermal_models=thermal_models, ambient_series=ambient_series,
             dur_h=dur_h, slot_starts=slot_starts,
             secondary_load=secondary_load, secondary_prices=secondary_prices,
@@ -668,6 +671,7 @@ class MilpHigsOptimizer:
         threshold_devices: list[ThresholdConstraints] | None = None,
         initial_threshold_values: dict[str, float] | None = None,
         initial_threshold_running: dict[str, bool] | None = None,
+        initial_threshold_hold_h: dict[str, float] | None = None,
         thermal_models: dict[str, ThermalModel] | None = None,
         ambient_series: dict[str, list[float]] | None = None,
         dur_h: list[float] | None = None,
@@ -734,6 +738,7 @@ class MilpHigsOptimizer:
         active_threshold_devices = list(threshold_devices or [])
         initial_vals = initial_threshold_values or {}
         initial_running = initial_threshold_running or {}
+        initial_hold_h = initial_threshold_hold_h or {}
         ts_list = timestamps or []
         # Per-slot duration (h): slot 0 may be partial, see optimize().
         dur = dur_h if dur_h is not None else [step_h] * n_steps
@@ -1265,41 +1270,52 @@ class MilpHigsOptimizer:
 
         # ── Threshold min-runtime / min-offtime ────────────────────────
         # Compressor protection at the plan level (mirrors the live
-        # ``ThresholdControlContributor`` safeguards): a start at step t
-        # forces run=1 for ceil(min_runtime_h / step_h) steps, a stop
-        # forces run=0 for ceil(min_offtime_h / step_h) steps.
+        # ``ThresholdControlContributor`` safeguards), counted in hours over
+        # the real slot lengths: a start at step t forces run=1 on the
+        # following steps until min_runtime_h has passed since the start of
+        # step t, a stop forces run=0 until min_offtime_h has.  Slot 0 is
+        # partial (often well under a minute), so counting steps would let a
+        # start in slot 0 meet the minimum with one real slot and the
+        # contributor would then hold the device on past the plan.
         #
         # Standard min up/down-time formulation on the run[] binaries:
-        #   start at t (run[t] − run[t−1] = 1) ⇒ run[t+k] ≥ 1  for k < up
-        #   stop  at t (run[t−1] − run[t] = 1) ⇒ run[t+k] ≤ 0  for k < down
+        #   start at t (run[t] − run[t−1] = 1) ⇒ run[t+k] ≥ 1  for k < up[t]
+        #   stop  at t (run[t−1] − run[t] = 1) ⇒ run[t+k] ≤ 0  for k < down[t]
         # The t=0 transition uses the device's live on/off state, so a
-        # plan-start blip is caught too. How long the device has already
-        # been on/off is unknown here; the contributor covers that window.
+        # plan-start blip is caught too.  What is left of a run or off time
+        # that began before the plan (``initial_hold_h``, from the
+        # contributor) is forced from step 0 on, see _forced_hold_steps.
+        hold_steps: dict[str, int] = {}
         for tc in active_threshold_devices:
             td_id = tc.device_id
-            up_steps = math.ceil(round(tc.min_runtime_h / step_h, 6))
-            down_steps = math.ceil(round(tc.min_offtime_h / step_h, 6))
-            if up_steps <= 1 and down_steps <= 1:
-                continue
             run_init = 1.0 if initial_running.get(td_id) else 0.0
             for t in T:
                 r_prev = run_init if t == 0 else run[(td_id, t - 1)]
-                for k in range(1, up_steps):
-                    if t + k >= n_steps:
-                        break
+                for k in range(1, _steps_covering(dur, t, tc.min_runtime_h)):
                     prob += (
                         run[(td_id, t + k)] >= run[(td_id, t)] - r_prev,
                         f"min_runtime__{td_id}__{t}__{k}",
                     )
-                for k in range(1, down_steps):
-                    if t + k >= n_steps:
-                        break
+                for k in range(1, _steps_covering(dur, t, tc.min_offtime_h)):
                     prob += (
                         run[(td_id, t + k)] <= 1 - r_prev + run[(td_id, t)],
                         f"min_offtime__{td_id}__{t}__{k}",
                     )
+            hold_h = initial_hold_h.get(td_id, 0.0)
+            if hold_h <= 0.0:
+                continue
+            model = models.get(td_id) or ThermalModel.from_constraints(tc)
+            n_hold = _forced_hold_steps(
+                tc, model, initial_vals.get(td_id, (tc.bottom_threshold + tc.top_threshold) / 2.0),
+                bool(run_init), hold_h, dur, ambients.get(td_id),
+            )
+            for t in range(n_hold):
+                prob += (run[(td_id, t)] == run_init, f"initial_hold__{td_id}__{t}")
+            if n_hold:
+                hold_steps[td_id] = n_hold
 
         variables = {"c": c, "d": d, "u": u, "e": e, "g_imp": g_imp, "g_exp": g_exp, "s_imp": s_imp, "x": x, "ev": ev, "ev_on": ev_on, "ev_grid": ev_grid, "run": run, "val": val,
+                     "hold_steps": hold_steps,
                      "conversion": conv}
         return prob, variables
 
@@ -1480,6 +1496,30 @@ class MilpHigsOptimizer:
             )
         return result
 
+    @staticmethod
+    def _initial_threshold_hold(
+        threshold_devices: list[ThresholdConstraints],
+        context: OptimizationContext,
+        running: dict[str, bool],
+        now: datetime,
+    ) -> dict[str, float]:
+        """Hours left of each device's minimum run or off time.
+
+        Counted from when the control loop last switched it
+        (``context.threshold_state_since``), and only while the device is
+        still in that state: the contributor holds it exactly that long.
+        """
+        result: dict[str, float] = {}
+        for tc in threshold_devices:
+            since = context.threshold_state_since.get(tc.device_id)
+            if since is None or since[0] != running.get(tc.device_id, False):
+                continue
+            minimum = tc.min_runtime_h if since[0] else tc.min_offtime_h
+            left = minimum - (now - since[1]).total_seconds() / 3600.0
+            if left > 0.0:
+                result[tc.device_id] = left
+        return result
+
     def _get_solver(self) -> pulp.LpSolver:
         """Return the HiGHS solver; fall back to CBC if unavailable.
 
@@ -1503,6 +1543,51 @@ class MilpHigsOptimizer:
 # ──────────────────────────────────────────────────────────────────────────────
 # Module-level helpers
 # ──────────────────────────────────────────────────────────────────────────────
+
+
+def _steps_covering(dur: list[float], t: int, hours: float) -> int:
+    """Number of steps from *t* on (at least 1) whose real lengths add up to
+    *hours*, capped at the end of the horizon."""
+    total = 0.0
+    k = 0
+    while t + k < len(dur) and (k == 0 or total < hours - 1e-6):
+        total += dur[t + k]
+        k += 1
+    return k
+
+
+def _forced_hold_steps(
+    tc: ThresholdConstraints,
+    model: ThermalModel,
+    v_init: float,
+    running: bool,
+    hold_h: float,
+    dur: list[float],
+    ambient: list[float] | None,
+) -> int:
+    """Steps from 0 on that a device must stay *running* (or off) for the
+    *hold_h* hours left of its minimum run (or off) time.
+
+    The value follows the same dynamics as in the model.  The hold ends
+    early at the step where the value would pass a threshold: the
+    contributor's emergency override switches the device there whatever the
+    hold, and forcing the step would make the plan infeasible.
+    """
+    gain = model.gains.get(device_mode(tc), 0.0) if running else 0.0
+    use_ambient = model.form == "ambient" and model.a > 0 and ambient is not None
+    value = v_init
+    elapsed = 0.0
+    n = 0
+    while n < len(dur) and elapsed < hold_h - 1e-6:
+        rate = model.offset + gain
+        if use_ambient:
+            rate += model.a * (ambient[n] - value)
+        value += dur[n] * rate
+        if not tc.bottom_threshold - 1e-9 <= value <= tc.top_threshold + 1e-9:
+            break
+        elapsed += dur[n]
+        n += 1
+    return n
 
 
 def _extract_threshold_intents(

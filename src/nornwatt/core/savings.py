@@ -97,9 +97,14 @@ times), on the device's thermal model (``core/thermal_model``, learned or
 configured).  Its energy is ordinary load there, so PV covers it before the
 batteries charge.  Like the cars, both houses' device energy is matched
 FIFO and the price difference is booked once both have used the same kWh.
-The simulated value is set back to the measured one every
-``DEVICE_RESYNC_AFTER`` (and after data gaps); energy still unmatched then is
-neutral.
+The simulated thermostat runs on its own from the first reading on: it
+stays between the thresholds whatever the model's errors, so only where it
+is in its cycle differs from reality, not its long-run energy.  Only after
+a data gap is its value set back to the measured one.  The temperature
+difference at that moment is energy one house still owes the other: the
+running time it takes to close the gap (difference / the model's gain) at
+rated power, booked to the house that is behind at the current import
+price and matched like any other device energy.
 
 Power charges
 -------------
@@ -162,10 +167,6 @@ reality (nothing is booked for the gap)."""
 
 RESYNC_AFTER = timedelta(days=3)
 """The uncontrolled batteries are set to the real SoC at least this often."""
-
-DEVICE_RESYNC_AFTER = timedelta(hours=24)
-"""The simulated value of a threshold device is set back to the measured one
-at least this often; unmatched device energy is neutral at that point."""
 
 BATTERIES = "batteries"
 """Component key of the battery part of the saving."""
@@ -334,6 +335,10 @@ class DeviceSim:
     real_queue: list[list[float]] = field(default_factory=list)
     unc_queue: list[list[float]] = field(default_factory=list)
     last_resync: str | None = None
+    pending_eur: list[float] = field(default_factory=lambda: [0.0, 0.0])
+    """``[real, uncontrolled]`` € matched at a resync, booked in the next slot."""
+    resynced: bool = False
+    """A resync happened since the last booking (marks the slot's detail)."""
 
     @property
     def matched_kwh(self) -> float:
@@ -853,6 +858,12 @@ class SavingsTracker:
         for device_id, sim in self.state.devices.items():
             if device_id not in self._devices:
                 continue
+            pending_real, pending_unc = sim.pending_eur
+            if pending_real or pending_unc:
+                dev_real_booked += pending_real
+                dev_unc_booked += pending_unc
+                slot.add_component(device_id, pending_unc - pending_real)
+                sim.pending_eur = [0.0, 0.0]
             before = sim.matched_kwh
             if real_dev.get(device_id, 0.0) > 0:
                 sim.real_kwh += real_dev[device_id]
@@ -873,6 +884,9 @@ class SavingsTracker:
             d["unc_kwh"] += u_dev.get(device_id, 0.0)
             d["real_value"] = live.value if live is not None else None
             d["unc_value"] = sim.value
+            if sim.resynced:
+                d["resync"] = True
+                sim.resynced = False
 
         slot.real_bill += real.bill
         slot.uncontrolled_bill += unc.bill
@@ -888,7 +902,6 @@ class SavingsTracker:
         self._housekeeping(
             sample.timestamp, active={*charge, *discharge, *u_charge, *u_discharge}
         )
-        self._resync_devices(sample)
         slot.real_stored = {d: led.stored_kwh for d, led in self.state.real.items()}
         slot.uncontrolled_stored = {d: led.stored_kwh for d, led in self.state.unc.items()}
         slot.real_stored_value = {d: led.value_eur for d, led in self.state.real.items()}
@@ -1143,7 +1156,7 @@ class SavingsTracker:
             if sim.value is None:
                 if live is None or live.value is None:
                     continue
-                self._resync_device(device_id, sim, live, sample.timestamp)
+                self._resync_device(device_id, sim, live, sample)
             model, ambient = self._thermal[device_id]
             mode = device_mode(tc)
             lo, hi = tc.bottom_threshold, tc.top_threshold
@@ -1167,12 +1180,16 @@ class SavingsTracker:
         return used
 
     def _resync_device(
-        self, device_id: str, sim: DeviceSim, live: DeviceLive, now: datetime
+        self, device_id: str, sim: DeviceSim, live: DeviceLive, sample: LiveSample
     ) -> None:
-        """Set the simulated value to the measured one; unmatched energy is
-        dropped (neutral).  The thermostat restarts as a thermostat would be
-        at that value — off inside the band, whatever the planner is doing."""
-        sim.value = live.value
+        """Set the simulated value to the measured one.  The thermostat
+        restarts as a thermostat would be at that value — off inside the
+        band, whatever the planner is doing.
+
+        Nothing is dropped: the difference between the two values is energy
+        the house that is behind (warmer for a cooler, colder for a heater)
+        still has to use, see ``_book_gap``."""
+        old, sim.value = sim.value, live.value
         tc = self._devices.get(device_id)
         running = False
         if tc is not None and sim.value is not None:
@@ -1180,22 +1197,49 @@ class SavingsTracker:
                 sim.value >= tc.top_threshold if device_mode(tc) == "cool"
                 else sim.value <= tc.bottom_threshold
             )
+            if old is not None:
+                self._book_gap(device_id, tc, sim, sim.value - old, sample.import_price)
         if running != sim.running:
-            sim.running, sim.since = running, now.isoformat()
-        sim.real_kwh = sim.unc_kwh = 0.0
-        sim.real_queue.clear()
-        sim.unc_queue.clear()
-        sim.last_resync = now.isoformat()
+            sim.running, sim.since = running, sample.timestamp.isoformat()
+        sim.resynced = True
+        sim.last_resync = sample.timestamp.isoformat()
 
-    def _resync_devices(self, sample: LiveSample, force: bool = False) -> None:
-        """Resync every ``DEVICE_RESYNC_AFTER`` (or always with *force*)."""
+    def _book_gap(
+        self, device_id: str, tc: ThresholdConstraints, sim: DeviceSim,
+        delta: float, price: float,
+    ) -> None:
+        """Book the energy a value difference *delta* (measured − simulated)
+        stands for: the running time that moves the value by *delta*
+        (``delta / gain``) at rated power, added to the house that is behind
+        at *price* and matched against the other house's energy.  The matched
+        part is booked with the next slot (``pending_eur``)."""
+        model, _ambient = self._thermal[device_id]
+        gain = model.gains.get(device_mode(tc), 0.0)
+        if abs(gain) < 1e-9 or abs(delta) < 1e-9:
+            return
+        # > 0: the real house is ahead (cooler for a cooler), the
+        # uncontrolled one still has to run that long; < 0 the other way.
+        run_h = delta / gain
+        kwh = abs(run_h) * tc.rated_power_kw
+        before = sim.matched_kwh
+        if run_h > 0:
+            sim.unc_kwh += kwh
+            sim.unc_queue.append([kwh, kwh * price])
+        else:
+            sim.real_kwh += kwh
+            sim.real_queue.append([kwh, kwh * price])
+        matched = sim.matched_kwh - before
+        if matched > 0:
+            sim.pending_eur[0] += _release(sim.real_queue, matched)
+            sim.pending_eur[1] += _release(sim.unc_queue, matched)
+
+    def _resync_devices(self, sample: LiveSample) -> None:
+        """Set every simulated value back to the measured one (after a gap)."""
         for device_id, sim in self.state.devices.items():
             live = sample.devices.get(device_id)
             if live is None or live.value is None:
                 continue
-            last = datetime.fromisoformat(sim.last_resync) if sim.last_resync else None
-            if force or last is None or sample.timestamp - last >= DEVICE_RESYNC_AFTER:
-                self._resync_device(device_id, sim, live, sample.timestamp)
+            self._resync_device(device_id, sim, live, sample)
 
     def _housekeeping(self, now: datetime, active: set[str] | frozenset[str] = frozenset()) -> None:
         """Set uncontrolled batteries to the real SoC at natural resync points
@@ -1233,7 +1277,7 @@ class SavingsTracker:
             ev.unc_kwh = ev.real_kwh
             ev.real_queue.clear()
             ev.unc_queue.clear()
-        self._resync_devices(sample, force=True)
+        self._resync_devices(sample)
 
     def _roll(self, now: datetime) -> list[SavingsSlot]:
         """Close the open slot once *now* has left it."""

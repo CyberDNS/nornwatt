@@ -171,6 +171,17 @@ export function useSavings(initial = RANGES[0]) {
     ]
   }
 
+  // A line with a gap before each flagged point: the thermostat's value is
+  // set to the measured one there (after a data gap), not cooled to it.
+  const brokenAt = (flags, ys) => {
+    const x = [], y = []
+    ys.forEach((v, i) => {
+      if (flags[i] && i > 0) { x.push(slotX.value[i]); y.push(null) }
+      x.push(slotX.value[i]); y.push(v)
+    })
+    return { x, y }
+  }
+
   const deviceSlotTraces = g => {
     const r = slots.value ?? []
     const d = s => s.detail?.devices?.[g.id] ?? {}
@@ -186,9 +197,14 @@ export function useSavings(initial = RANGES[0]) {
         width: 15 * 60000, offset: -15 * 60000,
         customdata: r.map(s => kw(d(s).unc_kwh, s.hours)),
         hovertemplate: '%{x|%H:%M}  %{customdata:.2f} kW<extra>Running, thermostat</extra>' },
-      { name: 'Simulated thermostat', mode: 'lines', x: slotX.value, y: r.map(s => d(s).unc_value),
+      { name: 'Simulated thermostat', mode: 'lines', ...brokenAt(r.map(s => !!d(s).resync), r.map(s => d(s).unc_value)),
         line: { shape: 'linear', width: 2, color: colors().uncontrolled, dash: 'dash' },
         hovertemplate: '%{x|%H:%M}  %{y:.2f} ' + (g.unit ?? '') + '<extra>Thermostat</extra>' },
+      ...(r.some(s => d(s).resync) ? [{
+        name: 'Thermostat reset to measured', mode: 'markers',
+        x: slotX.value.filter((_, i) => d(r[i]).resync), y: r.filter(s => d(s).resync).map(s => d(s).unc_value),
+        marker: { symbol: 'circle-open', size: 8, color: colors().uncontrolled },
+        hovertemplate: '%{x|%H:%M}  reset to the measured value after a data gap<extra></extra>' }] : []),
       { name: 'Measured', mode: 'lines', x: slotX.value, y: r.map(s => d(s).real_value),
         line: { shape: 'linear', width: 2.5, color: colors().device },
         hovertemplate: '%{x|%H:%M}  %{y:.2f} ' + (g.unit ?? '') + '<extra>Measured</extra>' },
