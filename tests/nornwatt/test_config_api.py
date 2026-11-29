@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import socket
+import time
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -487,3 +488,57 @@ async def test_stop_ends_a_request_that_does_not_finish(tmp_path: Path, monkeypa
     assert [r.getMessage() for r in caplog.records if r.levelname == "ERROR"] == []
     warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
     assert any("GET /hang" in w for w in warnings), warnings
+
+
+async def test_stop_ends_mcp_listen_streams_at_once(tmp_path: Path, monkeypatch, caplog) -> None:
+    """A connected MCP client (Claude Code) holds a ``subscriptions/listen``
+    stream open on POST /mcp.  Stopping ends it at once, without waiting for
+    the grace period and with nothing to report."""
+    config = tmp_path / "config.yaml"
+    config.write_text(CONFIG)
+    (tmp_path / "secrets.yaml").write_text("meter_password: hunter2\n")
+    port = _free_port()
+    monkeypatch.setenv("NORNWATT_PORT", str(port))
+    monkeypatch.setenv("NORNWATT_DRY_RUN", "1")
+    app = Application(config_path=config, db_path=tmp_path / "history.db")
+    await app.start()
+    version = "2026-07-28"
+    meta = {
+        "io.modelcontextprotocol/protocolVersion": version,
+        "io.modelcontextprotocol/clientInfo": {"name": "test", "version": "1"},
+        "io.modelcontextprotocol/clientCapabilities": {},
+    }
+    listen = {"jsonrpc": "2.0", "id": "listen:0", "method": "subscriptions/listen",
+              "params": {"_meta": meta, "notifications": {"toolsListChanged": True}}}
+    headers = {"Accept": "application/json, text/event-stream", "MCP-Protocol-Version": version,
+               "Mcp-Method": "subscriptions/listen"}
+    stopped = False
+    try:
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", timeout=10) as client:
+            async with asyncio.timeout(20):
+                while True:
+                    try:
+                        await client.get("/health")
+                        break
+                    except httpx.TransportError:
+                        await asyncio.sleep(0.05)
+            async with client.stream("POST", "/mcp", json=listen, headers=headers) as response:
+                assert response.status_code == 200, await response.aread()
+                assert response.headers["content-type"].startswith("text/event-stream")
+                chunks = response.aiter_bytes()
+                await anext(chunks)  # the stream is open
+                caplog.clear()
+                with caplog.at_level("INFO"):
+                    started = time.monotonic()
+                    async with asyncio.timeout(10):
+                        await app.stop()
+                        stopped = True
+                        async for _ in chunks:  # the server ends the stream
+                            pass
+                    elapsed = time.monotonic() - started
+    finally:
+        if not stopped:
+            await app.stop()
+
+    assert elapsed < 1.5, elapsed  # not the 2 s grace period
+    assert [r.getMessage() for r in caplog.records if r.levelname in ("WARNING", "ERROR")] == []
