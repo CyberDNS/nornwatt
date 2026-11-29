@@ -145,6 +145,17 @@ class ThresholdControlContributor:
     ) -> float:
         return live.market_price_eur_per_kwh
 
+    def state_since(self) -> tuple[bool, datetime] | None:
+        """``(running, since)``: the on/off state this contributor last
+        switched the device to and when.  The compressor protection above
+        counts its minimum run and off time from *since*; ``None`` while it
+        has not switched the device yet (no hold applies then)."""
+        if self._running_since is not None:
+            return True, self._running_since
+        if self._stopped_since is not None:
+            return False, self._stopped_since
+        return None
+
     # ------------------------------------------------------------------
     # Internal helpers
     # ------------------------------------------------------------------

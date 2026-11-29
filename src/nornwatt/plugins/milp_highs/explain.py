@@ -60,6 +60,8 @@ CONSTRAINT_LABELS: dict[str, str] = {
     "pv_surplus": "PV surplus",
     "threshold_top": "upper threshold",
     "threshold_bottom": "lower threshold",
+    "min_runtime": "minimum run time",
+    "min_offtime": "minimum off time",
 }
 
 
@@ -436,6 +438,7 @@ def _explain_threshold(tc: ThresholdConstraints, inp: ExplainInputs, marginal,
     n = len(inp.timestamps)
     unit = tc.unit or ""
     span = f"{tc.bottom_threshold:g}–{tc.top_threshold:g}{unit}"
+    held = (v.get("hold_steps") or {}).get(tc.device_id, 0)
     for t in range(n):
         running = (pulp.value(v["run"].get((tc.device_id, t))) or 0.0) > 0.5
         value = pulp.value(v["val"].get((tc.device_id, t)))
@@ -446,7 +449,16 @@ def _explain_threshold(tc: ThresholdConstraints, inp: ExplainInputs, marginal,
             binding.append("threshold_top")
         elif value <= tc.bottom_threshold + 1e-6:
             binding.append("threshold_bottom")
-        if running:
+        if t < held:
+            binding.append("min_runtime" if running else "min_offtime")
+            text = (
+                f"Kept running: its minimum run time of {tc.min_runtime_h * 60:g} min "
+                f"is not over yet (predicted {value:.1f}{unit})."
+                if running else
+                f"Kept off: its minimum off time of {tc.min_offtime_h * 60:g} min "
+                f"is not over yet (predicted {value:.1f}{unit})."
+            )
+        elif running:
             text = (
                 f"Running at {_eur(marginal[t])}/kWh to keep it within {span} "
                 f"(predicted {value:.1f}{unit})."
