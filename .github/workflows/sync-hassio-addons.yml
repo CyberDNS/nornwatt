@@ -10,7 +10,15 @@
 # exact image that edge already published; nothing gets rebuilt.
 #
 # Each PR updates:
-#   config.yaml  — version field
+#   config.yaml  — version field. Dev: <pyproject version>-dev.<commit time>
+#                  (scripts/dev_version.sh), which grows with every commit,
+#                  so Home Assistant offers each dev build as an update.
+#                  Edge: the release version.
+#   Dockerfile   — FROM the image of exactly that version
+#                  (ghcr.io/cyberdns/nornwatt:<version>), so an update installs
+#                  the build the version names, not whatever :dev is by then
+#   README.md    — the add-on page, written by scripts/addon_readme.py from
+#                  ha-addon/README.md and the README of this commit or release
 #   CHANGELOG.md — dev gets a short auto snapshot entry; edge gets the
 #                  curated GitHub Release body verbatim
 #
@@ -59,13 +67,13 @@ jobs:
           RELEASE_URL: ${{ github.event.release.html_url }}
         run: |
           SHORT_SHA="${GITHUB_SHA::7}"
-          BASE_VERSION=$(grep -m1 '^version' pyproject.toml | sed 's/.*= *"\(.*\)"/\1/')
           ENTRY_DATE=$(date -u +%Y-%m-%d)
 
           if [[ "${{ github.event_name }}" == "release" ]]; then
             CHANNEL="edge"
             ADDON_FOLDER="nornwatt-edge"
             VERSION="${RELEASE_TAG#v}"
+            README_REF="${RELEASE_TAG}"
             PR_TITLE="chore(nornwatt-edge): bump to ${RELEASE_TAG}"
             PR_BODY="Automated sync from CyberDNS/nornwatt release [${RELEASE_TAG}](${RELEASE_URL})."
 
@@ -77,8 +85,9 @@ jobs:
           else
             CHANNEL="dev"
             ADDON_FOLDER="nornwatt-dev"
-            VERSION="${BASE_VERSION}-dev"
-            PR_TITLE="chore(nornwatt-dev): sync dev snapshot ${SHORT_SHA}"
+            VERSION=$(scripts/dev_version.sh)
+            README_REF="${GITHUB_SHA}"
+            PR_TITLE="chore(nornwatt-dev): sync dev snapshot ${VERSION} (${SHORT_SHA})"
             PR_BODY="Automated sync from CyberDNS/nornwatt commit [${SHORT_SHA}](https://github.com/CyberDNS/nornwatt/commit/${GITHUB_SHA}) on \`main\`."
 
             {
@@ -91,6 +100,7 @@ jobs:
           echo "channel=${CHANNEL}"          >> "$GITHUB_OUTPUT"
           echo "addon_folder=${ADDON_FOLDER}">> "$GITHUB_OUTPUT"
           echo "version=${VERSION}"          >> "$GITHUB_OUTPUT"
+          echo "readme_ref=${README_REF}"    >> "$GITHUB_OUTPUT"
           echo "short_sha=${SHORT_SHA}"      >> "$GITHUB_OUTPUT"
           echo "entry_date=${ENTRY_DATE}"    >> "$GITHUB_OUTPUT"
           echo "pr_title=${PR_TITLE}"        >> "$GITHUB_OUTPUT"
@@ -158,6 +168,34 @@ jobs:
           CONFIG="hassio-addons-repository/${ADDON_FOLDER}/config.yaml"
           VERSION="${VERSION}" yq e '.version = env(VERSION)' -i "${CONFIG}"
           echo "Updated ${CONFIG} version to ${VERSION}"
+
+      # ------------------------------------------------------------------ #
+      #  Pin the Dockerfile to the image of this version                    #
+      # ------------------------------------------------------------------ #
+      # The add-on builds locally FROM the published image (it only switches
+      # to root and to the add-on's database path). Pinning the tag makes a
+      # version bump rebuild from exactly that build.
+      - name: Pin Dockerfile to the version's image
+        env:
+          ADDON_FOLDER: ${{ steps.meta.outputs.addon_folder }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          DOCKERFILE="hassio-addons-repository/${ADDON_FOLDER}/Dockerfile"
+          sed -i -E "s#^FROM ghcr\.io/cyberdns/nornwatt:.*#FROM ghcr.io/cyberdns/nornwatt:${VERSION}#" "${DOCKERFILE}"
+          grep -q "^FROM ghcr.io/cyberdns/nornwatt:${VERSION}$" "${DOCKERFILE}" || {
+            echo "::error::${DOCKERFILE} has no 'FROM ghcr.io/cyberdns/nornwatt:…' line to pin"; exit 1; }
+
+      # ------------------------------------------------------------------ #
+      #  Write the add-on page (README.md)                                  #
+      # ------------------------------------------------------------------ #
+      - name: Update README.md
+        env:
+          ADDON_FOLDER: ${{ steps.meta.outputs.addon_folder }}
+          CHANNEL: ${{ steps.meta.outputs.channel }}
+          README_REF: ${{ steps.meta.outputs.readme_ref }}
+        run: |
+          python3 scripts/addon_readme.py "${CHANNEL}" "${README_REF}" \
+            > "hassio-addons-repository/${ADDON_FOLDER}/README.md"
 
       # ------------------------------------------------------------------ #
       #  Prepend a CHANGELOG.md entry                                       #
