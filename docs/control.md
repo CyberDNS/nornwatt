@@ -63,7 +63,7 @@ release anything.  The next start releases every device first.  Until then:
 
 | Device | After a hard crash |
 |---|---|
-| SMA | keeps the last battery-management command (verified to hold for minutes; no device-side timeout is known) until Nornwatt starts again |
+| SMA | keeps the last battery-management command for some minutes, then goes back to its own self-consumption (after 5.5 to 6.5 minutes, measured three times) |
 | Zendure | stays in manual mode with the last AC limits (a forced charge continues until full) until Nornwatt starts again; switching back in the Zendure app also works |
 | openWB | keeps the last charge mode and instant values; openWB resets the temporary charge template from the vehicle profile when the car is unplugged |
 | Home Assistant switch, battery, charger, thermostat | keep the last state or mode.  Nornwatt's MQTT status (`nornwatt/status`) goes `offline` (last will) — a Home Assistant automation on it can switch the plug on or set the device's own mode |

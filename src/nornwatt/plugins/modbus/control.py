@@ -106,7 +106,7 @@ class BmsOperatingMode:
     The registers (all U32 holding, write-only) and their use follow the
     evcc template for the SBS 3.7/5.0/6.0 and were verified on an SBS 3.7
     (2026-11-24: a 500 W charge command was followed within 2 s, from the
-    grid as well):
+    grid as well; 2026-11-28: step test of both directions, 200 W to 3 kW):
 
     ========== =================================== ==========================
     role       register                            values
@@ -124,8 +124,16 @@ class BmsOperatingMode:
     ``bms_step_w`` (default 50 W) so small changes of a tracking setpoint do
     not cause writes:
 
-    * ``> 0`` — charge mode with charge min = max = P: exactly P, from PV or
-      the grid.
+    * ``> 0`` — charge mode with charge min = max: from PV or the grid.  The
+      charge window is battery-side like the discharge limit (measured: a
+      window of 2000 W draws 2167 W at the AC connection), so the AC
+      setpoint is translated with the battery model::
+
+          window = (P − self_consumption_w) × charge_efficiency
+
+      rounded **down** to the step, so the AC draw stays within P: a battery
+      absorbing a PV surplus must not take the conversion loss from the grid.
+      A window that rounds to nothing holds.
     * ``< 0`` — default mode, no charging, discharge up to |P|: the inverter
       covers the load at its own meter up to that cap.  The cap is a
       battery-side (DC) limit, so the AC setpoint is translated with the
@@ -138,25 +146,31 @@ class BmsOperatingMode:
       A setpoint below half a step still holds.  ``bms_discharge_offset_w``
       (deprecated, from before the battery model) replaces the translation
       by ``|P| + offset`` when it is set.
-      Charging is not translated: whether the charge window is battery- or
-      AC-side is not verified.
     * ``0`` — default mode with charge and discharge max 0: hold.
 
     ``release()`` — default mode with the full limits: the inverter's own
-    self-consumption, as without Nornwatt.  The inverter does **not**
-    fall back to it on its own when commands stop (verified: a charge command
-    held for minutes), so it is sent at every start, reload and stop.
+    self-consumption, as without Nornwatt.  It is sent at every start, reload
+    and stop.  The inverter also goes back to it on its own when a command
+    is not repeated: a hold ended after 339 s, 357 s and 380 s (2026-11-28
+    and -29).  Its own operation covers the load at its own meter, which can
+    mean discharging at full power.
 
-    Unchanged commands are repeated every ``refresh_s`` only — the values
-    are parameters, not a cyclic setpoint.
+    Unchanged commands are therefore repeated every ``refresh_s``, well
+    inside that time.
+
+    The registers take effect as a set: one limit written on its own changes
+    nothing, and neither do the first writes of a command without the rest
+    (tested 2026-11-29).  The five limit registers can also be written in one
+    request.
 
     Device config keys: ``max_charge_kw`` and ``max_discharge_kw`` (required),
-    ``discharge_efficiency`` and ``self_consumption_w`` (the battery's
-    configured values), ``bms_step_w``, ``bms_discharge_offset_w``.
+    ``charge_efficiency``, ``discharge_efficiency`` and ``self_consumption_w``
+    (the battery's configured values), ``bms_step_w``,
+    ``bms_discharge_offset_w``.
     """
 
     controls_charge = True
-    refresh_s = 300.0
+    refresh_s = 120.0
 
     MODE_DEFAULT = 2424
     MODE_CHARGE = 2289
@@ -177,6 +191,9 @@ class BmsOperatingMode:
         self._eta_d = float(device_cfg.get("discharge_efficiency", 0.95))
         if not 0 < self._eta_d <= 1:
             raise ControlConfigError("'discharge_efficiency' must be in (0, 1]")
+        self._eta_c = float(device_cfg.get("charge_efficiency", 0.95))
+        if not 0 < self._eta_c <= 1:
+            raise ControlConfigError("'charge_efficiency' must be in (0, 1]")
         self._self_w = max(0.0, float(device_cfg.get("self_consumption_w", 0.0)))
 
     def _discharge_cap_w(self, ac_w: float) -> float:
@@ -186,6 +203,11 @@ class BmsOperatingMode:
         else:
             dc = ac_w / self._eta_d + self._self_w
         return math.ceil(dc / self._step_w - 1e-9) * self._step_w
+
+    def _charge_window_w(self, ac_w: float) -> float:
+        """Battery-side charge window for an AC draw of at most *ac_w* (> 0)."""
+        dc = max(0.0, ac_w - self._self_w) * self._eta_c
+        return math.floor(dc / self._step_w + 1e-9) * self._step_w
 
     def _writes(
         self, mode: int, cha_min: float, cha_max: float, dsch_min: float, dsch_max: float
@@ -209,8 +231,10 @@ class BmsOperatingMode:
         value = float(command.value)
         power_w = round(value / self._step_w) * self._step_w
         if power_w > 0:
-            p = min(power_w, self._max_charge_w)
-            return self._writes(self.MODE_CHARGE, p, p, 0, 0)
+            p = min(self._charge_window_w(value), self._max_charge_w)
+            if p > 0:
+                return self._writes(self.MODE_CHARGE, p, p, 0, 0)
+            return self._writes(self.MODE_DEFAULT, 0, 0, 0, 0)
         if power_w < 0:
             cap = self._discharge_cap_w(-value)
             return self._writes(self.MODE_DEFAULT, 0, 0, 0, min(cap, self._max_discharge_w))
