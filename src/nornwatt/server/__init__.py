@@ -180,6 +180,8 @@ _log = logging.getLogger(__name__)
 _RETENTION_INTERVAL_S = 3600.0
 # Time one device gets to go back to its own operation (fail-safe release).
 _RELEASE_TIMEOUT_S = 20.0
+# How long open API requests get to finish when the server stops.
+_API_SHUTDOWN_TIMEOUT_S = 5.0
 
 # Shortest interval between two SoC pushes of one vehicle to its charger system.
 _SOC_PUSH_MIN_INTERVAL_S = 60.0
@@ -831,6 +833,10 @@ class Application:
         # Bumped whenever a new plan is published (SSE clients watch it).
         self._plan_seq = 0
         self._display_plan: EnergyPlan | None = None
+        # The uvicorn server behind the API task, and the signal that ends the
+        # open /api/stream responses when it shuts down (see _stop_api).
+        self._api_server: uvicorn.Server | None = None
+        self._api_stopping = asyncio.Event()
         # Config reload at runtime (reload_config).
         self._config_text = ""
         self._reload_lock = asyncio.Lock()
@@ -1240,12 +1246,16 @@ class Application:
 
     async def stop(self) -> None:
         """Cancel all running tasks and close the storage backend."""
-        for task in self.tasks:
+        api_task = next((t for t in self.tasks if t.get_name() == "api"), None)
+        loops = [t for t in self.tasks if t is not api_task]
+        for task in loops:
             task.cancel()
-        if self.tasks:
-            await asyncio.gather(*self.tasks, return_exceptions=True)
+        if loops:
+            await asyncio.gather(*loops, return_exceptions=True)
         self.tasks = []
         await self._release_devices()
+        if api_task is not None:
+            await self._stop_api(api_task)
         if self._mqtt_publisher is not None:
             await self._mqtt_publisher.stop()
         if hasattr(self, "_storage"):
@@ -1254,6 +1264,31 @@ class Application:
         if ha_client is not None:
             await ha_client.close()
         _log.info("Nornwatt stopped")
+
+    async def _stop_api(self, task: asyncio.Task[None]) -> None:
+        """Shut the API server down in order.
+
+        Cancelling the task would leave uvicorn's lifespan task and the open
+        requests (the UI's event streams) behind; the event loop then cancels
+        them when it closes and uvicorn logs each one as an error.
+        """
+        server = self._api_server
+        if server is None or task.done():
+            task.cancel()
+        else:
+            self._api_stopping.set()  # ends the open event streams
+            server.should_exit = True
+        try:
+            # On a timeout the task is cancelled, as before.
+            await asyncio.wait_for(task, timeout=_API_SHUTDOWN_TIMEOUT_S + 5.0)
+        except TimeoutError:
+            _log.warning("API server did not shut down in time")
+        except asyncio.CancelledError:
+            if not task.cancelled():
+                raise  # stop() itself was cancelled
+        except Exception:  # noqa: BLE001 — shutting down anyway
+            _log.debug("API server ended with an error", exc_info=True)
+        self._api_server = None
 
     async def run_forever(self) -> None:
         """Start and block until a task ends (e.g. cancelled by SIGINT)."""
@@ -3359,7 +3394,7 @@ class Application:
             async def gen():
                 last_plan_seq = self._plan_seq
                 while True:
-                    if await request.is_disconnected():
+                    if self._api_stopping.is_set() or await request.is_disconnected():
                         return
                     try:
                         payload = await _status_payload()
@@ -3369,7 +3404,9 @@ class Application:
                     if self._plan_seq != last_plan_seq:
                         last_plan_seq = self._plan_seq
                         yield "event: plan\ndata: {}\n\n"
-                    await asyncio.sleep(interval_s)
+                    # Sleep, but end the stream at once when the server stops.
+                    with contextlib.suppress(asyncio.TimeoutError):
+                        await asyncio.wait_for(self._api_stopping.wait(), interval_s)
 
             return StreamingResponse(
                 gen(),
@@ -4499,12 +4536,16 @@ class Application:
     async def _api_task(self, port: int) -> None:
         """Run the FastAPI app under uvicorn, sharing the existing event loop."""
         config = uvicorn.Config(
-            self._api, host="0.0.0.0", port=port, log_level="warning"
+            self._api, host="0.0.0.0", port=port, log_level="warning",
+            # Requests still open after this are cancelled (see _stop_api).
+            timeout_graceful_shutdown=_API_SHUTDOWN_TIMEOUT_S,
         )
-        server = uvicorn.Server(config)
-        # Prevent uvicorn from overriding the SIGINT/SIGTERM handlers
-        # registered by __main__.py.
-        server.install_signal_handlers = lambda: None  # type: ignore[method-assign]
+        server = self._api_server = uvicorn.Server(config)
+        # Keep uvicorn away from SIGINT/SIGTERM: __main__.py handles them, and
+        # stop() shuts this server down.  Left alone, uvicorn takes the signal
+        # too and raises it a second time when it has shut down, which would
+        # cancel stop() half way.
+        server.capture_signals = contextlib.nullcontext  # type: ignore[method-assign]
         await server.serve()
 
     # ------------------------------------------------------------------
