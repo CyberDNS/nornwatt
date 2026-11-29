@@ -88,11 +88,12 @@ state:
     max_dsch_w: max_discharge
 
 # Charge and discharge are commanded through the battery management (see
-# BmsOperatingMode in control.py): a charge command charges exactly that
-# power, from PV or the grid; a discharge command lets the inverter cover the
-# load at its own meter up to that power; idle holds.  When Nornwatt
-# starts, reloads or stops, the inverter is handed back to its own
-# self-consumption — it does not fall back on its own.
+# BmsOperatingMode in control.py): a charge command charges with that power
+# at the AC connection, from PV or the grid; a discharge command lets the
+# inverter cover the load at its own meter up to that power; idle holds.
+# When Nornwatt starts, reloads or stops, the inverter is handed back to its
+# own self-consumption.  Without Nornwatt repeating a command it also goes
+# back on its own after 5.5 to 6.5 minutes (measured three times).
 control:
   strategy: bms_operating_mode
   mode: bms_op_mode

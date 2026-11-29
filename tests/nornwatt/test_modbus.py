@@ -319,7 +319,8 @@ def _controlled_sma(client: FakeModbusClient, **cfg) -> ModbusDevice:
     profile = load_profile(SMA)
     strategy = build_strategy(
         profile.control.strategy, profile.control.registers,
-        {"max_charge_kw": 3.0, "max_discharge_kw": 2.5, "discharge_efficiency": 1.0, **cfg},
+        {"max_charge_kw": 3.0, "max_discharge_kw": 2.5, "charge_efficiency": 1.0,
+         "discharge_efficiency": 1.0, **cfg},
     )
     return ModbusDevice("sma_battery", client, profile, strategy=strategy)
 
@@ -406,8 +407,8 @@ def test_strategy_requires_max_discharge() -> None:
 @pytest.mark.parametrize(
     ("power_w", "expected"),
     [
-        # charge: charge mode, exactly P (rounded to 50 W, capped at 3 kW)
-        (1234.0, (2289, 1250, 1250, 0, 0, 0, 100)),
+        # charge: charge mode, at most P (rounded down to 50 W, capped at 3 kW)
+        (1234.0, (2289, 1200, 1200, 0, 0, 0, 100)),
         (5000.0, (2289, 3000, 3000, 0, 0, 0, 100)),
         # discharge: default mode, no charging, discharge up to |P|
         (-1000.0, (2424, 0, 0, 0, 1000, 0, 100)),
@@ -433,13 +434,16 @@ async def test_sma_battery_management_writes_only_changes_and_refreshes(monkeypa
     monkeypatch.setattr(device_mod.time, "monotonic", lambda: now[0])
     client = _sma_client()
     device = _controlled_sma(client)
-    for value in (1000.0, 1010.0, 990.0):   # all round to 1000 W
+    for value in (1000.0, 1010.0, 1040.0):   # all round down to 1000 W
         await device.send_command(_set_power(value))
     assert len(client.written) == len(_BMS)
     await device.send_command(_set_power(1100.0))
     assert len(client.written) == 2 * len(_BMS)
-    now[0] += 301.0   # unchanged, but due for a refresh
+    now[0] += 119.0   # unchanged and not due yet
     await device.send_command(_set_power(1100.0))
+    assert len(client.written) == 2 * len(_BMS)
+    now[0] += 2.0     # unchanged, but due for a refresh: the inverter drops a
+    await device.send_command(_set_power(1100.0))   # command nobody repeats
     assert len(client.written) == 3 * len(_BMS)
 
 
@@ -712,9 +716,32 @@ async def test_sma_discharge_limit_from_the_battery_model(
     assert _bms_values(client)[40799] == dsch_max
 
 
-async def test_sma_charge_is_not_translated() -> None:
+@pytest.mark.parametrize(
+    ("power_w", "eta", "self_w", "mode", "window"),
+    [
+        (2167.0, 0.95, 25.0, 2289, 2000),   # (2167 − 25) × 0.95 = 2035 → 2000; measured: 2000 draws 2167
+        (1000.0, 0.95, 25.0, 2289, 900),    # 926 → 900
+        (1000.0, 1.0, 0.0, 2289, 1000),     # lossless: the setpoint itself
+        (5000.0, 0.95, 25.0, 2289, 3000),   # capped at max charge
+        (70.0, 0.9, 25.0, 2424, 0),         # 40 W battery-side: below a step, hold
+    ],
+)
+async def test_sma_charge_window_from_the_battery_model(
+    power_w: float, eta: float, self_w: float, mode: int, window: int
+) -> None:
+    """The window is battery-side: (P − self_consumption_w) × η_charge, rounded
+    down, so the AC draw never exceeds the setpoint."""
     client = _sma_client()
-    device = _controlled_sma(client, discharge_efficiency=0.9, self_consumption_w=25.0)
-    await device.send_command(_set_power(1000.0))
+    device = _controlled_sma(client, charge_efficiency=eta, self_consumption_w=self_w)
+    await device.send_command(_set_power(power_w))
     values = _bms_values(client)
-    assert (values[40793], values[40795]) == (1000, 1000)
+    assert values[40236] == mode
+    assert (values[40793], values[40795]) == (window, window)
+    assert (values[40797], values[40799]) == (0, 0)
+
+
+def test_sma_charge_efficiency_must_be_a_fraction() -> None:
+    profile = load_profile(SMA)
+    with pytest.raises(ControlConfigError, match="charge_efficiency"):
+        build_strategy(profile.control.strategy, profile.control.registers,
+                       {"max_charge_kw": 3.0, "max_discharge_kw": 2.5, "charge_efficiency": 1.2})
