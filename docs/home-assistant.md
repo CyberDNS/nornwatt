@@ -6,17 +6,25 @@ With `backends.mqtt` configured, Nornwatt publishes its own devices and entities
 
 With `backends.mqtt` configured, a "Nornwatt" device exposes the
 cumulative **Real savings** in € (`device_class: monetary`, `state_class:
-total`). Use Home Assistant's `utility_meter` or statistics cards to get daily,
+total`). Two more sensors carry what the active plan expects, **Planned
+saving, rest of today** and **Planned saving tomorrow** (no state class: they
+are forecasts that every plan replaces, never to be added up). Use Home Assistant's `utility_meter` or statistics cards to get daily,
 monthly or yearly figures.
 
 The saving compares the real house with a **simulated uncontrolled house** on
 the same measured load, PV and prices, per 15-minute slot:
 
-- its batteries charge from PV surplus only and discharge to cover the load of
-  the zone they regulate on (household and cars, not a separately billed heat
-  pump),
-- a car charges from PV surplus left after the batteries, and from the grid as
-  late as possible to reach its charge plan's target by the deadline.
+the same devices without optimisation, each on its own logic (its *baseline
+behaviour*, a setting per device):
+
+- a battery stores PV surplus and covers the load at the meter it regulates on
+  by itself (`own_meter`): its tariff zone's meter, or the grid connection —
+  there it also discharges for a separately billed load such as a heat pump,
+- a car charges as its charger would on its own (`baseline` of the charger:
+  at once when plugged in, from PV surplus, with the lowest power plus PV, from
+  a set time, or at the last moment only). With every one of them it reaches
+  its charge plan's target by the planned time: what is missing is charged
+  from the grid as late as possible.
 
 Both houses keep a ledger per battery: charging moves the energy's cost into
 the ledger (grid energy at the import price, PV at the feed-in price it would

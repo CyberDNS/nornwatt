@@ -136,3 +136,8 @@ battery:
   charge_loss_w: 26
   discharge_loss_w: 22
   self_consumption_w: 6
+  # On its own the inverter regulates on its own energy meter, which sits at
+  # the grid connection: it also discharges for loads on another tariff
+  # (seen 2026-11-28: 2.8 kW into a heat pump).  Savings baseline; the
+  # device entry can say otherwise (own_meter).
+  own_meter: grid_connection

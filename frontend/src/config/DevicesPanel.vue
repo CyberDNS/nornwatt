@@ -1,5 +1,6 @@
 <script>
-import { defineComponent, computed, ref } from 'vue'
+import { defineComponent, computed, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import DeviceForm from './DeviceForm.vue'
 import { useConfig } from './useConfig.js'
 
@@ -40,6 +41,17 @@ export default defineComponent({
       editing.value = null
       emit('notice', message)
     }
+    // A link from elsewhere (…/settings/devices?device=<id>, e.g. from the
+    // Savings page) opens that device's form once the configuration is loaded.
+    const route = useRoute()
+    const router = useRouter()
+    watch(() => [route.query.device, all.value.length], ([id]) => {
+      if (!id) return
+      const device = all.value.find(d => d.id === id)
+      if (!device) return
+      open(device)
+      router.replace({ query: { ...route.query, device: undefined } })
+    }, { immediate: true })
     return { cfg, editing, groups, links, open, done }
   },
 })

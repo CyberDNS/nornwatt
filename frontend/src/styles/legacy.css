@@ -20,6 +20,14 @@
 .panel { background:var(--card); border:1px solid var(--border); border-radius:calc(var(--radius) + 2px); padding:14px 16px; }
 .panel h2 { font-size:.92rem; font-weight:600; letter-spacing:-.005em; margin-bottom:10px; }
 .panel-hint { color:var(--muted-foreground); font-size:.82rem; line-height:1.45; max-width:85ch; margin:-4px 0 10px; }
+.info-hint { position:relative; display:inline-flex; vertical-align:middle; margin-left:4px; }
+.info-hint-button { display:inline-flex; align-items:center; justify-content:center; width:24px; height:24px; padding:0;
+  border:0; border-radius:50%; background:transparent; color:var(--muted-foreground); cursor:pointer; }
+.info-hint-button:hover, .info-hint-button[aria-expanded="true"] { color:var(--foreground); background:var(--muted); }
+.info-hint-text { position:absolute; top:28px; left:0; z-index:20; width:min(60ch, 80vw); padding:10px 12px;
+  border:1px solid var(--border); border-radius:8px; background:var(--card); color:var(--foreground);
+  box-shadow:0 6px 20px rgba(0,0,0,.12); font-size:.82rem; font-weight:400; line-height:1.45; white-space:normal; }
+@media (max-width: 600px) { .info-hint-text { position:fixed; top:auto; bottom:84px; left:12px; right:12px; width:auto; } }
 .section-head { display:flex; align-items:baseline; gap:10px; margin-bottom:8px; }
 .section-head h2 { font-size:.95rem; font-weight:600; }
 .section-link { margin-left:auto; color:var(--primary); font-size:.82rem; font-weight:600; }
@@ -295,6 +303,9 @@ th.num, td.num { text-align:right; font-variant-numeric:tabular-nums; }
 .savings-breakdown { display:flex; flex-direction:column; gap:2px; font-size:.82rem; margin-top:4px; }
 .savings-breakdown b { font-variant-numeric:tabular-nums; }
 .savings-note { color:var(--muted-foreground); font-size:.78rem; line-height:1.4; max-width:80ch; }
+.savings-days { width:100%; border-collapse:collapse; font-size:.86rem; font-variant-numeric:tabular-nums; }
+.savings-days th { text-align:left; font-weight:500; color:var(--muted-foreground); padding:4px 8px 4px 0; }
+.savings-days td { padding:4px 8px 4px 0; border-top:1px solid var(--border); }
 .savings-empty p { color:var(--muted-foreground); font-size:.88rem; line-height:1.45; max-width:70ch; }
 @media (max-width: 600px) {
   /* six tiles read better wrapped than in the scrolling KPI row */
@@ -593,3 +604,6 @@ th.num, td.num { text-align:right; font-variant-numeric:tabular-nums; }
 @media (min-width: 900px) { .panel .ev-cards > .ev-card:nth-child(2) { border-top:none; padding-top:2px; } }
 .tile-row-2 { align-items:center; padding:6px 4px; }
 .tile-row-2 .link-row-sub { font-size:.78rem; white-space:normal; }
+
+.link-row-action { display:inline-flex; align-items:center; gap:4px; white-space:nowrap; color:var(--muted-foreground); font-size:.8rem; }
+.link-row:hover .link-row-action { color:var(--foreground); }

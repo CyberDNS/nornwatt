@@ -259,10 +259,9 @@ const kwh = (v: number | null | undefined) => (v == null ? '—' : `${fmt(v, v <
               {{ eur(savings?.saving, true) }}
               <RouterLink to="/savings" class="section-link">Savings ›</RouterLink>
             </dd>
-            <span v-if="savings && Math.abs(savings.saving - savings.booked) >= 0.005" class="link-row-sub" style="white-space:normal">
-              {{ eur(savings.booked, true) }} already realised,
-              {{ eur(savings.saving - savings.booked, true) }}
-              {{ savings.saving >= savings.booked ? 'in energy stored for later' : 'less stored energy than at midnight' }}
+            <span v-if="savings && savings.planned != null" class="link-row-sub" style="white-space:normal">
+              {{ eur(savings.booked, true) }} realized,
+              {{ eur(savings.planned, true) }} planned for the rest of today
             </span>
           </div>
         </dl>

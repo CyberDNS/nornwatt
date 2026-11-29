@@ -353,8 +353,9 @@ devices:
       # purchase_price_eur: 3500      # with cycle_life: wear cost per kWh cycled
       # cycle_life: 6000
       # no_grid_charge: true          # charge from PV surplus only
-      # own_meter: grid_connection    # its own Energy Meter sits at the grid connection
-      #                               # (savings: how it would run without Nornwatt)
+      # own_meter: grid_connection    # savings: without Nornwatt it regulates at the grid
+      #                               # connection (its own Energy Meter sits there) and so
+      #                               # also discharges for loads on another tariff
 
   # --- EV charger (openWB, MQTT simpleAPI on backends.mqtt) ---
   # A charging session starts when a car is plugged in: the default vehicle,
@@ -370,6 +371,10 @@ devices:
       max_power_kw: 11.0
       default_vehicle: car
       guest_mode: pv_only         # unknown car: pv_only | instant | off
+      # baseline: plug_in           # savings: what the charger does without Nornwatt:
+      #                             # plug_in | pv_surplus | pv_car_first | min_pv |
+      #                             # start_at | last_moment (always reaching the plan)
+      # baseline_start: "22:00"     # with start_at: the time of day it starts
 
   # --- Electric car, read from its Home Assistant integration ---
   # The car reports every 15–60 min; in between its SoC is estimated from the

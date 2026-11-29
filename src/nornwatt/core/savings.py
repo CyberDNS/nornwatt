@@ -6,15 +6,38 @@ Two houses are compared slot by slot on identical measured household load,
 PV and prices (see issue #82):
 
 * the **real** house, where Nornwatt controls batteries and EVs, and
-* an **uncontrolled** house, simulated on the same numbers, where
+* an **uncontrolled** house, simulated on the same numbers: the same devices
+  without optimisation, each on its own logic (its *baseline behaviour*,
+  chosen per device, see below).
 
-  - PV surplus goes into the batteries first, then into a plugged-in car,
-  - the batteries discharge to cover the load of the zone they regulate on
-    (the default-tariff zone: household and cars, not separately billed
-    loads such as a heat pump on its own tariff),
-  - a car with a charge plan charges from the grid **as late as possible**
-    to reach the plan's target by its deadline (PV-only plans: PV only;
-    no plan: charges like the real car).
+Baseline behaviour
+------------------
+**Battery** (``StorageConstraints.own_meter``): self-consumption on the meter
+it regulates on by itself.
+
+* ``zone`` — its tariff zone's meter: it charges from the zone's PV surplus
+  and discharges for the zone's load (household and cars).
+* ``grid_connection`` — the grid connection point (e.g. an SMA Sunny Boy
+  Storage with its own Energy Meter there): it charges from the surplus left
+  at that point, and discharges for everything behind it — separately billed
+  loads such as a heat pump on its own tariff included, although the stored
+  energy only replaces that load's cheaper price there.
+
+**Car** (``ChargerBaseline``, per charger).  With a charge plan (target and
+time) every profile reaches the target by its time: what is still missing is
+charged from the grid **as late as possible**.  So both cars hold the same
+energy at the deadline, and the profiles differ in what happens before:
+
+* ``plug_in`` — full power from the plug-in until the target is reached.
+* ``pv_surplus`` — the PV surplus left after the house and the batteries.
+* ``pv_car_first`` — the PV surplus before the batteries get it.
+* ``min_pv`` — at least the charger's lowest power, more with surplus.
+* ``start_at`` — nothing until a time of day, then full power.
+* ``last_moment`` — nothing.
+
+A PV-only plan charges from PV only (before the batteries with
+``pv_car_first``); without a plan the uncontrolled car charges like the real
+one, and no saving is claimed.
 
 Both houses keep a **ledger** per battery: energy that is charged moves its
 cost into the ledger (grid energy at the import price, PV at the feed-in
@@ -46,10 +69,6 @@ battery or PV might have covered part of that energy.
 Device behaviour both houses share
 ----------------------------------
 * Battery power within ``StorageConstraints.standby_w`` is household load.
-* A battery with ``own_meter: grid_connection`` (an SMA whose Energy Meter
-  sits at the grid connection) charges in the uncontrolled house only from
-  surplus left at that point: PV a separately billed load such as the heat
-  pump uses is not available to it.
 * A real battery recharging itself below its minimum SoC (inverter
   protection) is mirrored onto the uncontrolled battery.
 * Both houses run on the same battery efficiency: the learned one once it is
@@ -95,16 +114,18 @@ on a peak both houses reach is the same in both and so not part of it.
 Every slot also records the saving per component — ``batteries``, each car
 and each device — so the dashboard can explain the total.
 
-Stored energy
--------------
+Planned saving
+--------------
 Because stored energy only counts when it is used, a house holding more of
-it looks worse until it uses it.  Each slot therefore also records both
-houses' ledgers at its end, and ``stored_position`` values the energy above
-the minimum SoC as the saving it would make if used now: discharged energy
-at the reference price (the mean import price of the last
-``REFERENCE_PRICE_HOURS``) minus its ledger cost.  The real minus the
-uncontrolled value is the saving still in the batteries; its change over a
-window can be added to the booked saving (the API's ``real_with_stored``).
+it looks worse until it uses it.  What that energy is expected to bring is
+the **planned saving**: ``SavingsTracker.forecast`` runs both houses over a
+plan's steps — the real house as planned, the uncontrolled one on its
+baseline, from its present state — and ``planned_saving`` sums the result per
+local day.  Energy the real house still holds beyond the uncontrolled one at
+the end of the plan is valued at the plan's own value of stored energy.
+
+A planned saving is a forecast of hours that the next plan forecasts again:
+it is shown per day next to the realized saving and never added to a total.
 
 Housekeeping
 ------------
@@ -126,6 +147,11 @@ from .thermal_model import ThermalModel, device_mode
 
 STATE_VERSION = 2
 
+BASELINE_VERSION = 1
+"""Version of what the uncontrolled house does.  Slots recorded with an older
+one are recomputed from the history where it reaches (``savings_rebuild``):
+1 = every device on its own logic, baseline per device (#170)."""
+
 # Live samples further apart than this are not bridged: the time in between
 # is left out of both houses instead of being priced with a stale reading.
 _MAX_GAP_S = 120.0
@@ -143,9 +169,6 @@ at least this often; unmatched device energy is neutral at that point."""
 
 BATTERIES = "batteries"
 """Component key of the battery part of the saving."""
-
-REFERENCE_PRICE_HOURS = 24.0
-"""Stored energy is valued at the mean import price of this many hours."""
 
 LIMIT_BAND_PCT = 2.0
 """Two batteries within this many % of capacity of the same SoC limit count
@@ -260,6 +283,43 @@ class EvSession:
         return datetime.fromisoformat(self.deadline) if self.deadline else None
 
 
+PLUG_IN = "plug_in"
+PV_SURPLUS = "pv_surplus"
+PV_CAR_FIRST = "pv_car_first"
+MIN_PV = "min_pv"
+START_AT = "start_at"
+LAST_MOMENT = "last_moment"
+CHARGER_BASELINES = (PLUG_IN, PV_SURPLUS, PV_CAR_FIRST, MIN_PV, START_AT, LAST_MOMENT)
+"""Baseline behaviours of a charger (see the module docstring)."""
+
+START_AT_WINDOW = timedelta(hours=8)
+"""``start_at``: a car plugged in up to this long after the start time starts
+at once (the timer's night is still running); later it waits for the next."""
+
+
+@dataclass(frozen=True)
+class ChargerBaseline:
+    """What a charger does with a planned car without Nornwatt."""
+
+    profile: str = PV_SURPLUS
+    start_minute: int = 22 * 60
+    """``start_at``: minute of the local day charging starts."""
+    min_kw: float = 0.0
+    """``min_pv``: the charger's lowest charging power."""
+
+    def started(self, now: datetime, plugged_at: datetime | None) -> bool:
+        """``start_at``: whether the start time has come for a car plugged in
+        at *plugged_at* (local time of the machine, like the plan's days)."""
+        local = now.astimezone()
+        start = local.replace(hour=self.start_minute // 60, minute=self.start_minute % 60,
+                              second=0, microsecond=0)
+        if start > local:
+            start -= timedelta(days=1)
+        if plugged_at is None:
+            return True
+        return start >= plugged_at or plugged_at - start <= START_AT_WINDOW
+
+
 @dataclass
 class DeviceSim:
     """A threshold device: the uncontrolled thermostat next to the real one."""
@@ -314,6 +374,11 @@ class SavingsState:
     devices: dict[str, DeviceSim] = field(default_factory=dict)
     power: dict[str, PowerChargeMeter] = field(default_factory=dict)
     """Power-charge meter per house (``real`` / ``unc``)."""
+    baseline: int = 0
+    """``BASELINE_VERSION`` the recorded slots were made with."""
+    rebuilt: dict[str, Any] | None = None
+    """The last recomputation of recorded slots: ``from`` / ``to`` (ISO) and
+    ``at``, the totals ``before`` and ``after`` (€) and the slot count."""
 
     def to_dict(self) -> dict[str, Any]:
         return {"version": STATE_VERSION, **asdict(self)}
@@ -330,6 +395,8 @@ class SavingsState:
             evs={k: EvSession(**v) for k, v in (data.get("evs") or {}).items()},
             devices={k: DeviceSim(**v) for k, v in (data.get("devices") or {}).items()},
             power={k: PowerChargeMeter.from_dict(v) for k, v in (data.get("power") or {}).items()},
+            baseline=int(data.get("baseline") or 0),
+            rebuilt=data.get("rebuilt"),
         )
 
 
@@ -540,8 +607,15 @@ class SavingsTracker:
         state: SavingsState | None = None,
         devices: Sequence[ThresholdConstraints] = (),
         power_charges: PowerCharges | None = None,
+        chargers: Mapping[str, ChargerBaseline] | None = None,
     ) -> None:
         self._batteries = {sc.device_id: sc for sc in batteries}
+        # Baseline behaviour per charger; one not named: PV surplus, then the
+        # last moment.
+        self._chargers = dict(chargers or {})
+        # Longest time between two samples that is still booked.  Live
+        # samples: _MAX_GAP_S; a forecast over plan steps: no limit.
+        self._max_gap_s = _MAX_GAP_S
         self._power = power_charges or PowerCharges()
         self._devices = {tc.device_id: tc for tc in devices}
         # Thermal model and current ambient per threshold device (the server
@@ -567,6 +641,44 @@ class SavingsTracker:
         """Run both houses on new battery constraints — the learned
         efficiency once it is in use.  The ledgers are kept."""
         self._batteries = {sc.device_id: sc for sc in batteries}
+
+    def charger_baseline(self, charger_id: str) -> ChargerBaseline:
+        """The baseline behaviour of *charger_id*."""
+        return self._chargers.get(charger_id) or ChargerBaseline()
+
+    # -- planned saving ------------------------------------------------------
+
+    def forecast(self, start: datetime, steps: Sequence[LiveSample]) -> list[SavingsSlot]:
+        """The slots both houses would book if the real house ran as *steps*
+        say — the **planned saving** of a plan (#171).
+
+        *steps*: one sample per plan step, stamped with the step's END and
+        carrying the plan's flows for it (batteries, cars, stored energy,
+        load, PV, prices), the first step beginning at *start*.  The
+        uncontrolled house starts from its present state (its batteries'
+        stored energy and ledgers, the cars' sessions and what each has
+        charged) and runs its baseline on the same load, PV and prices, so
+        realized and planned savings join without a gap or an overlap.
+
+        Nothing of this tracker changes.  Threshold devices are not simulated:
+        a plan carries their energy in its load, the same in both houses.
+        Energy a car charges within the steps that the uncontrolled car
+        charges after them stays unmatched (neutral), as in the accounting.
+        """
+        twin = SavingsTracker(
+            self.batteries, self._step_minutes,
+            state=SavingsState.from_dict(self.state.to_dict()),
+            power_charges=self._power, chargers=self._chargers,
+        )
+        twin.state.devices = {}
+        twin._max_gap_s = float("inf")
+        twin._last_ts = start
+        slots: list[SavingsSlot] = []
+        for step in steps:
+            slots += twin.tick(step)
+        if twin._slot is not None and twin._slot.hours > 0:
+            slots.append(twin._slot)
+        return slots
 
     def pop_corrections(self) -> list[SlotCorrection]:
         """Corrections to already closed slots since the last call."""
@@ -626,7 +738,7 @@ class SavingsTracker:
         self._init_batteries(sample)
         previous, self._last_ts = self._last_ts, sample.timestamp
         gap_s = (sample.timestamp - previous).total_seconds() if previous else None
-        if previous is None or gap_s <= 0 or gap_s > _MAX_GAP_S:
+        if previous is None or gap_s <= 0 or gap_s > self._max_gap_s:
             if previous is not None and gap_s > RESET_AFTER_GAP.total_seconds():
                 self._reset(sample)
             self._sync_real(sample)
@@ -927,13 +1039,62 @@ class SavingsTracker:
                 take = min(kwh, room(device_id))
                 charge[device_id] = charge.get(device_id, 0.0) + take
 
-        # PV surplus: batteries first (configuration order) …
         surplus = max(0.0, -(household + extra_load))
         if sample.pv_kw is not None:
             surplus = min(surplus, max(0.0, sample.pv_kw) * hours)
-        # A battery regulating on the grid connection point on its own: the
-        # surplus a separately billed load (heat pump) takes is gone for it.
         secondary_kwh = sum(max(0.0, kw) * hours for kw, _ in sample.secondary)
+        end = sample.timestamp
+
+        def car(device_id: str, ev: EvSession, pv_before_batteries: bool) -> None:
+            """Energy of one uncontrolled car this interval (see the module
+            docstring); takes its PV share from *surplus*."""
+            nonlocal surplus
+            live = sample.ev.get(device_id)
+            if live is None or not live.plugged:
+                return
+            base = self.charger_baseline(device_id)
+            if (base.profile == PV_CAR_FIRST) != pv_before_batteries:
+                return
+            need = ev.need_kwh if ev.mode == "deadline" else ev.real_kwh + max(
+                0.0, live.power_kw * hours
+            )
+            missing = max(0.0, need - ev.unc_kwh)
+            cap = live.max_kw * hours
+            pv = grid = 0.0
+            if ev.mode == "deadline":
+                profile = base.profile
+                if profile in (PV_SURPLUS, PV_CAR_FIRST):
+                    pv = min(surplus, cap, missing)
+                elif profile == MIN_PV:
+                    pv = min(surplus, cap, missing)
+                    grid = min(cap, missing, max(pv, base.min_kw * hours)) - pv
+                elif profile == PLUG_IN or (
+                    profile == START_AT and base.started(
+                        end, datetime.fromisoformat(ev.plugged_at) if ev.plugged_at else None)
+                ):
+                    pv = min(surplus, cap, missing)
+                    grid = min(cap, missing) - pv
+                # Every profile: what is still missing, as late as possible.
+                rest = missing - pv - grid
+                if rest > 0:
+                    deadline = ev.deadline_dt()
+                    left_h = max(0.0, (deadline - end).total_seconds() / 3600.0) if deadline else 0.0
+                    grid += min(cap - pv - grid, max(0.0, rest - live.max_kw * left_h))
+            else:
+                pv = min(surplus, cap, missing)
+                if ev.mode == "follow":
+                    grid = min(cap - pv, missing - pv)
+            surplus -= pv
+            if pv + grid > 0:
+                ev_kwh[device_id] = pv + grid
+
+        # Cars that take the PV surplus before the batteries …
+        for device_id, ev in self.state.evs.items():
+            car(device_id, ev, pv_before_batteries=True)
+
+        # … the batteries (configuration order).  A battery regulating on the
+        # grid connection point on its own: the surplus a separately billed
+        # load (heat pump) takes is gone for it.
         site_surplus = max(0.0, surplus - secondary_kwh)
         for device_id, sc in self._batteries.items():
             if device_id not in led or surplus <= 1e-12:
@@ -945,40 +1106,29 @@ class SavingsTracker:
                 surplus -= take
                 site_surplus = max(0.0, site_surplus - take)
 
-        # … then the cars.
-        end = sample.timestamp
+        # … then the other cars.
         for device_id, ev in self.state.evs.items():
-            live = sample.ev.get(device_id)
-            if live is None or not live.plugged:
-                continue
-            need = ev.need_kwh if ev.mode == "deadline" else ev.real_kwh + max(
-                0.0, live.power_kw * hours
-            )
-            missing = max(0.0, need - ev.unc_kwh)
-            cap = live.max_kw * hours
-            pv = min(surplus, cap, missing)
-            surplus -= pv
-            grid = 0.0
-            rest = missing - pv
-            if ev.mode == "deadline" and rest > 0:
-                deadline = ev.deadline_dt()
-                left_h = max(0.0, (deadline - end).total_seconds() / 3600.0) if deadline else 0.0
-                grid = min(cap - pv, max(0.0, rest - live.max_kw * left_h))
-            elif ev.mode == "follow" and rest > 0:
-                grid = min(cap - pv, rest)
-            if pv + grid > 0:
-                ev_kwh[device_id] = pv + grid
+            car(device_id, ev, pv_before_batteries=False)
 
-        # Deficit of the zone (household + cars): batteries discharge.
-        deficit = household + extra_load + sum(charge.values()) + sum(ev_kwh.values())
+        # Deficit of the zone (household + cars): batteries discharge.  One
+        # regulating on the grid connection point also covers what the
+        # separately billed loads still draw there.
+        zone = household + extra_load + sum(charge.values()) + sum(ev_kwh.values())
+        deficit = max(0.0, zone)
+        behind = max(0.0, secondary_kwh - max(0.0, -zone))
         for device_id, sc in self._batteries.items():
-            if device_id not in led or deficit <= 1e-12 or charge.get(device_id, 0.0) > 0:
+            if device_id not in led or charge.get(device_id, 0.0) > 0:
+                continue
+            want = deficit + (behind if sc.own_meter == "grid_connection" else 0.0)
+            if want <= 1e-12:
                 continue
             usable = max(0.0, led[device_id].stored_kwh - sc.capacity_kwh * sc.min_soc_pct / 100.0)
-            give = min(deficit, sc.max_discharge_kw * hours, sc.ac_from_stored_kwh(usable, hours))
+            give = min(want, sc.max_discharge_kw * hours, sc.ac_from_stored_kwh(usable, hours))
             if give > 0:
                 discharge[device_id] = give
-                deficit -= give
+                for_zone = min(give, deficit)
+                deficit -= for_zone
+                behind -= give - for_zone
         return charge, discharge, ev_kwh
 
     def _step_devices(
@@ -1098,114 +1248,84 @@ class SavingsTracker:
         return [slot] if slot.hours > 0 else []
 
 
-def reference_prices(
-    slots: Sequence[tuple[datetime, float, float | None]],
-    hours: float = REFERENCE_PRICE_HOURS,
-) -> list[float | None]:
-    """Time-weighted mean import price of the *hours* up to the end of each
-    slot.  *slots*: ``(slot_start, hours, import_price)``, oldest first."""
-    out: list[float | None] = []
-    lo = 0
-    sum_ph = sum_h = 0.0
-    for start, h, price in slots:
-        if price is not None and h > 0:
-            sum_ph += price * h
-            sum_h += h
-        while slots[lo][0] <= start - timedelta(hours=hours):
-            _, h0, p0 = slots[lo]
-            if p0 is not None and h0 > 0:
-                sum_ph -= p0 * h0
-                sum_h -= h0
-            lo += 1
-        out.append(sum_ph / sum_h if sum_h > 1e-9 else None)
-    return out
+def planned_saving(
+    slots: Sequence[SavingsSlot],
+    batteries: Sequence[StorageConstraints],
+    stored_values: Mapping[str, float],
+    stored_at_start: Mapping[str, Mapping[str, Mapping[str, float]]] | None = None,
+) -> dict[str, Any]:
+    """Sum the slots of ``SavingsTracker.forecast`` to the planned saving.
 
+    *stored_values*: what the plan holds a stored kWh of each battery to be
+    worth at its end (€/kWh stored).  *stored_at_start*: the tracker's
+    ``stored()`` when the forecast began, for the wear of what the first slot
+    stores.  Returns::
 
-def stored_position(
-    stored_detail: Mapping[str, Mapping[str, float]] | None,
-    batteries: Mapping[str, StorageConstraints],
-    price: float | None,
-) -> dict[str, float] | None:
-    """Saving still in each house's batteries, valued at *price*.
+        {"start", "end",                  # ISO, of the slots
+         "days": [{"date", "planned", "hours", "components"}],   # local days
+         "stored_at_end": €,              # energy the real house still holds
+                                          # beyond the uncontrolled one then
+         "total": €}                      # the days and stored_at_end
 
-    *stored_detail*: a slot's ``{"real": {id: kWh}, "uncontrolled": …,
-    "real_value": {id: €}, "uncontrolled_value": …}``.  Energy above the
-    minimum SoC is what can still be used; used now, it would replace
-    ``kWh × discharge efficiency`` of grid energy at *price* and cost its
-    ledger share.  The fixed conversion loss (``discharge_loss_w``) is counted
-    for a discharge at full power, the least it can be.  Returns ``real`` / ``uncontrolled`` (€) and their
-    ``difference`` (real − uncontrolled: saving the real house has still to
-    book), or None for slots recorded without ledger values.
+    Battery wear (each kWh stored costs ``degradation_cost_per_kwh``) is a
+    cost in both houses, as in the realized saving: component
+    ``battery_wear``.  ``stored_at_end`` counts usable energy (above the
+    minimum SoC) at its value minus what it cost to store (its ledger share),
+    real minus uncontrolled.
     """
-    if not stored_detail or price is None:
-        return None
-    result: dict[str, float] = {}
-    for house in ("real", "uncontrolled"):
-        kwh_by = stored_detail.get(house)
-        value_by = stored_detail.get(f"{house}_value")
-        if kwh_by is None or value_by is None:
-            return None
-        total = 0.0
-        for device_id, kwh in kwh_by.items():
-            sc = batteries.get(device_id)
-            if sc is None or device_id not in value_by or kwh <= 1e-9:
-                continue
-            usable = max(0.0, kwh - sc.capacity_kwh * sc.min_soc_pct / 100.0)
-            avg_cost = value_by[device_id] / kwh
-            hours = usable / sc.max_discharge_kw if sc.max_discharge_kw > 0 else 0.0
-            total += sc.ac_from_stored_kwh(usable, hours) * price - usable * avg_cost
-        result[house] = total
-    result["difference"] = result["real"] - result["uncontrolled"]
-    return result
+    by_id = {sc.device_id: sc for sc in batteries}
+    days: dict[str, dict[str, Any]] = {}
+    previous: dict[str, dict[str, float]] = {
+        key: {device_id: led["kwh"] for device_id, led in (stored_at_start or {}).get(house, {}).items()}
+        for key, house in (("real", "real"), ("unc", "uncontrolled"))
+        if stored_at_start is not None
+    }
+    for slot in slots:
+        day = days.setdefault(
+            slot.start.astimezone().date().isoformat(),
+            {"planned": 0.0, "hours": 0.0, "components": {}},
+        )
+        components = dict(slot.components)
+        wear = 0.0
+        for house, stored, sign in (("real", slot.real_stored, -1.0),
+                                    ("unc", slot.uncontrolled_stored, 1.0)):
+            before = previous.get(house)
+            if before is not None:
+                for device_id, kwh in stored.items():
+                    sc = by_id.get(device_id)
+                    rise = kwh - before.get(device_id, kwh)
+                    if sc is not None and rise > 0:
+                        wear += sign * rise * sc.degradation_cost_per_kwh
+            previous[house] = dict(stored)
+        if wear:
+            components["battery_wear"] = components.get("battery_wear", 0.0) + wear
+        day["planned"] += slot.saving + wear
+        day["hours"] += slot.hours
+        for key, value in components.items():
+            day["components"][key] = day["components"].get(key, 0.0) + value
 
-
-def fill_stored_values(
-    details: Sequence[Mapping[str, Mapping[str, float]] | None],
-) -> list[Mapping[str, Mapping[str, float]] | None]:
-    """Give slots recorded before the ledger values were stored an estimate
-    of them, so their stored energy can be valued too.
-
-    *details*: the slots' ``stored_detail``, oldest first.  A slot without
-    ``real_value`` / ``uncontrolled_value`` gets ``kWh × cost per kWh`` of the
-    same house and battery from the latest earlier slot that has it, else from
-    the first later one.  Without any such slot it stays as it is."""
-    houses = ("real", "uncontrolled")
-    # Cost per kWh per (house, device) of the first slot that has values.
-    first_known: dict[tuple[str, str], float] = {}
-    for detail in details:
-        for house in houses:
-            kwh_by = (detail or {}).get(house) or {}
-            for device_id, value in ((detail or {}).get(f"{house}_value") or {}).items():
-                kwh = kwh_by.get(device_id, 0.0)
-                if kwh > 1e-9:
-                    first_known.setdefault((house, device_id), value / kwh)
-    if not first_known:
-        return list(details)
-    known = dict(first_known)
-    out: list[Mapping[str, Mapping[str, float]] | None] = []
-    for detail in details:
-        if not detail:
-            out.append(detail)
-            continue
-        filled = dict(detail)
-        for house in houses:
-            kwh_by = detail.get(house)
-            if kwh_by is None:
-                continue
-            value_by = detail.get(f"{house}_value")
-            if value_by is not None:
-                for device_id, value in value_by.items():
-                    kwh = kwh_by.get(device_id, 0.0)
-                    if kwh > 1e-9:
-                        known[(house, device_id)] = value / kwh
-                continue
-            filled[f"{house}_value"] = {
-                device_id: kwh * known[(house, device_id)]
-                for device_id, kwh in kwh_by.items()
-                if (house, device_id) in known
-            }
-        out.append(filled)
-    return out
+    stored_at_end = 0.0
+    if slots:
+        last = slots[-1]
+        for kwh_by, value_by, sign in (
+            (last.real_stored, last.real_stored_value, 1.0),
+            (last.uncontrolled_stored, last.uncontrolled_stored_value, -1.0),
+        ):
+            for device_id, kwh in kwh_by.items():
+                sc = by_id.get(device_id)
+                if sc is None or kwh <= 1e-9 or device_id not in stored_values:
+                    continue
+                usable = max(0.0, kwh - sc.capacity_kwh * sc.min_soc_pct / 100.0)
+                avg_cost = value_by.get(device_id, 0.0) / kwh
+                stored_at_end += sign * usable * (stored_values[device_id] - avg_cost)
+    rows = [{"date": date, **values} for date, values in sorted(days.items())]
+    return {
+        "start": slots[0].start.isoformat() if slots else None,
+        "end": (slots[-1].start + timedelta(hours=slots[-1].hours)).isoformat() if slots else None,
+        "days": rows,
+        "stored_at_end": stored_at_end,
+        "total": sum(r["planned"] for r in rows) + stored_at_end,
+    }
 
 
 def day_ahead_window_end(now: datetime, lead: timedelta) -> datetime:

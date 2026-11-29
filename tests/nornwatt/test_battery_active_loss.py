@@ -23,7 +23,7 @@ from nornwatt.core.models import (
     StorageConstraints,
 )
 from nornwatt.core.optimizer import OptimizationContext
-from nornwatt.core.savings import Ledger, _house_costs, stored_position
+from nornwatt.core.savings import Ledger, _house_costs
 from nornwatt.plugins import registry as plugin_registry
 from nornwatt.plugins.learned.efficiency import EfficiencyLearner, _merge_windows
 from nornwatt.plugins.milp_highs import MilpHigsOptimizer
@@ -280,18 +280,6 @@ def test_house_costs_take_the_fixed_loss_from_the_ledger() -> None:
     ledgers = {"bat": Ledger(5.0, 1.0)}
     _house_costs(-1.0, [], 0.30, 0.08, {"bat": bat}, ledgers, {"bat": 1.0}, {}, {}, 1.0)
     assert ledgers["bat"].stored_kwh == pytest.approx(5.0 + 0.95 * 0.9)
-
-
-def test_stored_position_counts_the_fixed_loss_at_full_power() -> None:
-    plain = StorageConstraints(device_id="bat", capacity_kwh=10.0, max_charge_kw=3.0,
-                               max_discharge_kw=3.0)
-    lossy = plain.model_copy(update={"discharge_loss_w": 60.0})
-    detail = {"real": {"bat": 6.0}, "uncontrolled": {"bat": 0.0},
-              "real_value": {"bat": 0.6}, "uncontrolled_value": {"bat": 0.0}}
-    without = stored_position(detail, {"bat": plain}, 0.30)["real"]
-    with_loss = stored_position(detail, {"bat": lossy}, 0.30)["real"]
-    # 6 kWh at 3 kW run for 2 h: 0.12 kWh less to use, at €0.30.
-    assert without - with_loss == pytest.approx(0.12 * 0.30)
 
 
 # -- the learner ---------------------------------------------------------------

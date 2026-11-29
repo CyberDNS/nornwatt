@@ -544,13 +544,15 @@ _BATTERY_PARAMS = {
         bool, default=False, label="Charge from PV only",
         description="The battery is only charged from PV surplus, never from the grid"),
     "own_meter": ParamSpec(
-        str, default="zone", advanced=True, label="Regulates itself at",
+        str, default="zone", label="Without Nornwatt it regulates at",
         choices=("zone", "grid_connection"),
         choice_labels={"zone": "The meter it sits behind",
                        "grid_connection": "The grid connection"},
-        description="Where the battery measures the surplus it stores while Nornwatt does "
-                    "not control it. Choose the grid connection for a battery with its own "
-                    "meter there, e.g. an SMA with an Energy Meter. Used for the savings"),
+        description="What the battery does on its own, for the savings: it stores the "
+                    "surplus and covers the load at this meter. Choose the grid connection "
+                    "for a battery with its own meter there, e.g. an SMA with an Energy "
+                    "Meter: it then also discharges for loads on another tariff, such as a "
+                    "heat pump"),
     "standby_w": ParamSpec(
         float, default=50, advanced=True, label="Standby threshold (W)", minimum=0,
         description="Battery power up to this counts as the battery's own standby draw or "
@@ -602,6 +604,28 @@ def _check_str_list(value: Any) -> str | None:
 #: ``guest_mode`` values of a charger: what it does with a car that is not a
 #: configured vehicle.
 GUEST_MODES = ("pv_only", "instant", "off")
+
+#: ``baseline`` values of a charger: what it does with a planned car without
+#: Nornwatt (``core/savings.CHARGER_BASELINES``).
+CHARGER_BASELINES = ("plug_in", "pv_surplus", "pv_car_first", "min_pv", "start_at", "last_moment")
+
+
+def _check_time_of_day(value: Any) -> str | None:
+    return None if parse_time_of_day(value) is not None else "must be a time of day, e.g. 22:00"
+
+
+def parse_time_of_day(value: Any) -> int | None:
+    """Minute of the day of ``HH:MM`` (YAML may have read it as a number of
+    minutes or seconds: ``22:00`` unquoted is 1320), or None."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int) and 0 <= value < 24 * 60:
+        return value
+    if isinstance(value, str):
+        hours, sep, minutes = value.strip().partition(":")
+        if sep and hours.isdigit() and minutes.isdigit() and int(hours) < 24 and int(minutes) < 60:
+            return int(hours) * 60 + int(minutes)
+    return None
 
 _VEHICLE_PARAMS = {
     "capacity_kwh": ParamSpec(
@@ -662,6 +686,24 @@ _CHARGER_PARAMS = {
         str, label="Default vehicle", ref=("vehicle",),
         description="The car a charging session starts with when one is plugged in. Left "
                     "empty, a plugged-in car is a guest until you choose it"),
+    "baseline": ParamSpec(
+        str, default="plug_in", label="Without Nornwatt it charges", choices=CHARGER_BASELINES,
+        choice_labels={
+            "plug_in": "At once, when the car is plugged in",
+            "pv_surplus": "From PV surplus the house battery leaves",
+            "pv_car_first": "From PV surplus, before the house battery",
+            "min_pv": "With its lowest power, more with PV surplus",
+            "start_at": "From a set time of day",
+            "last_moment": "At the last moment only",
+        },
+        description="What your charger would do with the car on its own, for the savings. "
+                    "Whatever you choose, the car reaches the planned charge level by the "
+                    "planned time: what is missing is charged at the last moment"),
+    "baseline_start": ParamSpec(
+        str, default="22:00", label="It starts at", validator=_check_time_of_day,
+        when={"baseline": "start_at"},
+        description="Time of day the charger starts on its own. A car plugged in up to "
+                    "8 hours later starts at once"),
     "guest_mode": ParamSpec(
         str, default="pv_only", label="Guest car charging", choices=GUEST_MODES,
         choice_labels={"pv_only": "PV surplus only", "instant": "Full power at once",

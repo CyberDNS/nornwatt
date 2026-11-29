@@ -48,14 +48,6 @@ function cumulative(values) {
   return values.map(v => (acc += v))
 }
 
-function storedTotals(house) {
-  const devices = Object.values(house ?? {})
-  return {
-    kwh: devices.reduce((a, d) => a + (d.kwh ?? 0), 0),
-    value: devices.reduce((a, d) => a + (d.value_eur ?? 0), 0),
-  }
-}
-
 // Everything the savings charts need for one time range: the totals, the
 // charts of the whole house, and one panel per controlled group (the
 // batteries together, each car, each controlled device).  Used by the Savings
@@ -93,10 +85,13 @@ export function useSavings(initial = RANGES[0]) {
     const t = totals.value
     return t && t.uncontrolled_cost > 0.005 ? t.real / t.uncontrolled_cost * 100 : null
   })
-  const stored = computed(() => ({
-    real: storedTotals(data.value?.stored?.real),
-    uncontrolled: storedTotals(data.value?.stored?.uncontrolled),
-  }))
+  // Realized and planned per local day (today, the days the plan reaches,
+  // the last week), and the active plan's planned saving in detail.  A
+  // planned saving is a forecast: shown per day, in no total.
+  const days = computed(() => data.value?.days ?? [])
+  const planned = computed(() => data.value?.planned ?? null)
+  // Slots recomputed after the baseline changed ({from, to, at, …}), or null.
+  const recomputed = computed(() => data.value?.recomputed ?? null)
   const bucketLabel = computed(() => BUCKET_LABEL[data.value?.bucket] ?? 'period')
 
   const x = computed(() => buckets.value.map(b => localX(b.start)))
@@ -252,26 +247,12 @@ export function useSavings(initial = RANGES[0]) {
              height: short ? (g.kind === 'car' ? '240px' : '280px') : '220px' }
   }))
 
-  // Booked saving, and the same counting the saving still stored in the
-  // batteries (real minus uncontrolled; gaps where older slots lack it).
-  const cumulativeTraces = computed(() => {
-    const booked = cumulative(buckets.value.map(b => b.real))
-    const start = totals.value?.stored_position_start
-    const withStored = buckets.value.map((b, i) =>
-      start == null || b.stored_position_end == null ? null : booked[i] + b.stored_position_end - start)
-    const hasStored = withStored.some(v => v != null)
-    const traces = [{
-      name: hasStored ? 'Already realised' : 'Saving', mode: 'lines', x: x.value, y: booked,
-      line: { color: colors().saving, width: hasStored ? 1.5 : 2.5, shape: 'hv', dash: hasStored ? 'dot' : 'solid' },
-      ...(hasStored ? {} : { fill: 'tozeroy', fillcolor: 'rgba(76,175,125,.12)' }), hovertemplate: HOVER.value,
-    }]
-    if (hasStored) traces.unshift({
-      name: 'Saving, with the energy still stored', mode: 'lines', x: x.value, y: withStored,
-      line: { color: colors().saving, width: 2.5, shape: 'hv' },
-      fill: 'tozeroy', fillcolor: 'rgba(76,175,125,.12)', hovertemplate: HOVER.value,
-    })
-    return traces
-  })
+  // The realized saving, added up over the window.
+  const cumulativeTraces = computed(() => [{
+    name: 'Saving', mode: 'lines', x: x.value, y: cumulative(buckets.value.map(b => b.real)),
+    line: { color: colors().saving, width: 2.5, shape: 'hv' },
+    fill: 'tozeroy', fillcolor: 'rgba(76,175,125,.12)', hovertemplate: HOVER.value,
+  }])
 
   // The two houses on one axis: what each cost per bar of the window.  The
   // gap between the lines is the saving of that bar (shaded).  Per bar, not
@@ -291,14 +272,8 @@ export function useSavings(initial = RANGES[0]) {
     ]
   })
 
-  // The saving of the window: what is booked, plus what the energy still
-  // stored is worth (real minus uncontrolled).  That second part becomes a
-  // booked saving when the energy is used.
-  const storedChange = computed(() => {
-    const t = totals.value
-    return t?.real_with_stored == null ? null : t.real_with_stored - t.real
-  })
-  const headline = computed(() => (totals.value ? totals.value.real_with_stored ?? totals.value.real : null))
+  // The saving of the window: what is realized.
+  const headline = computed(() => (totals.value ? totals.value.real : null))
 
   const costTraces = computed(() => [
     { name: 'Uncontrolled house', type: 'bar', x: x.value,
@@ -344,8 +319,8 @@ export function useSavings(initial = RANGES[0]) {
 
   return {
     RANGES, range, groupSaving, pending, data, loaded, error, load, eur, kwh,
-    buckets, totals, allTime, pct, stored, bucketLabel,
-    savingTraces, cumulativeTraces, costTraces, costOverlayTraces, headline, storedChange, panels, breakdown, groups,
+    buckets, totals, allTime, pct, days, planned, recomputed, bucketLabel,
+    savingTraces, cumulativeTraces, costTraces, costOverlayTraces, headline, panels, breakdown, groups,
     slots, savingTitle, savingLayout, cumulativeLayout, costLayout,
   }
 }

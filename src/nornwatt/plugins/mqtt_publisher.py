@@ -123,6 +123,12 @@ _SITE_DEVICE = {
 _SAVINGS_SENSORS = (
     ("real", "savings_real", "Real savings"),
 )
+# What the active plan expects (a forecast, replaced with every plan): no
+# state class, so Home Assistant keeps no sum of them.
+_PLANNED_SENSORS = (
+    ("planned_today", "savings_planned_today", "Planned saving, rest of today"),
+    ("planned_tomorrow", "savings_planned_tomorrow", "Planned saving tomorrow"),
+)
 # Sensors of the previous (predicted vs. real) accounting: their discovery
 # configs are cleared so Home Assistant removes the entities.
 _REMOVED_SAVINGS_UIDS = ("savings_predicted", "savings_deviation", "savings_predicted_last_plan")
@@ -374,13 +380,21 @@ class EvMqttPublisher:
             for msg in _weekly_state_messages(asset, self._weekly_plans.get(asset.asset_id, {})):
                 await self._queue.put(msg)
 
-    async def publish_savings(self, totals: dict[str, float]) -> None:
-        """Publish the cumulative savings totals (€) — see ``_SAVINGS_SENSORS``."""
+    async def publish_savings(
+        self, totals: dict[str, float], planned: dict[str, float | None] | None = None,
+    ) -> None:
+        """Publish the cumulative savings totals (€, ``_SAVINGS_SENSORS``) and
+        what the active plan expects of today and tomorrow
+        (``_PLANNED_SENSORS``; None: not known)."""
         if not self._savings_kpis:
             return
-        self._savings_payload = json.dumps(
-            {key: round(float(totals.get(key, 0.0)), 4) for key, _, _ in _SAVINGS_SENSORS}
-        )
+        payload: dict[str, float | None] = {
+            key: round(float(totals.get(key, 0.0)), 4) for key, _, _ in _SAVINGS_SENSORS
+        }
+        for key, _, _ in _PLANNED_SENSORS:
+            value = (planned or {}).get(key)
+            payload[key] = None if value is None else round(float(value), 4)
+        self._savings_payload = json.dumps(payload)
         await self._queue.put((_SAVINGS_TOPIC, self._savings_payload, True))
 
     async def publish_price_curve(self, slots: list[PriceSlot], step_minutes: int) -> None:
@@ -1122,6 +1136,23 @@ def _savings_discovery_configs() -> list[tuple[str, dict]]:
             },
         )
         for key, uid, name in _SAVINGS_SENSORS
+    ] + [
+        (
+            f"{_DISC}/sensor/nw_{uid}/config",
+            {
+                "unique_id": f"nw_{uid}",
+                "name": name,
+                "device": device,
+                "state_topic": _SAVINGS_TOPIC,
+                # A plan without economics: "None", which Home Assistant reads as unknown.
+                "value_template": f"{{{{ value_json.{key} }}}}",
+                "availability_topic": _STATUS_TOPIC,
+                "unit_of_measurement": "EUR",
+                "device_class": "monetary",
+                "suggested_display_precision": 2,
+            },
+        )
+        for key, uid, name in _PLANNED_SENSORS
     ]
 
 
