@@ -405,3 +405,41 @@ async def test_state_reports_a_file_that_waits_to_be_applied(running) -> None:
 
     await client.post("/api/config/reload")
     assert (await client.get("/api/config/state")).json()["pending_reload"] is False
+
+
+async def test_stop_ends_open_event_streams_without_errors(tmp_path: Path, monkeypatch, caplog) -> None:
+    """Stopping shuts the API server down in order: an open /api/stream ends
+    and uvicorn has nothing to report (it logged every open request as an
+    'Exception in ASGI application' when its task was just cancelled)."""
+    config = tmp_path / "config.yaml"
+    config.write_text(CONFIG)
+    (tmp_path / "secrets.yaml").write_text("meter_password: hunter2\n")
+    port = _free_port()
+    monkeypatch.setenv("NORNWATT_PORT", str(port))
+    monkeypatch.setenv("NORNWATT_DRY_RUN", "1")
+    app = Application(config_path=config, db_path=tmp_path / "history.db")
+    await app.start()
+    stopped = False
+    try:
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", timeout=10) as client:
+            async with asyncio.timeout(20):
+                while True:
+                    try:
+                        await client.get("/health")
+                        break
+                    except httpx.TransportError:
+                        await asyncio.sleep(0.05)
+            async with client.stream("GET", "/api/stream") as response:
+                lines = response.aiter_lines()
+                assert (await anext(lines)).startswith("event: status")
+                with caplog.at_level("INFO", logger="uvicorn"):
+                    async with asyncio.timeout(10):
+                        await app.stop()
+                        stopped = True
+                        async for _ in lines:  # the server ends the stream
+                            pass
+    finally:
+        if not stopped:
+            await app.stop()
+
+    assert [r.getMessage() for r in caplog.records if r.levelname == "ERROR"] == []
