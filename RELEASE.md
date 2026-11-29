@@ -23,7 +23,7 @@ later whether/when to promote that exact version to prod.
 
 | Channel   | How a version gets there                                  | Image tag(s)               | Intended audience            |
 |-----------|-------------------------------------------------------------|-----------------------------|-------------------------------|
-| **dev**   | every push to `main`                                        | `:dev`, `:sha-<short-sha>` | Developers; nightly testers  |
+| **dev**   | every push to `main`                                        | `:dev`, `:sha-<short-sha>`, `:<X.Y.Z>-dev.<commit time>` | Developers; nightly testers  |
 | **edge**  | tag `vX.Y.Z` pushed, GitHub Release published                | `:edge`, `:<tag>`          | Early adopters                |
 | **prod**  | a maintainer manually promotes an already-published edge version | `:latest` (retagged, not rebuilt) | All users |
 
@@ -108,9 +108,16 @@ this repo's GHCR image) lives in `CyberDNS/hassio-addons-repository`, not here.
 
 ### Dev (automatic)
 Every push to `main`:
-- publishes a fresh `:dev` Docker image and `:sha-<short-sha>`,
+- publishes a fresh `:dev` Docker image, `:sha-<short-sha>` and
+  `:<dev version>`,
 - opens a PR in `CyberDNS/hassio-addons-repository` updating
-  `nornwatt-dev/config.yaml` and `CHANGELOG.md`.
+  `nornwatt-dev/config.yaml` (the dev version), `Dockerfile` (pinned to the
+  `:<dev version>` image), `README.md` and `CHANGELOG.md`.
+
+The dev version is the `pyproject.toml` version, then `-dev.` and the commit's
+time in UTC, e.g. `0.2.0-dev.20261129153012` (`scripts/dev_version.sh`). It
+grows with every commit, so Home Assistant offers each merge to `main` as an
+update of the dev add-on; no rebuild by hand.
 
 No manual steps needed.
 
@@ -175,8 +182,8 @@ application channel structure:
 
 | Add-on folder              | Tracks                          | `config.yaml` version   |
 |-----------------------------|----------------------------------|--------------------------|
-| `nornwatt-dev/`    | `:dev` image                     | `0.1.0-dev`              |
-| `nornwatt-edge/`   | `:edge` image                    | version from the tag     |
+| `nornwatt-dev/`    | `:<dev version>` image           | `0.2.0-dev.20261129153012` |
+| `nornwatt-edge/`   | `:<version>` image               | version from the tag     |
 | `nornwatt/`        | `:latest` image (promoted)       | version last promoted    |
 
 ### How add-on versions are updated
@@ -184,6 +191,12 @@ application channel structure:
 - `sync-hassio-addons.yml` (in this repo) handles dev and edge automatically.
 - `promote-to-prod.yml` (in `hassio-addons-repository`) handles prod, on
   manual trigger only.
+- Each add-on's `Dockerfile` builds `FROM` the image of exactly its version,
+  so a version bump in Home Assistant installs that build.
+- Each add-on's `README.md` (the add-on page in Home Assistant) is written
+  from `ha-addon/README.md` and this repository's `README.md` by
+  `scripts/addon_readme.py`: on every sync for dev and edge, on promotion for
+  prod. Edit `ha-addon/README.md`, not the copies in the add-on repository.
 
 Manual edits are only needed if the automation is bypassed or a PR needs
 human editing before merging.

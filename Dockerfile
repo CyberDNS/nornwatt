@@ -87,13 +87,15 @@ USER nornwatt
 # Default environment
 ENV LOG_LEVEL=INFO
 
-# Build identity, shown in the UI as e.g. 0.1.3-dev+1a2b3c4 (see version.py).
-# Set by docker-publish.yml; declared last so a new commit doesn't invalidate
-# the cached layers above.
+# Build identity, shown in the UI as e.g. 0.2.0-dev.20261129153012, the
+# version of the add-on (see version.py). Set by docker-publish.yml; declared
+# last so a new commit doesn't invalidate the cached layers above.
 ARG GIT_COMMIT=""
 ARG BUILD_CHANNEL=""
+ARG BUILD_VERSION=""
 ENV NORNWATT_COMMIT=${GIT_COMMIT} \
-    NORNWATT_CHANNEL=${BUILD_CHANNEL}
+    NORNWATT_CHANNEL=${BUILD_CHANNEL} \
+    NORNWATT_VERSION=${BUILD_VERSION}
 
 # API port (default in application is 8088; override via config.yaml server.port)
 EXPOSE 8088
