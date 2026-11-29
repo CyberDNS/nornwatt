@@ -322,6 +322,13 @@ class MilpHigsOptimizer:
         p70 = sorted_prices[int(0.70 * len(sorted_prices))]
         cost_bases = context.battery_cost_basis or {}
         terminal_value_basis: dict[str, float] = {}
+        def discharge_yield(sc: StorageConstraints) -> float:
+            """AC kWh a stored kWh gives when it is used later, with the
+            tie-breaking margin above and the fixed loss while converting
+            at full power (the least it can be)."""
+            fixed = sc.discharge_loss_w / (sc.max_discharge_kw * _WH) if sc.max_discharge_kw > 0 else 0.0
+            return max(0.0, sc.discharge_efficiency - 0.01) * max(0.0, 1.0 - fixed)
+
         for sc in batteries:
             if sc.no_grid_charge:
                 # PV-only battery: recharges for free from PV every day.
@@ -336,12 +343,12 @@ class MilpHigsOptimizer:
                 # PV recharging is profitable because TV × η_c > export + deg.
                 tv = max(
                     cost_bases.get(sc.device_id, 0.0),
-                    p30 * max(0.0, sc.discharge_efficiency - 0.01),
+                    p30 * discharge_yield(sc),
                 )
             else:
                 tv = max(
                     cost_bases.get(sc.device_id, 0.0),
-                    p70 * max(0.0, sc.discharge_efficiency - 0.01),
+                    p70 * discharge_yield(sc),
                 )
             terminal_value_basis[sc.device_id] = tv
         # ── Terminal value above the PV refill ─────────────────────────
@@ -767,6 +774,55 @@ class MilpHigsOptimizer:
         self_wh = {(sc.device_id, t): sc.self_consumption_w * dur[t]
                    for sc in batteries if sc.self_consumption_w > 0 for t in T}
 
+        # Fixed loss while converting (StorageConstraints.charge_loss_w /
+        # discharge_loss_w): a
+        # loss per hour the inverter runs, so the share lost depends on the
+        # power.  Exact, that needs a binary "this battery converts in this
+        # step" for both directions; measured on a 48 h plan with two
+        # batteries (#169) that took the model from 0.9 s to the time limit
+        # (33 s) at 15-minute steps, and from 0.14 s to 2.5 s at hourly
+        # steps: the loss per step is a fraction of a cent, far too small
+        # for the branch and bound to prune on.
+        #
+        # So the loss is linear instead, as a per-step efficiency at the
+        # power the battery is expected to run at in that step:
+        #   discharging: the zone's forecast deficit (a battery covers the
+        #     load), at most its discharge power; with a surplus (feeding
+        #     in) its discharge power;
+        #   charging: the forecast surplus, at most its charge power; from
+        #     the grid its charge power.
+        # Several batteries share the deficit or the surplus by their
+        # discharge / charge power, as they do when they regulate on the
+        # same meter.
+        #   stored = η_c × (1 − loss/P_charge) × charged
+        #          − (1 + loss/P_discharge) / η_d × discharged
+        # This is exact when the battery runs at that power for the step,
+        # and makes a night at 300 W less attractive than an evening at
+        # 2 kW.  A battery running below the expected power (part of a
+        # step) loses more than planned; one that takes the whole load
+        # because the other is empty loses less.
+        conv: dict[tuple[str, int], tuple[float, float]] = {}
+        total_discharge_w = sum(bat_max_discharge_w.values())
+        total_charge_w = sum(bat_max_charge_w.values())
+        for sc in batteries:
+            if sc.charge_loss_w <= 0 and sc.discharge_loss_w <= 0:
+                continue
+            b = sc.device_id
+            share_d = bat_max_discharge_w[b] / total_discharge_w if total_discharge_w > 0 else 1.0
+            share_c = bat_max_charge_w[b] / total_charge_w if total_charge_w > 0 else 1.0
+            for t in T:
+                demand_w = net_load_wh[t] / dur[t] if dur[t] > 0 else 0.0
+                p_d = bat_max_discharge_w[b]
+                if demand_w > 0:
+                    p_d = min(p_d, demand_w * share_d)
+                p_c = bat_max_charge_w[b]
+                if demand_w < 0:
+                    p_c = min(p_c, -demand_w * share_c)
+                conv[(b, t)] = (
+                    max(0.0, 1.0 - sc.charge_loss_w / max(p_c, 1.0)),
+                    1.0 + sc.discharge_loss_w / max(p_d, 1.0),
+                )
+
         for sc in batteries:
             b = sc.device_id
             for t in T:
@@ -905,9 +961,10 @@ class MilpHigsOptimizer:
             terminal_terms.append(tv_basis.get(b, 0.0) / _WH * e_keep + low_value / _WH * e_above)
         terminal_value = pulp.lpSum(terminal_terms)
         # Degradation cost: each Wh stored costs degradation_cost_per_kwh / _WH per Wh.
-        # Applied to η_c × c[b,t] (the Wh actually stored per AC Wh charged).
+        # Applied to the Wh actually stored: η_c × c[b,t], less the fixed loss.
         degradation_cost = pulp.lpSum(
-            sc.degradation_cost_per_kwh / _WH * sc.charge_efficiency * c[(sc.device_id, t)]
+            sc.degradation_cost_per_kwh / _WH * sc.charge_efficiency
+            * conv.get((sc.device_id, t), (1.0, 1.0))[0] * c[(sc.device_id, t)]
             for sc in batteries
             for t in T
         )
@@ -1143,11 +1200,15 @@ class MilpHigsOptimizer:
                     prob += site_imp[t] <= big_m[t] * (1 - u[(b, t)]), f"no_grid_charge__{b}__{t}"
 
                 # SoC dynamics (all in Wh; efficiency η is dimensionless — unchanged),
-                # minus the constant self-consumption the grid does not cover.
+                # with the fixed loss while converting as the step's share
+                # (conv, above), minus the constant self-consumption the
+                # grid does not cover.
                 e_prev = e_init_wh if t == 0 else e[(b, t - 1)]
                 drain = (self_wh[(b, t)] - sg[(b, t)]) if (b, t) in sg else 0
+                f_c, f_d = conv.get((b, t), (1.0, 1.0))
                 prob += (
-                    e[(b, t)] == e_prev + eta_c * c[(b, t)] - d[(b, t)] / eta_d - drain,
+                    e[(b, t)] == e_prev + eta_c * f_c * c[(b, t)]
+                    - f_d * d[(b, t)] / eta_d - drain,
                     f"soc__{b}__{t}",
                 )
 
@@ -1238,7 +1299,8 @@ class MilpHigsOptimizer:
                         f"min_offtime__{td_id}__{t}__{k}",
                     )
 
-        variables = {"c": c, "d": d, "u": u, "e": e, "g_imp": g_imp, "g_exp": g_exp, "s_imp": s_imp, "x": x, "ev": ev, "ev_on": ev_on, "ev_grid": ev_grid, "run": run, "val": val}
+        variables = {"c": c, "d": d, "u": u, "e": e, "g_imp": g_imp, "g_exp": g_exp, "s_imp": s_imp, "x": x, "ev": ev, "ev_on": ev_on, "ev_grid": ev_grid, "run": run, "val": val,
+                     "conversion": conv}
         return prob, variables
 
     # ------------------------------------------------------------------

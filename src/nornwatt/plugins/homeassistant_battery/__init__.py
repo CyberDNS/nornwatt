@@ -59,7 +59,7 @@ from .control import POWER_SETPOINT_BINDING, parse_control
 _log = logging.getLogger(__name__)
 
 TYPE = "homeassistant_battery"
-_READINGS = frozenset({Cap.POWER_W, Cap.SOC_PCT})
+_READINGS = frozenset({Cap.POWER_W, Cap.SOC_PCT, Cap.BATTERY_POWER_W})
 
 
 def register(registry: PluginRegistry) -> None:
@@ -73,6 +73,7 @@ def register(registry: PluginRegistry) -> None:
         bindings={
             Cap.POWER_W: binding_specs(Cap.POWER_W, directions=CHARGE_DISCHARGE),
             Cap.SOC_PCT: binding_specs(Cap.SOC_PCT),
+            Cap.BATTERY_POWER_W: binding_specs(Cap.BATTERY_POWER_W, directions=CHARGE_DISCHARGE),
             Cap.POWER_SETPOINT: POWER_SETPOINT_BINDING,
         },
         settings={},

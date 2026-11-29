@@ -347,6 +347,8 @@ devices:
       min_soc_pct: 10
       # charge_efficiency: 0.95       # per direction; defaults 0.95
       # discharge_efficiency: 0.95
+      # charge_loss_w: 0              # fixed loss (W) of the inverter while charging
+      # discharge_loss_w: 0           # … and while discharging
       # efficiency: learned           # plan with the learned round trip (default: configured)
       # purchase_price_eur: 3500      # with cycle_life: wear cost per kWh cycled
       # cycle_life: 6000

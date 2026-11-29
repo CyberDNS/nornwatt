@@ -64,16 +64,17 @@ measured vs. modelled value. Configuration: the thermal load's `learning:`
 
 ## Learned battery efficiency and self-consumption
 
-A battery loses energy in two ways: a share of every kWh it moves
-(`charge_efficiency` / `discharge_efficiency`) and a constant
-`self_consumption_w` (battery management, inverter) drawn from the stored energy
-at all times. Both are learned from the measured AC power and SoC
+A battery loses energy in three ways: a share of every kWh it moves
+(`charge_efficiency` / `discharge_efficiency`), a fixed loss while its inverter
+converts (`charge_loss_w` / `discharge_loss_w`, #169) and a constant `self_consumption_w` (battery
+management, inverter) drawn from the stored energy at all times. They are learned from the measured AC power and SoC
 (`core/battery_efficiency.py`) with an **energy balance**: windows of at least
 12 hours from the battery resting to resting again. In each window the energy
 charged and discharged must explain the change of the stored energy (from the
 two SoC readings):
 
-    η × in − out ÷ η − self-consumption × hours = change of the stored energy
+    η × (in − loss × hours charging) − (out + loss × hours discharging) ÷ η
+      − self-consumption × hours = change of the stored energy
 
 A least-squares fit over all windows finds η (per direction) and the
 self-consumption. One SoC reading's error does not add up over many windows,
@@ -81,6 +82,41 @@ while the losses grow with throughput and time. Windows with an unexplained SoC
 jump (BMS re-calibration) are dropped, except from full to full; charging power
 at or below `standby_w` is the battery's standby (household load), while
 discharging counts down to 10 W.
+
+The fixed loss can only be told from η when the windows differ in mean power
+(the same energy in few or in many hours), and the hours a window spent
+converting are only known from 5-minute rows (a window keeps them when its
+rows are rolled up to hours). It is learned from the windows with known hours
+when its standard error is at most 10 W (one value for both directions: the
+balance cannot tell them apart); otherwise the fit runs on the configured
+`charge_loss_w` / `discharge_loss_w` and finds η and the self-consumption only.
+
+### Measured at the battery
+
+A battery that reports its power on the battery side of the inverter
+(capability `battery_power_w`; the SMA profile reads battery current × voltage)
+does not need the SoC for its conversion (`core/battery_conversion.py`). Every
+reading gives a point of a straight line per direction:
+
+    charging:     battery power = (AC power − charge loss) × charge efficiency
+    discharging:  AC power      = battery power × discharge efficiency − discharge loss
+
+The slope is the efficiency, the intercept the fixed loss; the power leaving
+the battery while it idles is its self-consumption. Only sums per day are kept
+(`learned_models/efficiency_<id>.json`). A direction is confident with one hour
+of readings over at least 20 % of the battery's power, a fixed loss known to
+10 W and R² ≥ 0.98.
+
+Once both directions are confident:
+
+- With `efficiency: learned`, plan and savings use the measured efficiency and
+  loss per direction. The energy balance then only fits the self-consumption
+  with those as given, and the **larger** of that and the idle battery-side
+  power is used: the real battery's stored energy follows its SoC readings in
+  the savings accounting, so the uncontrolled house must not lose less than
+  they show.
+- The device's own conversion of setpoints (SMA: AC ↔ battery side) uses the
+  measured values, whatever the mode.
 
 Power history without a state of charge (an import without `soc`) still counts:
 in windows of a month, where the unknown change of the stored energy (at most the
@@ -104,6 +140,8 @@ values.
     charge_efficiency: 0.95     # used until the estimate is confident
     discharge_efficiency: 0.95
     self_consumption_w: 0
+    charge_loss_w: 0            # fixed loss while charging
+    discharge_loss_w: 0         # fixed loss while discharging
     efficiency: learned         # default: configured
     efficiency_learning:        # optional
       history_days: 90

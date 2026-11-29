@@ -222,6 +222,9 @@ async def test_device_batches_adjacent_registers_and_uses_profile_unit_id() -> N
         ("holding", 40189, 4, 3),
         ("input", 30775, 2, 3),
         ("input", 30845, 2, 3),
+        # battery current and voltage, on their own (see ModbusDevice)
+        ("input", 30843, 2, 3),
+        ("input", 30851, 2, 3),
     ]
 
 

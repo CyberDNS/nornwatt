@@ -78,6 +78,7 @@ CAPABILITY_KINDS: dict[Capability, ValueKind] = {
     Capability.ENERGY_IN_KWH: ValueKind.ENERGY,
     Capability.ENERGY_OUT_KWH: ValueKind.ENERGY,
     Capability.PHASE_POWER_W: ValueKind.POWER,
+    Capability.BATTERY_POWER_W: ValueKind.POWER,
     Capability.SOC_PCT: ValueKind.PERCENT,
     Capability.RANGE_KM: ValueKind.DISTANCE,
     Capability.TEMPERATURE_C: ValueKind.TEMPERATURE,

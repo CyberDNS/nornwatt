@@ -473,7 +473,7 @@ def _battery_refill_kwh(
         if surplus > 0:
             for sc in batteries:
                 share = surplus * sc.max_charge_kw / total_charge
-                refill[sc.device_id] += min(share, sc.max_charge_kw) * h * sc.charge_efficiency
+                refill[sc.device_id] += sc.stored_from_ac_kwh(min(share, sc.max_charge_kw) * h, h)
         t += step
     return {b: round(v, 3) for b, v in refill.items()}
 
@@ -1017,7 +1017,7 @@ class Application:
 
         # 6 — Storage constraints + optimizer
         # Composition: optimizer / control inputs from the device list.
-        composition = compose(self._cfg.devices)
+        composition = compose(self._cfg.devices, plugin_registry.param_defaults)
         self._storage_constraints = composition.storage_constraints
         self._threshold_constraints = composition.threshold_constraints
         self._optimizer = MilpHigsOptimizer(
@@ -1719,6 +1719,7 @@ class Application:
                 try:
                     self._registry.update_state(state)
                     await self._bus.publish(DeviceStateEvent(state=state))
+                    self._observe_battery_side(state)
                     await self._storage.write(
                         Measurement(
                             device_id=state.device_id,
@@ -3095,6 +3096,22 @@ class Application:
             })
         return groups
 
+    def _observe_battery_side(self, state: DeviceState) -> None:
+        """A battery that reports its battery-side power: the reading goes to
+        its learner (the inverter's efficiency and fixed loss, measured
+        directly), and the device converts its setpoints with the measured
+        values once they are well founded (plugins/learned/efficiency)."""
+        if state.battery_power_w is None:
+            return
+        learner = self._efficiency_learners.get(state.device_id)
+        if learner is None:
+            return
+        learner.observe(state.timestamp, state.power_w, state.battery_power_w)
+        device = self._registry.get(state.device_id)
+        setter = getattr(device, "set_battery_model", None)
+        if setter is not None:
+            setter(learner.command_model())
+
     def _planning_storage_constraints(self, refit: bool = False) -> list[StorageConstraints]:
         """Storage constraints the plan runs on: the configured ones, with the
         learned efficiency for batteries set to ``efficiency: learned`` once
@@ -3890,6 +3907,8 @@ class Application:
                         "max_charge_kw":        sc.max_charge_kw,
                         "max_discharge_kw":     sc.max_discharge_kw,
                         "self_consumption_w":   sc.self_consumption_w,
+                        "charge_loss_w":        sc.charge_loss_w,
+                        "discharge_loss_w":     sc.discharge_loss_w,
                         # Configured vs. learned round trip, and whether the
                         # plan uses the learned one (plugins/learned/efficiency).
                         "efficiency": (
@@ -5117,6 +5136,8 @@ class Application:
                     "max_soc_pct":          sc.max_soc_pct,
                     "charge_efficiency":    sc.charge_efficiency,
                     "discharge_efficiency": sc.discharge_efficiency,
+                    "charge_loss_w":        sc.charge_loss_w,
+                    "discharge_loss_w":     sc.discharge_loss_w,
                 }
                 for sc in self._planning_storage_constraints()
             },

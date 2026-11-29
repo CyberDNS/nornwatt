@@ -52,6 +52,7 @@ CONSTRAINT_LABELS: dict[str, str] = {
     "max_discharge_power": "maximum discharge power",
     "no_grid_charge": "charging from PV only",
     "house_load": "house load (feed-in pays too little)",
+    "conversion_loss": "inverter loss at low power",
     "grid_limit": "grid connection limit",
     "power_charge": "power charge",
     "ev_deadline": "charge deadline",
@@ -233,6 +234,10 @@ def _explain_battery(sc, inp: ExplainInputs, duals, marginal, imports, exports, 
     if any(x is None for x in value):
         return
 
+    # Share kept / extra taken for the fixed loss while converting, per step
+    # (see the optimizer's SoC dynamics).
+    conv = v.get("conversion", {})
+
     def use_value(s: int) -> float:
         """€/kWh one discharged AC kWh is worth in slot *s*."""
         return inp.export_prices[s] if exports[s] > _EPS_WH else inp.prices[s]
@@ -259,6 +264,7 @@ def _explain_battery(sc, inp: ExplainInputs, duals, marginal, imports, exports, 
         dur = inp.dur_h[t]
         mu = marginal[t]
         val_t = value[t]
+        f_c, f_d = conv.get((b, t), (1.0, 1.0))
         if mu is None:
             continue
         c_max = sc.max_charge_kw * _WH * dur
@@ -284,7 +290,7 @@ def _explain_battery(sc, inp: ExplainInputs, duals, marginal, imports, exports, 
             if not sc.no_grid_charge and imports[t] > _EPS_WH:
                 # One AC kWh now: costs μ plus wear on η_c kWh stored, and
                 # returns η_c·η_d kWh when used.
-                gain = eta_c * eta_d * later - mu - eta_c * wear
+                gain = eta_c * f_c * (eta_d * later - wear) - mu
                 text = f"Charging from grid at {_eur(mu)}/kWh for use {where}"
                 text += f": gain {_eur(gain)}/kWh after losses and wear." if gain > 0.005 else "."
             elif exports[t] > _EPS_WH or mu <= inp.export_prices[t] + 0.005:
@@ -302,8 +308,10 @@ def _explain_battery(sc, inp: ExplainInputs, duals, marginal, imports, exports, 
                 binding.append("min_soc")
                 details["min_soc"] = f"min SoC {sc.min_soc_pct:.0f}%"
             worth = (
-                f"the stored energy is worth {_eur(val_t / eta_d)}/kWh here "
-                f"({_eur(val_t)}/kWh / {eta_d:.2f} efficiency)"
+                f"the stored energy is worth {_eur(val_t * f_d / eta_d)}/kWh here "
+                f"({_eur(val_t)}/kWh / {eta_d:.2f} efficiency"
+                + (f", plus {(f_d - 1) * 100:.0f}% for the inverter's {sc.discharge_loss_w:.0f} W)"
+                   if f_d > 1.0 else ")")
             )
             if exports[t] > _EPS_WH:
                 text = f"Feeding in at {_eur(inp.export_prices[t])}/kWh; {worth}."
@@ -335,12 +343,29 @@ def _explain_battery(sc, inp: ExplainInputs, duals, marginal, imports, exports, 
             # One more kWh discharged now is worth μ: the import price while
             # the site imports, less once other sources cover the load.
             covered = imports[t] <= _EPS_WH and mu < inp.prices[t] - 0.005
-            text = (
-                f"Holding the charge for use {where}: discharging now would save only "
-                f"{_eur(mu)}/kWh" + (" (the house load is already covered)." if covered else ".")
+            # Fixed loss while converting: it is the reason when the stored
+            # energy would be worth using here without it.
+            low_power = (
+                f_d > 1.0 and imports[t] > _EPS_WH
+                and val_t / eta_d <= mu + 0.005 and val_t * f_d / eta_d >= mu - 0.005
             )
+            load_w = sc.discharge_loss_w / (f_d - 1.0) if f_d > 1.0 else 0.0
+            if low_power:
+                binding.append("conversion_loss")
+                text = (
+                    f"Holding the charge for use {where}: covering the {load_w:.0f} W bought "
+                    f"here would lose {sc.discharge_loss_w:.0f} W in the inverter "
+                    f"({sc.discharge_loss_w / load_w * 100:.0f}% on top of the efficiency), more "
+                    "than it saves."
+                )
+            else:
+                text = (
+                    f"Holding the charge for use {where}: discharging now would save only "
+                    f"{_eur(mu)}/kWh" + (" (the house load is already covered)." if covered else ".")
+                )
         out.reasons[(b, t)] = SlotReason(
-            reason=text + _limited(binding, details) if binding and not text.startswith("Idle")
+            reason=text + _limited(binding, details)
+            if binding and not text.startswith("Idle") and binding != ["conversion_loss"]
             else text,
             binding=binding,
             energy_value=round(val_t, 4),

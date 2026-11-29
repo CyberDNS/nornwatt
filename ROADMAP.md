@@ -41,6 +41,7 @@ and what comes later. Open items link to their GitHub issue.
 - [x] Plan decisions explained per device and slot (#70, #151)
 - [x] Battery self-consumption modelled in planner, savings and control, learned from the energy balance (#159); efficiency learning robust for batteries that snap to 100 % (#156)
 - [x] SMA discharge reaches its setpoint despite the inverter's own draw (#157)
+- [x] Fixed loss while converting in the battery model (`charge_loss_w` / `discharge_loss_w`): planner, savings, SMA commands; measured directly from battery-side power (`battery_power_w`, SMA) or learned from the energy balance; measured values in the SMA profile (#169)
 
 ### Devices and sources
 - [x] Tibber: prices and cloud live meter (native; device plugin `tibber_cloud`)

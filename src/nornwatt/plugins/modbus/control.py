@@ -129,7 +129,7 @@ class BmsOperatingMode:
       window of 2000 W draws 2167 W at the AC connection), so the AC
       setpoint is translated with the battery model::
 
-          window = (P − self_consumption_w) × charge_efficiency
+          window = (P − charge_loss_w − self_consumption_w) × charge_efficiency
 
       rounded **down** to the step, so the AC draw stays within P: a battery
       absorbing a PV surplus must not take the conversion loss from the grid.
@@ -137,9 +137,10 @@ class BmsOperatingMode:
     * ``< 0`` — default mode, no charging, discharge up to |P|: the inverter
       covers the load at its own meter up to that cap.  The cap is a
       battery-side (DC) limit, so the AC setpoint is translated with the
-      battery model (``StorageConstraints.self_consumption_w``)::
+      battery model (``StorageConstraints``: the fixed loss while
+      converting and the constant self-consumption)::
 
-          cap = |P| / discharge_efficiency + self_consumption_w
+          cap = (|P| + discharge_loss_w) / discharge_efficiency + self_consumption_w
 
       rounded **up** to the next step, so the AC output reaches |P| instead
       of falling short by the conversion loss and the system's own draw.
@@ -164,8 +165,11 @@ class BmsOperatingMode:
     request.
 
     Device config keys: ``max_charge_kw`` and ``max_discharge_kw`` (required),
-    ``charge_efficiency``, ``discharge_efficiency`` and ``self_consumption_w``
-    (the battery's configured values), ``bms_step_w``,
+    ``charge_efficiency``, ``discharge_efficiency``, ``charge_loss_w``,
+    ``discharge_loss_w`` and ``self_consumption_w``; once the inverter's
+    efficiency and fixed loss are measured on the device itself they replace
+    these (``set_battery_model``) (the battery's configured values, else the
+    profile's ``battery:`` defaults), ``bms_step_w``,
     ``bms_discharge_offset_w``.
     """
 
@@ -195,18 +199,42 @@ class BmsOperatingMode:
         if not 0 < self._eta_c <= 1:
             raise ControlConfigError("'charge_efficiency' must be in (0, 1]")
         self._self_w = max(0.0, float(device_cfg.get("self_consumption_w", 0.0)))
+        self._loss_c = max(0.0, float(device_cfg.get("charge_loss_w", 0.0)))
+        self._loss_d = max(0.0, float(device_cfg.get("discharge_loss_w", 0.0)))
+        self._configured = self._model()
+
+    def _model(self) -> dict[str, float]:
+        return {
+            "charge_efficiency": self._eta_c, "discharge_efficiency": self._eta_d,
+            "charge_loss_w": self._loss_c, "discharge_loss_w": self._loss_d,
+            "self_consumption_w": self._self_w,
+        }
+
+    def set_battery_model(self, model: dict[str, float] | None) -> bool:
+        """Convert with *model* (the keys of ``_model``; missing ones keep
+        their configured value), or with the configured values again
+        (None).  Returns whether anything changed."""
+        new = {**self._configured, **(model or {})}
+        if not 0 < new["charge_efficiency"] <= 1 or not 0 < new["discharge_efficiency"] <= 1:
+            return False
+        if new == self._model():
+            return False
+        self._eta_c, self._eta_d = new["charge_efficiency"], new["discharge_efficiency"]
+        self._loss_c, self._loss_d = max(0.0, new["charge_loss_w"]), max(0.0, new["discharge_loss_w"])
+        self._self_w = max(0.0, new["self_consumption_w"])
+        return True
 
     def _discharge_cap_w(self, ac_w: float) -> float:
         """Battery-side discharge limit for an AC output of *ac_w* (> 0)."""
         if self._dsch_offset_w is not None:
             dc = ac_w + self._dsch_offset_w
         else:
-            dc = ac_w / self._eta_d + self._self_w
+            dc = (ac_w + self._loss_d) / self._eta_d + self._self_w
         return math.ceil(dc / self._step_w - 1e-9) * self._step_w
 
     def _charge_window_w(self, ac_w: float) -> float:
         """Battery-side charge window for an AC draw of at most *ac_w* (> 0)."""
-        dc = max(0.0, ac_w - self._self_w) * self._eta_c
+        dc = max(0.0, ac_w - self._loss_c - self._self_w) * self._eta_c
         return math.floor(dc / self._step_w + 1e-9) * self._step_w
 
     def _writes(

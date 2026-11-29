@@ -108,12 +108,12 @@ class ObservedProjection:
             if hours > 0:
                 if kw > 0:
                     room = max(0.0, high - stored)
-                    kw = min(kw, room / (hours * sc.charge_efficiency))
-                    stored += kw * hours * sc.charge_efficiency
+                    kw = min(kw, sc.ac_for_stored_kwh(room, hours) / hours)
+                    stored += sc.stored_from_ac_kwh(kw * hours, hours)
                 elif kw < 0:
                     avail = max(0.0, stored - low)
-                    kw = -min(-kw, avail * sc.discharge_efficiency / hours)
-                    stored += kw * hours / sc.discharge_efficiency
+                    kw = -min(-kw, sc.ac_from_stored_kwh(avail, hours) / hours)
+                    stored -= sc.stored_for_ac_kwh(-kw * hours, hours)
             self.stored[device_id] = stored
             storage_kw[device_id] = kw
             stored_kwh[device_id] = stored

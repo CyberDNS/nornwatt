@@ -16,6 +16,13 @@ Config::
         max_discharge_kw: 3.7   # needed by the SMA control strategy
         # ...plus the usual storage keys (capacity_kwh, min_soc_pct, …)
 
+A profile can ship measured battery parameters (``battery:``: efficiencies,
+the fixed loss while converting, self-consumption).  They are used, for the
+plan, the savings and the control, where the device does not set its own
+(efficiency and fixed loss as a set).  A profile that maps
+``battery_power_w`` (the power on the battery side of the inverter) lets
+Nornwatt measure these values on the device itself.
+
 No ioBroker or Home Assistant backend is involved.  Whether and how the
 device can be commanded is defined by the profile's ``control`` section.
 """
@@ -38,8 +45,9 @@ def register(registry: PluginRegistry) -> None:
         "modbus", _build,
         title="Modbus TCP device",
         description="Inverter, battery or meter read over Modbus TCP with a device profile.",
+        param_defaults=_battery_defaults,
         categories={C.BATTERY, C.PV, C.METER, C.CONSUMER},
-        provides={Cap.POWER_W, Cap.SOC_PCT},
+        provides={Cap.POWER_W, Cap.SOC_PCT, Cap.BATTERY_POWER_W},
         settings={
             "host": ParamSpec(str, required=True,
                               description="Host name or IP address of the device on your network"),
@@ -86,6 +94,18 @@ def register(registry: PluginRegistry) -> None:
     )
 
 
+def _battery_defaults(cfg: Any) -> dict[str, float]:
+    """The profile's measured battery parameters, when *cfg* sets none."""
+    from .profile import ProfileError, load_profile
+
+    if cfg.get("category") != DeviceCategory.BATTERY.value or not cfg.get("profile"):
+        return {}
+    try:
+        return load_profile(cfg["profile"]).battery_defaults(cfg)
+    except ProfileError:
+        return {}  # reported when the device is built
+
+
 def _build(device_id: str, cfg: dict[str, Any], ctx: BuildContext) -> object | None:
     from .._modbus.client import ModbusConnectionPool
     from .control import ControlConfigError, build_strategy
@@ -113,7 +133,10 @@ def _build(device_id: str, cfg: dict[str, Any], ctx: BuildContext) -> object | N
     strategy = None
     if profile.control is not None and not cfg.get("read_only", False):
         try:
-            strategy = build_strategy(profile.control.strategy, profile.control.registers, cfg)
+            strategy = build_strategy(
+                profile.control.strategy, profile.control.registers,
+                {**profile.battery_defaults(cfg), **cfg},
+            )
         except ControlConfigError as exc:
             _log.warning(
                 "Device %r (modbus): control disabled, device is read-only — %s", device_id, exc
