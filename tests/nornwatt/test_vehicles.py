@@ -187,6 +187,88 @@ def test_compose_lays_the_vehicle_soc_over_its_charger() -> None:
     assert states["wallbox"].soc_pct == 43.0
 
 
+def test_charged_kwh_counts_the_part_of_each_bucket_in_the_window() -> None:
+    from nornwatt.core.vehicles import charged_kwh
+
+    five = timedelta(minutes=5)
+    rows = [
+        (T0 - five, 6000.0),                 # only its last 2 minutes are in the window
+        (T0, 12_000.0),
+        (T0 + five, 0.0),                    # not charging
+        (T0 + 2 * five, None),               # no reading
+        (T0 + 4 * five, 12_000.0),           # open bucket: 3 minutes so far
+    ]
+    since, until = T0 - timedelta(minutes=2), T0 + timedelta(minutes=23)
+    assert charged_kwh(rows, since, until, five) == pytest.approx([0.2, 1.0, 0.6])
+    assert charged_kwh([], since, until, five) == []
+
+
+async def test_estimate_is_restored_from_the_chargers_history_after_a_start(tmp_path) -> None:
+    """The car's own report is hours old (its vendor's service is down), it
+    charged since, and the application restarts: the estimate must not fall
+    back to the old report."""
+    from nornwatt.core.models import Measurement
+
+    db = SqliteStorageBackend(tmp_path / "t.db")
+    await db.start()
+    try:
+        reported = T0                                   # car's last report: 40 %
+        now = T0 + timedelta(hours=2)
+        t = T0 + timedelta(minutes=30)                  # charged 11 kW for one hour
+        while t < T0 + timedelta(minutes=90):
+            await db.write(Measurement(device_id="wallbox", timestamp=t, power_w=11_000.0))
+            t += timedelta(seconds=30)
+
+        app = fleet_app({"capacity_kwh": 50.0, "charge_curve": [{"soc_pct": 100, "efficiency": 0.9}]})
+        app._storage = db
+        fleet = app._fleet
+        fleet.sessions.restore([ChargingSession("wallbox", "ev1", T0 - timedelta(hours=1))])
+        states = _states(True, 0.0, 40.0, reported)
+        fleet.compose(states, now)
+        assert states["wallbox"].soc_pct == 40.0        # what a restart showed before
+
+        await app._restore_soc_estimates(states, now)
+        gained = 11.0 * 0.9 / 50.0 * 100                # 11 kWh at 90 % into 50 kWh
+        assert states["wallbox"].soc_pct == pytest.approx(40.0 + gained, abs=0.5)
+        assert states["ev1"].soc_pct == pytest.approx(40.0 + gained, abs=0.5)
+        assert states["ev1"].extra["soc_estimated"] is True
+        assert states["ev1"].extra["soc_reported_pct"] == 40.0
+
+        # Once only: the next poll adds nothing more.
+        states = _states(True, 0.0, 40.0, reported)
+        fleet.compose(states, now + timedelta(seconds=2))
+        await app._restore_soc_estimates(states, now + timedelta(seconds=2))
+        assert states["ev1"].soc_pct == pytest.approx(40.0 + gained, abs=0.5)
+    finally:
+        await db.stop()
+
+
+def test_estimates_to_restore_names_each_plugged_car_once() -> None:
+    app = fleet_app()
+    fleet = app._fleet
+    plugged_at = T0 - timedelta(hours=1)
+    fleet.sessions.restore([ChargingSession("wallbox", "ev1", plugged_at)])
+
+    # No reading of the car yet: nothing to restore, but it stays on the list.
+    states = _states(True, 0.0, 40.0, T0)
+    states["ev1"] = DeviceState(device_id="ev1", available=False)
+    fleet.compose(states, T0 + timedelta(hours=3))
+    assert fleet.estimates_to_restore() == []
+
+    # The reading arrives; it is older than the plug-in, so energy counts from the plug-in.
+    states = _states(True, 0.0, 40.0, T0 - timedelta(hours=5))
+    fleet.compose(states, T0 + timedelta(hours=3))
+    assert fleet.estimates_to_restore() == [("ev1", "wallbox", plugged_at)]
+    assert fleet.estimates_to_restore() == []
+
+
+def test_a_car_that_is_away_needs_no_restore() -> None:
+    app = fleet_app()
+    states = _states(False, 0.0, 40.0, T0)
+    app._fleet.compose(states, T0 + timedelta(hours=3))
+    assert app._fleet.estimates_to_restore() == []
+
+
 def test_compose_without_a_car_leaves_the_charger_soc_empty() -> None:
     app = fleet_app()
     states = _states(False, 0.0, 40.0, T0)

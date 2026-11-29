@@ -19,6 +19,12 @@ charger with a guest car               the contributor follows ``guest_mode``
 plug states, feeds the SoC estimators, and lays each vehicle's (estimated)
 SoC over its charger's state, so goals, control and the UI read the car's SoC
 at the charger as before.  The vehicle's own state gets the estimate too.
+
+The estimates live in memory.  After a start or reload a car whose own report
+is old (the vendor's service is down, the car sleeps) would be back at that
+report, although it has charged since: ``estimates_to_restore`` names those
+cars once, and the server adds the energy their charger recorded since the
+report (``restore_estimate``).
 """
 
 from __future__ import annotations
@@ -75,6 +81,9 @@ class VehicleFleet:
             cid: EvChargerContributor(guest_asset(spec)) for cid, spec in self.chargers.items()
         }
         self._last_poll: dict[str, datetime] = {}
+        # Vehicles whose estimate has not been checked against the charger's
+        # recorded energy yet (see estimates_to_restore).
+        self._restore_pending: set[str] = set(self.vehicles)
 
     # ── composition ────────────────────────────────────────────────────
 
@@ -141,6 +150,14 @@ class VehicleFleet:
                 states[vid] = self._vehicle_state(vid, vs)
         return changes
 
+    def overlay(
+        self, device_id: str, st: DeviceState, states: Mapping[str, DeviceState]
+    ) -> DeviceState:
+        """*st* of a charger or vehicle with the current estimate laid over it."""
+        if device_id in self.chargers:
+            return self._charger_state(device_id, st, states)
+        return self._vehicle_state(device_id, st)
+
     def _charger_state(
         self, cid: str, st: DeviceState, states: Mapping[str, DeviceState]
     ) -> DeviceState:
@@ -183,6 +200,39 @@ class VehicleFleet:
         return vs.model_copy(update={
             "soc_pct": soc, "available": vs.available or soc is not None, "extra": extra,
         })
+
+    # ── estimates after a start ────────────────────────────────────────
+
+    def estimates_to_restore(self) -> list[tuple[str, str, datetime]]:
+        """``(vehicle, charger, since)`` for each car whose estimate should get
+        the energy its charger recorded since *since*: the car's last report,
+        or the plug-in if that was later.  Call after ``compose``; every car is
+        named at most once — a car that is away needs nothing, one without a
+        reading yet is named once it has one."""
+        out: list[tuple[str, str, datetime]] = []
+        for vid in sorted(self._restore_pending):
+            cid = self.sessions.charger_of(vid)
+            if cid is None:
+                self._restore_pending.discard(vid)
+                continue
+            est = self.estimators[vid].state
+            if est.soc_pct is None:
+                continue
+            self._restore_pending.discard(vid)
+            session = self.sessions.sessions[cid]
+            if est.reported_at is not None:
+                out.append((vid, cid, max(est.reported_at, session.started_at)))
+        return out
+
+    def restore_estimate(self, vehicle_id: str, kwh: list[float]) -> float:
+        """Add recorded charger energy (kWh per history bucket, oldest first) to
+        *vehicle_id*'s estimate; returns the percentage points gained."""
+        est = self.estimators[vehicle_id]
+        before = est.state.soc_pct
+        for wall_kwh in kwh:
+            est.add_energy(wall_kwh)
+        after = est.state.soc_pct
+        return (after - before) if before is not None and after is not None else 0.0
 
     # ── helpers for the server ─────────────────────────────────────────
 

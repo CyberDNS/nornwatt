@@ -32,7 +32,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 
 #: ``assignment_source`` of a session.
 DEFAULT = "default"
@@ -121,6 +121,29 @@ class SocEstimator:
         self.state = replace(
             s, soc_pct=min(100.0, s.soc_pct + gained), added_kwh=s.added_kwh + wall_kwh,
         )
+
+
+def charged_kwh(
+    rows: Iterable[tuple[datetime, float | None]],
+    since: datetime,
+    until: datetime,
+    bucket: timedelta,
+) -> list[float]:
+    """Energy a charger drew in ``[since, until]``, from its recorded history.
+
+    *rows*: ``(bucket start, mean power_w)`` per history bucket of length
+    *bucket*.  Returns the kWh of each bucket with charging, oldest first; a
+    bucket that only partly lies in the window counts for that part.  Time
+    without a row (the application was not running) adds nothing.
+    """
+    out: list[float] = []
+    for start, power_w in sorted(rows, key=lambda r: r[0]):
+        if power_w is None or power_w <= 0:
+            continue
+        hours = (min(start + bucket, until) - max(start, since)).total_seconds() / 3600.0
+        if hours > 0:
+            out.append(power_w / 1000.0 * hours)
+    return out
 
 
 # ---------------------------------------------------------------------------

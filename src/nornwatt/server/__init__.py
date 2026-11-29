@@ -1713,6 +1713,7 @@ class Application:
             # Sessions + vehicle SoC: lays each vehicle's SoC over its charger.
             now = datetime.now(UTC)
             changes = self._fleet.compose(states, now)
+            await self._restore_soc_estimates(states, now)
 
             for state in states.values():
                 try:
@@ -1819,6 +1820,35 @@ class Application:
             _log.info("Charger %s: assigned vehicle id %s in the charger system", charger_id, wanted)
         except Exception as exc:  # noqa: BLE001
             _log.warning("Charger %s: could not assign vehicle %s: %s", charger_id, wanted, exc)
+
+    async def _restore_soc_estimates(self, states: dict[str, DeviceState], now: datetime) -> None:
+        """After a start or reload: give each plugged-in car's SoC estimate the
+        energy its charger recorded since the car's last report (the estimate
+        itself is not stored).  Without it a car whose own report is hours old
+        would be planned as if it had not charged since."""
+        from ..core.vehicles import charged_kwh
+        from ..storage.sqlite import HISTORY_BUCKET
+
+        for vid, cid, since in self._fleet.estimates_to_restore():
+            if since >= now:
+                continue
+            try:
+                rows = await self._storage.query_power_soc(cid, since - HISTORY_BUCKET, now)
+            except Exception as exc:  # noqa: BLE001
+                _log.warning("Vehicle %s: could not read the charging history of %s: %s", vid, cid, exc)
+                continue
+            kwh = charged_kwh(((ts, power) for ts, power, _ in rows), since, now, HISTORY_BUCKET)
+            if not kwh:
+                continue
+            gained = self._fleet.restore_estimate(vid, kwh)
+            _log.info(
+                "Vehicle %s: SoC estimate restored: %.1f kWh charged at %s since the car's "
+                "report of %s (+%.1f %%)", vid, sum(kwh), cid, since.isoformat(timespec="minutes"), gained,
+            )
+            # The states of this poll were composed before: lay the estimate over them again.
+            for device_id in (cid, vid):
+                if (st := states.get(device_id)) is not None:
+                    states[device_id] = self._fleet.overlay(device_id, st, states)
 
     async def _sync_vehicles(self, states: dict[str, DeviceState]) -> None:
         """Push vehicle SoCs to their charger systems; press a car's refresh
