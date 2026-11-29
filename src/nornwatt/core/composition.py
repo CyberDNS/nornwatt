@@ -20,8 +20,9 @@ Vehicles and chargers are composed at runtime by ``assets/fleet.py``
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from typing import Any
 
 from .device_model import DeviceCategory, DeviceSpec
 from .models import StorageConstraints, ThresholdConstraints
@@ -37,26 +38,41 @@ class Composition:
     threshold_constraints: list[ThresholdConstraints]
 
 
-def compose(devices: Mapping[str, DeviceSpec]) -> Composition:
-    """Compose the optimizer / control inputs from validated *devices*."""
+ParamDefaults = Callable[[str, Mapping[str, Any]], Mapping[str, Any]]
+"""``(plugin type, flat device config) -> params`` the plugin knows for that
+hardware (``PluginRegistry.param_defaults``)."""
+
+
+def compose(
+    devices: Mapping[str, DeviceSpec], param_defaults: ParamDefaults | None = None,
+) -> Composition:
+    """Compose the optimizer / control inputs from validated *devices*.
+
+    *param_defaults*: battery parameters a device plugin knows for its
+    hardware; they apply where the configuration leaves them out."""
     return Composition(
         topology=build_topology(devices),
-        storage_constraints=storage_constraints(devices),
+        storage_constraints=storage_constraints(devices, param_defaults),
         threshold_constraints=threshold_constraints(devices),
     )
 
 
-def storage_constraints(devices: Mapping[str, DeviceSpec]) -> list[StorageConstraints]:
+def storage_constraints(
+    devices: Mapping[str, DeviceSpec], param_defaults: ParamDefaults | None = None,
+) -> list[StorageConstraints]:
     """``StorageConstraints`` for every ``battery``, in config order."""
     return [
-        _storage_constraint(spec)
+        _storage_constraint(
+            spec, param_defaults(spec.type, spec.plugin_config()) if param_defaults else {})
         for spec in devices.values()
         if spec.category is DeviceCategory.BATTERY
     ]
 
 
-def _storage_constraint(spec: DeviceSpec) -> StorageConstraints:
-    p = spec.params
+def _storage_constraint(
+    spec: DeviceSpec, defaults: Mapping[str, Any] | None = None,
+) -> StorageConstraints:
+    p = {**(defaults or {}), **spec.params}
     cycle_life = p.get("cycle_life")
     purchase_price = p.get("purchase_price_eur")
     return StorageConstraints(
@@ -74,6 +90,8 @@ def _storage_constraint(spec: DeviceSpec) -> StorageConstraints:
         own_meter=str(p.get("own_meter", "zone")),
         standby_w=float(p.get("standby_w", 50.0)),
         self_consumption_w=float(p.get("self_consumption_w", 0.0)),
+        charge_loss_w=float(p.get("charge_loss_w", 0.0)),
+        discharge_loss_w=float(p.get("discharge_loss_w", 0.0)),
     )
 
 

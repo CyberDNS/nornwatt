@@ -85,7 +85,21 @@ class ModbusDevice:
         self._unit_id = profile.unit_id if unit_id is None else unit_id
         self._strategy = strategy
         self._polled = profile.polled_registers()
-        self._blocks = codec.plan_reads((r.table, r.address, r.count) for r in self._polled)
+        # The battery-side power is an extra: its registers are read on their
+        # own, so a device (or firmware) without them still gives its state
+        # of charge when one of them sits next to it.
+        side = profile.state.get("battery_power_w")
+        side_names = {side.register, side.times} - {None} if side is not None else set()
+        side_names -= {
+            name for key, s in (*profile.state.items(), *profile.extra.items())
+            if key != "battery_power_w" for name in (s.register, s.times)
+        }
+        self._blocks = (
+            codec.plan_reads((r.table, r.address, r.count) for r in self._polled
+                             if r.name not in side_names)
+            + codec.plan_reads((r.table, r.address, r.count) for r in self._polled
+                               if r.name in side_names)
+        )
         self._log_gate = ChangeGate()
         self._last_writes: tuple[tuple[str, float], ...] | None = None
         self._last_write_at = 0.0
@@ -105,6 +119,19 @@ class ModbusDevice:
     @property
     def read_only(self) -> bool:
         return self._strategy is None
+
+    def set_battery_model(self, model: dict[str, float] | None) -> None:
+        """Battery model the strategy converts setpoints with, measured on
+        this device (``core/battery_conversion``); None: back to the
+        configured one.  Ignored by strategies that do not convert."""
+        setter = getattr(self._strategy, "set_battery_model", None)
+        if setter is not None and setter(model):
+            _log.info(
+                "ModbusDevice %r: commands use %s", self._device_id,
+                "the configured battery model" if model is None else
+                "the measured battery model (" + ", ".join(
+                    f"{key} {value:g}" for key, value in model.items()) + ")",
+            )
 
     @property
     def controls_charge(self) -> bool:
@@ -167,6 +194,9 @@ class ModbusDevice:
             if source is None:
                 return None
             value = values.get(source.register)
+            if value is not None and source.times is not None:
+                factor = values.get(source.times)
+                value = None if factor is None else value * factor
             return None if value is None else value * source.scale
 
         state = self._profile.state
@@ -176,6 +206,7 @@ class ModbusDevice:
             power_w=pick(state.get("power_w")),
             soc_pct=pick(state.get("soc_pct")),
             energy_kwh=pick(state.get("energy_kwh")),
+            battery_power_w=pick(state.get("battery_power_w")),
             available=True,
             extra={key: pick(source) for key, source in self._profile.extra.items()},
         )

@@ -56,6 +56,11 @@ Device behaviour both houses share
   in use (``efficiency: learned`` and a confident estimate), else the
   configured one.  The real house's losses are what the SoC readings show,
   so the uncontrolled house must not run on a better battery than it.
+* A battery's fixed loss while converting (``charge_loss_w`` /
+  ``discharge_loss_w``) counts in both
+  houses for every interval the battery charges or discharges: the
+  uncontrolled battery covering a small load all night loses more than the
+  real one discharging the same energy at higher power.
 * Real self-discharge and SoC jumps change the real ledger's kWh but not its
   value, so later uses of that battery's energy cost more.
 * A battery's constant self-consumption (``self_consumption_w``, configured
@@ -462,8 +467,10 @@ def _house_costs(
     charge_kwh: Mapping[str, float],
     discharge_kwh: Mapping[str, float],
     ev_kwh: Mapping[str, float],
+    hours: float = 0.0,
 ) -> _HouseResult:
-    """Bill and ledger-based cost of one house for one interval.
+    """Bill and ledger-based cost of one house for one interval of *hours*
+    (the time a battery's fixed conversion loss runs).
 
     household_kwh:
         Default-tariff zone energy without batteries and cars (+ deficit,
@@ -487,7 +494,7 @@ def _house_costs(
     for device_id, kwh in discharge_kwh.items():
         if kwh > 0:
             sc = batteries[device_id]
-            used_cost += ledgers[device_id].take(kwh / sc.discharge_efficiency)
+            used_cost += ledgers[device_id].take(sc.stored_for_ac_kwh(kwh, hours))
 
     to_house = min(discharged, max(0.0, household_kwh))
     to_ev = min(discharged - to_house, ev_total)
@@ -501,7 +508,7 @@ def _house_costs(
     for device_id, kwh in charge_kwh.items():
         if kwh > 0:
             sc = batteries[device_id]
-            ledgers[device_id].add(kwh * sc.charge_efficiency, marginal * kwh / flex)
+            ledgers[device_id].add(sc.stored_from_ac_kwh(kwh, hours), marginal * kwh / flex)
     ev_cost = {
         device_id: (
             (marginal * ev_grid / flex if flex > 1e-12 else 0.0) + ev_battery_cost
@@ -670,6 +677,7 @@ class SavingsTracker:
         real = _house_costs(
             household, secondary, *prices, self._batteries, self.state.real,
             charge, discharge, {**real_ev, **{_dev(d): e for d, e in real_dev.items()}},
+            hours,
         )
 
         # ── Uncontrolled house: simulated flows ───────────────────────────
@@ -681,6 +689,7 @@ class SavingsTracker:
         unc = _house_costs(
             household, secondary, *prices, self._batteries, self.state.unc,
             u_charge, u_discharge, {**u_ev, **{_dev(d): e for d, e in u_dev.items()}},
+            hours,
         )
         slot.add_component(BATTERIES, unc.cost - real.cost)
         self._self_consume(hours)
@@ -905,8 +914,8 @@ class SavingsTracker:
         def room(device_id: str) -> float:
             sc = self._batteries[device_id]
             full = sc.capacity_kwh * sc.max_soc_pct / 100.0
-            pending = charge.get(device_id, 0.0) * sc.charge_efficiency
-            return max(0.0, full - led[device_id].stored_kwh - pending) / sc.charge_efficiency
+            to_full = sc.ac_for_stored_kwh(full - led[device_id].stored_kwh, hours)
+            return max(0.0, to_full - charge.get(device_id, 0.0))
 
         def charge_headroom(device_id: str) -> float:
             sc = self._batteries[device_id]
@@ -966,7 +975,7 @@ class SavingsTracker:
             if device_id not in led or deficit <= 1e-12 or charge.get(device_id, 0.0) > 0:
                 continue
             usable = max(0.0, led[device_id].stored_kwh - sc.capacity_kwh * sc.min_soc_pct / 100.0)
-            give = min(deficit, sc.max_discharge_kw * hours, usable * sc.discharge_efficiency)
+            give = min(deficit, sc.max_discharge_kw * hours, sc.ac_from_stored_kwh(usable, hours))
             if give > 0:
                 discharge[device_id] = give
                 deficit -= give
@@ -1123,7 +1132,8 @@ def stored_position(
     "real_value": {id: €}, "uncontrolled_value": …}``.  Energy above the
     minimum SoC is what can still be used; used now, it would replace
     ``kWh × discharge efficiency`` of grid energy at *price* and cost its
-    ledger share.  Returns ``real`` / ``uncontrolled`` (€) and their
+    ledger share.  The fixed conversion loss (``discharge_loss_w``) is counted
+    for a discharge at full power, the least it can be.  Returns ``real`` / ``uncontrolled`` (€) and their
     ``difference`` (real − uncontrolled: saving the real house has still to
     book), or None for slots recorded without ledger values.
     """
@@ -1142,7 +1152,8 @@ def stored_position(
                 continue
             usable = max(0.0, kwh - sc.capacity_kwh * sc.min_soc_pct / 100.0)
             avg_cost = value_by[device_id] / kwh
-            total += usable * (sc.discharge_efficiency * price - avg_cost)
+            hours = usable / sc.max_discharge_kw if sc.max_discharge_kw > 0 else 0.0
+            total += sc.ac_from_stored_kwh(usable, hours) * price - usable * avg_cost
         result[house] = total
     result["difference"] = result["real"] - result["uncontrolled"]
     return result

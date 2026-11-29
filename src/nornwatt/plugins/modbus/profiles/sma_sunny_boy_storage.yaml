@@ -34,6 +34,18 @@ registers:
     table: input
     address: 30845
     type: u32
+  # Battery current (A, FIX3) and voltage (V, FIX2): their product is the
+  # power on the battery side of the inverter.
+  battery_current:
+    table: input
+    address: 30843
+    type: s32
+    scale: 0.001
+  battery_voltage:
+    table: input
+    address: 30851
+    type: u32
+    scale: 0.01
   # Maximum charge / discharge power currently allowed by the inverter, W.
   max_charge:
     table: holding
@@ -83,6 +95,10 @@ state:
   # Platform sign: positive = consuming (charging), so SMA's value is negated.
   power_w: {register: power_ac, scale: -1}
   soc_pct: soc
+  # SMA sign of the current: positive = discharging, so it is negated like
+  # the AC power.  With the AC power it gives the inverter's efficiency and
+  # fixed loss (core/battery_conversion).
+  battery_power_w: {register: battery_current, times: battery_voltage, scale: -1}
   extra:
     max_cha_w: max_charge
     max_dsch_w: max_discharge
@@ -103,3 +119,20 @@ control:
   discharge_max: bms_discharge_max_w
   grid_setpoint: bms_grid_setpoint_w
   power_limit: active_power_limit
+
+# Measured on an SBS 3.7 (step test 2026-11-28/29, 200 W to 3 kW in both
+# directions, battery current × voltage next to the AC power; #169).  These
+# describe the inverter, between the battery terminals and the AC connection:
+#   charging:     P_battery = (P_ac − 26 W) × 0.931
+#   discharging:  P_ac      = P_battery × 0.945 − 22 W
+# (least squares per direction) and reproduce every step within 8 W.  Idle, the inverter sleeps most of
+# the time and takes about 7 W from the battery then: 6 W on average.
+# Efficiency and fixed loss are used, for the plan, the savings and the
+# commands, when the device entry sets none of the four itself; the
+# self-consumption when the entry does not set it.
+battery:
+  charge_efficiency: 0.931
+  discharge_efficiency: 0.945
+  charge_loss_w: 26
+  discharge_loss_w: 22
+  self_consumption_w: 6

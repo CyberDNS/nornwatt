@@ -94,6 +94,7 @@ class Capability(str, Enum):
     TEMPERATURE_C = "temperature_c"
     SWITCH = "switch"
     POWER_SETPOINT = "power_setpoint"
+    BATTERY_POWER_W = "battery_power_w"
     PHASES = "phases"
 
 
@@ -412,6 +413,7 @@ CAPABILITY_TITLES = {
     "phase_power_w": "Power per phase", "soc_pct": "State of charge", "range_km": "Range",
     "plugged": "Plugged in", "location_home": "At home", "temperature_c": "Temperature",
     "switch": "On/off switch", "power_setpoint": "Power control", "phases": "Phase switching",
+    "battery_power_w": "Power at the battery",
 }
 
 
@@ -515,12 +517,13 @@ _BATTERY_PARAMS = {
         str, default="configured", label="Efficiency used for planning",
         choices=("configured", "learned"),
         choice_labels={"configured": "Entered values", "learned": "Learned values"},
-        description="Whether the plan uses the efficiency and self-consumption entered here "
-                    "or the ones Nornwatt measured on your battery"),
+        description="Whether the plan uses the efficiency, conversion loss and "
+                    "self-consumption entered here or the ones Nornwatt measured on your "
+                    "battery"),
     "efficiency_learning": ParamSpec(
         dict, when={"efficiency": "learned"}, advanced=True, label="Efficiency learning",
-        description="How the efficiency and self-consumption are measured from the "
-                    "battery's history",
+        description="How the efficiency, conversion loss and self-consumption are "
+                    "measured from the battery's history",
         fields={
             "history_days": ParamSpec(float, minimum=1, default=90,
                                       description="Days of the battery's history the "
@@ -556,6 +559,16 @@ _BATTERY_PARAMS = {
         float, default=0, label="Self-consumption (W)", minimum=0,
         description="Constant draw of the battery's electronics from the stored energy, at "
                     "all times. Nornwatt measures it when the plan uses the learned values"),
+    "charge_loss_w": ParamSpec(
+        float, default=0, label="Conversion loss while charging (W)", minimum=0,
+        description="Fixed loss of the inverter while the battery charges, on top of the "
+                    "efficiency. It makes low power less efficient than high power. Nornwatt "
+                    "measures it when the plan uses the learned values"),
+    "discharge_loss_w": ParamSpec(
+        float, default=0, label="Conversion loss while discharging (W)", minimum=0,
+        description="Fixed loss of the inverter while the battery discharges, on top of the "
+                    "efficiency. With it the plan avoids long discharges at low power. "
+                    "Nornwatt measures it when the plan uses the learned values"),
 }
 
 def _check_charge_curve(value: Any) -> str | None:
@@ -751,7 +764,7 @@ CATEGORY_SCHEMAS: dict[DeviceCategory, CategorySchema] = {
             "Stationary battery (storage).",
             title="Battery",
             required_capabilities=_caps(_C.POWER_W, _C.SOC_PCT),
-            optional_capabilities=_caps(_C.POWER_SETPOINT),
+            optional_capabilities=_caps(_C.POWER_SETPOINT, _C.BATTERY_POWER_W),
             params=_BATTERY_PARAMS,
             connections=_METERED,
         ),

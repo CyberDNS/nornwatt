@@ -208,6 +208,7 @@ class PluginRegistry:
 
     def __init__(self) -> None:
         self._device: dict[str, DevicePluginInfo] = {}
+        self._param_defaults: dict[str, Callable[[Mapping[str, Any]], Mapping[str, Any]]] = {}
         self._tariff: dict[str, TariffFactory] = {}
         self._forecast: dict[str, ForecastFactory] = {}
         self._tariff_info: dict[str, ServicePluginInfo] = {}
@@ -228,6 +229,7 @@ class PluginRegistry:
         title: str = "",
         description: str = "",
         legacy: bool = False,
+        param_defaults: Callable[[Mapping[str, Any]], Mapping[str, Any]] | None = None,
     ) -> None:
         """Register *factory* for devices with ``type: <type_name>``.
 
@@ -241,7 +243,13 @@ class PluginRegistry:
             Plugin metadata, see the module docstring.
         legacy:
             An old type name kept for existing configs.
+        param_defaults:
+            Model parameters this device's hardware is known for, from its
+            flat config (``DeviceSpec.plugin_config()``); used where the
+            configuration leaves them out (see ``param_defaults()``).
         """
+        if param_defaults is not None:
+            self._param_defaults[type_name] = param_defaults
         self._device[type_name] = DevicePluginInfo(
             type_name=type_name,
             factory=factory,
@@ -266,6 +274,19 @@ class PluginRegistry:
     def device_info(self, type_name: str) -> DevicePluginInfo | None:
         """Metadata of the device plugin *type_name*, or None if unknown."""
         return self._device.get(type_name)
+
+    def param_defaults(self, type_name: str, cfg: Mapping[str, Any]) -> Mapping[str, Any]:
+        """Model parameters the plugin *type_name* knows for the device
+        configured as *cfg* (e.g. the measured efficiency of a Modbus
+        profile's inverter); empty when it knows none."""
+        fn = self._param_defaults.get(type_name)
+        if fn is None:
+            return {}
+        try:
+            return fn(cfg)
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("Device type %r: no parameter defaults — %s", type_name, exc)
+            return {}
 
     def device_types(self) -> list[str]:
         """All registered device plugin type names."""

@@ -28,12 +28,21 @@ Profile file format (YAML)::
     state:               # which registers fill DeviceState
       power_w: {register: power_ac, scale: -1}   # scale: sign / unit conversion
       soc_pct: soc                               # short form: register name only
+      battery_power_w: {register: bat_current, times: bat_voltage, scale: -1}
+                                                 # times: multiplied by a second register
       extra:
         max_charge_w: max_charge
 
     control:             # optional — omit for read-only devices
       strategy: discharge_limit_pct     # a strategy from control.py
       register: active_power_limit      # register role(s) the strategy needs
+
+    battery:             # optional — measured values of this device model,
+      charge_efficiency: 0.931    # these four: used when the configuration
+      discharge_efficiency: 0.945 # sets none of them
+      charge_loss_w: 26
+      discharge_loss_w: 22
+      self_consumption_w: 6       # used when the configuration does not set it
 
 Only registers referenced under ``state`` are polled.  Registers used for
 control must be holding registers; they are written, never polled.
@@ -58,7 +67,14 @@ from .control import STRATEGIES
 PROFILE_DIR = Path(__file__).parent / "profiles"
 
 # DeviceState fields a profile may map a register to.
-STATE_FIELDS = ("power_w", "soc_pct", "energy_kwh")
+STATE_FIELDS = ("power_w", "soc_pct", "energy_kwh", "battery_power_w")
+
+# Battery parameters (``StorageConstraints``) a profile may ship measured
+# values for.  Efficiency and fixed loss belong together (one fit of the same
+# measurement), so they are used as a set: only when the device entry sets
+# none of them.  The self-consumption stands on its own.
+CONVERSION_FIELDS = ("charge_efficiency", "discharge_efficiency", "charge_loss_w", "discharge_loss_w")
+BATTERY_FIELDS = (*CONVERSION_FIELDS, "self_consumption_w")
 
 
 class ProfileError(ValueError):
@@ -80,10 +96,13 @@ class RegisterDef:
 
 @dataclass(frozen=True)
 class StateSource:
-    """One ``DeviceState`` value: a register and an optional conversion factor."""
+    """One ``DeviceState`` value: a register and an optional conversion
+    factor, optionally multiplied by a second register (*times*: current ×
+    voltage)."""
 
     register: str
     scale: float = 1.0
+    times: str | None = None
 
 
 @dataclass(frozen=True)
@@ -105,10 +124,22 @@ class ModbusProfile:
     port: int = 502
     unit_id: int = 1
     word_order: codec.WordOrder = "big"
+    battery: dict[str, float] = field(default_factory=dict)
+
+    def battery_defaults(self, cfg: Any) -> dict[str, float]:
+        """The profile's measured battery parameters for a device configured
+        as *cfg*: efficiency and fixed loss as a set (none when *cfg* sets
+        one of them itself), the self-consumption unless *cfg* sets it."""
+        own_conversion = any(cfg.get(key) is not None for key in CONVERSION_FIELDS)
+        return {
+            key: value for key, value in self.battery.items()
+            if cfg.get(key) is None and not (own_conversion and key in CONVERSION_FIELDS)
+        }
 
     def polled_registers(self) -> list[RegisterDef]:
         """Registers referenced by ``state`` / ``extra`` — the ones worth reading."""
-        names = {s.register for s in (*self.state.values(), *self.extra.values())}
+        sources = (*self.state.values(), *self.extra.values())
+        names = {s.register for s in sources} | {s.times for s in sources if s.times}
         return [self.registers[name] for name in sorted(names)]
 
 
@@ -145,7 +176,7 @@ def parse_profile(raw: Any, default_name: str = "unnamed") -> ModbusProfile:
     """
     if not isinstance(raw, dict):
         raise ProfileError("profile must be a mapping")
-    _check_keys(raw, {"name", "defaults", "nan", "registers", "state", "control"}, "profile")
+    _check_keys(raw, {"name", "defaults", "nan", "registers", "state", "control", "battery"}, "profile")
 
     defaults = raw.get("defaults") or {}
     _check_keys(defaults, {"port", "unit_id", "word_order"}, "defaults")
@@ -214,7 +245,18 @@ def parse_profile(raw: Any, default_name: str = "unnamed") -> ModbusProfile:
             control_registers[role] = reg_name
         control = ControlDef(strategy=strategy, registers=control_registers)
 
+    raw_battery = raw.get("battery") or {}
+    _check_keys(raw_battery, set(BATTERY_FIELDS), "battery")
+    battery = {key: _as_float(value, f"battery.{key}") for key, value in raw_battery.items()}
+    for key in ("charge_efficiency", "discharge_efficiency"):
+        if key in battery and not 0 < battery[key] <= 1:
+            raise ProfileError(f"battery.{key} must be in (0, 1]")
+    for key in ("charge_loss_w", "discharge_loss_w", "self_consumption_w"):
+        if battery.get(key, 0.0) < 0:
+            raise ProfileError(f"battery.{key} must not be negative")
+
     return ModbusProfile(
+        battery=battery,
         name=str(raw.get("name") or default_name),
         registers=registers,
         state=state,
@@ -232,10 +274,12 @@ def _state_source(value: Any, where: str, registers: dict[str, RegisterDef]) -> 
         value = {"register": value}
     if not isinstance(value, dict) or "register" not in value:
         raise ProfileError(f"{where} must be a register name or {{register: ..., scale: ...}}")
-    _check_keys(value, {"register", "scale"}, where)
-    if value["register"] not in registers:
-        raise ProfileError(f"{where} refers to unknown register {value['register']!r}")
+    _check_keys(value, {"register", "scale", "times"}, where)
+    for key in ("register", "times"):
+        if value.get(key) is not None and value[key] not in registers:
+            raise ProfileError(f"{where} refers to unknown register {value[key]!r}")
     return StateSource(
+        times=value.get("times"),
         register=value["register"],
         scale=_as_float(value.get("scale", 1.0), f"{where}.scale"),
     )

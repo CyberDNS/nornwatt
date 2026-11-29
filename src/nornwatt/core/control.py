@@ -759,13 +759,17 @@ class ControlLoop:
                 actual_kwh = state.power_w / 1000.0 * live.dt_hours
                 if actual_kwh > 0.0:
                     price = contributor.charge_price_eur_per_kwh(intent, live)
-                    eta_c = contributor._constraints.charge_efficiency
-                    self._ledger.record_charge(
-                        contributor.device_id,
-                        delta_kwh=actual_kwh,
-                        price_eur_per_kwh=price,
-                        charge_efficiency=eta_c,
-                    )
+                    # Share of the AC energy that ends up stored: the
+                    # efficiency, after the fixed loss while converting.
+                    sc = contributor._constraints
+                    eta_c = sc.stored_from_ac_kwh(actual_kwh, live.dt_hours) / actual_kwh
+                    if eta_c > 0.0:
+                        self._ledger.record_charge(
+                            contributor.device_id,
+                            delta_kwh=actual_kwh,
+                            price_eur_per_kwh=price,
+                            charge_efficiency=eta_c,
+                        )
                 elif actual_kwh < 0.0:
                     self._ledger.record_discharge(
                         contributor.device_id,

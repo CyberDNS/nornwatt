@@ -36,6 +36,12 @@ class DeviceState(BaseModel):
     soc_pct: float | None = None
     """State of charge, 0–100.  Only meaningful for storage devices."""
 
+    battery_power_w: float | None = None
+    """A battery's power on the battery side of its inverter (W, positive =
+    charging), when the device reports it.  Next to ``power_w`` (at the AC
+    connection) it gives the inverter's loss directly
+    (``core/battery_conversion``)."""
+
     available: bool = True
     """False when the device is unreachable or returned an error."""
 
@@ -167,6 +173,42 @@ class StorageConstraints(BaseModel):
 
     The planner, the savings accounting's uncontrolled house and the control
     of battery-side commanded devices all use it."""
+    charge_loss_w: float = 0.0
+    discharge_loss_w: float = 0.0
+    """Fixed loss (W) while the inverter converts, per direction, next to
+    the proportional loss.  It makes low power less efficient than high
+    power (#169)::
+
+        charging:     P_battery = (P_ac − charge_loss_w) × charge_efficiency
+        discharging:  P_ac      = P_battery × discharge_efficiency − discharge_loss_w
+
+    ``P_battery`` is what changes the stored energy.  Nothing is lost while
+    the battery neither charges nor discharges (see ``standby_w`` and
+    ``self_consumption_w`` for that)."""
+
+    def stored_from_ac_kwh(self, ac_kwh: float, hours: float) -> float:
+        """Stored energy gained by charging *ac_kwh* (AC side) over *hours*."""
+        if ac_kwh <= 0:
+            return 0.0
+        return max(0.0, ac_kwh - self.charge_loss_w / 1000.0 * hours) * self.charge_efficiency
+
+    def ac_for_stored_kwh(self, stored_kwh: float, hours: float) -> float:
+        """AC energy that charging *stored_kwh* into the battery over *hours* takes."""
+        if stored_kwh <= 0:
+            return 0.0
+        return stored_kwh / self.charge_efficiency + self.charge_loss_w / 1000.0 * hours
+
+    def stored_for_ac_kwh(self, ac_kwh: float, hours: float) -> float:
+        """Stored energy that delivering *ac_kwh* (AC side) over *hours* takes."""
+        if ac_kwh <= 0:
+            return 0.0
+        return (ac_kwh + self.discharge_loss_w / 1000.0 * hours) / self.discharge_efficiency
+
+    def ac_from_stored_kwh(self, stored_kwh: float, hours: float) -> float:
+        """AC energy delivered by taking *stored_kwh* out of the battery over *hours*."""
+        if stored_kwh <= 0:
+            return 0.0
+        return max(0.0, stored_kwh * self.discharge_efficiency - self.discharge_loss_w / 1000.0 * hours)
 
     @property
     def degradation_cost_per_kwh(self) -> float:
