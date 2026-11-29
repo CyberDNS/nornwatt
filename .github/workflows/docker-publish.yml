@@ -4,7 +4,7 @@
 #   pull_request             → build only (all platforms), no push — used to
 #                              catch Dockerfile/dependency issues before merge
 #   push to main    → build + publish :dev + :sha-<short-sha> + :<dev version>
-#                     (e.g. :0.2.0-dev.20261129153012, see scripts/dev_version.sh;
+#                     (e.g. :0.2.1-dev.20261129153012, see scripts/dev_version.sh;
 #                     the nornwatt-dev add-on installs exactly that tag)
 #   tag push (v*)   → build + publish :edge + :<tag>
 #
@@ -52,6 +52,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # the tags, for scripts/dev_version.sh
 
       # QEMU enables cross-platform builds on the amd64 runner
       - name: Set up QEMU
@@ -68,7 +70,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # Version of a dev build, e.g. 0.2.0-dev.20261129153012. Same script as
+      # Version of a dev build, e.g. 0.2.1-dev.20261129153012. Same script as
       # sync-hassio-addons.yml, so the add-on version names this image's tag.
       - name: Compute dev version
         id: version
@@ -116,7 +118,7 @@ jobs:
           context: .
           platforms: ${{ matrix.platform }}
           labels: ${{ steps.meta.outputs.labels }}
-          # main → dev build (0.2.0-dev.<commit time>, the add-on's version);
+          # main → dev build (0.2.1-dev.<commit time>, the add-on's version);
           # release tag → plain version
           build-args: |
             GIT_COMMIT=${{ github.sha }}

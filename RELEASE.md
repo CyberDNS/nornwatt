@@ -114,10 +114,12 @@ Every push to `main`:
   `nornwatt-dev/config.yaml` (the dev version), `Dockerfile` (pinned to the
   `:<dev version>` image), `README.md` and `CHANGELOG.md`.
 
-The dev version is the `pyproject.toml` version, then `-dev.` and the commit's
-time in UTC, e.g. `0.2.0-dev.20261129153012` (`scripts/dev_version.sh`). It
-grows with every commit, so Home Assistant offers each merge to `main` as an
-update of the dev add-on; no rebuild by hand.
+The dev version is the patch after the newest release tag (`v0.2.0` → `0.2.1`),
+then `-dev.` and the commit's time in UTC, e.g. `0.2.1-dev.20261129153012`
+(`scripts/dev_version.sh`). Home Assistant offers an update only when the new
+version is *higher* than the installed one: the commit time grows with every
+commit, and the base after the last release keeps dev builds above it, so each
+merge to `main` shows up as an update of the dev add-on; no rebuild by hand.
 
 No manual steps needed.
 
@@ -182,7 +184,7 @@ application channel structure:
 
 | Add-on folder              | Tracks                          | `config.yaml` version   |
 |-----------------------------|----------------------------------|--------------------------|
-| `nornwatt-dev/`    | `:<dev version>` image           | `0.2.0-dev.20261129153012` |
+| `nornwatt-dev/`    | `:<dev version>` image           | `0.2.1-dev.20261129153012` |
 | `nornwatt-edge/`   | `:<version>` image               | version from the tag     |
 | `nornwatt/`        | `:latest` image (promoted)       | version last promoted    |
 

@@ -10,7 +10,7 @@
 # exact image that edge already published; nothing gets rebuilt.
 #
 # Each PR updates:
-#   config.yaml  — version field. Dev: <pyproject version>-dev.<commit time>
+#   config.yaml  — version field. Dev: <patch after the newest tag>-dev.<commit time>
 #                  (scripts/dev_version.sh), which grows with every commit,
 #                  so Home Assistant offers each dev build as an update.
 #                  Edge: the release version.
