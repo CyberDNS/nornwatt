@@ -72,6 +72,8 @@ HISTORY_5M_RETENTION = timedelta(days=15)
 back 14 days); the hourly rows stay."""
 
 _BUCKET = timedelta(minutes=5)
+HISTORY_BUCKET = _BUCKET
+"""Length of one row of the 5-minute history (``query_history``)."""
 _FLUSH_INTERVAL_S = 60.0
 """How often the open bucket of a device is stored, so charts and a restart
 lose at most this much."""
