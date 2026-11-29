@@ -24,8 +24,8 @@ class ShutdownMiddleware:
     def __init__(self, app: ASGIApp) -> None:
         self._app = app
         self._stopping = False
-        # Open requests: their task and "METHOD path".
-        self._open: dict[asyncio.Task, str] = {}
+        # Open requests: their task and (method, path).
+        self._open: dict[asyncio.Task, tuple[str, str]] = {}
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         task = asyncio.current_task()
@@ -43,7 +43,7 @@ class ShutdownMiddleware:
                 finished = True
             await send(message)
 
-        self._open[task] = f"{scope.get('method', 'GET')} {scope.get('path', '')}"
+        self._open[task] = (scope.get("method", "GET"), scope.get("path", ""))
         try:
             await self._app(scope, receive, tracking_send)
         except asyncio.CancelledError:
@@ -62,9 +62,17 @@ class ShutdownMiddleware:
         finally:
             self._open.pop(task, None)
 
-    async def end_open_requests(self, grace_s: float) -> None:
-        """Give the open requests *grace_s* to finish, then cancel the rest."""
+    async def end_open_requests(self, grace_s: float, streams: tuple[str, ...] = ()) -> None:
+        """Give the open requests *grace_s* to finish, then cancel the rest.
+
+        Requests to one of the paths in *streams* are open by design (an MCP
+        client holds a ``subscriptions/listen`` stream for as long as it is
+        connected): they are ended at once and are nothing to report.
+        """
         self._stopping = True
+        for task, (_method, path) in list(self._open.items()):
+            if path in streams:
+                task.cancel()
         deadline = asyncio.get_running_loop().time() + grace_s
         while self._open and asyncio.get_running_loop().time() < deadline:
             await asyncio.sleep(0.05)
@@ -72,7 +80,7 @@ class ShutdownMiddleware:
             return
         _log.warning(
             "API requests still open after %.0f s, ended: %s",
-            grace_s, ", ".join(sorted(self._open.values())),
+            grace_s, ", ".join(sorted(f"{m} {p}" for m, p in self._open.values())),
         )
         for task in list(self._open):
             task.cancel()

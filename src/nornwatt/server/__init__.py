@@ -172,7 +172,7 @@ from ..storage.sqlite import HISTORY_5M_RETENTION, SqliteStorageBackend
 from ..version import version_info, version_label
 from .config_api import mount_config_api
 from .mcp_tools import mount_mcp_server
-from .remote_access import DEFAULT_TRUSTED_HOSTS, ApiAccessMiddleware
+from .remote_access import DEFAULT_TRUSTED_HOSTS, MCP_PATH, ApiAccessMiddleware
 from .shutdown import ShutdownMiddleware
 
 _log = logging.getLogger(__name__)
@@ -1282,7 +1282,7 @@ class Application:
         else:
             self._api_stopping.set()  # ends the open event streams
             server.should_exit = True
-            await self._api_shutdown.end_open_requests(_API_GRACE_S)
+            await self._api_shutdown.end_open_requests(_API_GRACE_S, streams=(MCP_PATH,))
         try:
             # On a timeout the task is cancelled, as before.
             await asyncio.wait_for(task, timeout=_API_SHUTDOWN_TIMEOUT_S + 5.0)
