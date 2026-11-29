@@ -4,7 +4,7 @@ import { computed, ref } from 'vue'
 import { fetchVersion } from '../api.js'
 
 export interface VersionInfo {
-  /** As shown to users: "0.2.0" or "0.2.0-dev.20261129153012" (the add-on version). */
+  /** As shown to users: "0.2.0" or "0.2.1-dev.20261129153012" (the add-on version). */
   version: string
   release: string
   channel: string | null

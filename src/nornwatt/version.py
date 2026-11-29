@@ -10,11 +10,11 @@ Container images also carry the build they were made from, baked in by
     ``dev`` for builds of ``main`` (newer than the last release, so the
     version alone doesn't identify them); empty for release tags.
 ``NORNWATT_VERSION``
-    The version of a dev build, e.g. ``0.2.0-dev.20261129153012``
+    The version of a dev build, e.g. ``0.2.1-dev.20261129153012``
     (``scripts/dev_version.sh``): the same version the Home Assistant add-on
     and the image tag carry. Empty for release tags.
 
-A dev build shows as ``0.2.0-dev.20261129153012``, a release as ``0.2.0``.
+A dev build shows as ``0.2.1-dev.20261129153012``, a release as ``0.2.0``.
 A dev image built without ``NORNWATT_VERSION`` (by hand) shows as
 ``0.2.0-dev+1a2b3c4``.
 """
@@ -48,5 +48,5 @@ def version_info() -> dict[str, str | None]:
 
 
 def version_label() -> str:
-    """The version as shown to users, e.g. ``0.2.0`` or ``0.2.0-dev.20261129153012``."""
+    """The version as shown to users, e.g. ``0.2.0`` or ``0.2.1-dev.20261129153012``."""
     return version_info()["version"]  # type: ignore[return-value]
