@@ -443,3 +443,47 @@ async def test_stop_ends_open_event_streams_without_errors(tmp_path: Path, monke
             await app.stop()
 
     assert [r.getMessage() for r in caplog.records if r.levelname == "ERROR"] == []
+
+
+async def test_stop_ends_a_request_that_does_not_finish(tmp_path: Path, monkeypatch, caplog) -> None:
+    """A request still open after the grace period is ended by Nornwatt and
+    named in one warning, rather than cancelled and logged as an error by uvicorn."""
+    config = tmp_path / "config.yaml"
+    config.write_text(CONFIG)
+    (tmp_path / "secrets.yaml").write_text("meter_password: hunter2\n")
+    port = _free_port()
+    monkeypatch.setenv("NORNWATT_PORT", str(port))
+    monkeypatch.setenv("NORNWATT_DRY_RUN", "1")
+    monkeypatch.setattr("nornwatt.server._API_GRACE_S", 0.2)
+    app = Application(config_path=config, db_path=tmp_path / "history.db")
+    await app.start()
+
+    @app._api.get("/hang")
+    async def hang() -> None:
+        await asyncio.Event().wait()
+
+    stopped = False
+    try:
+        async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", timeout=10) as client:
+            async with asyncio.timeout(20):
+                while True:
+                    try:
+                        await client.get("/health")
+                        break
+                    except httpx.TransportError:
+                        await asyncio.sleep(0.05)
+            hanging = asyncio.create_task(client.get("/hang"))
+            await asyncio.sleep(0.2)
+            with caplog.at_level("INFO"):
+                async with asyncio.timeout(10):
+                    await app.stop()
+                    stopped = True
+                    response = await hanging
+    finally:
+        if not stopped:
+            await app.stop()
+
+    assert response.status_code == 503
+    assert [r.getMessage() for r in caplog.records if r.levelname == "ERROR"] == []
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert any("GET /hang" in w for w in warnings), warnings

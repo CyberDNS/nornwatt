@@ -173,6 +173,7 @@ from ..version import version_info, version_label
 from .config_api import mount_config_api
 from .mcp_tools import mount_mcp_server
 from .remote_access import DEFAULT_TRUSTED_HOSTS, ApiAccessMiddleware
+from .shutdown import ShutdownMiddleware
 
 _log = logging.getLogger(__name__)
 
@@ -180,7 +181,9 @@ _log = logging.getLogger(__name__)
 _RETENTION_INTERVAL_S = 3600.0
 # Time one device gets to go back to its own operation (fail-safe release).
 _RELEASE_TIMEOUT_S = 20.0
-# How long open API requests get to finish when the server stops.
+# How long open API requests get to finish when the server stops, before
+# Nornwatt ends them (grace) and before uvicorn would cancel them (timeout).
+_API_GRACE_S = 2.0
 _API_SHUTDOWN_TIMEOUT_S = 5.0
 
 # Shortest interval between two SoC pushes of one vehicle to its charger system.
@@ -837,6 +840,7 @@ class Application:
         # open /api/stream responses when it shuts down (see _stop_api).
         self._api_server: uvicorn.Server | None = None
         self._api_stopping = asyncio.Event()
+        self._api_shutdown: ShutdownMiddleware | None = None
         # Config reload at runtime (reload_config).
         self._config_text = ""
         self._reload_lock = asyncio.Lock()
@@ -1278,6 +1282,7 @@ class Application:
         else:
             self._api_stopping.set()  # ends the open event streams
             server.should_exit = True
+            await self._api_shutdown.end_open_requests(_API_GRACE_S)
         try:
             # On a timeout the task is cancelled, as before.
             await asyncio.wait_for(task, timeout=_API_SHUTDOWN_TIMEOUT_S + 5.0)
@@ -4530,6 +4535,10 @@ class Application:
         )
         if token:
             _log.info("API: remote access needs the bearer token (read-only)")
+
+        # Around everything: ends the open requests when the server stops.
+        # (add_middleware builds its own instance, so wrap the built stack.)
+        api.middleware_stack = self._api_shutdown = ShutdownMiddleware(api.build_middleware_stack())
 
         return api
 
