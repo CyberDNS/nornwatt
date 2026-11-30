@@ -207,6 +207,22 @@ _BATTERY_BASELINE_TEXT = {
     "grid_connection": "stores the PV surplus and covers the load at the grid connection, "
                        "also loads on another tariff",
 }
+
+
+def _regulation_text(reg: Any) -> str:
+    """What a battery leaves at its meter while regulating, for its baseline line."""
+    if not reg:
+        return ""
+    parts = []
+    if reg.discharge_import_w or reg.discharge_export_w:
+        parts.append(f"covering the load {reg.discharge_import_w:.0f} W bought / "
+                     f"{reg.discharge_export_w:.0f} W fed in")
+    if reg.charge_import_w or reg.charge_export_w:
+        parts.append(f"storing surplus {reg.charge_import_w:.0f} W bought / "
+                     f"{reg.charge_export_w:.0f} W fed in")
+    return "; like the real one it leaves a little at the meter (" + ", ".join(parts) + ")"
+
+
 _LAST_MOMENT = "; what is missing for the plan is charged at the last moment"
 _CHARGER_BASELINE_TEXT = {
     "plug_in": "charges at once when the car is plugged in, up to the planned level",
@@ -816,6 +832,7 @@ class Application:
         self._threshold_constraints: list[ThresholdConstraints] = []
         self._thermal_learners: dict[str, Any] = {}
         self._efficiency_learners: dict[str, Any] = {}
+        self._regulation_learners: dict[str, Any] = {}
         self._threshold_contributors: list[ThresholdControlContributor] = []
         self._ev_weekly_plans: dict[str, dict[int, EvWeeklyTarget]] = {}
         self._ev_day_overrides: dict[str, dict[date, EvDayOverride]] = {}
@@ -1160,6 +1177,12 @@ class Application:
         self._efficiency_learners = build_efficiency_learners(
             self._storage_constraints, self._cfg.devices, self._storage,
             self._build_ctx.data_dir,
+        )
+        # What each battery leaves at the meter while regulating
+        # (plugins/learned/regulation), for the uncontrolled house.
+        from ..plugins.learned.regulation import build_regulation_learners
+        self._regulation_learners = build_regulation_learners(
+            self._storage_constraints, self._build_ctx.data_dir,
         )
         for tracker in self._savings_trackers():
             tracker.set_batteries(self._planning_storage_constraints())
@@ -2616,6 +2639,12 @@ class Application:
         self._sync_ledger_stored_energy_from_soc()
 
         try:
+            self._observe_regulation(now, device_states)
+        except Exception as exc:  # noqa: BLE001 — learning must never block control
+            if self._dry_run_log_gate.changed("regulation_error", repr(exc)):
+                _log.warning("Regulation learning failed: %s", exc)
+
+        try:
             await self._track_savings(now, current_price, device_states)
         except Exception as exc:  # noqa: BLE001 — reporting must never block control
             # Runs every few seconds: warn once per distinct failure.
@@ -3438,7 +3467,8 @@ class Application:
                 "baseline": [
                     {"device_id": sc.device_id,
                      "label": specs[sc.device_id].display_name if sc.device_id in specs else sc.device_id,
-                     "text": _BATTERY_BASELINE_TEXT.get(sc.own_meter, _BATTERY_BASELINE_TEXT["zone"])}
+                     "text": _BATTERY_BASELINE_TEXT.get(sc.own_meter, _BATTERY_BASELINE_TEXT["zone"])
+                             + _regulation_text(self._regulation_of(sc))}
                     for sc in self._storage_constraints
                 ],
             })
@@ -3492,9 +3522,14 @@ class Application:
         """Storage constraints the plan runs on: the configured ones, with the
         learned efficiency for batteries set to ``efficiency: learned`` once
         their estimate is confident.  The savings accounting runs on the
-        same values (see plugins/learned/efficiency)."""
+        same values (see plugins/learned/efficiency), and on what each
+        battery leaves at the meter while regulating
+        (plugins/learned/regulation; the plan does not use that)."""
         out = []
         for sc in self._storage_constraints:
+            regulation = getattr(self, "_regulation_learners", {}).get(sc.device_id)
+            if regulation is not None:
+                sc = regulation.apply(sc)
             learner = self._efficiency_learners.get(sc.device_id)
             if learner is None:
                 out.append(sc)
@@ -3503,6 +3538,42 @@ class Application:
                 learner.schedule_refit()
             out.append(learner.apply(sc))
         return out
+
+    def _regulation_of(self, sc: StorageConstraints) -> Any:
+        """What *sc*'s battery leaves at the meter, as measured so far."""
+        learner = getattr(self, "_regulation_learners", {}).get(sc.device_id)
+        return learner.apply(sc).regulation if learner is not None else sc.regulation
+
+    def _observe_regulation(self, now: datetime, device_states: dict[str, Any]) -> None:
+        """Feed the regulation learners (plugins/learned/regulation).
+
+        Called before this tick's control step: the control loop's last
+        setpoints are those in force since the previous tick, and the meter
+        reading shows what they left."""
+        if not getattr(self, "_regulation_learners", None):
+            return
+        from ..plugins.learned.regulation import regulating_direction
+
+        loop = self._control_loop
+        zone_w = self._default_zone_grid_power_w(device_states)
+        if zone_w is None and self._grid_meter_id:
+            grid = device_states.get(self._grid_meter_id)
+            zone_w = grid.power_w if grid is not None and grid.available else None
+        setpoints = {sc.device_id: loop.last_setpoints.get(sc.device_id)
+                     for sc in self._storage_constraints}
+        for sc in self._storage_constraints:
+            did = sc.device_id
+            direction = None
+            if not self._dry_run and did not in self._observed:
+                intent = loop.last_intents.get(did)
+                state = device_states.get(did)
+                direction = regulating_direction(
+                    sc, setpoints[did], loop.last_behaviours.get(did),
+                    intent.power_kw * 1000.0 if intent is not None else None,
+                    state.soc_pct if state is not None else None,
+                    [w for other, w in setpoints.items() if other != did],
+                )
+            self._regulation_learners[did].observe(now, direction, zone_w)
 
     async def _thermal_inputs(self, horizon: timedelta) -> tuple[dict, dict]:
         """Current thermal model and ambient forecast per threshold device.
@@ -4300,6 +4371,12 @@ class Application:
                         "efficiency": (
                             self._efficiency_learners[sc.device_id].summary()
                             if sc.device_id in self._efficiency_learners else None
+                        ),
+                        # What it leaves at the meter while regulating, as
+                        # measured (plugins/learned/regulation).
+                        "regulation": (
+                            self._regulation_learners[sc.device_id].summary()
+                            if sc.device_id in self._regulation_learners else None
                         ),
                     }
                     for sc in self._storage_constraints

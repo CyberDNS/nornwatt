@@ -88,6 +88,17 @@ Device behaviour both houses share
   way (kWh go, value stays).  Without it the uncontrolled house would run on
   a battery without that loss.
 
+* No battery holds its meter at exactly 0 W.  What the real control loop
+  leaves there while a battery regulates is measured (``core/regulation``:
+  mean import and mean export, per battery, while covering the load and
+  while storing surplus), and the uncontrolled battery leaves the same
+  whenever it regulates without being at a limit: it covers that much less
+  load (or stores that much less surplus), and what is bought and fed in at
+  the same time costs the difference between the two prices.  Not in a
+  planned saving (a plan regulates perfectly in both houses), and without the
+  simultaneous part when slots are recomputed from 5-minute means, which have
+  netted it in the real house too.
+
 Threshold devices
 -----------------
 A device that keeps a measured value between two thresholds (aquarium
@@ -550,6 +561,7 @@ def _house_costs(
     discharge_kwh: Mapping[str, float],
     ev_kwh: Mapping[str, float],
     hours: float = 0.0,
+    churn_kwh: float = 0.0,
 ) -> _HouseResult:
     """Bill and ledger-based cost of one house for one interval of *hours*
     (the time a battery's fixed conversion loss runs).
@@ -562,6 +574,11 @@ def _house_costs(
     ev_kwh:
         Energy per car (≥ 0); its cost is returned, not booked.
 
+    churn_kwh:
+        Energy bought and fed in at the same time on top of the net flows (a
+        regulating battery's meter swinging around zero): bought at the import
+        price, the fed-in part worth what surplus is worth at this moment.
+
     Battery energy covers the household first, then the cars.  Charging
     (batteries, and cars beyond what batteries cover) is priced at its
     marginal effect on the bill.
@@ -571,6 +588,14 @@ def _house_costs(
     ev_total = sum(ev_kwh.values())
     net = household_kwh + charged - discharged + ev_total
     bill = settle(net, secondary, import_price, export_price)
+    churn_cost = 0.0
+    if churn_kwh > 1e-12:
+        surplus = min(net, 0.0)
+        fed_in_value = (
+            settle(surplus, secondary, import_price, export_price)
+            - settle(surplus - churn_kwh, secondary, import_price, export_price)
+        )
+        churn_cost = max(0.0, churn_kwh * import_price - fed_in_value)
 
     used_cost = 0.0
     for device_id, kwh in discharge_kwh.items():
@@ -598,8 +623,8 @@ def _house_costs(
         for device_id, kwh in ev_kwh.items()
         if ev_total > 0
     }
-    cost = bill - marginal + (used_cost - ev_battery_cost)
-    return _HouseResult(bill=bill, cost=cost, ev_cost=ev_cost, net_kwh=net)
+    cost = bill - marginal + (used_cost - ev_battery_cost) + churn_cost
+    return _HouseResult(bill=bill + churn_cost, cost=cost, ev_cost=ev_cost, net_kwh=net)
 
 
 # ---------------------------------------------------------------------------
@@ -631,6 +656,11 @@ class SavingsTracker:
         # Longest time between two samples that is still booked.  Live
         # samples: _MAX_GAP_S; a forecast over plan steps: no limit.
         self._max_gap_s = _MAX_GAP_S
+        # What a regulating battery leaves at its meter (core/regulation):
+        # "full" = live samples; "net" = means over minutes, in which import
+        # and export at the same time are netted in the real house too;
+        # "off" = a plan, which regulates perfectly in both houses.
+        self.regulation_error = "full"
         self._power = power_charges or PowerCharges()
         self._devices = {tc.device_id: tc for tc in devices}
         # Thermal model and current ambient per threshold device (the server
@@ -686,6 +716,7 @@ class SavingsTracker:
             power_charges=self._power, chargers=self._chargers,
         )
         twin.state.devices = {}
+        twin.regulation_error = "off"
         twin._max_gap_s = float("inf")
         twin._last_ts = start
         slots: list[SavingsSlot] = []
@@ -810,13 +841,13 @@ class SavingsTracker:
         # ── Uncontrolled house: simulated flows ───────────────────────────
         self._update_sessions(sample, previous)
         u_dev = self._step_devices(sample, previous, hours)
-        u_charge, u_discharge, u_ev = self._simulate(
+        u_charge, u_discharge, u_ev, u_churn = self._simulate(
             sample, household, forced, hours, extra_load=sum(u_dev.values())
         )
         unc = _house_costs(
             household, secondary, *prices, self._batteries, self.state.unc,
             u_charge, u_discharge, {**u_ev, **{_dev(d): e for d, e in u_dev.items()}},
-            hours,
+            hours, churn_kwh=u_churn,
         )
         slot.add_component(BATTERIES, unc.cost - real.cost)
         self._self_consume(hours)
@@ -1035,12 +1066,23 @@ class SavingsTracker:
         forced: Mapping[str, float],
         hours: float,
         extra_load: float = 0.0,
-    ) -> tuple[dict[str, float], dict[str, float], dict[str, float]]:
-        """Flows of the uncontrolled house for one interval (AC kWh).
+    ) -> tuple[dict[str, float], dict[str, float], dict[str, float], float]:
+        """Flows of the uncontrolled house for one interval (AC kWh), and the
+        energy bought and fed in at the same time by regulating batteries.
 
         *extra_load*: energy of the uncontrolled threshold devices — ordinary
         load, covered by PV before the batteries charge.
         """
+        churn = 0.0
+
+        def left_at_meter(import_w: float, export_w: float) -> tuple[float, float]:
+            """(net import, simultaneous import and export) in kWh that a
+            regulating battery leaves this interval."""
+            if self.regulation_error == "off":
+                return 0.0, 0.0
+            both = min(import_w, export_w) if self.regulation_error == "full" else 0.0
+            return (import_w - export_w) / 1000.0 * hours, both / 1000.0 * hours
+
         charge: dict[str, float] = {}
         discharge: dict[str, float] = {}
         ev_kwh: dict[str, float] = {}
@@ -1123,7 +1165,14 @@ class SavingsTracker:
             if device_id not in led or surplus <= 1e-12:
                 continue
             avail = min(surplus, site_surplus) if sc.own_meter == "grid_connection" else surplus
-            take = min(avail, charge_headroom(device_id), room(device_id))
+            # Regulating, it leaves part of the surplus at the meter.  (Taking
+            # more than the surplus, i.e. charging from the grid, is left out:
+            # another battery would discharge for it.)
+            net, both = left_at_meter(sc.regulation.charge_import_w, sc.regulation.charge_export_w)
+            wanted = max(0.0, avail - max(0.0, -net))
+            take = min(wanted, charge_headroom(device_id), room(device_id))
+            if take > 0 and take >= wanted - 1e-12:
+                churn += min(both, take)
             if take > 0:
                 charge[device_id] = charge.get(device_id, 0.0) + take
                 surplus -= take
@@ -1146,13 +1195,20 @@ class SavingsTracker:
             if want <= 1e-12:
                 continue
             usable = max(0.0, led[device_id].stored_kwh - sc.capacity_kwh * sc.min_soc_pct / 100.0)
-            give = min(want, sc.max_discharge_kw * hours, sc.ac_from_stored_kwh(usable, hours))
+            # Regulating, it leaves part of the load at the meter (or gives a
+            # little more than the load, which is then fed in).
+            net, both = left_at_meter(
+                sc.regulation.discharge_import_w, sc.regulation.discharge_export_w)
+            wanted = max(0.0, want - net)
+            give = min(wanted, sc.max_discharge_kw * hours, sc.ac_from_stored_kwh(usable, hours))
+            if give > 0 and give >= wanted - 1e-12:
+                churn += min(both, give)
             if give > 0:
                 discharge[device_id] = give
                 for_zone = min(give, deficit)
                 deficit -= for_zone
-                behind -= give - for_zone
-        return charge, discharge, ev_kwh
+                behind = max(0.0, behind - (give - for_zone))
+        return charge, discharge, ev_kwh, churn
 
     def _step_devices(
         self, sample: LiveSample, previous: datetime, hours: float
