@@ -441,12 +441,13 @@ async def test_discharge_does_not_jojo_to_zero_on_next_tick() -> None:
     first = float(dev.commands[-1].value)
     assert first < 0.0
 
-    # Tick 2: import measured near zero should not force immediate 0W hold.
+    # Tick 2: the battery now covers the load, so the import is near zero.
+    # That should not force an immediate 0 W hold.
     live2 = LiveSituation(
         timestamp=now,
         grid_power_w=0.0,
         dt_hours=5.0 / 3600.0,
-        device_states={"bat": DeviceState(device_id="bat", power_w=0.0)},
+        device_states={"bat": DeviceState(device_id="bat", power_w=first)},
         current_price_eur_per_kwh=0.22,
         pv_opportunity_price_eur_per_kwh=0.08,
     )
@@ -788,7 +789,54 @@ def test_planned_discharge_still_follows_lower_load() -> None:
     )
     (_did, setpoint_w, _mode), = loop.describe_setpoints(live)
     assert setpoint_w is not None
-    assert -520.0 <= setpoint_w <= -300.0  # ≈ load (+ small import buffer), no export
+    assert -400.0 <= setpoint_w <= -300.0  # ≈ load, no export
+
+
+def _discharging(now: datetime, grid_power_w: float, battery_w: float) -> LiveSituation:
+    return LiveSituation(
+        timestamp=now,
+        grid_power_w=grid_power_w,
+        dt_hours=5.0 / 3600.0,
+        device_states={"bat": DeviceState(device_id="bat", power_w=battery_w, soc_pct=50.0)},
+        current_price_eur_per_kwh=0.565,
+        pv_opportunity_price_eur_per_kwh=0.082,
+    )
+
+
+@pytest.mark.parametrize("load_w", [50.0, 100.0, 150.0, 180.0, 199.0, 201.0, 230.0])
+def test_discharge_never_exceeds_a_small_load(load_w: float) -> None:
+    """Below 200 W of load the discharge was allowed 120 W on top of it, and
+    the export price made the battery use that: 292 W against a 180 W load."""
+    now = datetime.now(UTC)
+    loop = _single_intent_loop(now, -0.2334)
+    (_did, setpoint_w, _mode), = loop.describe_setpoints(_discharging(now, load_w, 0.0))
+    assert setpoint_w == pytest.approx(-load_w)
+
+
+def test_discharge_follows_a_load_drop_instead_of_switching_off() -> None:
+    """The battery delivers 250 W, the load drops to 150 W: the meter shows
+    100 W of export, which is the battery's own, not PV surplus.  The discharge
+    follows the load down; it used to be switched off for a tick."""
+    now = datetime.now(UTC)
+    loop = _single_intent_loop(now, -0.2334)
+    (_did, setpoint_w, _mode), = loop.describe_setpoints(_discharging(now, -100.0, -250.0))
+    assert setpoint_w == pytest.approx(-150.0)
+
+
+def test_small_load_discharge_settles_instead_of_cycling() -> None:
+    """The morning of 2026-11-30: 180 W of load, 233 W planned.  The battery
+    went to its 292 W cap, exported, was switched off, and started again,
+    every few ticks for seven minutes."""
+    now = datetime.now(UTC)
+    loop = _single_intent_loop(now, -0.2334)
+    load_w, battery_w, sent = 180.0, 0.0, []
+    for _ in range(8):
+        live = _discharging(now, load_w + battery_w, battery_w)
+        (_did, setpoint_w, _mode), = loop.describe_setpoints(live)
+        assert setpoint_w is not None
+        sent.append(setpoint_w)
+        battery_w = setpoint_w  # the battery follows by the next tick
+    assert sent == [pytest.approx(-180.0)] * 8
 
 
 def test_pv_only_charge_without_surplus_does_not_discharge() -> None:

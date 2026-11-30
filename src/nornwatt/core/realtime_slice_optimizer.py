@@ -268,15 +268,12 @@ def optimize_storage_slice(
             break
 
     if not allow_export:
-        # Keep a small positive import buffer so the controller does not chase
-        # exactly 0 W import and oscillate.
-        all_no_export = all(not inp.export_allowed for inp in inputs)
-        near_zero_import = abs(grid_power_w) <= 200.0
-        import_buffer_w = 120.0 if (all_no_export and near_zero_import) else 0.0
         # Discharge covers the house load only: neither export nor feeding
-        # another battery's (grid) charging.
+        # another battery's (grid) charging.  No allowance on top of the load:
+        # every watt of it would be exported (an earlier 120 W allowance below
+        # 200 W of load pushed the battery to its cap, into the grid).
         prob += (
-            pulp.lpSum(d.values()) <= max(0.0, grid_power_w + import_buffer_w),
+            pulp.lpSum(d.values()) <= max(0.0, grid_power_w),
             "no_export_from_battery",
         )
 
