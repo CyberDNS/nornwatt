@@ -1648,9 +1648,16 @@ def _power_charge_cost(
                          cost ``excess price × x[i]``.
     ``monthly_peak``     per calendar month *m* in the horizon:
                          ``P[m] × h[i] ≥ E[i]`` for its intervals, with
-                         ``P[m] ≥ max(this month's peak, minimum)`` (a later
-                         month starts at the minimum), cost ``price × (P[m] −
-                         its lower bound)``: only raising the peak costs.
+                         ``P[m] ≥ max(this month's peak, minimum)``, cost
+                         ``price × (P[m] − its lower bound)``: only raising
+                         the peak costs.  A later month in the horizon (the
+                         plan of a month's last evening) gets the same lower
+                         bound: its first hours are all the plan sees of it,
+                         and the rest of the month will most likely reach
+                         this month's peak anyway.  Starting it at zero made
+                         a plan raise this month's peak to charge the battery
+                         and "shave" a peak of the next month's first hours
+                         that would be set later in the month regardless.
     Both are linear: no binaries.
     """
     charges = ctx.charges
@@ -1678,14 +1685,13 @@ def _power_charge_cost(
             prob += excess >= energy - th.threshold_kw * _WH * hours, f"power_threshold__{k}__{n}"
             terms.append(th.excess_eur_per_kwh / _WH * excess)
 
-    current_month = month_key(starts[0])
     by_month: dict[str, list[tuple[int, list[int], float, float]]] = {}
     for n, (iv, (slots, hours, prior)) in enumerate(groups.items()):
         by_month.setdefault(month_key(iv), []).append((n, slots, hours, prior))
     for k, pk in enumerate(charges.peaks):
-        for m, (month, items) in enumerate(by_month.items()):
-            so_far = ctx.month_peak_kw if month == current_month else 0.0
-            floor_w = max(so_far, pk.minimum_kw) * _WH
+        for m, items in enumerate(by_month.values()):
+            # This month's peak so far; a later month is assumed to reach it too.
+            floor_w = max(ctx.month_peak_kw, pk.minimum_kw) * _WH
             peak = pulp.LpVariable(f"power_peak__{k}__{m}", lowBound=floor_w)
             for n, slots, hours, prior in items:
                 prob += (
