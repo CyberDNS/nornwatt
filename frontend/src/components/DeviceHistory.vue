@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { fetchHistory, fetchSavingsSince } from '../api.js'
 import { series } from '../lib/chartTheme'
+import { energyParts } from '../lib/energy'
 import { fmt } from '../lib/format'
 import { plotTime } from '../lib/plotTime'
 import PlotlyChart from './PlotlyChart.js'
@@ -83,22 +84,10 @@ watch(() => [props.deviceId, props.powerDeviceId], () => load())
 const hasPower = computed(() => power.value.some(r => r.power_w != null))
 const hasSoc = computed(() => soc.value.some(r => r.soc_pct != null))
 
-// Words for the two directions of energy, by what the device is.
-const WORDS: Record<string, [string | null, string | null]> = {
-  pv: [null, 'Produced'],
-  battery: ['Charged', 'Discharged'],
-  meter: ['Imported', 'Exported'],
-  charger: ['Charged', null],
-  vehicle: ['Charged', null],
-}
 const energy = computed(() => {
   const hours = bucketMinutes.value / 60
   const kwh = (key: 'pos_w' | 'neg_w') => power.value.reduce((a, r) => a + (r[key] ?? 0), 0) * hours / 1000
-  const [into, out] = WORDS[props.category ?? ''] ?? ['Consumed', null]
-  const parts: { label: string, kwh: number }[] = []
-  if (into) parts.push({ label: into, kwh: kwh('pos_w') })
-  if (out) parts.push({ label: out, kwh: kwh('neg_w') })
-  return parts
+  return energyParts(props.category, { in_kwh: kwh('pos_w'), out_kwh: kwh('neg_w'), peak_w: 0 })
 })
 
 const hasValue = computed(() => values.value.length > 0)

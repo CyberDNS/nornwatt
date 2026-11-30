@@ -94,6 +94,16 @@ def _answer(path: str, query: dict) -> object:
         ids = [d for d in query.get("device_ids", [""])[0].split(",") if d]
         return {"resolution": "5m", "bucket_minutes": 5, "measurements": {d: rows for d in ids},
                 "derived": [], "ledger": {}}
+    if path == "/api/devices/energy":
+        return {"devices": {"hp": {"in_kwh": 4.2, "out_kwh": 0.0, "peak_w": 1800.0},
+                            "bat": {"in_kwh": 1.5, "out_kwh": 0.75, "peak_w": 900.0},
+                            "cp": {"in_kwh": 6.0, "out_kwh": 0.0, "peak_w": 11000.0}}}
+    if path == "/api/forecast":
+        start = datetime.now().astimezone().replace(minute=0, second=0, microsecond=0)
+        return {"timestamps": [(start + timedelta(minutes=15 * i)).isoformat() for i in range(8)],
+                "step_minutes": 15,
+                "consumption_by_device": [{"device_id": "hp", "label": "Heat pump",
+                                           "purpose": "heating_cooling", "kw": [1.0] * 8}]}
     if path in ("/api/learned", "/api/ledger"):
         return []
     if path == "/api/controllable":
@@ -228,6 +238,46 @@ def test_heating_and_appliances_show_their_own_devices_when_switching(server, pa
         expect(cards).to_have_text(["Television"])
         page.get_by_role("link", name="Heating & cooling", exact=True).click()
         expect(cards).to_have_text(["Aquarium", "Heat pump"])
+    assert page.errors == []
+
+
+def test_the_heating_page_reads_now_future_past(server, page) -> None:  # noqa: F811
+    """A device that is only measured is part of the future (its forecast)
+    and of the past (what it consumed), not only of the cards."""
+    expect = sync_api.expect
+    page.goto(f"{server}/#/heating")
+    expect(page.get_by_test_id("section-past")).to_be_visible()
+    order = page.evaluate(
+        "[...document.querySelectorAll('[data-testid^=\"section-\"]')].map(e => e.dataset.testid)"
+    )
+    assert order == ["section-now", "section-future", "section-past"]
+    # Now: what the heat pump did today.
+    expect(page.get_by_test_id("section-now").get_by_test_id("device-today")).to_have_text(
+        ["Today consumed 4.20 kWh · peak 1.80 kW"])
+    # Future: 8 quarter hours at 1 kW.
+    forecast = page.get_by_test_id("purpose-forecast")
+    expect(forecast).to_contain_text("next 2 h 2.00 kWh")
+    expect(forecast.get_by_test_id("forecast-row")).to_have_text(["Heat pump · forecast2.00 kWh"])
+    expect(forecast).to_contain_text("No forecast yet for Aquarium")
+    # Past: 12 five-minute rows at 100 W each for both devices, and the savings of the load Nornwatt runs.
+    history = page.get_by_test_id("purpose-history")
+    expect(history.get_by_test_id("history-row")).to_have_count(2)
+    expect(history.get_by_test_id("history-row").first).to_contain_text("50 %")
+    expect(history.get_by_test_id("history-row").first).to_contain_text("0.10 kWh")
+    expect(page.get_by_test_id("section-past").get_by_test_id("device-savings")).to_contain_text("Aquarium: what it saved")
+    assert page.errors == []
+
+
+def test_every_device_row_says_what_it_did_today(server, page) -> None:  # noqa: F811
+    expect = sync_api.expect
+    page.goto(f"{server}/#/devices")
+    def row(group: str, name: str):
+        return page.get_by_test_id(group).locator(".link-row", has_text=name)
+
+    expect(row("devices-heating_cooling", "Heat pump")).to_contain_text("Today consumed 4.20 kWh · peak 1.80 kW")
+    expect(row("devices-storage", "Battery")).to_contain_text("Today charged 1.50 kWh · discharged 0.75 kWh")
+    # A car's charging is measured at its charger.
+    expect(row("devices-mobility", "Family car")).to_contain_text("Today charged 6.00 kWh")
     assert page.errors == []
 
 

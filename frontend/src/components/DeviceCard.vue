@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
-import { fmt, fmtPower } from '@/lib/format'
+import { fmt, fmtDevicePower } from '@/lib/format'
 
 // One device's live state: availability, power, state of charge and, when the
 // controller steers it, what it is told to do right now.
@@ -20,6 +20,9 @@ const props = defineProps<{
     label?: string
     category?: string | null
     power_w?: number | null
+    is_virtual?: boolean
+    forecast_power_w?: number | null
+    derived_power_w?: number | null
     soc_pct?: number | null
     available?: boolean
     control?: string | null
@@ -33,6 +36,8 @@ const props = defineProps<{
   /** The device answers nothing because nothing is connected (a charger
    *  without a car): not a fault. */
   resting?: boolean
+  /** What the device did today ("consumed 1.24 kWh · peak 2.10 kW"). */
+  today?: string | null
 }>()
 
 const CHARGING = ['run', 'charge_from_grid', 'charge_from_pv', 'charge_phase2', 'force_charging']
@@ -68,7 +73,7 @@ const setpoint = computed(() => {
         v-if="device.control === 'observe'" class="pill pill-off" data-testid="observing-chip"
         title="Planned, but Nornwatt sends it nothing"
       >Observing</span>
-      <span class="dev-power" :class="{ producing: (device.power_w ?? 0) < 0 }">{{ fmtPower(device.power_w) }}</span>
+      <span class="dev-power" :class="{ producing: (device.power_w ?? 0) < 0 }">{{ fmtDevicePower(device) }}</span>
     </div>
     <div v-if="note" class="dev-note">{{ note }}</div>
     <div v-if="device.soc_pct != null" class="soc-row">
@@ -87,6 +92,7 @@ const setpoint = computed(() => {
         export {{ device.sp.export_allowed ? '✓' : '✗' }}
       </span>
     </div>
+    <div v-if="today" class="dev-stat" data-testid="device-today">Today {{ today }}</div>
     <slot />
   </div>
 </template>

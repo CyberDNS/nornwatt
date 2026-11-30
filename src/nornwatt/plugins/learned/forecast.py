@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -396,6 +397,37 @@ class LearnedConsumptionForecast:
     async def fetch_days(self) -> list[DaySample]:
         """Fetch hourly statistics and return the usable ``DaySample`` list."""
         return (await self._fetch_history())[0]
+
+    async def current_watts(self) -> float | None:
+        """What the consumer draws right now (W): the live value of the
+        history entity minus the live values of the subtracted meters.  This
+        is the present of a consumer that has no meter of its own.  ``None``
+        when the history entity has no live power value (an energy meter, an
+        unavailable sensor)."""
+        # Asked with every status: only from the state cache, never one
+        # request per sensor.
+        if getattr(self._ha, "cache_ready", True) is False:
+            return None
+        total = await self._live_watts(self._history_entity)
+        if total is None:
+            return None
+        for entity_id in self._subtract:
+            # A subtracted meter without a value is taken as drawing nothing.
+            total -= await self._live_watts(entity_id) or 0.0
+        return max(total, 0.0)
+
+    async def _live_watts(self, entity_id: str) -> float | None:
+        try:
+            entity = await self._ha.get_entity(entity_id)
+            value = float(entity.state)
+        except (AttributeError, TypeError, ValueError):
+            return None
+        except Exception as exc:  # noqa: BLE001
+            _log.debug("No live value of %s: %s", entity_id, exc)
+            return None
+        unit = self._to_w or {"W": 1.0, "kW": 1000.0}.get(
+            str(entity.attributes.get("unit_of_measurement")))
+        return None if unit is None or math.isnan(value) else value * unit
 
     async def hourly_history(self, start: datetime, end: datetime) -> dict[datetime, float]:
         """Mean power (W) per hour in ``[start, end)`` as the model sees it:

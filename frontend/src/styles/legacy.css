@@ -573,6 +573,18 @@ th.num, td.num { text-align:right; font-variant-numeric:tabular-nums; }
 .devrow-soc { display:flex; align-items:center; gap:8px; width:150px; flex:none; }
 .devrow-soc .soc-bar { min-width:0; }
 .devrow-power { min-width:70px; text-align:right; }
+/* A device row with a second line: what the device did today. */
+.devrow-main { display:flex; flex-direction:column; gap:1px; white-space:normal; }
+.devrow-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.devrow-stat { color:var(--muted-foreground); font-size:.78rem; font-weight:400; font-variant-numeric:tabular-nums; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+@media (max-width: 600px) { .devrow-stat { white-space:normal; } }
+.dev-stat { color:var(--muted-foreground); font-size:.78rem; font-variant-numeric:tabular-nums; margin-top:4px; }
+/* The devices of a stacked chart, each with its colour and its energy. */
+.stat-list { margin-top:6px; }
+.stat-list .link-row { padding:6px 6px; }
+.stat-kwh { min-width:84px; text-align:right; }
+.stat-hint { margin:8px 0 0; }
+.swatch { width:10px; height:10px; border-radius:3px; flex:none; }
 @media (max-width: 600px) { .devrow-soc { width:auto; } .devrow-soc .soc-bar { display:none; } }
 
 /* ── Pages in time: Now, Future, Past (components/TimeSection.vue) ── */

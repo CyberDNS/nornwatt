@@ -12,10 +12,31 @@ export function fmtPower(w: number | null | undefined): string {
   return abs >= 1000 ? `${(w / 1000).toFixed(2)} kW` : `${Math.round(w)} W`
 }
 
-/** The power a device draws now: measured, or for a consumer without a meter
- *  what its forecast expects ("≈ 380 W"). */
-export function fmtDevicePower(d: { power_w?: number | null, is_virtual?: boolean, forecast_power_w?: number | null }): string {
-  return d.is_virtual && d.forecast_power_w != null ? `≈ ${fmtPower(d.forecast_power_w)}` : fmtPower(d.power_w)
+interface Drawing {
+  power_w?: number | null
+  is_virtual?: boolean
+  forecast_power_w?: number | null
+  derived_power_w?: number | null
+}
+
+/** The power a device draws now (W): measured, or for a consumer without a
+ *  meter what is left of the measured consumption after the consumers with
+ *  their own meter; its forecast when that cannot be read. */
+export function devicePowerW(d: Drawing): number | null | undefined {
+  return d.is_virtual ? d.derived_power_w ?? d.forecast_power_w ?? d.power_w : d.power_w
+}
+
+/** The same in words; not measured is marked ("≈ 380 W"). */
+export function fmtDevicePower(d: Drawing): string {
+  return d.is_virtual && (d.derived_power_w ?? d.forecast_power_w) != null
+    ? `≈ ${fmtPower(devicePowerW(d))}` : fmtPower(d.power_w)
+}
+
+/** An amount of energy: "0.84 kWh", "12.4 kWh", "153 kWh". */
+export function fmtKwh(kwh: number | null | undefined): string {
+  if (kwh == null) return DASH
+  const abs = Math.abs(kwh)
+  return `${kwh.toFixed(abs < 10 ? 2 : abs < 100 ? 1 : 0)} kWh`
 }
 
 /** 0.2840 €/kWh → "28.40 ct". */

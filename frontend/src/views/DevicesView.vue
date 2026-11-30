@@ -5,8 +5,10 @@ import type { LiveDevice } from '../composables/useLiveDevices'
 import { ChevronRight, CornerDownRight } from '@lucide/vue'
 import { computed, inject } from 'vue'
 import { RouterLink } from 'vue-router'
+import { useDeviceEnergy } from '../composables/useDeviceEnergy'
 import { useLiveDevices } from '../composables/useLiveDevices'
 import { deviceLink } from '../lib/deviceLinks'
+import { energyLine } from '../lib/energy'
 import { fmt, fmtDevicePower } from '../lib/format'
 import { CONTROL_TITLES, controlLevel, PURPOSE_ORDER, PURPOSE_TITLES, purposeOf } from '../lib/purposes'
 import { chargerOccupant, chargers } from '../stores/inventory'
@@ -17,6 +19,15 @@ import { chargerOccupant, chargers } from '../stores/inventory'
 // charger with a car plugged in is shown under that car.
 const status = inject('status') as Ref<Status | null>
 const devices = useLiveDevices(status, { primary: true })
+// What each device did since midnight; a car's charging is measured at its charger.
+const { today } = useDeviceEnergy()
+function stat(row: Row): string | null {
+  const d = row.d
+  if (d.category !== 'vehicle') return energyLine(d.category, today.value[d.device_id])
+  const box = chargers.value.find(c => c.plugged && !c.session?.guest && c.session?.vehicle_id === d.device_id)
+    ?? chargers.value.find(c => c.default_vehicle === d.device_id)
+  return box ? energyLine('vehicle', today.value[box.charger_id]) : null
+}
 
 interface Row { d: LiveDevice, nested?: boolean }
 interface Section { title: string | null, rows: Row[] }
@@ -81,9 +92,13 @@ function sub(row: Row): string | null {
               class="status-dot" :class="row.d.available ? 'on' : resting(row.d) ? 'idle' : 'off'"
               :title="row.d.available ? 'online' : resting(row.d) ? 'nothing connected' : 'not responding'"
             />
-            <span class="link-row-main">
-              {{ row.d.label ?? row.d.device_id }}
-              <span v-if="sub(row)" class="link-row-sub">· {{ sub(row) }}</span>
+            <span class="link-row-main devrow-main">
+              <span class="devrow-name">
+                {{ row.d.label ?? row.d.device_id }}
+                <span v-if="sub(row)" class="link-row-sub">· {{ sub(row) }}</span>
+              </span>
+              <!-- A charger under its car: the car's row already says what was charged there. -->
+              <span v-if="stat(row) && !row.nested" class="devrow-stat" data-testid="device-today">Today {{ stat(row) }}</span>
             </span>
             <span
               v-if="controlLevel(row.d) !== 'measured'" class="pill hidden sm:inline"

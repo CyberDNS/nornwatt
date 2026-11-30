@@ -26,6 +26,9 @@ export const fetchEnergy = (start, end) => {
   if (end) q.set('end', end.toISOString())
   return call('/api/energy' + (q.size ? `?${q}` : ''))
 }
+/** Energy per device since local midnight, or over the last *hours*. */
+export const fetchDeviceEnergy = (hours = null) =>
+  call('/api/devices/energy' + (hours != null ? `?hours=${hours}` : ''))
 export const fetchLedger   = ()           => call('/api/ledger')
 export const fetchVehicles     = ()           => call('/api/vehicles')
 export const fetchControllable = ()           => call('/api/controllable')

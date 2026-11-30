@@ -6,16 +6,23 @@ import { RouterLink } from 'vue-router'
 import { fetchControllable } from '../api.js'
 import ControllableDeviceCard from '../components/ControllableDeviceCard.vue'
 import DeviceCard from '../components/DeviceCard.vue'
+import DeviceSavings from '../components/DeviceSavings.vue'
+import PurposeForecast from '../components/PurposeForecast.vue'
+import PurposeHistory from '../components/PurposeHistory.vue'
 import TimeSection from '../components/TimeSection.vue'
+import { useDeviceEnergy } from '../composables/useDeviceEnergy'
 import { useLiveDevices } from '../composables/useLiveDevices'
 import { planVersion } from '../composables/useStatus.js'
 import { deviceLink } from '../lib/deviceLinks'
+import { energyLine } from '../lib/energy'
 import { fmt } from '../lib/format'
-import { purposeOf } from '../lib/purposes'
+import { controlLevel, purposeOf } from '../lib/purposes'
 
 // The devices with one purpose (heating and cooling, appliances), whether
-// Nornwatt runs them or only measures them: what each does now, and what is
-// planned for the ones it runs.  A plug and the device behind it are one device.
+// Nornwatt runs them or only measures them, in the order of time like every
+// device page: what each does now, what is planned and expected (future),
+// what they consumed and what running them at the right time saved (past).
+// A plug and the device behind it are one device.
 const props = defineProps<{ purpose: 'heating_cooling' | 'appliance' }>()
 
 const status = inject('status') as Ref<Status | null>
@@ -23,6 +30,9 @@ const status = inject('status') as Ref<Status | null>
 // when the route changes, not keep the one the component was created with.
 const all = useLiveDevices(status, { primary: true })
 const live = computed(() => all.value.filter(d => purposeOf(d) === props.purpose))
+const { today } = useDeviceEnergy()
+/** The devices Nornwatt plans: only they can have saved something. */
+const run = computed(() => live.value.filter(d => controlLevel(d) !== 'measured'))
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const controllable = ref<any[]>([])
@@ -57,11 +67,13 @@ function note(d: { device_id: string, controlled_by?: string | null }): string |
 const WORDS = {
   heating_cooling: {
     plan: 'When each load is planned to run. Loads with a temperature band run when electricity is cheap or PV is available, and always before the temperature leaves the band.',
+    past: 'what they consumed and what running them at the right time saved',
     emptyTitle: 'No heating or cooling yet',
     empty: 'Add a heater, a boiler or an air conditioner, or mark a consumer (a heat pump that is only measured) as heating or cooling in its settings.',
   },
   appliance: {
     plan: 'When each load is planned to run.',
+    past: 'what they consumed',
     emptyTitle: 'No appliances yet',
     empty: 'Add the consumers of the house that have their own meter or plug, so their consumption is forecast one by one.',
   },
@@ -75,26 +87,36 @@ const empty = computed(() => loaded.value && status.value != null && !live.value
     <template v-if="live.length">
       <TimeSection when="now">
         <div class="dev-cards full">
-          <DeviceCard v-for="d in live" :key="d.device_id" :device="d" :to="deviceLink(d)" :note="note(d)" class="bg-card" />
+          <DeviceCard
+            v-for="d in live" :key="d.device_id" :device="d" :to="deviceLink(d)" :note="note(d)"
+            :today="energyLine(d.category, today[d.device_id])" class="bg-card"
+          />
         </div>
       </TimeSection>
 
-      <TimeSection when="future" hint="what is planned">
-        <div v-if="planned.length" class="full panel">
+      <TimeSection when="future" hint="what is planned and expected">
+        <div v-if="planned.length" class="full panel" data-testid="purpose-plan">
+          <h3>Plan</h3>
           <p class="panel-hint">{{ words.plan }}</p>
           <div class="ctrl-list">
-            <ControllableDeviceCard v-for="d in planned" :key="d.device_id" :device="d" />
+            <ControllableDeviceCard v-for="d in planned" :key="d.device_id" :device="d" :to="deviceLink(d)" />
           </div>
         </div>
-        <div v-else class="full panel">
-          <p class="panel-hint" style="margin:0">
-            Nornwatt only measures these devices; none of them is planned. What they are expected to consume is
-            part of the forecast on the <RouterLink class="section-link" to="/plan">Plan ›</RouterLink> page.
-          </p>
-        </div>
+        <PurposeForecast :devices="live" :planned="planned" />
       </TimeSection>
 
-      <p class="footnote">History, savings and what was learned are on each device's page.</p>
+      <TimeSection when="past" :hint="run.length ? words.past : 'what they consumed'">
+        <PurposeHistory :devices="live" />
+        <DeviceSavings
+          v-for="d in run" :key="d.device_id" :group="d.device_id" :anchor="'saved-' + d.device_id"
+          :title="(d.label ?? d.device_id) + ': what it saved'"
+        />
+        <p v-if="!run.length" class="section-note" data-testid="purpose-savings-none">
+          <b>What they saved:</b> Nornwatt only measures these devices. It decides nothing here, so there is nothing it
+          could have saved.
+        </p>
+        <p class="footnote">Each device's own history and what was learned about it are on its page.</p>
+      </TimeSection>
     </template>
 
     <div v-if="empty" class="panel empty-state">

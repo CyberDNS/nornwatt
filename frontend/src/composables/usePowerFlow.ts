@@ -28,6 +28,9 @@ export interface StatusDevice {
   is_virtual?: boolean
   /** What such a consumer is expected to draw right now (its forecast), W. */
   forecast_power_w?: number | null
+  /** What such a consumer draws right now: the measured consumption minus
+   *  the consumers with their own meter, W. */
+  derived_power_w?: number | null
 }
 
 export interface LedgerEntry {
