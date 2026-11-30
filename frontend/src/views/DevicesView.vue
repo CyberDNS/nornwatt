@@ -71,6 +71,7 @@ function sub(row: Row): string | null {
   const d = row.d
   if (d.category === 'charger') return row.nested ? 'plugged in here' : chargerOccupant(d.device_id) || null
   if (d.controlled_by) return `through ${labelOf(d.controlled_by)}`
+  if (d.calculated_from) return 'calculated'
   if (d.is_virtual) return 'no meter of its own'
   return null
 }

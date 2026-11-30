@@ -812,7 +812,7 @@ export default defineComponent({
             The forecast includes {{ fmt(model.rho * 100, 0) }} % of the {{ fmt(model.last_residual) }} kWh
             model error on {{ model.last_day }}, fading day by day.
           </template>
-          Trained on <code>{{ item.history_entity }}</code>
+          Trained on <template v-if="item.own_history">the hourly history Nornwatt keeps of this device (measured, and imported from Home Assistant where set up)</template><code v-else>{{ item.history_entity }}</code>
           <template v-if="item.subtract?.length"> minus
             <template v-for="(e, i) in item.subtract" :key="e"><code>{{ e }}</code><template v-if="i < item.subtract.length - 1">, </template></template>
             (consumers with their own forecast)</template>

@@ -18,7 +18,6 @@ from nornwatt.core.device_model import (
     parse_devices,
 )
 from nornwatt.loader.energy_dashboard import add_dashboard_consumers
-from nornwatt.plugins._homeassistant.client_types import EntityState
 from nornwatt.plugins.learned.forecast import LearnedConsumptionForecast
 from nornwatt.server import Application
 from nornwatt.storage.sqlite import HistoryRow
@@ -175,42 +174,6 @@ async def test_a_virtual_consumer_has_the_residual_as_its_history() -> None:
     assert len(fine) == 36 and fine[0]["pos_w"] == 550.0
     # A measured device keeps its own history.
     assert await app._virtual_history("rack", begin, NOW, hourly=True) is None
-
-
-# ── the present of a consumer without a meter ─────────────────────────────────
-
-
-class _LiveHA:
-    """Live states: the house at 650 W, the rack at 0.16 kW, the cooler unavailable."""
-
-    STATES = (
-        (HOUSE, "650.0", "W"),
-        (RACK, "0.16", "kW"),
-        ("sensor.cooler_power", "unavailable", "W"),
-    )
-
-    async def get_entity(self, entity_id):
-        for known, state, unit in self.STATES:
-            if known == entity_id:
-                return EntityState(state, {"unit_of_measurement": unit}, None, None, None)
-        return None
-
-
-async def test_a_virtual_consumer_draws_the_residual_right_now() -> None:
-    """The baseline's power is what is left of the measured consumption after
-    the consumers with their own meter, not its forecast."""
-    provider = LearnedConsumptionForecast(
-        "baseline_forecast", _LiveHA(), HOUSE, subtract=[RACK, "sensor.cooler_power", "sensor.gone"],
-        clock=lambda: NOW,
-    )
-    assert await provider.current_watts() == pytest.approx(490.0)
-
-    # More measured than the house consumes (meters disagree for a moment): nothing, not a negative load.
-    small = LearnedConsumptionForecast("f", _LiveHA(), RACK, subtract=[HOUSE], clock=lambda: NOW)
-    assert await small.current_watts() == 0.0
-
-    # No live value of the total: unknown, the UI falls back to the forecast.
-    assert await LearnedConsumptionForecast("f", _LiveHA(), "sensor.gone", clock=lambda: NOW).current_watts() is None
 
 
 async def test_the_energy_of_a_period_is_summed_per_device() -> None:

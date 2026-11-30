@@ -22,7 +22,6 @@ const props = defineProps<{
     power_w?: number | null
     is_virtual?: boolean
     forecast_power_w?: number | null
-    derived_power_w?: number | null
     soc_pct?: number | null
     available?: boolean
     control?: string | null

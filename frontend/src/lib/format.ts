@@ -16,20 +16,17 @@ interface Drawing {
   power_w?: number | null
   is_virtual?: boolean
   forecast_power_w?: number | null
-  derived_power_w?: number | null
 }
 
 /** The power a device draws now (W): measured, or for a consumer without a
- *  meter what is left of the measured consumption after the consumers with
- *  their own meter; its forecast when that cannot be read. */
+ *  meter what its forecast expects. */
 export function devicePowerW(d: Drawing): number | null | undefined {
-  return d.is_virtual ? d.derived_power_w ?? d.forecast_power_w ?? d.power_w : d.power_w
+  return d.is_virtual ? d.forecast_power_w ?? d.power_w : d.power_w
 }
 
-/** The same in words; not measured is marked ("≈ 380 W"). */
+/** The same in words; a forecast is marked ("≈ 380 W"). */
 export function fmtDevicePower(d: Drawing): string {
-  return d.is_virtual && (d.derived_power_w ?? d.forecast_power_w) != null
-    ? `≈ ${fmtPower(devicePowerW(d))}` : fmtPower(d.power_w)
+  return d.is_virtual && d.forecast_power_w != null ? `≈ ${fmtPower(d.forecast_power_w)}` : fmtPower(d.power_w)
 }
 
 /** An amount of energy: "0.84 kWh", "12.4 kWh", "153 kWh". */

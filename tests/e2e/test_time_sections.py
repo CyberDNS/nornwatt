@@ -268,6 +268,24 @@ def test_the_heating_page_reads_now_future_past(server, page) -> None:  # noqa: 
     assert page.errors == []
 
 
+def test_the_baseline_says_what_it_is_calculated_from(server, page) -> None:  # noqa: F811
+    expect = sync_api.expect
+    baseline = _device("baseline", "Baseline", "consumer", "appliance", power_w=240.0, calculated_from={
+        "meters": ["grid"], "solar": [], "batteries": ["bat"], "taken_off": ["hp", "cp"]})
+    status = {**STATUS, "devices": [*STATUS["devices"], baseline]}
+    page.route("**/api/status", lambda route: route.fulfill(json=status))
+    page.goto(f"{server}/#/devices")
+    row = page.get_by_test_id("devices-appliance").locator(".link-row", has_text="Baseline")
+    expect(row).to_contain_text("calculated")
+    expect(row).to_contain_text("240 W")
+    row.click()
+    expect(page.get_by_test_id("control-level")).to_have_text("Calculated, not measured")
+    expect(page.get_by_test_id("calculated-from")).to_contain_text("Grid meter")
+    expect(page.get_by_test_id("calculated-from")).to_contain_text("battery power of Battery")
+    expect(page.get_by_test_id("taken-off")).to_contain_text("Heat pump, Wallbox")
+    assert page.errors == []
+
+
 def test_every_device_row_says_what_it_did_today(server, page) -> None:  # noqa: F811
     expect = sync_api.expect
     page.goto(f"{server}/#/devices")

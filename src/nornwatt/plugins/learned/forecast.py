@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import math
+from collections.abc import Awaitable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -15,6 +15,12 @@ from ...core.learned_model import DaySample, LearnedModel, aggregate_days, fit
 from ...core.models import ForecastPoint, ForecastQuantity
 
 _log = logging.getLogger(__name__)
+
+HistorySource = Callable[[datetime, datetime], Awaitable[dict[datetime, float]]]
+"""Hourly mean power (W) by hour start in ``[start, end)``, from somewhere
+other than Home Assistant statistics: Nornwatt's own history of a device."""
+
+_PROVISIONAL_DAYS = 14
 
 # After a failed refit, wait this long before trying again.
 _RETRY_AFTER = timedelta(minutes=10)
@@ -228,6 +234,12 @@ class LearnedConsumptionForecast:
         (``HAClient`` or a test fake).
     history_entity:
         Power sensor whose hourly statistics are the training target.
+        ``None`` with a *history_source*.
+    history_source:
+        Where the hourly training target comes from instead: Nornwatt's own
+        history of a device (measured and imported hours).  Until enough
+        days are there and without a *fallback*, the forecast is the mean of
+        what the source has so far, per hour of the day.
     history_unit:
         ``None`` (default): Home Assistant converts the statistics to watts,
         whatever unit the sensor has, and energy meters (kWh/Wh) are read
@@ -262,8 +274,9 @@ class LearnedConsumptionForecast:
         self,
         forecast_id: str,
         ha_client: Any,
-        history_entity: str,
+        history_entity: str | None = None,
         *,
+        history_source: HistorySource | None = None,
         history_unit: str | None = None,
         subtract: list[str] | None = None,
         temperature_entity: str | None = None,
@@ -279,9 +292,12 @@ class LearnedConsumptionForecast:
     ) -> None:
         if history_unit not in (None, "W", "kW"):
             raise ValueError(f"history_unit must be 'W' or 'kW', got {history_unit!r}")
+        if (history_entity is None) == (history_source is None):
+            raise ValueError("a learned forecast needs history_entity or history_source, not both")
         self._id = forecast_id
         self._ha = ha_client
         self._history_entity = history_entity
+        self._history_source = history_source
         self._subtract = [e for e in dict.fromkeys(subtract or []) if e != history_entity]
         # None → let HA convert to W / Wh; else scale the raw mean ourselves.
         self._to_w = None if history_unit is None else (1000.0 if history_unit == "kW" else 1.0)
@@ -317,7 +333,7 @@ class LearnedConsumptionForecast:
         return self._id
 
     @property
-    def history_entity(self) -> str:
+    def history_entity(self) -> str | None:
         return self._history_entity
 
     @property
@@ -336,10 +352,55 @@ class LearnedConsumptionForecast:
         if model is None:
             if self._fallback is not None:
                 return await self._fallback.get_forecast(horizon)
+            if self._history_source is not None:
+                return await self._provisional(horizon)
             return []
 
         points, _ = await self._predict(model, horizon)
         return points
+
+    async def _provisional(self, horizon: timedelta) -> list[ForecastPoint]:
+        """Before the first fit: the mean of what was measured so far, per
+        hour of the day (the overall mean for an hour not seen yet)."""
+        assert self._history_source is not None
+        now = self._clock()
+        try:
+            watts = await self._history_source(now - timedelta(days=_PROVISIONAL_DAYS), now)
+        except Exception as exc:  # noqa: BLE001
+            _log.debug("%s: no history for a provisional forecast: %s", self._id, exc)
+            return []
+        if not watts:
+            return []
+        by_hour: dict[int, list[float]] = {}
+        for ts, w in watts.items():
+            by_hour.setdefault(ts.astimezone().hour, []).append(w)
+        overall = sum(watts.values()) / len(watts)
+        start = now.replace(minute=0, second=0, microsecond=0)
+        n_hours = max(1, int(horizon.total_seconds() / 3600)) + 1
+        points = []
+        for h in range(n_hours):
+            ts = start + timedelta(hours=h)
+            values = by_hour.get(ts.astimezone().hour)
+            mean = sum(values) / len(values) if values else overall
+            points.append(ForecastPoint(timestamp=ts, value=max(mean, 0.0) / 1000.0))
+        return points
+
+    async def _statistics(self, ids: list[str], start: datetime) -> tuple[dict[str, Any], float]:
+        """Hourly statistics of *ids* from *start*, and the factor to watts."""
+        if not ids or self._ha is None:
+            return {}, 1.0
+        if self._to_w is None:
+            return await self._ha.get_statistics(
+                ids, start=start, period="hour", types=_STAT_TYPES, units=_STAT_UNITS,
+            ), 1.0
+        return await self._ha.get_statistics(ids, start=start, period="hour"), self._to_w
+
+    async def _target(self, stats: dict[str, Any], scale: float,
+                      start: datetime, end: datetime) -> dict[datetime, float]:
+        """The hourly training target (W) before anything is subtracted."""
+        if self._history_source is not None:
+            return dict(await self._history_source(start, end))
+        return hourly_watts(stats.get(self._history_entity, []), scale)
 
     async def _predict(
         self, model: LearnedModel, horizon: timedelta
@@ -398,52 +459,14 @@ class LearnedConsumptionForecast:
         """Fetch hourly statistics and return the usable ``DaySample`` list."""
         return (await self._fetch_history())[0]
 
-    async def current_watts(self) -> float | None:
-        """What the consumer draws right now (W): the live value of the
-        history entity minus the live values of the subtracted meters.  This
-        is the present of a consumer that has no meter of its own.  ``None``
-        when the history entity has no live power value (an energy meter, an
-        unavailable sensor)."""
-        # Asked with every status: only from the state cache, never one
-        # request per sensor.
-        if getattr(self._ha, "cache_ready", True) is False:
-            return None
-        total = await self._live_watts(self._history_entity)
-        if total is None:
-            return None
-        for entity_id in self._subtract:
-            # A subtracted meter without a value is taken as drawing nothing.
-            total -= await self._live_watts(entity_id) or 0.0
-        return max(total, 0.0)
-
-    async def _live_watts(self, entity_id: str) -> float | None:
-        try:
-            entity = await self._ha.get_entity(entity_id)
-            value = float(entity.state)
-        except (AttributeError, TypeError, ValueError):
-            return None
-        except Exception as exc:  # noqa: BLE001
-            _log.debug("No live value of %s: %s", entity_id, exc)
-            return None
-        unit = self._to_w or {"W": 1.0, "kW": 1000.0}.get(
-            str(entity.attributes.get("unit_of_measurement")))
-        return None if unit is None or math.isnan(value) else value * unit
-
     async def hourly_history(self, start: datetime, end: datetime) -> dict[datetime, float]:
         """Mean power (W) per hour in ``[start, end)`` as the model sees it:
         the history entity minus the subtracted meters.  This is the measured
         past of a consumer that has no meter of its own."""
         first = start.replace(minute=0, second=0, microsecond=0)
-        ids = [self._history_entity, *self._subtract]
-        if self._to_w is None:
-            stats = await self._ha.get_statistics(
-                ids, start=first, period="hour", types=_STAT_TYPES, units=_STAT_UNITS,
-            )
-            scale = 1.0
-        else:
-            stats = await self._ha.get_statistics(ids, start=first, period="hour")
-            scale = self._to_w
-        power = hourly_watts(stats.get(self._history_entity, []), scale)
+        ids = [e for e in (self._history_entity, *self._subtract) if e]
+        stats, scale = await self._statistics(ids, first)
+        power = await self._target(stats, scale, first, end)
         if self._subtract:
             power, _gaps = residual_watts(
                 power, {e: hourly_watts(stats.get(e, []), scale) for e in self._subtract},
@@ -453,21 +476,12 @@ class LearnedConsumptionForecast:
     async def _fetch_history(self) -> tuple[list[DaySample], list[DaySample]]:
         """Fetch hourly statistics; return ``(usable days, excluded days)``."""
         now = self._clock()
-        ids = [self._history_entity, *self._subtract]
+        ids = [e for e in (self._history_entity, *self._subtract) if e]
         if self._temperature_entity and self._temperature_entity not in ids:
             ids.append(self._temperature_entity)
         ids += [r.entity for r in self._exclude_when if r.entity not in ids]
-        if self._to_w is None:
-            stats = await self._ha.get_statistics(
-                ids, start=now - self._history, period="hour",
-                types=_STAT_TYPES, units=_STAT_UNITS,
-            )
-            scale = 1.0
-        else:
-            stats = await self._ha.get_statistics(ids, start=now - self._history, period="hour")
-            scale = self._to_w
-
-        power = hourly_watts(stats.get(self._history_entity, []), scale)
+        stats, scale = await self._statistics(ids, now - self._history)
+        power = await self._target(stats, scale, now - self._history, now)
         gaps: set[datetime] = set()
         if self._subtract:
             power, gaps = residual_watts(
@@ -517,10 +531,14 @@ class LearnedConsumptionForecast:
         summary = {
             "id": self._id,
             "history_entity": self._history_entity,
+            # Learned from Nornwatt's own history of the device, not from a sensor.
+            "own_history": self._history_source is not None,
             "subtract": list(self._subtract),
             "temperature_entity": self._temperature_entity,
             "weather_entity": self._weather_entity,
-            "status": "fitted" if model else ("fallback" if self._fallback else "no_model"),
+            "status": "fitted" if model else (
+                "fallback" if self._fallback else
+                "provisional" if self._history_source is not None else "no_model"),
             "refitting": self._refit_task is not None and not self._refit_task.done(),
             "refit_interval_h": self._refit_interval.total_seconds() / 3600.0,
             "last_error": self._last_error,

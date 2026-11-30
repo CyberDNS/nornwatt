@@ -226,7 +226,8 @@ def test_fresh_install_is_set_up_in_the_ui(fresh_app, fake_ha, page) -> None:
         assert time.monotonic() < deadline, (status, created)
         time.sleep(0.5)
     assert status["configuration"] == {
-        "state": "running", "problems": [], "devices": 1,
+        # The meter, and the household baseline every house with a meter has.
+        "state": "running", "problems": [], "devices": 2,
         "homeassistant": {"source": "config", "label": fake_ha},
     }
     page.get_by_role("link", name="Plan", exact=True).click()

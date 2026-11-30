@@ -117,17 +117,15 @@ const noFuture = computed(() => {
     default: return 'Nornwatt does not control this device and has no forecast for it yet.'
   }
 })
-// A consumer without a meter: what is left of the measured consumption right
-// now, next to what its forecast expects for this hour.
-const expected = computed(() => {
-  const d = device.value
-  if (!d?.is_virtual) return null
-  const forecast = d.forecast_power_w != null ? `forecast for this hour ${fmtPower(d.forecast_power_w)}` : null
-  if (d.derived_power_w != null) {
-    return [`about ${fmtPower(d.derived_power_w)} now: the measured consumption minus the consumers with their own meter`, forecast]
-      .filter(Boolean).join(' · ')
-  }
-  return forecast ? `not measured · ${forecast}` : null
+// A consumer without a meter: what its forecast expects it to draw now.
+const expected = computed(() => (device.value?.is_virtual && device.value.forecast_power_w != null
+  ? `about ${fmtPower(device.value.forecast_power_w)} expected now (not measured)` : null))
+// The household baseline: what it is calculated from, by name.
+const calculated = computed(() => {
+  const c = device.value?.calculated_from
+  if (!c) return null
+  const names = (ids: string[]) => ids.map(i => devices.value.find(d => d.device_id === i)?.label ?? i)
+  return { meters: names(c.meters), solar: names(c.solar), batteries: names(c.batteries), takenOff: names(c.taken_off) }
 })
 const noSavings = computed(() => {
   if (category.value === 'battery') return null // linked to the batteries together, below
@@ -152,7 +150,21 @@ const noLearned = computed(() => {
         <DeviceCard :device="device" :note="note" :resting="resting" :today="energyLine(category, today[id])" class="bg-card">
           <dl class="facts">
             <div><dt>Kind</dt><dd>{{ KIND_TITLES[category ?? ''] ?? 'Device' }}</dd></div>
-            <div><dt>Nornwatt</dt><dd data-testid="control-level">{{ device.is_virtual ? 'No meter of its own, derived' : CONTROL_TITLES[level] }}</dd></div>
+            <div><dt>Nornwatt</dt><dd data-testid="control-level">{{ calculated ? 'Calculated, not measured' : device.is_virtual ? 'No meter of its own, derived' : CONTROL_TITLES[level] }}</dd></div>
+            <template v-if="calculated">
+              <div data-testid="calculated-from">
+                <dt>Consumption behind</dt>
+                <dd>
+                  {{ calculated.meters.join(', ') }}
+                  <span v-if="calculated.solar.length" class="link-row-sub calc-part">+ {{ calculated.solar.join(', ') }}</span>
+                  <span v-if="calculated.batteries.length" class="link-row-sub calc-part"> − battery power of {{ calculated.batteries.join(', ') }}</span>
+                </dd>
+              </div>
+              <div data-testid="taken-off">
+                <dt>Minus the devices with their own meter</dt>
+                <dd>{{ calculated.takenOff.length ? calculated.takenOff.join(', ') : 'none' }}</dd>
+              </div>
+            </template>
             <div v-if="through" data-testid="switched-through">
               <dt>Switched through</dt>
               <dd>
@@ -231,3 +243,7 @@ const noLearned = computed(() => {
   </div>
   <div v-else class="text-muted-foreground py-4 text-sm">Loading…</div>
 </template>
+
+<style scoped>
+.calc-part { white-space: normal; }
+</style>
