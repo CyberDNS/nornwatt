@@ -19,6 +19,9 @@ export function series() {
     export: token('--series-export', '#e87ba4'),
     home: token('--series-home', '#6250d6'),
     car: token('--series-car', '#1baf7a'),
+    heating: token('--series-heating', '#eb6834'),
+    /** The grid on a second tariff, next to `import`. */
+    importAlt: token('--series-import-alt', '#a3302f'),
     saving: token('--series-saving', '#008300'),
     neutral: token('--series-neutral', '#8b93a7'),
   }

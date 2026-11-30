@@ -94,9 +94,20 @@ from ..core.device_model import (
     DeviceCategory,
     DeviceConfigError,
     DeviceSpec,
+    Purpose,
     controlled_devices,
     device_purpose,
     parse_time_of_day,
+)
+from ..core.energy_flows import (
+    BATTERY,
+    EXPORT,
+    GRID_PREFIX,
+    HOUSEHOLD,
+    SOLAR,
+    FlowBucket,
+    MeasuredLoad,
+    summarize,
 )
 from ..core.event import DeviceStateEvent, EventBus, PlanUpdatedEvent
 from ..core.execution_log import DeviceTick, ExecutionLog
@@ -148,6 +159,7 @@ from ..core.savings import (
     SavingsTracker,
     day_ahead_window_end,
     planned_saving,
+    slot_start,
 )
 from ..core.tariff import TariffModel
 from ..core.topology import TopologyNode
@@ -322,6 +334,16 @@ def _bucket_start(ts: datetime, bucket: str) -> datetime:
         day -= timedelta(days=day.weekday())
     # A naive datetime is read as local time (correct across DST changes).
     return datetime(day.year, day.month, day.day).astimezone()
+
+
+_FLOW_NODE_LABELS = {
+    SOLAR: "Solar",
+    BATTERY: "Batteries",
+    EXPORT: "To the grid",
+    HOUSEHOLD: "Household",
+    Purpose.HEATING_COOLING.value: "Heating and cooling",
+    Purpose.MOBILITY.value: "Cars",
+}
 
 
 @dataclasses.dataclass
@@ -3097,7 +3119,6 @@ class Application:
         failure leaves the recorded slots untouched."""
         from zoneinfo import ZoneInfo
 
-        from ..core.savings import slot_start
         from ..core.savings_rebuild import (
             HistoryBucket,
             RebuildSession,
@@ -4020,6 +4041,31 @@ class Application:
         async def get_forecast() -> dict:
             """Last forecast snapshot aligned to the active plan timesteps."""
             return await self._aligned_forecast()
+
+        @api.get("/api/energy")
+        async def get_energy(start: datetime | None = None, end: datetime | None = None) -> dict:
+            """Where the energy of a period came from and where it went.
+
+            ``series``: per bucket the solar production, the consumption by
+            purpose (``household``, ``heating_cooling``, ``mobility``) and the
+            batteries' state of charge.  ``tariffs``: grid energy and its cost
+            per tariff.  ``nodes`` / ``flows``: energy from each source (solar,
+            the grid per tariff, the batteries) to each sink, in kWh.
+
+            *start* defaults to the last local midnight, *end* to now (naive
+            = UTC).  5-minute buckets for up to 3 days that tier still covers,
+            hourly buckets beyond.
+            """
+            now = datetime.now(UTC)
+            end_ = min(_as_utc(end), now) if end is not None else now
+            if start is not None:
+                start_ = _as_utc(start)
+            else:
+                local = datetime.now().astimezone()
+                start_ = local.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(UTC)
+            if end_ - start_ > timedelta(days=366):
+                raise HTTPException(status_code=400, detail="window is limited to a year")
+            return await self._energy_flows(start_, max(end_, start_))
 
         @api.get("/api/learned")
         async def get_learned(summary: bool = False, device_id: str | None = None) -> JSONResponse:
@@ -5353,6 +5399,228 @@ class Application:
         ]
         return sum(vals) if vals else None
 
+    def _tariff_label(self, tariff_id: str) -> str:
+        """Display name of a tariff: its ``label``, or its id as words."""
+        raw = (self._cfg.tariffs or {}).get(tariff_id) or {}
+        return str(raw.get("label") or tariff_id.replace("_", " ").capitalize())
+
+    def _flow_loads(self) -> list[tuple[str, str, str | None]]:
+        """The loads the energy flows show apart from the household, as
+        ``(device_id, purpose, own tariff)``: the chargers, and everything
+        for heating and cooling.  A switch counts for the device it switches
+        (see ``_energy_flows``); a consumer whose meter is part of another
+        counted one is left out."""
+        specs = self._cfg.devices
+        own_tariff = {
+            did: tariff_id
+            for tariff_id, ids in self._secondary_consumers().items() for did in ids
+        }
+        shown = (Purpose.MOBILITY, Purpose.HEATING_COOLING)
+        out: list[tuple[str, str, str | None]] = []
+        for device in self._registry.all():
+            spec = specs.get(device.device_id)
+            if spec is None or device.category in (
+                DeviceCategory.VEHICLE, DeviceCategory.METER, DeviceCategory.PV,
+                DeviceCategory.BATTERY, DeviceCategory.SENSOR,
+            ):
+                continue
+            purpose = device_purpose(spec, specs)
+            if purpose not in shown:
+                continue
+            parent = specs.get(spec.included_in) if spec.included_in else None
+            if parent is not None and device_purpose(parent, specs) in shown:
+                continue
+            out.append((device.device_id, purpose.value, own_tariff.get(device.device_id)))
+        return out
+
+    async def _energy_flows(self, start: datetime, end: datetime) -> dict[str, Any]:
+        """Where the energy in ``[start, end)`` came from and where it went
+        (``core/energy_flows``): consumption by purpose per bucket, grid energy
+        and cost per tariff, and the flows between sources and sinks."""
+        default_tariff = self._cfg.default_tariff_id or next(iter(self._tariffs), "") or "default"
+        now = datetime.now(UTC)
+        hourly = end - start > timedelta(days=3) or start < now - HISTORY_5M_RETENTION
+        bucket_h = 1.0 if hourly else 5.0 / 60.0
+
+        async def series(device_id: str) -> dict[datetime, Any]:
+            rows = await self._storage.query_history(device_id, start, end, hourly=hourly)
+            return {r.timestamp: r for r in rows if start <= r.timestamp < end}
+
+        def kw(rows: dict[datetime, Any], t: datetime) -> float:
+            row = rows.get(t)
+            return (row.power_w or 0.0) / 1000.0 if row is not None else 0.0
+
+        grid = await series(self._grid_meter_id) if self._grid_meter_id else {}
+        pv = [await series(d.device_id) for d in self._registry.by_category(DeviceCategory.PV)]
+        batteries = {sc.device_id: (sc, await series(sc.device_id)) for sc in self._storage_constraints}
+
+        # A switch and the device it switches are one load: the one with readings.
+        specs = self._cfg.devices
+        loads: dict[str, tuple[str, str | None, dict[datetime, Any]]] = {}
+        for device_id, purpose, tariff_id in self._flow_loads():
+            rows = await series(device_id)
+            if any(r.power_w for r in rows.values()):
+                loads[device_id] = (purpose, tariff_id, rows)
+        for device_id in list(loads):
+            spec = specs.get(device_id)
+            if spec is not None and spec.controlled_by in loads:
+                del loads[spec.controlled_by]
+
+        # Prices: the default tariff's per accounting slot as it was booked,
+        # the others from their tariff; the current price where neither knows.
+        current = await self._fetch_tariff_prices(now)
+        slots = await self._storage.query_savings_slots(start - timedelta(hours=1), end)
+        step = self._savings._step_minutes
+        booked = {r["slot_start"]: r["import_price"] for r in slots if r.get("import_price")}
+        hour_price: dict[tuple[str, datetime], float | None] = {}
+
+        async def price(tariff_id: str, t: datetime) -> float | None:
+            if tariff_id == default_tariff:
+                return booked.get(slot_start(t, step)) or current.get(tariff_id)
+            key = (tariff_id, t.replace(minute=0, second=0, microsecond=0))
+            if key not in hour_price:
+                value: float | None = None
+                tariff = self._tariffs.get(tariff_id)
+                if tariff is not None:
+                    with contextlib.suppress(Exception):
+                        value = await tariff.price_at(key[1])
+                hour_price[key] = value if value and value > 0.0 else current.get(tariff_id)
+            return hour_price[key]
+
+        tariff_ids = list(dict.fromkeys([default_tariff, *(t for _, t, _ in loads.values() if t)]))
+        capacity = sum(sc.capacity_kwh for sc, _ in batteries.values())
+        buckets: list[FlowBucket] = []
+        for t in sorted(grid):
+            if grid[t].power_w is None:
+                continue
+            soc = [
+                (rows[t].soc_pct, sc.capacity_kwh) for sc, rows in batteries.values()
+                if t in rows and rows[t].soc_pct is not None
+            ]
+            buckets.append(FlowBucket(
+                start=t,
+                hours=bucket_h,
+                grid_kw=grid[t].power_w / 1000.0,
+                solar_kw=sum(abs(kw(rows, t)) for rows in pv),
+                battery_kw=sum(kw(rows, t) for _, rows in batteries.values()),
+                loads=[
+                    MeasuredLoad(purpose, max(kw(rows, t), 0.0), tariff_id)
+                    for purpose, tariff_id, rows in loads.values()
+                ],
+                prices={
+                    tid: p for tid in tariff_ids if (p := await price(tid, t)) is not None
+                },
+                soc_pct=(
+                    sum(s * c for s, c in soc) / sum(c for _, c in soc)
+                    if soc and len(soc) == len(batteries) and capacity > 0 else None
+                ),
+            ))
+        summary = summarize(buckets, default_tariff)
+
+        own_tariff_loads: dict[str, list[str]] = defaultdict(list)
+        for device_id, (_, tariff_id, _) in loads.items():
+            if tariff_id:
+                own_tariff_loads[tariff_id].append(self._label(device_id))
+        several = len(summary.grid_kwh.keys() | set(tariff_ids)) > 1
+
+        def node_label(node: str) -> str:
+            if node.startswith(GRID_PREFIX):
+                return f"Grid · {self._tariff_label(node[len(GRID_PREFIX):])}" if several else "Grid"
+            return _FLOW_NODE_LABELS.get(node, node.replace("_", " ").capitalize())
+
+        # Sources, then the batteries, then the sinks; a load on its own
+        # tariff ends up next to its tariff's grid.
+        sinks = [HOUSEHOLD, Purpose.MOBILITY.value, Purpose.HEATING_COOLING.value, EXPORT]
+        ranks = [SOLAR, *(f"{GRID_PREFIX}{t}" for t in tariff_ids), BATTERY, *sinks]
+        nodes = sorted(
+            {n for pair in summary.flows for n in pair},
+            key=lambda n: (ranks.index(n) if n in ranks else len(ranks), n),
+        )
+        return {
+            "start": start.isoformat(),
+            "end": end.isoformat(),
+            "resolution": "1h" if hourly else "5m",
+            "bucket_minutes": 60 if hourly else 5,
+            "series": [
+                {
+                    "t": b.start.isoformat(),
+                    "solar_kw": round(b.solar_kw, 4),
+                    "soc_pct": None if b.soc_pct is None else round(b.soc_pct, 1),
+                    "purposes_kw": {k: round(v, 4) for k, v in b.purposes_kw.items()},
+                }
+                for b in summary.series
+            ],
+            "totals": {
+                "solar_kwh": round(summary.solar_kwh, 3),
+                "export_kwh": round(summary.export_kwh, 3),
+                "import_kwh": round(sum(summary.grid_kwh.values()), 3),
+                "used_kwh": round(sum(summary.purposes_kwh.values()), 3),
+                "purposes_kwh": {k: round(v, 3) for k, v in summary.purposes_kwh.items()},
+            },
+            "tariffs": [
+                {
+                    "tariff_id": tid,
+                    "label": self._tariff_label(tid),
+                    "default": tid == default_tariff,
+                    "devices": own_tariff_loads.get(tid, []),
+                    "import_kwh": round(summary.grid_kwh.get(tid, 0.0), 3),
+                    "cost_eur": (
+                        None if (c := summary.grid_cost.get(tid, 0.0)) is None else round(c, 4)
+                    ),
+                }
+                for tid in tariff_ids
+            ],
+            "nodes": [
+                {
+                    "id": n, "label": node_label(n),
+                    "kind": "source" if n == SOLAR or n.startswith(GRID_PREFIX)
+                    else "storage" if n == BATTERY else "sink",
+                }
+                for n in nodes
+            ],
+            "flows": [
+                {"source": s, "target": t, "kwh": round(v, 3)}
+                for (s, t), v in sorted(summary.flows.items()) if v >= 0.0005
+            ],
+        }
+
+    async def _other_tariff_prices(self, timestamps: list[datetime]) -> list[dict[str, Any]]:
+        """Import prices of the tariffs next to the default one that a load
+        is billed on, aligned to *timestamps* (for "Prices ahead")."""
+        out: list[dict[str, Any]] = []
+        for tariff_id, device_ids in self._secondary_consumers().items():
+            tariff = self._tariffs.get(tariff_id)
+            if tariff is None:
+                continue
+            try:
+                pts = sorted(await tariff.price_schedule(self._horizon), key=lambda p: p.timestamp)
+            except Exception as exc:  # noqa: BLE001
+                _log.debug("No price schedule of tariff %s: %s", tariff_id, exc)
+                continue
+            if not pts:
+                continue
+
+            def at(ts: datetime, pts: list[TariffPoint] = pts) -> float:
+                prev = pts[0]
+                for p in pts:
+                    if p.timestamp > ts:
+                        break
+                    prev = p
+                return float(prev.price_eur_per_kwh)
+
+            prices = [round(at(t), 5) for t in timestamps]
+            if not any(p > 0.0 for p in prices):
+                continue
+            out.append({
+                "tariff_id": tariff_id,
+                "label": self._tariff_label(tariff_id),
+                "devices": [self._label(d) for d in device_ids],
+                "prices": prices,
+                # A price that never changes is a figure, not a curve.
+                "fixed": max(prices) - min(prices) < 1e-6,
+            })
+        return out
+
     async def _aligned_forecast(self) -> dict:
         """Last forecast snapshot aligned to the active plan timesteps.
 
@@ -5362,7 +5630,7 @@ class Application:
         if plan is None or not plan.intents:
             return {"timestamps": [], "prices": [], "export_prices": [],
                     "pv_kw": [], "consumption_kw": [], "step_minutes": self._optimizer._step_min,
-                    "storage_capacity": {}}
+                    "storage_capacity": {}, "tariff_prices": []}
 
         # Deduplicate and sort plan timestamps
         timestamps = sorted({i.timestep for i in plan.intents})
@@ -5465,6 +5733,11 @@ class Application:
 
         return {
             "consumption_by_device": by_device,
+            "default_tariff": {
+                "tariff_id": self._cfg.default_tariff_id,
+                "label": self._tariff_label(self._cfg.default_tariff_id or ""),
+            },
+            "tariff_prices": await self._other_tariff_prices(timestamps),
             "timestamps":    [t.isoformat() for t in timestamps],
             "prices":        [nn_value(pts_price, t) for t in timestamps],
             "price_is_estimated": [nn_flag(self._last_price_estimated_by_ts, t) for t in timestamps],

@@ -100,7 +100,7 @@ export interface Status {
 export type FlowTone = 'ok' | 'bad' | 'accent' | 'muted'
 
 export interface FlowTile {
-  id: 'solar' | 'grid' | 'battery' | 'ev' | 'home'
+  id: 'solar' | 'grid' | 'battery' | 'ev' | 'heating' | 'home'
   label: string
   w: number
   dir: string
@@ -124,7 +124,15 @@ export function usePowerFlow(status: Ref<Status | null>) {
     const bat = sum('battery')
     const ev = sum('charger')
     const grid = s.grid_power_w ?? 0
-    const home = grid - pv - bat - ev
+    // Heating and cooling with a meter of its own.  A switch that executes
+    // another device's plan is part of that device, not a load of its own.
+    const heaters = devices.value.filter(d => purposeOf(d) === 'heating_cooling'
+      && !(d.category === 'switch' && (d.controls?.length ?? 0) > 0))
+    const heating = Math.max(heaters.reduce((a, d) => a + Math.max(d.power_w ?? 0, 0), 0), 0)
+    // The household is what the measured groups leave of the consumption.
+    const consumed = Math.max(grid - pv - bat - ev, 0)
+    const shownHeating = Math.min(heating, consumed)
+    const home = consumed - shownHeating
 
     const out: FlowTile[] = [
       { id: 'solar', label: 'Solar', w: Math.abs(pv),
@@ -142,7 +150,11 @@ export function usePowerFlow(status: Ref<Status | null>) {
       out.push({ id: 'ev', label: 'Cars', w: Math.abs(ev),
         dir: ev > IDLE_W ? 'charging' : 'idle', tone: ev > IDLE_W ? 'ok' : 'muted' })
     }
-    out.push({ id: 'home', label: 'Home', w: Math.max(home, 0), dir: 'consuming', tone: 'muted' })
+    if (heaters.length) {
+      out.push({ id: 'heating', label: 'Heating & cooling', w: shownHeating,
+        dir: shownHeating > IDLE_W ? 'running' : 'idle', tone: 'muted' })
+    }
+    out.push({ id: 'home', label: heaters.length ? 'Household' : 'Home', w: home, dir: 'consuming', tone: 'muted' })
     return out
   })
 

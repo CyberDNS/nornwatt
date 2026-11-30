@@ -18,6 +18,14 @@ export const fetchForecast = ()           => call('/api/forecast')
 // or hourly buckets by the range.
 export const fetchHistory  = (hours, ids = []) =>
   call(`/api/history?hours=${hours}` + (ids.length ? `&device_ids=${encodeURIComponent(ids.join(','))}` : ''))
+// Where the energy of a period came from and went (default: today so far).
+/** @param {Date} [start] @param {Date} [end] */
+export const fetchEnergy = (start, end) => {
+  const q = new URLSearchParams()
+  if (start) q.set('start', start.toISOString())
+  if (end) q.set('end', end.toISOString())
+  return call('/api/energy' + (q.size ? `?${q}` : ''))
+}
 export const fetchLedger   = ()           => call('/api/ledger')
 export const fetchVehicles     = ()           => call('/api/vehicles')
 export const fetchControllable = ()           => call('/api/controllable')
