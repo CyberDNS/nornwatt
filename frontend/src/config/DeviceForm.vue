@@ -174,6 +174,7 @@ export default defineComponent({
     }
     onMounted(loadImport)
 
+    const isBaseline = computed(() => form.type === 'baseline')
     const learningKind = computed(() => schema.value.learning_kinds[form.category] ?? '')
     const showForecast = computed(() => form.category === 'consumer' || form.forecast != null)
     const showLearning = computed(() => !!learningKind.value || form.learning !== true)
@@ -205,7 +206,7 @@ export default defineComponent({
              allBuiltIn, gridConnection,
              bindingSpecs, setBinding, connectionSpecs, connectionValues, setConnections,
              controlled, controlSpec,
-             learningKind, showForecast, showLearning, advancedSpecs, idProblem, state, save, remove,
+             isBaseline, learningKind, showForecast, showLearning, advancedSpecs, idProblem, state, save, remove,
              historyFields, asBinding, setHistoryField, ownEntities, importStatus, importBusy, importAction,
              runHistoryImport, removeHistoryImport }
   },
@@ -340,7 +341,9 @@ export default defineComponent({
           </div>
           <div class="cfg-hint">{{ learningKind === 'thermal_load'
             ? 'Learn how fast the temperature changes while running and while off; the configured rates are used until a model is fitted.'
-            : 'Learn the consumption forecast from the device\'s power sensor in Home Assistant.' }}</div>
+            : isBaseline
+              ? 'The baseline\'s forecast is always learned, from the history Nornwatt keeps of it. Only the temperature, weather, days and exclusion options apply here.'
+              : 'Learn the consumption forecast from the device\'s power sensor in Home Assistant.' }}</div>
         </div>
         <div v-if="showForecast" class="cfg-field cfg-wide">
           <div class="cfg-label" role="group" aria-label="forecast">
@@ -354,7 +357,13 @@ export default defineComponent({
 
     <section v-if="historyFields">
       <h3>Past data from Home Assistant</h3>
-      <p class="cfg-hint">
+      <p v-if="isBaseline" class="cfg-hint">
+        Optional, for learning and charts. The baseline has no sensor of its own: name the sensor of the
+        <b>whole consumption</b> behind the household meter. Nornwatt takes off, hour by hour, what the devices with
+        their own meter consumed, and imports what is left (up to 2 years back). The result is first compared with
+        the baseline Nornwatt calculates itself: a sensor that does not fit is refused.
+      </p>
+      <p v-else class="cfg-hint">
         Optional, for learning and charts. Imports this device's hourly history from Home Assistant once
         (up to 2 years back), so learning starts with data instead of from zero. Nornwatt keeps measuring
         the device as before; this is only about the time before. The entities are first compared with
@@ -365,7 +374,7 @@ export default defineComponent({
       </p>
       <div class="cfg-caps">
         <div v-for="(f, key) in historyFields" :key="key" class="cfg-cap">
-          <div class="cfg-cap-name">{{ f.label }} <code class="cfg-key">{{ key }}</code></div>
+          <div class="cfg-cap-name">{{ isBaseline && key === 'power' ? 'Whole consumption behind the meter' : f.label }} <code class="cfg-key">{{ key }}</code></div>
           <SchemaForm :specs="f.specs" :model-value="asBinding(form.history?.[key])"
                       :key-prefix="'history-' + key + ':'" :show-keys="false"
                       @update:model-value="setHistoryField(key, $event)" />

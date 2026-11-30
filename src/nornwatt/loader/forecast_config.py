@@ -10,6 +10,11 @@ single Home Assistant power sensor (``homeassistant_sensor``) gets a
 model is fitted.  ``learning:`` may also be a dict of extra options for the
 learned forecast (``temperature_entity``, ``history_days``, …).
 
+**The baseline learns from its own history.**  The built-in baseline device
+(``type: baseline``, ``loader/baseline.py``) gets a ``learned`` forecast on
+the hourly history Nornwatt keeps of it; ``learning:`` holds its options and a
+declared forecast is its fallback.
+
 **``subtract: [auto]`` is resolved.**  A learned forecast whose ``subtract``
 list contains ``auto`` (a residual such as the household baseline) gets the
 history entity of every other consumer on the same tariff whose effective
@@ -22,8 +27,10 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..core.baseline import VIRTUAL_TYPE, is_baseline
 from ..core.config import AppConfig
 from ..core.device_model import Capability, DeviceCategory, DeviceSpec
+from .baseline import baseline_forecast_cfg
 
 AUTO = "auto"
 
@@ -62,10 +69,31 @@ def effective_forecast_configs(app_config: AppConfig) -> dict[str, dict[str, Any
     """Forecast config per device id, for every device that has one."""
     default_tariff = app_config.default_tariff_id
     forecasts: dict[str, dict[str, Any]] = {}
+    baselines = [s for s in app_config.devices.values() if is_baseline(s)]
     for device_id, spec in app_config.devices.items():
+        if is_baseline(spec):
+            continue
         fc = default_learning_cfg(spec)
         if fc is not None:
             forecasts[device_id] = fc
+    # Only the first one computes anything (loader/baseline.ensure_baseline).
+    for spec in baselines[:1]:
+        fc = baseline_forecast_cfg(spec)
+        # A consumer without a meter cannot be taken off the baseline live,
+        # so its consumption is part of what the baseline measures.  Its own
+        # forecast is added to the plan, so the baseline's learning takes its
+        # history off, hour by hour.
+        own_tariff = spec.tariff or default_tariff
+        entities = [
+            str(other_fc["history_entity"])
+            for other_id, other_fc in forecasts.items()
+            if (other := app_config.devices[other_id]).type == VIRTUAL_TYPE
+            and other_fc.get("type") == "learned" and other_fc.get("history_entity")
+            and (other.tariff or default_tariff) == own_tariff
+        ]
+        if entities:
+            fc["subtract"] = list(dict.fromkeys(entities))
+        forecasts[spec.id] = fc
 
     def tariff(device_id: str) -> Any:
         return app_config.devices[device_id].tariff or default_tariff

@@ -79,6 +79,7 @@ from ..assets.loader import (
 )
 from ..assets.threshold import ThresholdControlContributor
 from ..config.yaml import YamlConfigLoader, fallback_config
+from ..core.baseline import BaselineInputs, is_baseline, taken_off
 from ..core.change_gate import ChangeGate
 from ..core.composition import compose
 from ..core.config import AppConfig
@@ -99,6 +100,7 @@ from ..core.device_model import (
     device_purpose,
     parse_time_of_day,
 )
+from ..core.device_model import Capability as _Capability
 from ..core.energy_flows import (
     BATTERY,
     EXPORT,
@@ -164,6 +166,7 @@ from ..core.savings import (
 from ..core.tariff import TariffModel
 from ..core.topology import TopologyNode
 from ..core.vehicles import MANUAL, ChargingSession, SessionChange
+from ..loader.baseline import ensure_baseline
 from ..loader.device_loader import (
     build,
     build_device_forecast_map,
@@ -726,21 +729,6 @@ async def _virtual_forecast_power_w(spec: DeviceSpec | None, provider: Any) -> f
         return None
 
 
-async def _virtual_power_w(spec: DeviceSpec | None, provider: Any) -> float | None:
-    """What a consumer without a meter (``generic_consumer``) draws right now:
-    the measured total minus the consumers that have their own meter, from
-    the live values its learned forecast is built on.  ``None`` for every
-    other device, and when that cannot be read."""
-    if spec is None or spec.type != "generic_consumer" or not hasattr(provider, "current_watts"):
-        return None
-    try:
-        watts = await provider.current_watts()
-    except Exception as exc:  # noqa: BLE001
-        _log.debug("Could not compute the residual power: %s", exc)
-        return None
-    return None if watts is None else round(float(watts), 1)
-
-
 # ──────────────────────────────────────────────────────────────────────────────
 # Application
 # ──────────────────────────────────────────────────────────────────────────────
@@ -1047,6 +1035,10 @@ class Application:
         # Consumers of the HA Energy dashboard (opt-in) join the configured
         # devices before anything is built from them.
         await import_energy_dashboard(self._cfg, ctx.ha_client, ctx.data_dir)
+        # The household baseline is built in (loader/baseline); its forecast
+        # is learned from the history kept here.
+        self._baseline_id = ensure_baseline(self._cfg)
+        ctx.storage = self._storage
         self._registry, self._tariffs, self._topology = build(self._cfg, ctx=ctx)
         _log.info("Loaded %d devices, %d tariffs", len(self._registry), len(self._tariffs))
 
@@ -1202,11 +1194,16 @@ class Application:
         for tracker in self._savings_trackers():
             tracker.set_batteries(self._planning_storage_constraints())
         # Past data from Home Assistant per device (core/history_import).
-        from ..core.history_import import HistoryImporter  # noqa: PLC0415
+        from ..core.history_import import BaselineHistoryImporter, HistoryImporter  # noqa: PLC0415
         self._history_importers = {
-            spec.id: HistoryImporter(
-                spec.id, spec.category.value, spec.history, self._build_ctx.ha_client,
-                self._storage, self._build_ctx.data_dir,
+            spec.id: (
+                BaselineHistoryImporter(
+                    spec.id, spec.history, self._build_ctx.ha_client, self._storage,
+                    self._build_ctx.data_dir, {},  # its loads: _configure_baseline
+                ) if is_baseline(spec) else HistoryImporter(
+                    spec.id, spec.category.value, spec.history, self._build_ctx.ha_client,
+                    self._storage, self._build_ctx.data_dir,
+                )
             )
             for spec in self._cfg.devices.values()
             if spec.history and self._build_ctx.ha_client is not None and self._storage is not None
@@ -1274,6 +1271,7 @@ class Application:
         if not hasattr(self, "_price_history"):
             self._price_history = PriceCurveHistory()
         self._tariff_zones = self._build_tariff_zones()
+        self._configure_baseline()
         await self._init_power_meter()
         _log.info(
             "Tariff zones: %s",
@@ -1387,6 +1385,7 @@ class Application:
         exception for problems outside ``devices:``); changes nothing."""
         cfg = YamlConfigLoader(self._config_path).load_text(text)
         await import_energy_dashboard(cfg, self._build_ctx.ha_client, self._build_ctx.data_dir)
+        ensure_baseline(cfg)
         validate_plugins(cfg.devices, cfg.tariffs)
         return cfg
 
@@ -3032,6 +3031,13 @@ class Application:
             learner = self._efficiency_learners.get(importer.device_id)
             if status.state == "imported" and learner is not None:
                 await learner.refit()  # learn from the imported hours now
+            # A consumption forecast learned from the device's own history (the baseline).
+            provider = getattr(self, "_device_forecast_providers", {}).get(importer.device_id)
+            if status.state == "imported" and hasattr(provider, "refit"):
+                try:
+                    await provider.refit()
+                except Exception as exc:  # noqa: BLE001
+                    _log.warning("Refit of %s after its history import failed: %s", importer.device_id, exc)
 
     def _history_import_status(self, device_id: str) -> dict:
         importer = getattr(self, "_history_importers", {}).get(device_id)
@@ -3470,6 +3476,76 @@ class Application:
             }
         return out
 
+    def _baseline_inputs(self) -> BaselineInputs | None:
+        """The devices the household baseline is computed from
+        (``core/baseline``): the meter of the default tariff with the solar
+        systems and batteries behind it, else the grid connection with all
+        of them; and the loads that are forecast or planned on their own."""
+        default_tariff = self._cfg.default_tariff_id or ""
+        zone = self._tariff_zones.get(default_tariff)
+        if zone is not None and zone.meter_ids:
+            meters, producers, storages = zone.meter_ids, zone.producer_ids, zone.storage_ids
+            whole_site = False
+        elif self._grid_meter_id:
+            meters = [self._grid_meter_id]
+            producers = [d.device_id for d in self._registry.by_category(DeviceCategory.PV)]
+            storages = [d.device_id for d in self._registry.by_category(DeviceCategory.BATTERY)]
+            whole_site = True
+        else:
+            return None
+        loads = taken_off(
+            self._cfg.devices, getattr(self, "_device_forecast_providers", {}),
+            default_tariff or None, whole_site=whole_site,
+        )
+        return BaselineInputs(
+            meter_ids=tuple(meters), producer_ids=tuple(producers), storage_ids=tuple(storages),
+            load_ids=tuple(d for d in loads if self._registry.get(d) is not None),
+        )
+
+    def _configure_baseline(self) -> None:
+        device = self._registry.get(self._baseline_id) if self._baseline_id else None
+        if device is None or not hasattr(device, "configure"):
+            return
+        inputs = self._baseline_inputs()
+        if inputs is None:
+            _log.warning("Baseline %r: no meter to compute it from", self._baseline_id)
+            return
+        device.configure(inputs)
+        importer = getattr(self, "_history_importers", {}).get(self._baseline_id)
+        if importer is not None and hasattr(importer, "loads"):
+            importer.loads = self._baseline_load_entities()
+        _log.info(
+            "Baseline %r: %s + solar %s − batteries %s − %s", self._baseline_id,
+            list(inputs.meter_ids), list(inputs.producer_ids), list(inputs.storage_ids),
+            list(inputs.load_ids),
+        )
+
+    def _baseline_parts(self, device_id: str) -> dict[str, list[str]] | None:
+        """For the baseline device: what it is calculated from, for the UI."""
+        if device_id != getattr(self, "_baseline_id", None):
+            return None
+        device = self._registry.get(device_id)
+        inputs = getattr(device, "inputs", None)
+        if inputs is None:
+            return None
+        return {"meters": list(inputs.meter_ids), "solar": list(inputs.producer_ids),
+                "batteries": list(inputs.storage_ids), "taken_off": list(inputs.load_ids)}
+
+    def _baseline_load_entities(self) -> dict[str, str | None]:
+        """Per load the baseline does not contain: the Home Assistant entity
+        with its past power (its own ``history:``, else the sensor it reads),
+        for the import of the baseline's past data."""
+        inputs = self._baseline_inputs()
+        out: dict[str, str | None] = {}
+        for load_id in inputs.load_ids if inputs else ():
+            spec = self._cfg.devices.get(load_id)
+            source = (spec.history or {}).get("power") if spec is not None else None
+            if isinstance(source, dict):
+                source = source.get("entity")
+            out[load_id] = (source if isinstance(source, str) and source
+                            else spec.bound_entity(_Capability.POWER_W) if spec is not None else None)
+        return out
+
     def _device_relations(self, spec: DeviceSpec | None) -> dict[str, Any]:
         """What a device is for and how it hangs together with others, for
         the UI: ``purpose`` groups the devices; ``controlled_by`` / ``controls``
@@ -3762,11 +3838,8 @@ class Application:
                         "forecast_power_w": await _virtual_forecast_power_w(
                             spec, getattr(self, "_device_forecast_providers", {}).get(s.device_id)
                         ),
-                        # A consumer without a meter: the measured total
-                        # minus the consumers with their own meter, now.
-                        "derived_power_w": await _virtual_power_w(
-                            spec, getattr(self, "_device_forecast_providers", {}).get(s.device_id)
-                        ),
+                        # The baseline: calculated from these devices.
+                        "calculated_from": self._baseline_parts(s.device_id),
                     }
                 )
             # Devices that have not answered once since the start (unreachable):
@@ -3789,7 +3862,7 @@ class Application:
                         "control": self.effective_control(device.device_id),
                         "control_targets": self.control_targets(device.device_id),
                         "forecast_power_w": None,
-                        "derived_power_w": None,
+                        "calculated_from": self._baseline_parts(device.device_id),
                     })
 
             return {

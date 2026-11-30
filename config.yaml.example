@@ -401,22 +401,24 @@ devices:
       # push_soc_to_charger: true         # … and push its SoC to openWB's MQTT SoC module
       # refresh_after_min: 30
 
-  # --- Household baseline learned as a residual ---
-  # The household meter minus every consumer that has its own (learned)
-  # forecast on the same tariff.  Consumers that read one HA power sensor
-  # learn their forecast by default (learning: false turns that off).
-  - id: baseline
-    category: consumer
-    type: generic_consumer
-    forecast:
-      type: learned
-      history_entity: sensor.power_consumption_household
-      subtract: [auto]          # plus any further sensors to take off
-      fallback:                 # until the first fit
-        type: static_profile
-        profile:
-          weekdays: [{ hour: 0, consumed_kwh: 10.0 }]
-          weekends: [{ hour: 0, consumed_kwh: 10.0 }]
+  # --- Household baseline: built in, nothing to configure ---
+  # What the house consumes apart from the devices with their own meter.
+  # Nornwatt calculates it (the consumption behind the household meter minus
+  # those devices), keeps its history and learns its forecast from it.  Every
+  # house with a meter has one.  An entry is only needed for its settings:
+  # - id: baseline
+  #   category: consumer
+  #   type: baseline
+  #   history:                  # optional: the past, from Home Assistant.
+  #     power: sensor.power_consumption_household   # the WHOLE consumption;
+  #                             # the devices with their own meter are taken off
+  #   learning:                 # optional
+  #     temperature_entity: sensor.outdoor_temperature
+  #   forecast:                 # optional: used until enough is measured
+  #     type: static_profile
+  #     profile:
+  #       weekdays: [{ hour: 0, consumed_kwh: 10.0 }]
+  #       weekends: [{ hour: 0, consumed_kwh: 10.0 }]
 
   # --- Aquarium cooler: kept between two temperatures ---
   # A thermal_load keeps a measured value between two thresholds (aquarium

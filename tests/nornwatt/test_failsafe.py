@@ -273,6 +273,7 @@ async def test_stuck_control_loop_releases_every_device() -> None:
 #: Device classes that take no commands (``send_command`` ignores them), or
 #: send them through another device that is released itself.
 _NO_RELEASE = {
+    "BaselineDevice": "calculated from the other devices, read only",
     "DifferentialDevice": "derived, read only",
     "GenericConsumerDevice": "virtual, read only",
     "HASensorDevice": "read only",

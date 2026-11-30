@@ -199,6 +199,7 @@ class BuildContext:
     modbus_pool: Any = None      # ModbusConnectionPool | None (created lazily)
     device_registry: Any = None  # DeviceRegistry | None  (deferred pass only)
     data_dir: Path | None = None  # writable directory for plugin state (or None)
+    storage: Any = None          # Nornwatt's own history (SqliteStorageBackend | None)
     tariffs: dict[str, Any] = field(default_factory=dict)
     """Tariffs built so far (a tariff built on another one finds it here)."""
 

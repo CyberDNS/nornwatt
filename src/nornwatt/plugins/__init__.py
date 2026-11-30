@@ -23,6 +23,7 @@ registry = PluginRegistry()
 # Order matters for readability only; dependency ordering (deferred=True)
 # is handled inside the registry, not here.
 from . import (  # noqa: E402
+    baseline,
     differential,
     entsoe,
     flat_rate,
@@ -48,6 +49,7 @@ from . import (  # noqa: E402
     zendure,
 )
 
+baseline.register(registry)
 differential.register(registry)
 entsoe.register(registry)
 flat_rate.register(registry)

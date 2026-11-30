@@ -54,6 +54,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+from collections import defaultdict
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from itertools import pairwise
@@ -340,8 +341,9 @@ class HistoryImporter:
         return self.status is not None and self.status.state in (
             "imported", "nothing", "refused", "removed")
 
-    async def _fetch(self, start: datetime, end: datetime) -> dict[str, list[dict[str, Any]]]:
-        ids = self.entities
+    async def _fetch(self, start: datetime, end: datetime,
+                     ids: list[str] | None = None) -> dict[str, list[dict[str, Any]]]:
+        ids = self.entities if ids is None else ids
         out: dict[str, list[dict[str, Any]]] = {e: [] for e in ids}
         cursor = start
         while cursor < end:
@@ -422,3 +424,55 @@ class HistoryImporter:
                                    checked_at=datetime.now(UTC).isoformat())
         self._save()
         return n
+
+
+class BaselineHistoryImporter(HistoryImporter):
+    """Past data of the household baseline (``core/baseline.py``).
+
+    The baseline has no sensor.  Its ``history: power:`` names the **whole
+    consumption** behind the meter; the import takes off, hour by hour, what
+    the loads consumed that the baseline does not contain:
+
+    * the load's hour in Nornwatt's own history (measured or imported);
+    * before those, the hour of its Home Assistant entity (*loads*: load id →
+      entity, the one it reads or its own ``history:``; ``None``: none);
+    * else nothing: a load that was not metered then was part of the rest.
+
+    What is left is checked against the baseline Nornwatt computed itself
+    over the hours both have, like every import.
+    """
+
+    def __init__(self, device_id: str, source: dict[str, str], ha: Any, storage: Any,
+                 data_dir: Path | None, loads: dict[str, str | None]) -> None:
+        super().__init__(device_id, "consumer", source, ha, storage, data_dir)
+        self.loads = dict(loads)
+        self._taken_off: dict[datetime, float] = {}
+
+    async def _fetch(self, start: datetime, end: datetime,
+                     ids: list[str] | None = None) -> dict[str, list[dict[str, Any]]]:
+        stats = await super()._fetch(start, end, ids)
+        load_entities = list(dict.fromkeys(e for e in self.loads.values() if e))
+        load_stats = await super()._fetch(start, end, load_entities) if load_entities else {}
+        taken: dict[datetime, float] = defaultdict(float)
+        for load_id, entity in self.loads.items():
+            hours: dict[datetime, float] = {}
+            for r in load_stats.get(entity or "", []):
+                if r.get("mean") is not None:
+                    hours[r["start"]] = max(float(r["mean"]), 0.0)
+            for row in await self._storage.query_history(load_id, start, end, hourly=True):
+                if row.pos_w is not None:
+                    hours[row.timestamp] = row.pos_w  # Nornwatt's own hour wins
+            for ts, watts in hours.items():
+                taken[ts] += watts
+        self._taken_off = dict(taken)
+        return stats
+
+    def _rows(self, stats: dict[str, list[dict[str, Any]]], *, invert: bool = False) -> list[HourRow]:
+        rows = []
+        for row in super()._rows(stats, invert=invert):
+            total = _power(row)
+            if total is None:
+                continue
+            rest = total - self._taken_off.get(row.timestamp, 0.0)
+            rows.append(HourRow(row.timestamp, max(rest, 0.0), 0.0, None))
+        return rows

@@ -148,6 +148,17 @@ def register(registry: PluginRegistry) -> None:
     )
 
 
+def device_history_source(storage: Any, device_id: str) -> Any:
+    """The hourly history of *device_id* in Nornwatt's storage (measured and
+    imported hours) as the training target of a learned forecast."""
+
+    async def source(start: Any, end: Any) -> dict[Any, float]:
+        rows = await storage.query_history(device_id, start, end, hourly=True)
+        return {r.timestamp: r.power_w for r in rows if r.power_w is not None and start <= r.timestamp < end}
+
+    return source
+
+
 def _build(forecast_id: str, cfg: dict[str, Any], ctx: BuildContext) -> object:
     from .. import registry as plugin_registry
     from .forecast import LearnedConsumptionForecast, parse_exclude, parse_exclude_when
@@ -157,7 +168,16 @@ def _build(forecast_id: str, cfg: dict[str, Any], ctx: BuildContext) -> object:
     if isinstance(fallback_cfg, dict):
         fallback = plugin_registry.build_forecast(f"{forecast_id}_fallback", fallback_cfg, ctx)
 
-    if ctx.ha_client is None:
+    history_device = cfg.get("history_device")
+    history_source = None
+    if history_device:
+        if ctx.storage is None:
+            _log.warning("Learned forecast %r needs Nornwatt's history — using %s",
+                         forecast_id, "its fallback" if fallback is not None else "no forecast")
+            return fallback
+        history_source = device_history_source(ctx.storage, str(history_device))
+
+    if ctx.ha_client is None and history_source is None:
         _log.warning(
             "Learned forecast %r needs the homeassistant backend — using %s",
             forecast_id, "its fallback" if fallback is not None else "no forecast",
@@ -171,7 +191,8 @@ def _build(forecast_id: str, cfg: dict[str, Any], ctx: BuildContext) -> object:
     return LearnedConsumptionForecast(
         forecast_id,
         ctx.ha_client,
-        history_entity=cfg["history_entity"],
+        history_entity=None if history_source is not None else cfg["history_entity"],
+        history_source=history_source,
         history_unit=cfg.get("history_unit"),
         subtract=[str(e) for e in cfg.get("subtract") or [] if e != "auto"],
         temperature_entity=cfg.get("temperature_entity"),

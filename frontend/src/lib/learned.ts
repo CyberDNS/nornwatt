@@ -41,6 +41,7 @@ export function learnedStatus(item: any): { cls: string, text: string } {
   if (s === 'fitted' && learnedNothing(item)) return { cls: 'pill-off', text: 'No consumption seen' }
   if (s === 'fitted') return { cls: 'pill-ok', text: 'Model active' }
   if (s === 'fallback') return { cls: 'pill-warn', text: 'Using fallback profile' }
+  if (s === 'provisional') return { cls: 'pill-warn', text: 'Using what was measured so far' }
   return { cls: 'pill-off', text: 'No model' }
 }
 
