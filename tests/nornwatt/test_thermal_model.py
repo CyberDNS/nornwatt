@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import random
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -324,6 +325,9 @@ class TestApi:
             _cooler(), _FakeHA(_ha_history(true, hours=72)),
             value_entity="sensor.temp", mode_entities={COOL: "switch.cooler"},
         )
+        # The history is at fixed dates: fit as of its end, not as of today,
+        # or it slides out of the learner's history window as the days pass.
+        learner.refit = partial(learner.refit, now=T0 + timedelta(hours=72))
         app = Application.__new__(Application)
         app._cfg = AppConfig()
         app._forecast_providers = []
