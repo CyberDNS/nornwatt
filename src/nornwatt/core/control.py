@@ -955,8 +955,13 @@ class ControlLoop:
             # Soften discharge tracking when live PV surplus exists so the
             # realtime layer may absorb otherwise-exported PV instead.
             # Don't soften for export_allowed intents — they must discharge to grid.
+            # Surplus is judged without the batteries' own power: export that
+            # is only the battery overshooting a load that just dropped is no
+            # PV surplus, and dropping the plan for it switched the discharge
+            # off for a tick (and, repeated, on and off).
             export_allowed = intent.export_allowed if intent is not None else False
-            if intent is not None and intent.power_kw < -0.001 and live.grid_power_w < -1.0 and not export_allowed:
+            base_grid_w = live.grid_power_w + current_discharge_w - current_charge_w
+            if intent is not None and intent.power_kw < -0.001 and base_grid_w < -1.0 and not export_allowed:
                 planned_w = 0.0
 
             no_grid_charge = not (intent.grid_allowed if intent is not None else True)
