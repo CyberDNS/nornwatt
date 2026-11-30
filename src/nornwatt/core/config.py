@@ -106,6 +106,9 @@ class AppConfig:
     server: dict[str, Any] = field(default_factory=dict)
     logging: dict[str, Any] = field(default_factory=dict)
     energy_dashboard: dict[str, Any] = field(default_factory=dict)
+    alerts: dict[str, Any] = field(default_factory=dict)
+    """Where alerts go and when they are raised (``core/health.py``,
+    ``server/alert_channels.py``)."""
     """Import of the Home Assistant Energy dashboard's consumers
     (``loader/energy_dashboard.py``)."""
     default_tariff_id: str | None = None

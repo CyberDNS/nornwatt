@@ -191,6 +191,7 @@ class YamlConfigLoader:
             server=raw.get("server") or {},
             logging=raw.get("logging") or {},
             energy_dashboard=raw.get("energy_dashboard") or {},
+            alerts=raw.get("alerts") or {},
             default_tariff_id=default_tariff_id,
         )
 
@@ -265,6 +266,8 @@ def fallback_config(text: str) -> AppConfig:
         backends=with_supervisor_default(BackendsConfig(homeassistant=homeassistant)),
         server=server,
         logging=section("logging") or {},
+        # Kept, so "configuration needed" itself reaches Home Assistant.
+        alerts=section("alerts") or {},
     )
 
 

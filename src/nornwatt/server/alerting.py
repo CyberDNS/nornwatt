@@ -1,0 +1,345 @@
+"""Alerts of the running application (#67): collects what the health checks
+need, runs them and hands the result to the channels.
+
+``AlertService`` belongs to the process, not to one configuration: the
+registry of active alerts, the notifications already sent and the alert
+history survive a config reload.  Every ``_INTERVAL_S`` (and independent of
+the polling, planning and control loops, which it watches) ``tick()``
+
+1. builds a ``HealthSnapshot`` from the application's state,
+2. runs the checks (``core/health.py``) and applies their findings to the
+   registry (``core/alerts.py``: raise and clear with hysteresis),
+3. stores what changed (table ``alerts``),
+4. syncs the Home Assistant notifications and the push
+   (``server/alert_channels.py``) and publishes the MQTT entities.
+
+The web UI reads the active alerts from the status payload and the history
+from ``GET /api/alerts``.
+
+A dry run reports its alerts in its own UI and API only: its notifications
+and MQTT entities would be those of the real instance next to it.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Any
+
+from ..core.alerts import AlertDef, AlertRegistry
+from ..core.baseline import is_baseline
+from ..core.device_model import DeviceCategory
+from ..core.forecast import ForecastQuantity
+from ..core.health import (
+    CONFIGURATION_NEEDED,
+    ConnectionHealth,
+    ControlHealth,
+    DeviceHealth,
+    HealthChecks,
+    HealthSettings,
+    HealthSnapshot,
+    PlanningHealth,
+    catalog,
+    prices_missing_for,
+)
+from .alert_channels import AlertNotifier, NotifierSettings
+
+if TYPE_CHECKING:
+    from . import Application
+
+_log = logging.getLogger(__name__)
+
+_INTERVAL_S = 30.0
+# After a (re)start the devices get this long to answer for the first time
+# before the checks look at them.
+_STARTUP_GRACE_S = 60.0
+# After a (re)start an active alert is kept this long without being seen:
+# the first read of the devices and the first plan come first.
+_WARM_UP_S = 180.0
+
+#: Devices planning and control depend on: a lasting outage is critical.
+_CORE_CATEGORIES = frozenset({
+    DeviceCategory.METER, DeviceCategory.PV, DeviceCategory.BATTERY,
+    DeviceCategory.THERMAL_LOAD, DeviceCategory.SWITCH,
+})
+#: Devices Nornwatt sends to.
+_CONTROLLED_CATEGORIES = frozenset({
+    DeviceCategory.BATTERY, DeviceCategory.CHARGER, DeviceCategory.THERMAL_LOAD,
+    DeviceCategory.SWITCH,
+})
+
+
+class AlertService:
+    """Health checks, alert registry and channels of one ``Application``."""
+
+    def __init__(self, app: Application) -> None:
+        self._app = app
+        self.registry = AlertRegistry()
+        self.notifier = AlertNotifier()
+        self._checks = HealthChecks()
+        self._started = time.monotonic()
+        # Planning health, fed by the planning loop.
+        self._failed_runs = 0
+        self._last_error = ""
+        self._time_limit_runs = 0
+        self._prices_missing_for: str | None = None
+        self._pv_forecast_missing = False
+
+    # ------------------------------------------------------------------
+    # Lifecycle
+    # ------------------------------------------------------------------
+
+    async def restore(self) -> None:
+        """Take over the alerts that were active when the process stopped."""
+        try:
+            alerts = await self._app._storage.load_active_alerts()
+        except Exception as exc:  # noqa: BLE001 — alerts must never stop the start
+            _log.warning("Could not load the stored alerts: %s", exc)
+            return
+        self.registry.restore(alerts)
+        self.notifier.restore(alerts)
+
+    def configure(self) -> None:
+        """Apply the configuration of a (re)built runtime."""
+        app = self._app
+        cfg = app._cfg.alerts
+        self._checks.settings = HealthSettings.from_config(cfg)
+        client = None if app._dry_run else app.ha_client()
+        self.notifier.configure(NotifierSettings.from_config(cfg), client)
+        self._started = time.monotonic()
+        # What the new runtime cannot see yet stays until it can.
+        self.registry.hold(datetime.now(UTC), _WARM_UP_S, except_kinds=(CONFIGURATION_NEEDED,))
+        self._failed_runs = self._time_limit_runs = 0
+        self._last_error = ""
+        self._prices_missing_for, self._pv_forecast_missing = None, False
+
+    def catalog(self) -> list[AlertDef] | None:
+        """The alerts that can be raised, for the MQTT entities (None in a
+        dry run: nothing is published)."""
+        if self._app._dry_run:
+            return None
+        return catalog(self._snapshot(static=True), self._checks.settings)
+
+    # ------------------------------------------------------------------
+    # Planning health (called by the planning loop)
+    # ------------------------------------------------------------------
+
+    def plan_failed(self, exc: BaseException | str) -> None:
+        self._failed_runs += 1
+        self._last_error = str(exc)[:300]
+
+    def plan_made(self, *, hit_time_limit: bool) -> None:
+        self._failed_runs, self._last_error = 0, ""
+        self._time_limit_runs = self._time_limit_runs + 1 if hit_time_limit else 0
+
+    def forecasts_seen(
+        self, *, estimated_prices: dict[datetime, bool], pv_points: int, horizon: timedelta,
+    ) -> None:
+        """What a planning run got: the price curve (timestamp → estimated?)
+        and the number of points of the PV forecast before it was extended."""
+        app = self._app
+        now = datetime.now().astimezone()
+        self._prices_missing_for = prices_missing_for(estimated_prices, now, now + horizon)
+        has_pv_forecast = any(
+            getattr(p, "quantity", None) is ForecastQuantity.PV_GENERATION
+            for p in app._forecast_providers
+        )
+        self._pv_forecast_missing = has_pv_forecast and pv_points == 0
+
+    # ------------------------------------------------------------------
+    # Snapshot
+    # ------------------------------------------------------------------
+
+    def _snapshot(self, static: bool = False) -> HealthSnapshot:
+        """The application's state for the checks.  *static*: only what the
+        configuration says (the catalog), no live values."""
+        app = self._app
+        now = datetime.now(UTC)
+        uptime_s = time.monotonic() - self._started
+        problems = tuple(app.config_problems)
+        if problems:
+            return HealthSnapshot(now=now, uptime_s=uptime_s, configuration_problems=problems)
+        released = False if static else app._failsafe.released
+        return HealthSnapshot(
+            now=now,
+            uptime_s=uptime_s,
+            dry_run=app._dry_run,
+            commanding=not app._dry_run and not released,
+            stale_after_s=max(300.0, 10 * app._poll_interval_s),
+            devices=tuple(self._devices(now, static)),
+            controls=() if static else tuple(self._controls()),
+            connections=tuple(self._connections()),
+            failsafe=None if static else app._failsafe.to_dict(),
+            planning=None if static else self._planning(now),
+        )
+
+    def _devices(self, now: datetime, static: bool) -> list[DeviceHealth]:
+        app = self._app
+        polled = not static and app._first_poll_done.is_set()
+        out = []
+        for device in app._registry.all():
+            did = device.device_id
+            spec = app._cfg.devices.get(did)
+            baseline = is_baseline(spec)
+            depends_on: tuple[str, ...] = ()
+            if spec is not None and spec.type == "differential":
+                depends_on = tuple(
+                    str(v) for v in (spec.settings.get("minuend"), spec.settings.get("subtrahend")) if v
+                )
+            elif baseline and not static:
+                parts = app._baseline_parts(did) or {}
+                depends_on = tuple(parts.get("meters") or ())
+            state = None if static else app._registry.latest_state(did)
+            extra = state.extra if state is not None else {}
+            actuators = extra.get("actuators") or ([extra["actuator"]] if extra.get("actuator") else [])
+            out.append(DeviceHealth(
+                device_id=did,
+                label=app._label(did),
+                category=device.category.value,
+                available=state.available if state is not None else (None if polled else True),
+                age_s=(now - state.timestamp).total_seconds() if state is not None else None,
+                power_w=state.power_w if state is not None else None,
+                soc_pct=state.soc_pct if state is not None else None,
+                depends_on=depends_on,
+                derived=baseline or bool(depends_on),
+                controlled=device.category in _CONTROLLED_CATEGORIES,
+                actuators=tuple(a for a in actuators if isinstance(a, dict)),
+                core=device.category in _CORE_CATEGORIES,
+            ))
+        return out
+
+    def _controls(self) -> list[ControlHealth]:
+        app = self._app
+        loop = app._control_loop
+        limits = {sc.device_id: sc for sc in app._storage_constraints}
+        out = []
+        for did, setpoint_w in loop.last_setpoints.items():
+            device = app._registry.get(did)
+            if device is None or did in app._observed:
+                continue
+            state = app._registry.latest_state(did)
+            behaviour = loop.last_behaviours.get(did)
+            sc = limits.get(did)
+            out.append(ControlHealth(
+                device_id=did,
+                label=app._label(did),
+                category=device.category.value,
+                setpoint_w=setpoint_w,
+                behaviour=behaviour.value if behaviour is not None else None,
+                measured_w=state.power_w if state is not None and state.available else None,
+                soc_pct=state.soc_pct if state is not None else None,
+                min_soc_pct=sc.min_soc_pct if sc is not None else 0.0,
+                max_soc_pct=sc.max_soc_pct if sc is not None else 100.0,
+                controls_charge=bool(getattr(device, "controls_charge", True)),
+            ))
+        return out
+
+    def _connections(self) -> list[ConnectionHealth]:
+        app = self._app
+        out = []
+        client = app.ha_client()
+        if client is not None:
+            connected = client.connected
+            out.append(ConnectionHealth(
+                "homeassistant", "Home Assistant",
+                connected=True if connected is None else connected,
+                # Critical when devices are read or controlled through it.
+                core=any("homeassistant" in spec.type for spec in app._cfg.devices.values()),
+            ))
+        if app._cfg.backends.mqtt:
+            publisher = app._mqtt_publisher
+            out.append(ConnectionHealth(
+                "mqtt", "The MQTT broker",
+                connected=publisher is None or publisher.connected,
+            ))
+        return out
+
+    def _planning(self, now: datetime) -> PlanningHealth:
+        app = self._app
+        plan = app._control_loop._active_plan
+        return PlanningHealth(
+            plan_interval_s=app._plan_interval_s,
+            plan_age_s=(now - plan.created_at).total_seconds() if plan is not None else None,
+            failed_runs=self._failed_runs,
+            last_error=self._last_error,
+            time_limit_runs=self._time_limit_runs,
+            prices_missing_for=self._prices_missing_for,
+            pv_forecast_missing=self._pv_forecast_missing,
+        )
+
+    # ------------------------------------------------------------------
+    # Tick
+    # ------------------------------------------------------------------
+
+    async def tick(self) -> None:
+        """Run the checks once and bring every channel up to date."""
+        app = self._app
+        if app._reloading:
+            return
+        snapshot = self._snapshot()
+        if (not snapshot.configuration_problems
+                and snapshot.uptime_s < _STARTUP_GRACE_S and not app._first_poll_done.is_set()):
+            return  # the devices have not been read yet
+        changes = self.registry.evaluate(self._checks.run(snapshot), snapshot.now)
+        for alert in changes.raised:
+            _log.warning("Alert raised (%s): %s", alert.severity.value, alert.title)
+        for alert in changes.escalated:
+            _log.warning("Alert now %s: %s", alert.severity.value, alert.title)
+        for alert in changes.cleared:
+            _log.info("Alert cleared: %s", alert.title)
+        active = self.registry.active
+        pushed = await self.notifier.sync(active)
+        changed = [*changes.raised, *changes.escalated, *changes.updated, *changes.cleared]
+        changed += [a for a in pushed if a not in changed]
+        if changed:
+            try:
+                await app._storage.save_alerts(changed)
+            except Exception as exc:  # noqa: BLE001 — the history must never stop the checks
+                _log.warning("Could not store alerts: %s", exc)
+        publisher = app._mqtt_publisher
+        if publisher is not None:
+            await publisher.publish_alerts(self.registry.summary())
+
+    async def loop(self) -> None:
+        """Run ``tick()`` for the lifetime of the process.  Never returns."""
+        while True:
+            await asyncio.sleep(_INTERVAL_S)
+            try:
+                await self.tick()
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 — the checks must keep running
+                _log.exception("Health checks failed")
+
+    # ------------------------------------------------------------------
+    # API
+    # ------------------------------------------------------------------
+
+    def summary(self) -> dict[str, Any]:
+        return self.registry.summary()
+
+    async def payload(self, hours: float) -> dict[str, Any]:
+        """``GET /api/alerts``: the active alerts, those cleared in the last
+        *hours* and what can be raised at all."""
+        start = datetime.now(UTC) - timedelta(hours=hours)
+        history = await self._app._storage.query_alert_history(start)
+        defs = catalog(self._snapshot(static=True), self._checks.settings)
+        channels = self.notifier.settings
+        return {
+            **self.registry.summary(),
+            "history": [a.to_dict() for a in history],
+            "catalog": [d.to_dict() for d in defs],
+            "channels": {
+                "homeassistant": (
+                    channels.bell and self.notifier._client is not None
+                    and {"min_severity": channels.bell_min.value}
+                ) or None,
+                "push": (
+                    bool(channels.push_target) and self.notifier._client is not None
+                    and {"target": channels.push_target, "min_severity": channels.push_min.value}
+                ) or None,
+                "mqtt": self._app._mqtt_publisher is not None and not self._app._dry_run,
+            },
+        }

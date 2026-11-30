@@ -69,6 +69,17 @@ sensors it can actually fill.  Values are published per control tick, only
 on change, under ``nornwatt/device/{device_id}/…``; each device has
 its own availability topic.
 
+Alerts
+------
+With ``alerts`` (the catalog of possible alerts, ``core/health.catalog``) every
+alert is a ``binary_sensor`` (device class ``problem``) on the "Nornwatt"
+device: on while the alert is active, with its severity, text and start as
+attributes.  Two sensors summarise them: the number of active alerts (with
+the list as attributes) and the highest severity (``none``, ``info``,
+``warning``, ``critical``).  The entities exist from the start, so an
+automation can be built on an alert before it is raised for the first time;
+those of alerts that can no longer occur (a removed device) are removed.
+
 Savings KPIs
 ------------
 With ``savings_kpis=True`` one more HA device, "Nornwatt", carries
@@ -97,6 +108,7 @@ from ..assets.ev import (
     EvWeeklyTarget,
     default_weekly_target,
 )
+from ..core.alerts import AlertDef, key_slug
 from ..core.config import MqttConfig
 from ..core.device_model import DeviceCategory, DeviceSpec
 from ..core.models import EV_DISPLAY_MODES, Behaviour, DeviceState
@@ -133,6 +145,8 @@ _PLANNED_SENSORS = (
 # configs are cleared so Home Assistant removes the entities.
 _REMOVED_SAVINGS_UIDS = ("savings_predicted", "savings_deviation", "savings_predicted_last_plan")
 _DEVICE_BASE = "nornwatt/device"
+_ALERT_BASE = "nornwatt/alerts"
+_ALERT_SUMMARY_TOPIC = f"{_ALERT_BASE}/summary"
 # Device types whose readings come from Home Assistant in the first place
 # (re-publishing them would only duplicate HA's own entities), and virtual
 # devices with no readings of their own.
@@ -228,7 +242,12 @@ class EvMqttPublisher:
         chargers: list[tuple[str, str]] | None = None,
         on_select_charger: Callable[[str | None, str | None], Awaitable[None]] | None = None,
         on_set_guest_mode: Callable[[str], Awaitable[None]] | None = None,
+        alerts: list[AlertDef] | None = None,
     ) -> None:
+        # The alerts that can be raised (None: alerts are not published).
+        self._alert_defs = alerts
+        self.connected = False
+        """Connected to the broker (health check)."""
         # Remove vehicle entities from Home Assistant that this configuration
         # no longer has (see _stale_vehicle_topics).
         self._remove_stale_vehicles = remove_stale_vehicles
@@ -362,6 +381,27 @@ class EvMqttPublisher:
                     await self._queue.put((topic, payload, True))
             await self._queue_if_changed(_device_reading_messages(device, state))
 
+    async def publish_alerts(self, summary: dict[str, Any]) -> None:
+        """Publish the state of every alert and the summary (``AlertRegistry.summary``).
+
+        Called after every evaluation of the health checks; only changed
+        values are queued."""
+        if self._alert_defs is None:
+            return
+        active = {a["key"]: a for a in summary.get("active", [])}
+        msgs: list[tuple[str, str | None]] = [
+            (_alert_topic(d.key), _alert_payload(active.get(d.key))) for d in self._alert_defs
+        ]
+        msgs.append((_ALERT_SUMMARY_TOPIC, json.dumps({
+            "count": summary.get("count", 0),
+            "severity": summary.get("severity") or "none",
+            "alerts": [
+                {k: a.get(k) for k in ("key", "severity", "title", "device_id", "since")}
+                for a in summary.get("active", [])
+            ],
+        })))
+        await self._queue_if_changed(msgs)
+
     async def _queue_if_changed(self, msgs: list[tuple[str, str | None]]) -> None:
         """Queue retained messages whose payload differs from the last one
         sent (``None`` leaves the topic untouched)."""
@@ -450,6 +490,7 @@ class EvMqttPublisher:
 
         async with aiomqtt.Client(**kwargs) as client:
             _log.info("MQTT connected to %s:%d", self._cfg.host, self._cfg.port)
+            self.connected = True
             if self._remove_stale_vehicles:   # not in a dry run: that is someone else's broker
                 await self._remove_legacy_entities(client)
             await self._publish_discovery(client)
@@ -478,9 +519,12 @@ class EvMqttPublisher:
                 ):
                     await client.publish(topic, payload, retain=retain)
 
-            async with asyncio.TaskGroup() as tg:
-                tg.create_task(self._drain_queue(client))
-                tg.create_task(self._handle_messages(client))
+            try:
+                async with asyncio.TaskGroup() as tg:
+                    tg.create_task(self._drain_queue(client))
+                    tg.create_task(self._handle_messages(client))
+            finally:
+                self.connected = False
 
     async def _drain_queue(self, client: aiomqtt.Client) -> None:
         while True:
@@ -663,12 +707,17 @@ class EvMqttPublisher:
         if self._remove_stale_vehicles:
             # First remove what is no longer configured, so that a vehicle that
             # comes back under another id finds its entity ids free.
-            stale = await _stale_vehicle_topics(client, {topic for topic, _ in vehicle_configs})
+            current = {topic for topic, _ in vehicle_configs}
+            prefixes = [_VEHICLE_OBJECT_PREFIX]
+            if self._alert_defs is not None:
+                current |= {topic for topic, _ in _alert_discovery_configs(self._alert_defs)}
+                prefixes.append(_ALERT_OBJECT_PREFIX)
+            stale = await _stale_vehicle_topics(client, current, prefixes=tuple(prefixes))
             for topic in sorted(stale):
                 await client.publish(topic, "", retain=True)
             if stale:
-                _log.info("MQTT discovery: removed %d entities of vehicles that are no longer "
-                          "configured", len(stale))
+                _log.info("MQTT discovery: removed %d entities of vehicles and alerts that are "
+                          "no longer configured", len(stale))
                 await asyncio.sleep(1.0)  # let Home Assistant drop them before the new ones
         for config_topic, config_payload in vehicle_configs:
             await client.publish(config_topic, json.dumps(config_payload), retain=True)
@@ -685,6 +734,8 @@ class EvMqttPublisher:
                 await client.publish(f"{_DISC}/sensor/nw_{uid}/config", "", retain=True)
         for config_topic, payload in list(self._device_configs.items()):
             await client.publish(config_topic, payload, retain=True)
+        for config_topic, config_payload in _alert_discovery_configs(self._alert_defs or []):
+            await client.publish(config_topic, json.dumps(config_payload), retain=True)
         _log.info(
             "MQTT Discovery published for %d EV asset(s), %d device(s)",
             len(self._assets), len(self._devices),
@@ -741,13 +792,16 @@ async def _legacy_topics(client: aiomqtt.Client, quiet_s: float = 1.0) -> set[st
 
 
 async def _stale_vehicle_topics(
-    client: aiomqtt.Client, current: set[str], quiet_s: float = 1.0
+    client: aiomqtt.Client, current: set[str], quiet_s: float = 1.0,
+    prefixes: tuple[str, ...] = (_VEHICLE_OBJECT_PREFIX,),
 ) -> set[str]:
-    """Retained discovery topics of vehicle entities that are not in *current*.
+    """Retained discovery topics of vehicle (and alert) entities that are not
+    in *current*: those whose object id starts with one of *prefixes*.
 
     They belong to vehicles that were removed from the configuration (or
-    renamed); clearing them makes Home Assistant remove the entities.  Reads
-    the broker's retained discovery messages until none arrives for *quiet_s*.
+    renamed) and to alerts of removed devices; clearing them makes Home
+    Assistant remove the entities.  Reads the broker's retained discovery
+    messages until none arrives for *quiet_s*.
     """
     pattern = f"{_DISC}/+/+/config"
     stale: set[str] = set()
@@ -761,7 +815,7 @@ async def _stale_vehicle_topics(
                 break
             topic = str(message.topic)
             parts = topic.split("/")
-            if (len(parts) == 4 and parts[2].startswith(_VEHICLE_OBJECT_PREFIX)
+            if (len(parts) == 4 and parts[2].startswith(prefixes)
                     and message.retain and message.payload and topic not in current):
                 stale.add(topic)
     finally:
@@ -1110,6 +1164,77 @@ def _price_discovery_configs() -> list[tuple[str, dict]]:
             },
         ),
     ]
+
+
+#: Prefix of the discovery object ids of the alert binary sensors.
+_ALERT_OBJECT_PREFIX = "nw_alert_"
+
+
+def _alert_topic(key: str) -> str:
+    return f"{_ALERT_BASE}/{key_slug(key)}"
+
+
+def _alert_payload(alert: dict[str, Any] | None) -> str:
+    """State of one alert: ``ON`` with its details, or ``OFF``."""
+    if alert is None:
+        return json.dumps({"state": "OFF", "attributes": {"severity": None, "title": None,
+                                                          "message": None, "since": None}})
+    return json.dumps({"state": "ON", "attributes": {
+        k: alert.get(k) for k in ("severity", "title", "message", "since")
+    }})
+
+
+def _alert_discovery_configs(defs: list[AlertDef]) -> list[tuple[str, dict]]:
+    """A ``problem`` binary sensor per possible alert, and the two summary
+    sensors (none without alerts)."""
+    if not defs:
+        return []
+    common = {"device": _SITE_DEVICE, "availability_topic": _STATUS_TOPIC,
+              "entity_category": "diagnostic"}
+    configs: list[tuple[str, dict]] = [
+        (
+            f"{_DISC}/binary_sensor/{_ALERT_OBJECT_PREFIX}{key_slug(d.key)}/config",
+            {
+                **common,
+                "unique_id": f"{_ALERT_OBJECT_PREFIX}{key_slug(d.key)}",
+                "name": f"Alert: {d.name}",
+                "device_class": "problem",
+                "state_topic": _alert_topic(d.key),
+                "value_template": "{{ value_json.state }}",
+                "json_attributes_topic": _alert_topic(d.key),
+                "json_attributes_template": "{{ value_json.attributes | tojson }}",
+            },
+        )
+        for d in defs
+    ]
+    configs.append((
+        f"{_DISC}/sensor/nw_alerts_active/config",
+        {
+            **common,
+            "unique_id": "nw_alerts_active",
+            "name": "Active alerts",
+            "icon": "mdi:alert-circle-outline",
+            "state_class": "measurement",
+            "state_topic": _ALERT_SUMMARY_TOPIC,
+            "value_template": "{{ value_json.count }}",
+            "json_attributes_topic": _ALERT_SUMMARY_TOPIC,
+            "json_attributes_template": "{{ {'alerts': value_json.alerts} | tojson }}",
+        },
+    ))
+    configs.append((
+        f"{_DISC}/sensor/nw_alerts_severity/config",
+        {
+            **common,
+            "unique_id": "nw_alerts_severity",
+            "name": "Highest alert severity",
+            "icon": "mdi:alert-outline",
+            "device_class": "enum",
+            "options": ["none", "info", "warning", "critical"],
+            "state_topic": _ALERT_SUMMARY_TOPIC,
+            "value_template": "{{ value_json.severity }}",
+        },
+    ))
+    return configs
 
 
 def _savings_discovery_configs() -> list[tuple[str, dict]]:

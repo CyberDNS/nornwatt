@@ -30,6 +30,7 @@ export const fetchEnergy = (start, end) => {
 export const fetchDeviceEnergy = (hours = null) =>
   call('/api/devices/energy' + (hours != null ? `?hours=${hours}` : ''))
 export const fetchLedger   = ()           => call('/api/ledger')
+export const fetchAlerts   = (hours = 168) => call(`/api/alerts?hours=${hours}`)
 export const fetchVehicles     = ()           => call('/api/vehicles')
 export const fetchControllable = ()           => call('/api/controllable')
 export const fetchConfig   = ()           => call('/api/config')
@@ -105,6 +106,7 @@ async function configCall(url, options) {
 export const fetchConfigSchema   = () => call('/api/config/schema')
 export const fetchConfigFile     = () => call('/api/config/file')
 export const fetchConfigEntities = () => call('/api/config/entities')
+export const fetchNotifyTargets  = () => call('/api/config/notify_targets')
 // kind: 'devices' | 'tariffs' | 'forecasts' | 'section'
 export const validateConfigChange = (kind, id, value, create) =>
   configCall('/api/config/validate', _json('POST', { kind, id, value, create }))

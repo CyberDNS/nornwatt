@@ -34,6 +34,9 @@ Good starting points:
   house, per rolling window or per accounting slot with all cost components.
 - get_history: measured power/SoC per 5 minutes (kept ~2 weeks) or per hour
   (kept for good), and the battery-ledger history (kept ~8 days).
+- get_alerts: what is wrong right now and was in the last days: devices
+  that do not answer or do not follow, failed planning, missing prices or
+  forecasts, devices released by the fail-safe.
 - get_execution: per slot and device, the plan's intent vs. the setpoint sent
   vs. the measured power — did the control loop follow the plan?
 - list_plan_snapshots / get_plan_snapshot: every past plan (kept ~8 days),
@@ -84,6 +87,15 @@ def build_mcp_server(api: FastAPI) -> MCPServer:
         """Live snapshot: grid power, current prices, every device's state
         (power, SoC, availability), active setpoints and the battery ledger."""
         return await get("/api/status")
+
+    @mcp.tool(annotations=_READ_ONLY)
+    async def get_alerts(hours: float = 168.0) -> dict[str, Any]:
+        """Health checks: 'active' alerts (most severe first; severity info /
+        warning / critical, 'since' = when the problem was first seen), the
+        'history' of alerts cleared in the last *hours*, the 'catalog' of
+        every alert that can be raised here and the 'channels' they are sent
+        to (Home Assistant notifications, push, MQTT)."""
+        return await get("/api/alerts", hours=hours)
 
     @mcp.tool(annotations=_READ_ONLY)
     async def get_version() -> dict[str, Any]:

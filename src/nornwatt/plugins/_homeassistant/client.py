@@ -156,6 +156,25 @@ class HAClient:
         """The websocket state cache is in sync (reads need no request)."""
         return self._ws is not None and self._ws.ready.is_set()
 
+    @property
+    def connected(self) -> bool | None:
+        """Whether the websocket is connected and in sync (``None``: it was
+        never used, so nothing is known)."""
+        return None if self._ws is None else self._ws.ready.is_set()
+
+    async def list_services(self, domain: str) -> list[str]:
+        """Names of the services (actions) of *domain*, sorted."""
+        ws = self._websocket()
+        if ws.connected:
+            services = await ws.command({"type": "get_services"})
+            return sorted((services or {}).get(domain) or {})
+        resp = await self._client.get("/api/services")
+        resp.raise_for_status()
+        return sorted(
+            name for item in resp.json() if item.get("domain") == domain
+            for name in (item.get("services") or {})
+        )
+
     # ------------------------------------------------------------------
     # Entities
     # ------------------------------------------------------------------

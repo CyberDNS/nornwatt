@@ -1,6 +1,7 @@
 // The house's live power flow, derived from the status snapshot.
 // Load convention: consumption positive, production negative; grid positive = import.
 import type { Ref } from 'vue'
+import type { AlertSummary } from '../lib/alerts'
 import { computed } from 'vue'
 import { purposeOf } from '../lib/purposes'
 
@@ -89,6 +90,8 @@ export interface Status {
   planning?: boolean
   dry_run?: boolean
   failsafe?: FailSafeStatus
+  /** Active alerts of the health checks (#67). */
+  alerts?: AlertSummary
   grid_power_w?: number | null
   current_price_eur_per_kwh?: number | null
   pv_opportunity_price_eur_per_kwh?: number | null

@@ -1,7 +1,7 @@
 // The categories of the Settings area.  `sections` are config.yaml sections
 // shown as forms; `panel` picks a dedicated editor.
 import type { Component } from 'vue'
-import { Cable, CloudSun, Cpu, FileCode, KeyRound, Palette, PlugZap, ReceiptEuro } from '@lucide/vue'
+import { BellRing, Cable, CloudSun, Cpu, FileCode, KeyRound, Palette, PlugZap, ReceiptEuro } from '@lucide/vue'
 
 export interface SettingsPage {
   id: string
@@ -26,6 +26,9 @@ export const SETTINGS_PAGES: SettingsPage[] = [
   { id: 'connections', title: 'Connections', icon: Cable, tone: 'bg-violet-600', panel: 'sections',
     sections: ['backends'],
     description: 'Home Assistant, MQTT and other systems the devices are reached through' },
+  { id: 'alerts', title: 'Alerts', icon: BellRing, tone: 'bg-red-600', panel: 'sections',
+    sections: ['alerts'],
+    description: 'Which problems raise an alert, and where it is sent: Home Assistant, a phone' },
   { id: 'system', title: 'System', icon: Cpu, tone: 'bg-slate-600', panel: 'sections',
     sections: ['optimizer', 'controller', 'energy_dashboard', 'server', 'logging'],
     description: 'Optimizer, control loop and dry run, web server and logging' },

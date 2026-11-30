@@ -24,7 +24,7 @@ The MCP endpoint is `http://<host>:<port>/mcp` (streamable HTTP, stateless).
 Its tools are read-only wrappers around the REST API: `get_status`, `get_version`,
 `get_plan` (full per-slot flows), `get_forecast`, `get_savings`,
 `get_savings_slots` (real vs. simulated uncontrolled house per accounting
-slot, with all cost components), `get_history`, `get_execution`,
+slot, with all cost components), `get_history`, `get_execution`, `get_alerts`,
 `list_plan_snapshots` / `get_plan_snapshot`, `get_ledger`, `get_config`,
 `get_vehicles`, `get_vehicle_plan`, `get_chargers`, `get_controllable`,
 `get_learned_forecasts`, `get_plan_inputs`.

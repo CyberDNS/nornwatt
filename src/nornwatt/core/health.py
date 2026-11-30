@@ -1,0 +1,481 @@
+"""Health checks: what is wrong with the installation right now (#67).
+
+``HealthChecks.run(snapshot)`` looks at a ``HealthSnapshot`` — plain data the
+application collects every few seconds — and returns one ``Finding`` per
+problem.  Delays and hysteresis are not handled here: every finding names
+how long it must last before it is an alert (``core/alerts.py``).
+
+=====================  ====================================================
+kind                   raised when
+=====================  ====================================================
+configuration_needed   config.yaml has problems: nothing is planned or
+                       controlled
+control_released       the fail-safe released every device (stale plan,
+                       stuck control loop; ``core/failsafe.py``)
+device_unavailable     a device does not answer, or delivers no new values
+not_following          a battery, charger or switch does not do what was
+                       sent: an entity written through Home Assistant shows
+                       another value, or the measured power is far from the
+                       setpoint
+connection             Home Assistant or the MQTT broker is not connected
+planning               planning runs fail, or the plan is older than two
+                       planning intervals
+plan_time_limit        planning keeps hitting its time limit
+prices_missing         tomorrow's prices are not there after the usual
+                       publication time
+pv_forecast_missing    the PV forecast delivers nothing
+soc_jump               a battery's state of charge jumped
+negative_load          a calculated consumer reports negative consumption
+=====================  ====================================================
+
+A charger without a car is unavailable by design and never reported; a car
+whose state of charge cannot be read is only an info.  A device calculated
+from others (differential, the baseline) is not reported while one of its
+sources is: that one is the problem.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import Any
+
+from .alerts import AlertDef, Finding, Severity, alert_key
+
+CONFIGURATION_NEEDED = "configuration_needed"
+CONTROL_RELEASED = "control_released"
+DEVICE_UNAVAILABLE = "device_unavailable"
+NOT_FOLLOWING = "not_following"
+CONNECTION = "connection"
+PLANNING = "planning"
+PLAN_TIME_LIMIT = "plan_time_limit"
+PRICES_MISSING = "prices_missing"
+PV_FORECAST_MISSING = "pv_forecast_missing"
+SOC_JUMP = "soc_jump"
+NEGATIVE_LOAD = "negative_load"
+
+#: Behaviours with a power the device itself must reach (``core.models.Behaviour``);
+#: with the others the device follows surplus and load on its own.
+_FORCED = frozenset({"charge", "discharge", "hold", "stop"})
+
+# A problem that lasts this long is critical where control depends on it.
+_ESCALATE_AFTER_S = 30 * 60.0
+# Local hour by which the day-ahead prices of tomorrow are published
+# (the auction closes at noon CET; the results follow within the hour).
+PRICES_EXPECTED_HOUR = 15
+# Planning runs in a row that must hit the time limit before it is reported.
+_TIME_LIMIT_RUNS = 4
+# Planning runs in a row that must fail before it is reported.
+_FAILED_RUNS = 2
+_SOC_JUMP_PCT = 10.0
+_SOC_JUMP_WINDOW_S = 180.0
+_SOC_JUMP_SHOWN_S = 3600.0
+_NEGATIVE_LOAD_W = -100.0
+
+
+@dataclass(frozen=True)
+class HealthSettings:
+    """Thresholds of the checks (``alerts:`` in config.yaml)."""
+
+    unavailable_after_s: float = 300.0
+    not_following_after_s: float = 600.0
+    deviation_w: float = 300.0
+    ignore_devices: frozenset[str] = frozenset()
+
+    @classmethod
+    def from_config(cls, cfg: dict[str, Any] | None) -> HealthSettings:
+        cfg = cfg or {}
+        base = cls()
+        return cls(
+            unavailable_after_s=float(cfg.get("unavailable_after_min", base.unavailable_after_s / 60)) * 60,
+            not_following_after_s=float(
+                cfg.get("not_following_after_min", base.not_following_after_s / 60)) * 60,
+            deviation_w=float(cfg.get("deviation_w", base.deviation_w)),
+            ignore_devices=frozenset(cfg.get("ignore_devices") or ()),
+        )
+
+
+@dataclass(frozen=True)
+class DeviceHealth:
+    device_id: str
+    label: str
+    category: str
+    available: bool | None
+    """``None``: the device has not answered once since the start."""
+    age_s: float | None = None
+    """Age of its newest reading."""
+    power_w: float | None = None
+    soc_pct: float | None = None
+    depends_on: tuple[str, ...] = ()
+    """Devices this one is calculated from."""
+    derived: bool = False
+    controlled: bool = False
+    """A battery, charger, thermal load or switch: Nornwatt sends to it."""
+    actuators: tuple[dict[str, Any], ...] = ()
+    """Entities written through Home Assistant (``ActuatorHealth.to_dict``)."""
+    core: bool = False
+    """Planning or control depends on it (meter, PV, battery, …)."""
+
+
+@dataclass(frozen=True)
+class ControlHealth:
+    """What the control loop sent to a device, next to what it does."""
+
+    device_id: str
+    label: str
+    category: str
+    setpoint_w: float | None
+    behaviour: str | None
+    measured_w: float | None
+    soc_pct: float | None = None
+    min_soc_pct: float = 0.0
+    max_soc_pct: float = 100.0
+    controls_charge: bool = True
+    """False: the device has no command for charging (it charges on its own)."""
+
+
+@dataclass(frozen=True)
+class ConnectionHealth:
+    connection_id: str
+    label: str
+    connected: bool
+    core: bool = False
+
+
+@dataclass(frozen=True)
+class PlanningHealth:
+    plan_interval_s: float = 900.0
+    plan_age_s: float | None = None
+    """Age of the active plan; ``None``: there is none yet."""
+    failed_runs: int = 0
+    """Planning runs that failed in a row."""
+    last_error: str = ""
+    time_limit_runs: int = 0
+    """Planning runs in a row that stopped at the time limit."""
+    prices_missing_for: str | None = None
+    """Local date (text) whose prices should be there by now and are not."""
+    pv_forecast_missing: bool = False
+
+
+@dataclass(frozen=True)
+class HealthSnapshot:
+    now: datetime
+    uptime_s: float
+    """Seconds since this configuration started running."""
+    configuration_problems: tuple[str, ...] = ()
+    dry_run: bool = False
+    commanding: bool = True
+    """The control loop sends commands (not released, not a dry run)."""
+    stale_after_s: float = 300.0
+    devices: tuple[DeviceHealth, ...] = ()
+    controls: tuple[ControlHealth, ...] = ()
+    connections: tuple[ConnectionHealth, ...] = ()
+    failsafe: dict[str, Any] | None = None
+    planning: PlanningHealth | None = None
+    """``None``: nothing is planned (configuration needed)."""
+
+
+def _minutes(seconds: float) -> str:
+    return f"{seconds / 60:.0f} min"
+
+
+def catalog(snapshot: HealthSnapshot, settings: HealthSettings) -> list[AlertDef]:
+    """Every alert that can be raised with this configuration."""
+
+    def one(kind: str, name: str, device_id: str | None = None) -> AlertDef:
+        return AlertDef(alert_key(kind, device_id), kind, name, device_id)
+
+    defs = [
+        one(CONFIGURATION_NEEDED, "Configuration needed"),
+        one(CONTROL_RELEASED, "Devices released to their own operation"),
+        one(PLANNING, "Planning fails or the plan is outdated"),
+        one(PLAN_TIME_LIMIT, "Planning hits its time limit"),
+        one(PRICES_MISSING, "Tomorrow's prices are missing"),
+        one(PV_FORECAST_MISSING, "PV forecast is missing"),
+    ]
+    defs += [one(CONNECTION, f"{c.label} not connected", c.connection_id)
+             for c in snapshot.connections]
+    controlled = {c.device_id: c for c in snapshot.controls}
+    for device in snapshot.devices:
+        if device.device_id in settings.ignore_devices:
+            continue
+        if device.category != "charger":
+            defs.append(one(DEVICE_UNAVAILABLE, f"{device.label} not responding", device.device_id))
+        if device.controlled or device.device_id in controlled or device.actuators:
+            defs.append(one(NOT_FOLLOWING, f"{device.label} not following", device.device_id))
+        if device.category == "battery":
+            defs.append(one(SOC_JUMP, f"{device.label} state of charge jumped", device.device_id))
+        if device.derived and device.category == "consumer":
+            defs.append(one(NEGATIVE_LOAD, f"{device.label} negative consumption", device.device_id))
+    return defs
+
+
+@dataclass
+class HealthChecks:
+    """The checks, with the little memory some of them need."""
+
+    settings: HealthSettings = field(default_factory=HealthSettings)
+    # Battery → (SoC, when) of the previous run, for the jump check.
+    _last_soc: dict[str, tuple[float, datetime]] = field(default_factory=dict)
+    # Battery → (when, text) of its last jump, shown for a while.
+    _jumps: dict[str, tuple[datetime, str]] = field(default_factory=dict)
+
+    def run(self, snapshot: HealthSnapshot) -> list[Finding]:
+        if snapshot.configuration_problems:
+            return [self._configuration(snapshot)]
+        findings: list[Finding] = []
+        findings += self._failsafe(snapshot)
+        findings += self._connections(snapshot)
+        findings += self._not_following(snapshot)
+        findings += self._devices(snapshot)
+        findings += self._planning(snapshot)
+        findings += self._plausibility(snapshot)
+        ignore = self.settings.ignore_devices
+        return [f for f in findings if f.device_id is None or f.device_id not in ignore]
+
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _configuration(snapshot: HealthSnapshot) -> Finding:
+        problems = snapshot.configuration_problems
+        return Finding(
+            CONFIGURATION_NEEDED, Severity.CRITICAL,
+            "Nornwatt needs its configuration fixed: nothing is planned or controlled",
+            "\n".join(problems), link="/settings",
+        )
+
+    @staticmethod
+    def _failsafe(snapshot: HealthSnapshot) -> list[Finding]:
+        safe = snapshot.failsafe or {}
+        if not safe.get("released") or safe.get("reason") in (None, "start") or snapshot.dry_run:
+            return []
+        reason = safe.get("reason_text") or safe.get("reason")
+        detail = safe.get("detail") or ""
+        return [Finding(
+            CONTROL_RELEASED, Severity.CRITICAL,
+            f"Nornwatt has released all devices to their own operation: {reason}",
+            (f"{detail[:1].upper()}{detail[1:]}. " if detail else "")
+            + "Control resumes by itself once this is resolved.",
+            link="/plan",
+        )]
+
+    def _connections(self, snapshot: HealthSnapshot) -> list[Finding]:
+        return [
+            Finding(
+                CONNECTION, Severity.WARNING, f"{c.label} is not connected",
+                "Nornwatt keeps trying to connect. Check that it is running and that the "
+                "address and login under Settings, Connections are right.",
+                device_id=c.connection_id,
+                raise_after_s=self.settings.unavailable_after_s,
+                escalate_to=Severity.CRITICAL if c.core else None,
+                escalate_after_s=_ESCALATE_AFTER_S,
+                link="/settings/connections",
+            )
+            for c in snapshot.connections if not c.connected
+        ]
+
+    def _devices(self, snapshot: HealthSnapshot) -> list[Finding]:
+        down = {
+            d.device_id for d in snapshot.devices
+            if d.available is not True or (d.age_s is not None and d.age_s > snapshot.stale_after_s)
+        }
+        findings = []
+        for d in snapshot.devices:
+            if d.device_id not in down or d.category == "charger":
+                continue
+            if any(source in down for source in d.depends_on):
+                continue  # reported for the device it is calculated from
+            stale = d.available is True
+            if d.category == "vehicle":
+                severity, escalate = Severity.INFO, None
+            else:
+                severity, escalate = Severity.WARNING, (Severity.CRITICAL if d.core else None)
+            findings.append(Finding(
+                DEVICE_UNAVAILABLE, severity,
+                f"{d.label} has delivered no new values for more than "
+                f"{_minutes(snapshot.stale_after_s)}" if stale else f"{d.label} is not responding",
+                "Nornwatt cannot read it. Check that the device is switched on and reachable, "
+                "and the connection it is read through.",
+                device_id=d.device_id,
+                # A stale reading has been old for a while already.
+                raise_after_s=0.0 if stale else self.settings.unavailable_after_s,
+                clear_after_s=60.0,
+                escalate_to=escalate, escalate_after_s=_ESCALATE_AFTER_S,
+                link=f"/devices/{d.device_id}",
+            ))
+        return findings
+
+    def _not_following(self, snapshot: HealthSnapshot) -> list[Finding]:
+        if not snapshot.commanding:
+            return []
+        findings = []
+        controls = {c.device_id: c for c in snapshot.controls}
+
+        def finding(device_id: str, label: str, message: str) -> Finding:
+            return Finding(
+                NOT_FOLLOWING, Severity.WARNING,
+                f"{label} does not follow what Nornwatt sends", message,
+                device_id=device_id,
+                raise_after_s=self.settings.not_following_after_s,
+                clear_after_s=120.0,
+                escalate_to=Severity.CRITICAL, escalate_after_s=_ESCALATE_AFTER_S,
+                link=f"/devices/{device_id}",
+            )
+
+        # Entities written through Home Assistant that show another value.
+        for d in snapshot.devices:
+            refused = [a for a in d.actuators if a.get("followed") is False]
+            if not refused:
+                continue
+            a = refused[0]
+            findings.append(finding(
+                d.device_id, d.label,
+                f"{a.get('entity_id')} was set to {a.get('desired')!r} and shows "
+                f"{a.get('current')!r}. Check that the entity can be changed in Home Assistant "
+                "and that nothing else writes it.",
+            ))
+        # Measured power far from a setpoint the device itself must reach.
+        for c in controls.values():
+            text = self._power_deviation(c)
+            if text:
+                findings.append(finding(c.device_id, c.label, text))
+        return findings
+
+    def _power_deviation(self, c: ControlHealth) -> str | None:
+        """Why *c* counts as not following its setpoint (None: it follows)."""
+        if c.setpoint_w is None or c.measured_w is None or c.behaviour not in _FORCED:
+            return None
+        sp, measured = c.setpoint_w, c.measured_w
+        tolerance = max(self.settings.deviation_w, 0.3 * abs(sp))
+        told = f"Nornwatt sends {sp:+.0f} W, the device measures {measured:+.0f} W."
+        if c.category == "charger":
+            # A car takes what it wants up to the setpoint (full, cold, its
+            # own limit): only charging against a stop is a deviation.
+            if sp == 0 and measured > tolerance:
+                return f"It charges although it was told to stop. {told}"
+            return None
+        if c.category != "battery":
+            return None
+        full = c.soc_pct is not None and c.soc_pct >= c.max_soc_pct - 1.0
+        empty = c.soc_pct is not None and c.soc_pct <= c.min_soc_pct + 1.0
+        if sp > 0:
+            if not c.controls_charge:
+                return None
+            if measured < sp - tolerance and not full:
+                return f"It charges less than it was told to. {told}"
+            if measured > sp + tolerance:
+                return f"It charges more than it was told to. {told}"
+        elif sp < 0:
+            if measured > sp + tolerance and not empty:
+                return f"It discharges less than it was told to. {told}"
+            if measured < sp - tolerance:
+                return f"It discharges more than it was told to. {told}"
+        elif abs(measured) > tolerance and c.controls_charge:
+            if (measured > 0 and full) or (measured < 0 and empty):
+                return None
+            return f"It was told to hold and does not. {told}"
+        return None
+
+    def _planning(self, snapshot: HealthSnapshot) -> list[Finding]:
+        p = snapshot.planning
+        if p is None:
+            return []
+        findings = []
+        limit_s = 2 * p.plan_interval_s + 120.0
+        age_s = p.plan_age_s if p.plan_age_s is not None else snapshot.uptime_s
+        if p.failed_runs >= _FAILED_RUNS or age_s > limit_s:
+            if p.failed_runs >= _FAILED_RUNS:
+                title = f"The last {p.failed_runs} planning runs failed"
+            elif p.plan_age_s is None:
+                title = f"No plan yet, {_minutes(age_s)} after the start"
+            else:
+                title = f"The plan is {_minutes(age_s)} old"
+            findings.append(Finding(
+                PLANNING, Severity.WARNING, title,
+                (f"Last error: {p.last_error}. " if p.last_error else "")
+                + "The devices keep following the last plan; without a new one they are "
+                  "released to their own operation.",
+                clear_after_s=0.0, link="/plan",
+            ))
+        if p.time_limit_runs >= _TIME_LIMIT_RUNS:
+            findings.append(Finding(
+                PLAN_TIME_LIMIT, Severity.INFO,
+                "Planning keeps hitting its time limit",
+                "The plans are usable, but may not be the best ones. Longer slots or a shorter "
+                "planning horizon under Settings, System make planning faster.",
+                link="/settings/system",
+            ))
+        if p.prices_missing_for:
+            findings.append(Finding(
+                PRICES_MISSING, Severity.WARNING,
+                f"The prices for tomorrow ({p.prices_missing_for}) are missing",
+                "They are usually published in the early afternoon. Until they arrive the plan "
+                "uses today's prices for tomorrow.",
+                raise_after_s=30 * 60.0, link="/plan",
+            ))
+        if p.pv_forecast_missing:
+            findings.append(Finding(
+                PV_FORECAST_MISSING, Severity.WARNING,
+                "The PV forecast delivers no values",
+                "The plan assumes no PV production until the forecast is back. Check the "
+                "forecast under Settings, Forecasts.",
+                raise_after_s=30 * 60.0, link="/settings/forecasts",
+            ))
+        return findings
+
+    def _plausibility(self, snapshot: HealthSnapshot) -> list[Finding]:
+        findings = []
+        now = snapshot.now
+        for d in snapshot.devices:
+            if d.category == "battery":
+                previous = self._last_soc.get(d.device_id)
+                if d.soc_pct is not None:
+                    if (previous is not None
+                            and (now - previous[1]).total_seconds() <= _SOC_JUMP_WINDOW_S
+                            and abs(d.soc_pct - previous[0]) >= _SOC_JUMP_PCT):
+                        self._jumps[d.device_id] = (
+                            now, f"from {previous[0]:.0f} % to {d.soc_pct:.0f} %")
+                    self._last_soc[d.device_id] = (d.soc_pct, now)
+                jump = self._jumps.get(d.device_id)
+                if jump is not None:
+                    if (now - jump[0]).total_seconds() > _SOC_JUMP_SHOWN_S:
+                        del self._jumps[d.device_id]
+                    else:
+                        findings.append(Finding(
+                            SOC_JUMP, Severity.INFO,
+                            f"The state of charge of {d.label} jumped {jump[1]}",
+                            "The battery corrected its own estimate, or a reading was wrong. "
+                            "The plan and the cost of the stored energy start from the new value.",
+                            device_id=d.device_id, link=f"/devices/{d.device_id}",
+                        ))
+            if (d.derived and d.category == "consumer" and d.available
+                    and d.power_w is not None and d.power_w < _NEGATIVE_LOAD_W):
+                findings.append(Finding(
+                    NEGATIVE_LOAD, Severity.INFO,
+                    f"{d.label} is calculated as negative consumption",
+                    "It is calculated from other devices. One of them probably measures "
+                    "something else than configured, or reports late.",
+                    device_id=d.device_id, raise_after_s=15 * 60.0, clear_after_s=120.0,
+                    link=f"/devices/{d.device_id}",
+                ))
+        return findings
+
+
+def prices_missing_for(
+    estimated_by_ts: dict[datetime, bool], now: datetime, horizon_end: datetime,
+) -> str | None:
+    """The local date of tomorrow when its prices should be published by
+    *now* (local time, aware) and the price curve has none: every price of
+    tomorrow in *estimated_by_ts* (timestamp → estimated?) is an estimate, or
+    the curve ends before tomorrow.  ``None`` when they are there, when it is
+    too early in the day, when the plan does not reach tomorrow, or without
+    any prices (no tariff with a price curve)."""
+    if now.hour < PRICES_EXPECTED_HOUR or not estimated_by_ts:
+        return None
+    tomorrow = (now + timedelta(days=1)).date()
+    if horizon_end.astimezone(now.tzinfo).date() < tomorrow:
+        return None
+    known = [ts for ts, estimated in estimated_by_ts.items() if not estimated]
+    if any(ts.astimezone(now.tzinfo).date() >= tomorrow for ts in known):
+        return None
+    return tomorrow.isoformat()

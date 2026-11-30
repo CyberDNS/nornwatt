@@ -186,6 +186,7 @@ from ..plugins.mqtt_publisher import (
 )
 from ..storage.sqlite import HISTORY_5M_RETENTION, SqliteStorageBackend
 from ..version import version_info, version_label
+from .alerting import AlertService
 from .config_api import mount_config_api
 from .mcp_tools import mount_mcp_server
 from .remote_access import DEFAULT_TRUSTED_HOSTS, MCP_PATH, ApiAccessMiddleware
@@ -877,6 +878,9 @@ class Application:
         # Assistant connection run on a fallback configuration
         # (config/yaml.fallback_config), nothing is planned or controlled.
         self._config_problems: list[str] = []
+        # Health checks and alerts (server/alerting.py): for the whole
+        # process, across config reloads.
+        self._alerts = AlertService(self)
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -892,6 +896,7 @@ class Application:
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
         self._storage = SqliteStorageBackend(self._db_path)
         await self._storage.start()
+        await self._alerts.restore()
 
         try:
             await self._build_runtime(cfg)
@@ -911,6 +916,7 @@ class Application:
         self._service_tasks = [
             asyncio.create_task(self._api_task(port), name="api"),
             asyncio.create_task(self._retention_loop(), name="retention"),
+            asyncio.create_task(self._alerts.loop(), name="alerts"),
         ]
         self._start_loops()
         _log.info("All loops started")
@@ -1211,7 +1217,9 @@ class Application:
         self._history_import_task: asyncio.Task | None = None
         self._history_import_at: datetime | None = None
 
-        # 7d — MQTT publisher (optional — only started when mqtt: is configured)
+        # 7d — Alerts: thresholds and channels of this configuration; then the
+        # MQTT publisher (optional — only started when mqtt: is configured)
+        self._alerts.configure()
         if self._cfg.backends.mqtt:
             self._mqtt_publisher = EvMqttPublisher(
                 cfg=self._cfg.backends.mqtt,
@@ -1233,6 +1241,8 @@ class Application:
                 chargers=[(cid, spec.display_name) for cid, spec in self._fleet.chargers.items()],
                 on_select_charger=self.select_charger,
                 on_set_guest_mode=lambda mode: self.set_guest_mode(None, mode),
+                # A binary sensor per alert that can be raised (#67).
+                alerts=self._alerts.catalog(),
             )
             await self._mqtt_publisher.publish_weekly_plans(self._ev_weekly_plans)
             await self._publish_savings()
@@ -2094,6 +2104,11 @@ class Application:
         self._plan_active_count += 1
         try:
             await self._run_plan_inner()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self._alerts.plan_failed(exc)
+            raise
         finally:
             self._plan_active_count -= 1
 
@@ -2185,6 +2200,10 @@ class Application:
 
         # Extend PV generation forecast with capped daily-repeat extrapolation.
         pv_points = forecasts.get(ForecastQuantity.PV_GENERATION, [])
+        self._alerts.forecasts_seen(
+            estimated_prices=self._last_price_estimated_by_ts, pv_points=len(pv_points),
+            horizon=self._horizon,
+        )
         pv_ext, pv_est_ts = _extend_forecast_points_with_daily_repeat(pv_points, self._horizon)
         if pv_ext:
             forecasts[ForecastQuantity.PV_GENERATION] = pv_ext
@@ -2339,7 +2358,9 @@ class Application:
             plan = await self._optimizer.optimize(context)
         except Exception as exc:  # noqa: BLE001
             _log.error("Optimizer failed: %s", exc)
+            self._alerts.plan_failed(exc)
             return
+        self._alerts.plan_made(hit_time_limit=self._optimizer.last_hit_time_limit)
 
         _log.info("New plan: %d intents  horizon=%s  (cap=%s)", len(plan.intents), effective_horizon, self._horizon)
         await self._bus.publish(PlanUpdatedEvent(plan=plan))
@@ -3876,6 +3897,9 @@ class Application:
                 # Observe mode per device the control loop commands (#134).
                 "control": controls,
                 "failsafe": self._failsafe.to_dict(),
+                # Active alerts of the health checks (#67); GET /api/alerts
+                # adds the history.
+                "alerts": self._alerts.summary(),
                 "devices": devices_payload,
                 "setpoints": [
                     {
@@ -3952,6 +3976,14 @@ class Application:
                     "X-Accel-Buffering": "no",
                 },
             )
+
+        @api.get("/api/alerts")
+        async def get_alerts(hours: float = 168.0) -> dict:
+            """Health checks: the active alerts (most severe first), the alerts
+            cleared in the last *hours*, every alert that can be raised with
+            this configuration (``catalog``) and where alerts are sent
+            (``channels``)."""
+            return await self._alerts.payload(max(0.0, min(hours, 24.0 * 366)))
 
         @api.get("/api/plan")
         async def get_plan(detail: bool = False) -> dict:

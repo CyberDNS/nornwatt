@@ -9,7 +9,7 @@ import BrandWordmark from '@/components/BrandWordmark.vue'
 import HomeAssistantIcon from '@/components/HomeAssistantIcon.vue'
 import {
   Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarGroupLabel,
-  SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarRail, useSidebar,
+  SidebarHeader, SidebarMenu, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem, SidebarRail, useSidebar,
 } from '@/components/ui/sidebar'
 import { usePowerFlow } from '@/composables/usePowerFlow'
 import { pageNav } from '@/composables/usePageTitle'
@@ -25,6 +25,8 @@ const { isMobile, setOpenMobile, toggleSidebar, state } = useSidebar()
 
 const groups = computed(() => visibleNav({ categories: categories.value, purposes: purposes.value, vehicleCount: vehicles.value.length }))
 const active = computed(() => pageNav.value ?? route.meta.nav)
+// Number shown next to an item: the active alerts.
+const badge = (id: string) => (id === 'alerts' ? status.value?.alerts?.count || null : null)
 
 loadVersion()
 
@@ -64,6 +66,12 @@ function openHomeAssistant() {
                   <span>{{ item.title }}</span>
                 </RouterLink>
               </SidebarMenuButton>
+              <SidebarMenuBadge
+                v-if="badge(item.id)" :data-testid="'nav-badge-' + item.id"
+                :class="status?.alerts?.severity === 'critical' ? 'bg-danger-soft !text-danger' : 'bg-warning-soft !text-warning'"
+              >
+                {{ badge(item.id) }}
+              </SidebarMenuBadge>
             </SidebarMenuItem>
           </SidebarMenu>
         </SidebarGroupContent>
