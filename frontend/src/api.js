@@ -132,3 +132,14 @@ export const saveConfigText = (text, revision) =>
 export const fetchConfigState = () => call('/api/config/state')
 // Savings slots since `start` (a Date), with their totals.
 export const fetchSavingsSince = (start) => call(`/api/savings/slots?start=${encodeURIComponent(start.toISOString())}`)
+
+// Support page (server/support_api.py): sections, defaults and the issue form.
+export const fetchSupport = () => call('/api/support')
+/** The bundle's files as they would be shared (anonymised). */
+export const previewSupportBundle = (body) => call('/api/support/preview', _json('POST', body))
+/** The bundle file: `{ blob, disposition }`. */
+export async function downloadSupportBundle(body) {
+  const res = await fetch(_apiBase + '/api/support/bundle', _json('POST', body))
+  if (!res.ok) throw new Error(`${res.status}: ${await res.text()}`)
+  return { blob: await res.blob(), disposition: res.headers.get('Content-Disposition') }
+}

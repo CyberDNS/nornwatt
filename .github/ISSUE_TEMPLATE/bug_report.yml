@@ -73,7 +73,8 @@ body:
     attributes:
       label: Support bundle, logs or screenshots
       description: |
-        Attach the support bundle (drag the file in here) or a link to it, or paste relevant log lines and screenshots.
+        Attach the support bundle (Nornwatt web UI → Support → Download bundle; drag the file in here),
+        or paste relevant log lines and screenshots.
         Remove secrets and IP addresses from anything you paste yourself.
 
   - type: textarea

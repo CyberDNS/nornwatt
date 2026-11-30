@@ -1096,6 +1096,7 @@ source = { editable = "." }
 dependencies = [
     { name = "aiomqtt" },
     { name = "aiosqlite" },
+    { name = "cryptography" },
     { name = "fastapi" },
     { name = "highspy" },
     { name = "httpx" },
@@ -1129,6 +1130,7 @@ dev = [
 requires-dist = [
     { name = "aiomqtt", specifier = ">=2.0" },
     { name = "aiosqlite", specifier = ">=0.19" },
+    { name = "cryptography", specifier = ">=42" },
     { name = "fastapi", specifier = ">=0.115" },
     { name = "highspy", specifier = ">=1.7" },
     { name = "httpx", specifier = ">=0.27" },

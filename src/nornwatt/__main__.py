@@ -57,6 +57,7 @@ import sys
 from pathlib import Path
 
 from .server import Application
+from .support import logbuffer
 from .version import version_label
 
 _DEFAULT_CONFIG = "config.yaml"
@@ -150,6 +151,8 @@ def _configure_logging() -> None:
         format="%(asctime)s  %(levelname)-8s  %(name)s  %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
     )
+    # Recent log lines in memory, for support bundles (Support page).
+    logbuffer.install()
 
 
 async def _run(config_path: Path, db_path: Path) -> None:
