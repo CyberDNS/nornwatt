@@ -146,13 +146,20 @@ it is shown per day next to the realized saving and never added to a total.
 Housekeeping
 ------------
 The uncontrolled batteries are set to the real battery's ledger — its stored
-energy and what that cost — whenever both are at the same SoC limit, at least
-every ``RESYNC_AFTER``, and after data gaps longer than ``RESET_AFTER_GAP``.
-From then on both houses use the same energy at the same cost, so the resync
-itself makes no saving later: keeping the uncontrolled battery's own average
-cost would value energy it never paid for at whatever its remainder happened
-to cost (a few Wh bought at the evening peak priced a whole refill).  None of
-this is booked.  Car sessions start and end with the real plug state.
+energy and what that cost — whenever both are idle at the same SoC limit, and
+after data gaps longer than ``RESET_AFTER_GAP``.  At a shared limit the two
+hold the same energy anyway, so the resync only removes what the simulation
+drifted by and takes over the real cost (keeping the uncontrolled battery's
+own average cost would price the next refill at whatever its remainder
+happened to cost).  None of this is booked.
+
+There is no resync by the calendar.  When the two batteries are apart, the
+difference is the optimisation itself: energy the real house bought cheaply
+and still holds.  Handing it to the uncontrolled house at the real cost gives
+that house the cheap energy without ever having bought it, and the saving the
+real house was about to make is gone.  The simulation cannot run away without
+it: it is held between the same SoC limits and meets the real battery at one
+of them again.  Car sessions start and end with the real plug state.
 """
 
 from __future__ import annotations
@@ -167,11 +174,12 @@ from .thermal_model import ThermalModel, device_mode
 
 STATE_VERSION = 2
 
-BASELINE_VERSION = 2
+BASELINE_VERSION = 3
 """Version of what the uncontrolled house does.  Slots recorded with an older
 one are recomputed from the history where it reaches (``savings_rebuild``):
 1 = every device on its own logic, baseline per device (#170);
-2 = a battery resync takes over the real ledger's cost, not only its energy."""
+2 = a battery resync takes over the real ledger's cost, not only its energy;
+3 = batteries are resynced only at a shared SoC limit, never by the calendar."""
 
 # Live samples further apart than this are not bridged: the time in between
 # is left out of both houses instead of being priced with a stale reading.
@@ -180,9 +188,6 @@ _MAX_GAP_S = 120.0
 RESET_AFTER_GAP = timedelta(hours=1)
 """After a data gap this long the uncontrolled house restarts level with
 reality (nothing is booked for the gap)."""
-
-RESYNC_AFTER = timedelta(days=3)
-"""The uncontrolled batteries are set to the real SoC at least this often."""
 
 BATTERIES = "batteries"
 """Component key of the battery part of the saving."""
@@ -1309,7 +1314,9 @@ class SavingsTracker:
 
     def _housekeeping(self, now: datetime, active: set[str] | frozenset[str] = frozenset()) -> None:
         """Set uncontrolled batteries to the real ledger at natural resync points
-        (both idle at the same SoC limit) and at least every ``RESYNC_AFTER``.
+        (both idle at the same SoC limit).  Nowhere else: apart from a limit the
+        real battery's extra energy is what the optimisation bought, and the
+        uncontrolled house must not be given it.
 
         *active*: batteries that charged or discharged this tick in either
         house — one just leaving a limit must not be pulled back to it, and the
@@ -1325,9 +1332,7 @@ class SavingsTracker:
             idle = device_id not in active
             both_empty = idle and real.stored_kwh <= low and unc.stored_kwh <= low
             both_full = idle and real.stored_kwh >= high and unc.stored_kwh >= high
-            last = self.state.last_resync.get(device_id)
-            overdue = last is None or now - datetime.fromisoformat(last) >= RESYNC_AFTER
-            if both_empty or both_full or overdue:
+            if both_empty or both_full:
                 unc.match(real)
                 self.state.last_resync[device_id] = now.isoformat()
 
