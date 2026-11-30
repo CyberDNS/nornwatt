@@ -134,10 +134,14 @@ it is shown per day next to the realized saving and never added to a total.
 
 Housekeeping
 ------------
-The uncontrolled batteries are set to the real SoC (keeping their own average
-cost) whenever both are at the same SoC limit, at least every
-``RESYNC_AFTER``, and after data gaps longer than ``RESET_AFTER_GAP``.  None
-of this is booked.  Car sessions start and end with the real plug state.
+The uncontrolled batteries are set to the real battery's ledger — its stored
+energy and what that cost — whenever both are at the same SoC limit, at least
+every ``RESYNC_AFTER``, and after data gaps longer than ``RESET_AFTER_GAP``.
+From then on both houses use the same energy at the same cost, so the resync
+itself makes no saving later: keeping the uncontrolled battery's own average
+cost would value energy it never paid for at whatever its remainder happened
+to cost (a few Wh bought at the evening peak priced a whole refill).  None of
+this is booked.  Car sessions start and end with the real plug state.
 """
 
 from __future__ import annotations
@@ -152,10 +156,11 @@ from .thermal_model import ThermalModel, device_mode
 
 STATE_VERSION = 2
 
-BASELINE_VERSION = 1
+BASELINE_VERSION = 2
 """Version of what the uncontrolled house does.  Slots recorded with an older
 one are recomputed from the history where it reaches (``savings_rebuild``):
-1 = every device on its own logic, baseline per device (#170)."""
+1 = every device on its own logic, baseline per device (#170);
+2 = a battery resync takes over the real ledger's cost, not only its energy."""
 
 # Live samples further apart than this are not bridged: the time in between
 # is left out of both houses instead of being priced with a stale reading.
@@ -248,10 +253,15 @@ class Ledger:
         return cost
 
     def resize(self, stored_kwh: float) -> None:
-        """Set the stored energy, keeping the average cost (housekeeping)."""
+        """Set the stored energy, keeping the average cost."""
         avg = self.cost_per_kwh
         self.stored_kwh = max(0.0, stored_kwh)
         self.value_eur = avg * self.stored_kwh
+
+    def match(self, other: Ledger) -> None:
+        """Take over *other*'s stored energy and its cost (housekeeping)."""
+        self.stored_kwh = max(0.0, other.stored_kwh)
+        self.value_eur = max(0.0, other.value_eur) if self.stored_kwh > 0 else 0.0
 
 
 @dataclass
@@ -1242,7 +1252,7 @@ class SavingsTracker:
             self._resync_device(device_id, sim, live, sample)
 
     def _housekeeping(self, now: datetime, active: set[str] | frozenset[str] = frozenset()) -> None:
-        """Set uncontrolled batteries to the real SoC at natural resync points
+        """Set uncontrolled batteries to the real ledger at natural resync points
         (both idle at the same SoC limit) and at least every ``RESYNC_AFTER``.
 
         *active*: batteries that charged or discharged this tick in either
@@ -1262,7 +1272,7 @@ class SavingsTracker:
             last = self.state.last_resync.get(device_id)
             overdue = last is None or now - datetime.fromisoformat(last) >= RESYNC_AFTER
             if both_empty or both_full or overdue:
-                unc.resize(real.stored_kwh)
+                unc.match(real)
                 self.state.last_resync[device_id] = now.isoformat()
 
     def _reset(self, sample: LiveSample) -> None:
@@ -1271,7 +1281,7 @@ class SavingsTracker:
         for device_id, real in self.state.real.items():
             unc = self.state.unc.get(device_id)
             if unc is not None:
-                unc.resize(real.stored_kwh)
+                unc.match(real)
                 self.state.last_resync[device_id] = sample.timestamp.isoformat()
         for ev in self.state.evs.values():
             ev.unc_kwh = ev.real_kwh

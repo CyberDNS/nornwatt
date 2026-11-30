@@ -441,6 +441,22 @@ class TestHousekeeping:
         tracker.tick(_sample(2, 1.0, stored=5.0))
         assert tracker.state.unc["bat"].stored_kwh == pytest.approx(5.0)
 
+    def test_resync_takes_over_the_real_cost(self) -> None:
+        # The uncontrolled battery holds a small remainder bought dear; the
+        # real one is fuller at a lower cost.  After the resync both hold the
+        # same energy at the same cost: the refill is not valued at the
+        # remainder's price, so using it later saves nothing either way.
+        tracker = SavingsTracker([BAT], step_minutes=60)
+        tracker.tick(_sample(0, 1.0, stored=5.0))
+        real = tracker.state.real["bat"]
+        tracker.state.unc["bat"] = Ledger(1.1, 0.66)  # 0.60 €/kWh
+        tracker.state.last_resync["bat"] = (T0 - timedelta(days=3)).isoformat()
+        tracker.tick(_sample(1, 1.0, stored=5.0))
+        unc = tracker.state.unc["bat"]
+        assert unc.stored_kwh == pytest.approx(real.stored_kwh)
+        assert unc.value_eur == pytest.approx(real.value_eur)
+        assert unc.cost_per_kwh < 0.60
+
     def test_both_empty_is_a_resync_point(self) -> None:
         tracker = SavingsTracker([BAT], step_minutes=60)
         tracker.tick(_sample(0, 1.0, stored=MIN))
@@ -454,6 +470,7 @@ class TestHousekeeping:
         assert tracker.state.unc["bat"].stored_kwh > 5.0
         slots += _run(tracker, [_sample(180, 1.0, stored=4.0)])
         assert tracker.state.unc["bat"].stored_kwh == pytest.approx(4.0)
+        assert tracker.state.unc["bat"].value_eur == pytest.approx(tracker.state.real["bat"].value_eur)
         slots += _run(tracker, [_sample(181, 1.0, stored=4.0)])
         assert sum(s.hours for s in slots) == pytest.approx(1 / 60)
 
