@@ -42,6 +42,10 @@ and what comes later. Open items link to their GitHub issue.
 - [x] Battery self-consumption modelled in planner, savings and control, learned from the energy balance (#159); efficiency learning robust for batteries that snap to 100 % (#156)
 - [x] SMA discharge reaches its setpoint despite the inverter's own draw (#157)
 - [x] Fixed loss while converting in the battery model (`charge_loss_w` / `discharge_loss_w`): planner, savings, SMA commands; measured directly from battery-side power (`battery_power_w`, SMA) or learned from the energy balance; measured values in the SMA profile (#169)
+- [x] SMA charge setpoints at the AC connection, commands repeated every 2 minutes (#167)
+- [x] A discharge never exceeds the load and follows a load drop instead of switching off (#183)
+- [x] Thermal loads: min run/off time counted in hours, the control loop's hold planned, no daily thermostat resync (#180)
+- [x] API server and MCP streams shut down in order on stop (#173, #174, #175)
 
 ### Devices and sources
 - [x] Tibber: prices and cloud live meter (native; device plugin `tibber_cloud`)
@@ -78,6 +82,8 @@ and what comes later. Open items link to their GitHub issue.
 - [x] Learned thermal model for threshold devices, optional ambient temperature (#88)
 - [x] Battery round-trip efficiency learned from measurements (#58)
 - [x] `learned_pv`: PV forecast learned from measured production and Open-Meteo (#143, #144)
+- [x] Car SoC estimate rebuilt from the charger's history after a restart (#168)
+- [x] Household baseline as a built-in device with its own live value, history and learning (#186, #187)
 
 ### Configuration (#97 phase 6, #114)
 - [x] Configuration UI on top of the category schemas — Devices tab with the device list by category, forms generated from the schemas, "metered by" / "controlled by" / default-vehicle dropdowns; writes `config.yaml` in place and applies it without a restart
@@ -96,6 +102,8 @@ and what comes later. Open items link to their GitHub issue.
 - [x] User documentation on [nornwatt.com](https://nornwatt.com) (own repository, stable / edge / main sites with a version picker): installation, first steps, configuration, a page per device type and preset, tariffs, forecasts, control and safety, savings, learning, HA integration, API/MCP
 - [x] Documentation kept in step with the code: the configuration schema is exported to the docs on every push, releases move the docs to edge (#162); labels and hints written for UI and docs (#164)
 - [x] Release v0.2.0 published on edge and stable (#163)
+- [x] Data and privacy page, website privacy policy and legal notice, linked from every page (nornwatt.com #7); the site sets no cookies for visitors (only Cloudflare Access while private)
+- [x] Domains: `nornwatt.org` and `nornwatt.eu` (incl. `www` and `edge`) redirect to `nornwatt.com` / `edge.nornwatt.com`; mail for `nornwatt.com` forwarded via Cloudflare Email Routing (`info@nornwatt.com`); SPF / DMARC / DKIM / null MX against spoofing on all three domains
 
 ### Onboarding and support
 - [x] Zero-config start that never blocks: no / empty / invalid config starts in a "configuration needed" state with the problems in the UI; the add-on connects to its own Home Assistant automatically (#133)
@@ -110,6 +118,8 @@ and what comes later. Open items link to their GitHub issue.
 - [x] Threshold devices included; per-device savings panels (#89)
 - [x] Stored energy counted ("incl. stored energy"), learned battery efficiency in the savings tracker, `own_meter` setting for batteries with their own meter (#122)
 - [x] Battery wear counted in both houses (#147); stored energy valued correctly in older slots (#142)
+- [x] One baseline for the uncontrolled house, every device on its own logic with a baseline profile per device; planned saving shown next to the realized one; recorded slots recomputed (#170, #171, #178)
+- [x] Uncontrolled battery: leaves at the meter what the real one leaves while regulating (#184); resync only at a shared SoC limit and with the real ledger's cost (#181, #188)
 
 ### UI, integration and operations
 - [x] Built-in web UI: live state, plan, savings charts, per-vehicle plan views (embeddable)
@@ -121,6 +131,9 @@ and what comes later. Open items link to their GitHub issue.
 - [x] Compact history (#118): 5-minute and hourly roll-ups instead of every reading
 - [x] Logo, Home Assistant sidebar entry and logo button, time-only chart interaction (#119, #121)
 - [x] Optional `api_url` for Tibber and Forecast.Solar to run against a local test server; isolated dev/test stacks per worktree
+- [x] Pages in the order of time (now, future, past), devices grouped by purpose, composed devices (#166); heating and appliance pages, today's energy per device (#185)
+- [x] Home: consumption by purpose, grid energy per tariff, energy-flow diagram (#182)
+- [x] Add-on: dev versions newer than the last release, image pinned by version, add-on README generated from the code (#177, #179)
 
 ---
 
@@ -131,7 +144,7 @@ Everything marked done above is deployed on the live installation. Open before t
 - [ ] Fail-safe test on the live installation: stop the add-on and check that SMA, Zendure, openWB and the aquarium switch return to their own behaviour (#135)
 - [ ] Alerts: Nornwatt UI, Home Assistant notification bell, optional push, MQTT (#67)
 - [ ] Support page with anonymised support bundle; v1 without encryption is enough for the beta (#102)
-- [ ] Documentation gaps: data and privacy page, troubleshooting / FAQ, beta-tester page (#136)
+- [ ] Documentation gaps: troubleshooting / FAQ and beta-tester page (#136); data and privacy is done
 - [ ] Beta logistics: tester guide, rule "no breaking config change without migration", rollback, tester overview (#137)
 
 ## Next: vehicles
@@ -171,6 +184,9 @@ Everything marked done above is deployed on the live installation. Open before t
 - [x] Home Assistant leftovers from ioBroker removed (2026-11-24): Zendure Solarflow MQTT sensors and charge-mode text entity, Tibber adjusted price list (its "Home Old" chart now uses Nornwatt's price curve), Energy AI actions sensor, the ioBroker restart automation
 - [x] ioBroker container stopped on bear (2026-11-24), kept for now
 - [ ] Remove the ioBroker container and its appdata once nothing has been missed
+- [ ] Legal notice: replace the "Address" placeholder with the postal address before nornwatt.com goes public
+- [ ] Before going public: check that Cloudflare Web Analytics, Zaraz and Bot Fight Mode are off, then remove Cloudflare Access
+- [ ] `nornwatt.com` DMARC: after 1–2 weeks of reports go from `p=none` to `p=quarantine`, then `p=reject`
 - [x] `push_soc_to_charger: false` for both cars (openWB reads the SoC from Home Assistant directly)
 
 ---
