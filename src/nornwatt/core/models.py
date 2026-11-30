@@ -14,6 +14,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from .device_model import DeviceCategory
+from .regulation import RegulationError
 
 
 class DeviceState(BaseModel):
@@ -185,6 +186,11 @@ class StorageConstraints(BaseModel):
     ``P_battery`` is what changes the stored energy.  Nothing is lost while
     the battery neither charges nor discharges (see ``standby_w`` and
     ``self_consumption_w`` for that)."""
+
+    regulation: RegulationError = RegulationError()
+    """What the battery leaves at the meter while it regulates on it
+    (``core/regulation``): measured on the real house, never configured.
+    Only the savings accounting's uncontrolled house uses it."""
 
     def stored_from_ac_kwh(self, ac_kwh: float, hours: float) -> float:
         """Stored energy gained by charging *ac_kwh* (AC side) over *hours*."""

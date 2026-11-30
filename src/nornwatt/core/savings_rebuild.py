@@ -14,6 +14,9 @@ What differs from the live accounting (which books every control tick):
 * A car's charge plan of that day is not stored.  Its goal is taken from
   what happened: the energy the car charged in the session, due at the
   plan's time of the day it left (``RebuildSession``).
+* What a regulating battery leaves at its meter (``core/regulation``) counts
+  with its net only: import and export at the same time are netted in the
+  real house's means, so the uncontrolled house is not charged for them.
 * Threshold devices are not simulated again; the caller keeps what was
   recorded for them.
 """
@@ -110,6 +113,7 @@ def rebuild_slots(
     nothing is booked for it, as for a pause in the live accounting.
     """
     tracker._max_gap_s = bucket.total_seconds() * 1.5
+    live_regulation, tracker.regulation_error = tracker.regulation_error, "net"
     active: dict[str, RebuildSession | None] = {}
     slots: list[SavingsSlot] = []
     previous_end: datetime | None = None
@@ -143,4 +147,5 @@ def rebuild_slots(
         slots += tracker.tick(sample(b, b.start + bucket))
         previous_end = b.start + bucket
     tracker._max_gap_s = _MAX_GAP_S   # back to live samples
+    tracker.regulation_error = live_regulation
     return slots
