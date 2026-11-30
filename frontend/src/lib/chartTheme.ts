@@ -66,6 +66,11 @@ export function themedAxis(axis: Axis): Record<string, unknown> {
 const COLORWAY_LIGHT = ['#2a78d6', '#eb6834', '#1baf7a', '#eda100', '#e87ba4', '#008300', '#6250d6', '#e34948']
 const COLORWAY_DARK = ['#3987e5', '#d95926', '#199e70', '#c98500', '#d55181', '#0ca30c', '#9085e9', '#e66767']
 
+/** The colours of such series, in order, for the current theme. */
+export function colorway(): string[] {
+  return isDark.value ? COLORWAY_DARK : COLORWAY_LIGHT
+}
+
 /** Layout defaults shared by every chart. */
 export function baseLayout(fontSize = 11): Record<string, unknown> {
   const c = plotColors()

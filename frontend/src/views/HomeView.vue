@@ -15,7 +15,7 @@ import { usePowerFlow } from '../composables/usePowerFlow'
 import { useToday } from '../composables/useToday'
 import { useLiveDevices } from '../composables/useLiveDevices'
 import { deviceLink } from '../lib/deviceLinks'
-import { fmt, fmtDevicePower, fmtEur, fmtPower, fmtPrice, fmtWhen, gainClass } from '../lib/format'
+import { devicePowerW, fmt, fmtDevicePower, fmtEur, fmtPower, fmtPrice, fmtWhen, gainClass } from '../lib/format'
 import { PURPOSE_ICONS, purposeOf } from '../lib/purposes'
 import { plotTime, startOfToday } from '../lib/plotTime'
 
@@ -217,8 +217,7 @@ const heating = computed(() => live.value.filter(d => purposeOf(d) === 'heating_
 }))
 // The appliances drawing power right now, the largest first.  A consumer
 // without a meter counts with what its forecast expects.
-const drawn = (d: { power_w?: number | null, is_virtual?: boolean, forecast_power_w?: number | null }) =>
-  (d.is_virtual ? d.forecast_power_w : d.power_w) ?? 0
+const drawn = (d: Parameters<typeof devicePowerW>[0]) => devicePowerW(d) ?? 0
 const APPLIANCES_SHOWN = 4
 const appliances = computed(() => live.value.filter(d => purposeOf(d) === 'appliance'))
 const running = computed(() => appliances.value

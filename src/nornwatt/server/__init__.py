@@ -726,6 +726,21 @@ async def _virtual_forecast_power_w(spec: DeviceSpec | None, provider: Any) -> f
         return None
 
 
+async def _virtual_power_w(spec: DeviceSpec | None, provider: Any) -> float | None:
+    """What a consumer without a meter (``generic_consumer``) draws right now:
+    the measured total minus the consumers that have their own meter, from
+    the live values its learned forecast is built on.  ``None`` for every
+    other device, and when that cannot be read."""
+    if spec is None or spec.type != "generic_consumer" or not hasattr(provider, "current_watts"):
+        return None
+    try:
+        watts = await provider.current_watts()
+    except Exception as exc:  # noqa: BLE001
+        _log.debug("Could not compute the residual power: %s", exc)
+        return None
+    return None if watts is None else round(float(watts), 1)
+
+
 # ──────────────────────────────────────────────────────────────────────────────
 # Application
 # ──────────────────────────────────────────────────────────────────────────────
@@ -3428,6 +3443,33 @@ class Application:
                 t += step
         return rows
 
+    async def _device_energy(self, start: datetime, end: datetime) -> dict[str, dict[str, float]]:
+        """Energy per device in ``[start, end)``: what it took (``in_kwh``),
+        what it gave (``out_kwh``) and its highest mean power of a bucket
+        (``peak_w``).  A consumer without a meter gets its derived history."""
+        hourly = end - start > timedelta(days=3) or start < datetime.now(UTC) - HISTORY_5M_RETENTION
+        bucket_h = 1.0 if hourly else 5.0 / 60.0
+        out: dict[str, dict[str, float]] = {}
+        for device in self._registry.all():
+            did = device.device_id
+            virtual = await self._virtual_history(did, start, end, hourly=hourly)
+            if virtual is not None:
+                samples = [(r["pos_w"] or 0.0, r["neg_w"] or 0.0) for r in virtual]
+            else:
+                rows = await self._storage.query_history(did, start, end, hourly=hourly)
+                samples = [
+                    (r.pos_w or 0.0, r.neg_w or 0.0)
+                    for r in rows if start <= r.timestamp < end and r.power_w is not None
+                ]
+            if not samples:
+                continue
+            out[did] = {
+                "in_kwh": round(sum(p for p, _ in samples) * bucket_h / 1000.0, 3),
+                "out_kwh": round(sum(n for _, n in samples) * bucket_h / 1000.0, 3),
+                "peak_w": round(max(max(p, n) for p, n in samples), 1),
+            }
+        return out
+
     def _device_relations(self, spec: DeviceSpec | None) -> dict[str, Any]:
         """What a device is for and how it hangs together with others, for
         the UI: ``purpose`` groups the devices; ``controlled_by`` / ``controls``
@@ -3720,6 +3762,11 @@ class Application:
                         "forecast_power_w": await _virtual_forecast_power_w(
                             spec, getattr(self, "_device_forecast_providers", {}).get(s.device_id)
                         ),
+                        # A consumer without a meter: the measured total
+                        # minus the consumers with their own meter, now.
+                        "derived_power_w": await _virtual_power_w(
+                            spec, getattr(self, "_device_forecast_providers", {}).get(s.device_id)
+                        ),
                     }
                 )
             # Devices that have not answered once since the start (unreachable):
@@ -3742,6 +3789,7 @@ class Application:
                         "control": self.effective_control(device.device_id),
                         "control_targets": self.control_targets(device.device_id),
                         "forecast_power_w": None,
+                        "derived_power_w": None,
                     })
 
             return {
@@ -4330,6 +4378,39 @@ class Application:
                 "derived": derived,
                 "ledger": ledger_hist,
                 **await self._storage.history_bounds(),
+            }
+
+        @api.get("/api/devices/energy")
+        async def get_device_energy(
+            hours: float | None = None,
+            start: datetime | None = None,
+            end: datetime | None = None,
+        ) -> dict:
+            """Energy of every device in a period, for the device lists.
+
+            Per device ``{in_kwh, out_kwh, peak_w}``: ``in_kwh`` is what it
+            took (consumed, charged, imported), ``out_kwh`` what it gave
+            (produced, discharged, exported), ``peak_w`` the highest mean
+            power of a bucket.  Devices with nothing recorded are left out.
+
+            *start* defaults to the last local midnight (or *hours* back),
+            *end* to now (naive = UTC).
+            """
+            now = datetime.now(UTC)
+            end_ = min(_as_utc(end), now) if end is not None else now
+            if start is not None:
+                start_ = _as_utc(start)
+            elif hours is not None:
+                start_ = end_ - timedelta(hours=max(hours, 0.0))
+            else:
+                local = datetime.now().astimezone()
+                start_ = local.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(UTC)
+            if end_ - start_ > timedelta(days=366):
+                raise HTTPException(status_code=400, detail="window is limited to a year")
+            return {
+                "start": start_.isoformat(),
+                "end": end_.isoformat(),
+                "devices": await self._device_energy(start_, max(end_, start_)),
             }
 
         @api.get("/api/config")

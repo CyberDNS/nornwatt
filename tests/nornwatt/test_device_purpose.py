@@ -18,8 +18,10 @@ from nornwatt.core.device_model import (
     parse_devices,
 )
 from nornwatt.loader.energy_dashboard import add_dashboard_consumers
+from nornwatt.plugins._homeassistant.client_types import EntityState
 from nornwatt.plugins.learned.forecast import LearnedConsumptionForecast
 from nornwatt.server import Application
+from nornwatt.storage.sqlite import HistoryRow
 
 SPECS = {
     "grid": {"category": "meter", "type": "tasmota", "host": "h"},
@@ -173,3 +175,65 @@ async def test_a_virtual_consumer_has_the_residual_as_its_history() -> None:
     assert len(fine) == 36 and fine[0]["pos_w"] == 550.0
     # A measured device keeps its own history.
     assert await app._virtual_history("rack", begin, NOW, hourly=True) is None
+
+
+# ── the present of a consumer without a meter ─────────────────────────────────
+
+
+class _LiveHA:
+    """Live states: the house at 650 W, the rack at 0.16 kW, the cooler unavailable."""
+
+    STATES = (
+        (HOUSE, "650.0", "W"),
+        (RACK, "0.16", "kW"),
+        ("sensor.cooler_power", "unavailable", "W"),
+    )
+
+    async def get_entity(self, entity_id):
+        for known, state, unit in self.STATES:
+            if known == entity_id:
+                return EntityState(state, {"unit_of_measurement": unit}, None, None, None)
+        return None
+
+
+async def test_a_virtual_consumer_draws_the_residual_right_now() -> None:
+    """The baseline's power is what is left of the measured consumption after
+    the consumers with their own meter, not its forecast."""
+    provider = LearnedConsumptionForecast(
+        "baseline_forecast", _LiveHA(), HOUSE, subtract=[RACK, "sensor.cooler_power", "sensor.gone"],
+        clock=lambda: NOW,
+    )
+    assert await provider.current_watts() == pytest.approx(490.0)
+
+    # More measured than the house consumes (meters disagree for a moment): nothing, not a negative load.
+    small = LearnedConsumptionForecast("f", _LiveHA(), RACK, subtract=[HOUSE], clock=lambda: NOW)
+    assert await small.current_watts() == 0.0
+
+    # No live value of the total: unknown, the UI falls back to the forecast.
+    assert await LearnedConsumptionForecast("f", _LiveHA(), "sensor.gone", clock=lambda: NOW).current_watts() is None
+
+
+async def test_the_energy_of_a_period_is_summed_per_device() -> None:
+    """What the device lists show: energy in each direction and the peak."""
+    specs = parse_devices({
+        "baseline": {"category": "consumer", "type": "generic_consumer"},
+        "rack": {"category": "consumer", "type": "homeassistant_sensor",
+                 "capabilities": {"power_w": {"entity": RACK}}},
+    })
+    app = _app(specs)
+    begin = datetime.now(UTC) - timedelta(hours=1)
+
+    class _Registry:
+        def all(self):
+            return [SimpleNamespace(device_id="rack"), SimpleNamespace(device_id="idle")]
+
+    class _Storage:
+        async def query_history(self, device_id, start, end, *, hourly=False):
+            if device_id != "rack":
+                return []
+            return [HistoryRow(begin + timedelta(minutes=5 * i), 600.0 if i < 6 else 0.0, 120.0 if i >= 6 else 0.0, None)
+                    for i in range(12)]
+
+    app._registry, app._storage = _Registry(), _Storage()
+    energy = await app._device_energy(begin, begin + timedelta(hours=1))
+    assert energy == {"rack": {"in_kwh": 0.3, "out_kwh": 0.06, "peak_w": 600.0}}

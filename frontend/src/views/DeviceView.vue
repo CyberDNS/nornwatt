@@ -11,10 +11,12 @@ import DeviceHistory from '../components/DeviceHistory.vue'
 import DeviceSavings from '../components/DeviceSavings.vue'
 import LearnedModel from '../components/LearnedModel.vue'
 import TimeSection from '../components/TimeSection.vue'
+import { useDeviceEnergy } from '../composables/useDeviceEnergy'
 import { isPart, useLiveDevices } from '../composables/useLiveDevices'
 import { usePageTitle } from '../composables/usePageTitle'
 import { planVersion } from '../composables/useStatus.js'
 import { deviceLink, deviceNav, learnedDeviceId } from '../lib/deviceLinks'
+import { energyLine } from '../lib/energy'
 import { fmt, fmtPower } from '../lib/format'
 import { learnedHasForecast, learnedTitle } from '../lib/learned'
 import { CONTROL_TITLES, controlLevel, KIND_TITLES } from '../lib/purposes'
@@ -31,6 +33,7 @@ const router = useRouter()
 const status = inject('status') as Ref<Status | null>
 const refresh = inject('refresh') as () => Promise<void>
 const devices = useLiveDevices(status)
+const { today } = useDeviceEnergy()
 
 const id = computed(() => String(route.params.id ?? ''))
 const device = computed(() => devices.value.find(d => d.device_id === id.value) ?? null)
@@ -114,9 +117,18 @@ const noFuture = computed(() => {
     default: return 'Nornwatt does not control this device and has no forecast for it yet.'
   }
 })
-// A consumer without a meter: what its forecast expects it to draw now.
-const expected = computed(() => (device.value?.is_virtual && device.value.forecast_power_w != null
-  ? `about ${fmtPower(device.value.forecast_power_w)} expected now (not measured)` : null))
+// A consumer without a meter: what is left of the measured consumption right
+// now, next to what its forecast expects for this hour.
+const expected = computed(() => {
+  const d = device.value
+  if (!d?.is_virtual) return null
+  const forecast = d.forecast_power_w != null ? `forecast for this hour ${fmtPower(d.forecast_power_w)}` : null
+  if (d.derived_power_w != null) {
+    return [`about ${fmtPower(d.derived_power_w)} now: the measured consumption minus the consumers with their own meter`, forecast]
+      .filter(Boolean).join(' · ')
+  }
+  return forecast ? `not measured · ${forecast}` : null
+})
 const noSavings = computed(() => {
   if (category.value === 'battery') return null // linked to the batteries together, below
   if (category.value === 'charger') return null
@@ -137,7 +149,7 @@ const noLearned = computed(() => {
   <div v-if="device && !isPart(device)" :key="id">
     <TimeSection when="now">
       <div class="full device-now">
-        <DeviceCard :device="device" :note="note" :resting="resting" class="bg-card">
+        <DeviceCard :device="device" :note="note" :resting="resting" :today="energyLine(category, today[id])" class="bg-card">
           <dl class="facts">
             <div><dt>Kind</dt><dd>{{ KIND_TITLES[category ?? ''] ?? 'Device' }}</dd></div>
             <div><dt>Nornwatt</dt><dd data-testid="control-level">{{ device.is_virtual ? 'No meter of its own, derived' : CONTROL_TITLES[level] }}</dd></div>

@@ -8,6 +8,8 @@ import DeviceCard from '../components/DeviceCard.vue'
 import DeviceSavings from '../components/DeviceSavings.vue'
 import TimeSection from '../components/TimeSection.vue'
 import { deviceLink } from '../lib/deviceLinks'
+import { energyLine } from '../lib/energy'
+import { useDeviceEnergy } from '../composables/useDeviceEnergy'
 import { useLiveDevices } from '../composables/useLiveDevices'
 import { labelOf, planVersion } from '../composables/useStatus.js'
 import { fmt } from '../lib/format'
@@ -17,6 +19,7 @@ import { fmt } from '../lib/format'
 const status = inject('status') as Ref<Status | null>
 const refreshStatus = inject('refresh') as () => Promise<void>
 const batteries = useLiveDevices(status, ['battery'])
+const { today } = useDeviceEnergy()
 
 // ── planned charging and discharging ──
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -76,7 +79,10 @@ const loading = computed(() => status.value == null)
   <div>
     <TimeSection when="now">
       <div v-if="batteries.length" class="dev-cards full">
-        <DeviceCard v-for="d in batteries" :key="d.device_id" :device="d" :to="deviceLink(d)" class="bg-card" />
+        <DeviceCard
+          v-for="d in batteries" :key="d.device_id" :device="d" :to="deviceLink(d)"
+          :today="energyLine(d.category, today[d.device_id])" class="bg-card"
+        />
       </div>
       <div v-else-if="loading" class="text-muted-foreground py-4 text-sm">Loading…</div>
     </TimeSection>
