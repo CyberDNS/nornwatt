@@ -61,6 +61,7 @@ from pathlib import Path
 import aiosqlite
 
 from ..assets.ev import EvDayOverride, EvWeeklyTarget
+from ..core.alerts import Alert, Severity
 from ..core.execution_log import ExecutionSlot
 from ..core.models import EnergyPlan, Measurement
 from ..core.savings import SavingsSlot, SlotCorrection
@@ -369,9 +370,33 @@ _PURGE_SAVINGS_SQL = (
     (f"DELETE FROM {_PROJECTED} WHERE slot_start < ?", SAVINGS_KEEP_DAYS),
 )
 
+# Alerts (core/alerts.py): one row per occurrence, keyed by the alert and
+# when its problem was first seen.  cleared_at NULL = still active.
+_CREATE_ALERTS_TABLE = """
+CREATE TABLE IF NOT EXISTS alerts (
+    key        TEXT NOT NULL,
+    since      TEXT NOT NULL,
+    kind       TEXT NOT NULL,
+    device_id  TEXT,
+    severity   TEXT NOT NULL,
+    title      TEXT NOT NULL,
+    message    TEXT NOT NULL,
+    link       TEXT,
+    raised_at  TEXT NOT NULL,
+    last_seen  TEXT NOT NULL,
+    cleared_at TEXT,
+    pushed     TEXT,
+    PRIMARY KEY (key, since)
+)
+"""
+
+_ALERT_COLUMNS = ("key, since, kind, device_id, severity, title, message, link, raised_at,"
+                  " last_seen, cleared_at, pushed")
+
 _PURGE_DIAGNOSTICS_SQL = (
     "DELETE FROM plan_snapshots WHERE created_at < ?",
     "DELETE FROM control_execution WHERE slot_start < ?",
+    "DELETE FROM alerts WHERE cleared_at IS NOT NULL AND cleared_at < ?",
 )
 
 _CREATE_EV_DISABLED_TABLE = """
@@ -541,6 +566,7 @@ class SqliteStorageBackend:
         await self._db.execute(_CREATE_PLANNED_SAVINGS_TABLE)
         await self._db.execute(_CREATE_CONTROL_EXECUTION_TABLE)
         await self._add_missing_columns("control_execution", _CONTROL_EXECUTION_ADDED_COLUMNS)
+        await self._db.execute(_CREATE_ALERTS_TABLE)
         # Superseded by ev_weekly_plan + ev_day_overrides
         await self._db.execute("DROP TABLE IF EXISTS ev_targets")
         await self._db.execute(_CREATE_LEDGER_HISTORY_INDEX)
@@ -1453,6 +1479,54 @@ class SqliteStorageBackend:
             ],
         )
         await self._db.commit()
+
+    # ------------------------------------------------------------------
+    # Alerts
+    # ------------------------------------------------------------------
+
+    async def save_alerts(self, alerts: list[Alert]) -> None:
+        """Insert or update *alerts* (an occurrence is ``key`` + ``since``)."""
+        assert self._db is not None, "Call start() before save_alerts()"
+        if not alerts:
+            return
+        await self._db.executemany(
+            f"INSERT OR REPLACE INTO alerts ({_ALERT_COLUMNS})"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                (
+                    a.key, _utc_iso(a.since), a.kind, a.device_id, a.severity.value, a.title,
+                    a.message, a.link, _utc_iso(a.raised_at), _utc_iso(a.last_seen),
+                    _utc_iso(a.cleared_at) if a.cleared_at else None, a.pushed,
+                )
+                for a in alerts
+            ],
+        )
+        await self._db.commit()
+
+    async def load_active_alerts(self) -> list[Alert]:
+        """The alerts that were not cleared when they were last saved."""
+        return await self._query_alerts("WHERE cleared_at IS NULL ORDER BY since", ())
+
+    async def query_alert_history(self, start: datetime, limit: int = 500) -> list[Alert]:
+        """Cleared alerts that ended at or after *start*, the newest first."""
+        return await self._query_alerts(
+            "WHERE cleared_at IS NOT NULL AND cleared_at >= ? ORDER BY cleared_at DESC LIMIT ?",
+            (_utc_iso(start), limit),
+        )
+
+    async def _query_alerts(self, where: str, params: tuple) -> list[Alert]:
+        assert self._db is not None, "Call start() before reading alerts"
+        async with self._db.execute(f"SELECT {_ALERT_COLUMNS} FROM alerts {where}", params) as cursor:
+            rows = await cursor.fetchall()
+        return [
+            Alert(
+                key=r[0], since=datetime.fromisoformat(r[1]), kind=r[2], device_id=r[3],
+                severity=Severity(r[4]), title=r[5], message=r[6], link=r[7],
+                raised_at=datetime.fromisoformat(r[8]), last_seen=datetime.fromisoformat(r[9]),
+                cleared_at=datetime.fromisoformat(r[10]) if r[10] else None, pushed=r[11],
+            )
+            for r in rows
+        ]
 
     async def query_execution(
         self, start: datetime, end: datetime, device_ids: "list[str] | None" = None

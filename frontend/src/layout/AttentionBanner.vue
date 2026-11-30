@@ -6,7 +6,9 @@ import { computed, inject, onMounted, onUnmounted, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { fetchConfigState, reloadConfig } from '@/api.js'
 import { Button } from '@/components/ui/button'
-import { fmtTime } from '@/lib/format'
+import type { Alert } from '@/lib/alerts'
+import { bannerAlerts } from '@/lib/alerts'
+import { fmtWhen } from '@/lib/format'
 import { configRevision } from '@/stores/configState'
 
 // Things that need the user's attention, on every page, with a way to fix them.
@@ -24,7 +26,14 @@ interface Notice {
   items?: string[]
   action?: { label: string, to?: string, run?: () => void | Promise<void> }
   dismissible: boolean
+  /** Kind of the alert a notice stands for. */
+  alert?: string
 }
+
+// More alerts than this are summed up in one line.
+const MAX_ALERTS = 3
+// Dismissing hides this occurrence; the same problem coming back shows again.
+const alertId = (a: Alert) => `alert:${a.key}:${a.since}`
 
 // ── config.yaml edited on disk but not applied ──
 const pendingReload = ref(false)
@@ -102,29 +111,25 @@ const notices = computed<Notice[]>(() => {
       action: { label: 'Open settings', to: '/settings/system' }, dismissible: true,
     })
   }
-  // Devices handed back to their own operation by the fail-safe (not at
-  // start-up, which only waits for the first plan).
-  const safe = s?.failsafe
-  if (safe?.released && safe.reason && safe.reason !== 'start' && !s?.dry_run) {
-    const since = safe.since ? fmtTime(safe.since) : null
+  // What the health checks found (#67): devices that do not answer or do not
+  // follow, devices released by the fail-safe, failed planning, missing prices …
+  // The most serious ones here, all of them on the Alerts page.
+  // (The Alerts page lists them itself.)
+  const alerts = route.path === '/alerts' ? []
+    : bannerAlerts(s?.alerts).filter(a => !dismissed.value.has(alertId(a)))
+  for (const a of alerts.slice(0, MAX_ALERTS)) {
     out.push({
-      id: 'failsafe:' + (safe.since ?? ''), tone: 'danger',
-      text: `Nornwatt has released all devices to their own operation: ${safe.reason_text ?? safe.reason}.`,
-      detail: [since && `Since ${since}`, safe.detail, 'Control resumes by itself once this is resolved.']
-        .filter(Boolean).join(' · '),
-      action: { label: 'Open plan', to: '/plan' }, dismissible: true,
+      id: alertId(a), tone: a.severity === 'critical' ? 'danger' : 'warning', text: `${a.title}.`,
+      detail: [`Since ${fmtWhen(a.since)}`, a.message].filter(Boolean).join(' · '),
+      action: a.link && a.link !== route.path ? { label: 'Open', to: a.link } : undefined,
+      dismissible: true, alert: a.kind,
     })
   }
-  // A charger without a car is unavailable by design.
-  const down = (s?.devices ?? []).filter(d => d.available === false && d.category !== 'charger')
-  if (down.length) {
-    const names = down.map(d => d.label ?? d.device_id)
+  if (alerts.length > MAX_ALERTS) {
+    const more = alerts.length - MAX_ALERTS
     out.push({
-      id: 'unavailable:' + down.map(d => d.device_id).sort().join(','), tone: 'warning',
-      text: down.length === 1
-        ? `${names[0]} is not responding.`
-        : `${down.length} devices are not responding: ${names.join(', ')}.`,
-      action: { label: 'Check connections', to: '/settings/connections' }, dismissible: true,
+      id: 'more-alerts', tone: 'warning', text: `${more} more ${more === 1 ? 'alert' : 'alerts'}.`,
+      action: { label: 'Show all', to: '/alerts' }, dismissible: false,
     })
   }
   return out.filter(n => !dismissed.value.has(n.id))
@@ -134,7 +139,7 @@ const notices = computed<Notice[]>(() => {
 <template>
   <div v-if="notices.length" class="mx-auto flex w-full max-w-[1500px] flex-col gap-2 px-4 pt-4 md:px-6" data-testid="attention">
     <div
-      v-for="n in notices" :key="n.id" role="alert" :data-notice="n.id.split(':')[0]"
+      v-for="n in notices" :key="n.id" role="alert" :data-notice="n.id.split(':')[0]" :data-alert="n.alert"
       class="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border px-3.5 py-2.5 text-sm"
       :class="n.tone === 'danger' ? 'border-danger/40 bg-danger-soft text-danger' : 'border-warning/40 bg-warning-soft text-warning'"
     >

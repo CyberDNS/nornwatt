@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { Component, Ref } from 'vue'
 import type { FlowTone, Status } from '@/composables/usePowerFlow'
-import { ArrowDownToLine, ArrowUpFromLine, BatteryCharging, BatteryMedium, Car, FlaskConical, Heater, House, Sun, UtilityPole } from '@lucide/vue'
+import { ArrowDownToLine, ArrowUpFromLine, Bell, BatteryCharging, BatteryMedium, Car, FlaskConical, Heater, House, Sun, UtilityPole } from '@lucide/vue'
 import { computed, inject, onMounted, onUnmounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { usePowerFlow } from '@/composables/usePowerFlow'
@@ -52,6 +52,9 @@ const items = computed<Item[]>(() => tiles.value.map((t): Item => {
       return { id: t.id, icon: House, value: fmtPower(t.w), label: `${t.label} · consuming`, short: t.label, tone: 'muted', to: '/', primary: false }
   }
 }))
+
+// Active alerts of the health checks: how many, and how serious.
+const alerts = computed(() => status.value?.alerts)
 
 const importPrice = computed(() => status.value?.current_price_eur_per_kwh)
 const exportPrice = computed(() => status.value?.pv_opportunity_price_eur_per_kwh)
@@ -111,6 +114,16 @@ const stale = computed(() => !!statusError.value
           <span class="text-[0.95rem] font-semibold tabular-nums">{{ fmtPrice(exportPrice) }}</span>
           <span class="text-muted-foreground text-[11px] whitespace-nowrap">Export price / kWh</span>
         </span>
+      </RouterLink>
+
+      <RouterLink
+        v-if="alerts?.count" to="/alerts" data-testid="status-alerts"
+        class="flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold"
+        :class="alerts.severity === 'critical' ? 'bg-danger-soft text-danger'
+          : alerts.severity === 'warning' ? 'bg-warning-soft text-warning' : 'bg-muted text-muted-foreground'"
+        :title="alerts.active.map(a => a.title).join('\n')"
+      >
+        <Bell class="size-3.5" /> {{ alerts.count }}<span class="hidden sm:inline">&nbsp;{{ alerts.count === 1 ? 'alert' : 'alerts' }}</span>
       </RouterLink>
 
       <RouterLink

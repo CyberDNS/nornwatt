@@ -15,7 +15,7 @@ describe('navigation', () => {
 
   it('hides the device pages a house has nothing for, except the list of all devices', () => {
     expect(ids({ categories: ['meter', 'pv'], purposes: ['metering', 'generation'] }))
-      .toEqual(['home', 'plan', 'savings', 'learning', 'devices', 'settings'])
+      .toEqual(['home', 'plan', 'savings', 'learning', 'devices', 'alerts', 'settings'])
   })
 
   it('shows a device page as soon as such a device exists', () => {

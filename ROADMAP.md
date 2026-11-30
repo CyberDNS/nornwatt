@@ -142,7 +142,7 @@ and what comes later. Open items link to their GitHub issue.
 Everything marked done above is deployed on the live installation. Open before the first 3–5 testers:
 
 - [ ] Fail-safe test on the live installation: stop the add-on and check that SMA, Zendure, openWB and the aquarium switch return to their own behaviour (#135)
-- [ ] Alerts: Nornwatt UI, Home Assistant notification bell, optional push, MQTT (#67)
+- [x] Alerts: health checks with hysteresis; Nornwatt UI (page, notices, status bar), Home Assistant notification bell, optional push, MQTT problem sensors, `GET /api/alerts` and MCP (#67)
 - [ ] Support page with anonymised support bundle; v1 without encryption is enough for the beta (#102)
 - [ ] Documentation gaps: troubleshooting / FAQ and beta-tester page (#136); data and privacy is done
 - [ ] Beta logistics: tester guide, rule "no breaking config change without migration", rollback, tester overview (#137)

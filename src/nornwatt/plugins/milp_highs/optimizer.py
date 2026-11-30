@@ -155,6 +155,8 @@ class MilpHigsOptimizer:
     def __init__(self, step_minutes: int = 60, precision: float = 0.5) -> None:
         self._step_min = step_minutes
         self._precision = min(max(float(precision), 0.0), 1.0)
+        self.last_hit_time_limit = False
+        """The last solve stopped at its time limit (health checks)."""
 
     # ------------------------------------------------------------------
     # Public interface — Optimizer protocol
@@ -421,6 +423,9 @@ class MilpHigsOptimizer:
         # time limit, and running it on the event loop would freeze every
         # API endpoint (and the control loop) for the duration.
         status = await asyncio.to_thread(prob.solve, self._get_solver())
+        quality = _solve_quality(prob)
+        # For the health checks: a plan that keeps stopping at the time limit.
+        self.last_hit_time_limit = "time limit reached" in quality
         _log.info(
             "MilpHigsOptimizer: solved in %.2fs — %d steps, %d batteries, %d EVs, status=%s%s",
             time.monotonic() - t0,
@@ -428,7 +433,7 @@ class MilpHigsOptimizer:
             len(batteries),
             len([g for g in (ev_goals or []) if g.connected]),
             pulp.LpStatus[status],
-            _solve_quality(prob),
+            quality,
         )
 
         if pulp.LpStatus[status] not in ("Optimal", "Feasible"):

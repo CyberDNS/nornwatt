@@ -248,6 +248,21 @@ controller:
   # more time than the bare minimum before declaring a deadline reachable.
   ev_feasibility_margin: 1.2
 
+# Alerts: Nornwatt watches itself and its devices (a device that does not
+# answer, a battery that does not follow, failed planning, missing prices …).
+# Alerts are always shown in the web UI and, with an MQTT broker, as entities
+# in Home Assistant. Everything here is optional. See docs/alerts.md.
+# alerts:
+#   homeassistant:
+#     enabled: true            # notifications under the bell in Home Assistant
+#     min_severity: warning    # info | warning | critical
+#   push:
+#     target: notify.mobile_app_my_phone   # a notification service of Home Assistant
+#     min_severity: critical
+#   unavailable_after_min: 5
+#   not_following_after_min: 10
+#   ignore_devices: []         # devices that never raise an alert
+
 server:
   # Port for the built-in web UI and REST API.
   port: 8088

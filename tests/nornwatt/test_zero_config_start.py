@@ -160,7 +160,7 @@ async def test_invalid_yaml_starts_waiting_for_a_configuration(start) -> None:
     assert (await client.get("/health")).json() == {"status": "ok", "configuration": "configuration_needed"}
     # Nothing is planned or controlled, but the API and the services run.
     assert not _runtime_running(app)
-    assert {t.get_name() for t in app.tasks} == {"api", "retention"}
+    assert {t.get_name() for t in app.tasks} == {"api", "retention", "alerts"}
     # The text editor still opens the file.
     text = (await client.get("/api/config/text")).json()
     assert text["text"] == INVALID_YAML

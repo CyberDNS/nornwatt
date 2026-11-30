@@ -55,6 +55,7 @@ tbody tr:last-child td { border-bottom:none; }
 .pill-ok { background:var(--success-soft); color:var(--success); }
 .pill-off { background:var(--muted); color:var(--muted-foreground); }
 .pill-warn { background:var(--warning-soft); color:var(--warning); }
+.pill-bad { background:var(--danger-soft); color:var(--danger); }
 
 /* ── buttons ── */
 .btn { display:inline-flex; align-items:center; justify-content:center; gap:6px; padding:7px 13px; border:1px solid transparent; border-radius:calc(var(--radius) - 2px); font-size:.83rem; font-weight:550; white-space:nowrap; text-decoration:none; transition:background-color .15s, opacity .15s; }

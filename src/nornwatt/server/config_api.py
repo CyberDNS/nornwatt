@@ -5,6 +5,7 @@ Endpoints (all under ``/api/config``)::
     GET    /schema                  every schema the UI builds its forms from
     GET    /file                    the content of config.yaml, in structured form
     GET    /entities                Home Assistant entity ids (for pickers)
+    GET    /notify_targets          Home Assistant notification services (push target)
     POST   /validate                check one change without saving
     PUT    /devices/{id}/control    observe / active, applied at once (no reload)
     PUT    /devices/{id}            create or change a device        ┐
@@ -399,6 +400,31 @@ def mount_config_api(api: FastAPI, app: Application) -> None:
         except Exception as exc:  # noqa: BLE001
             _log.info("Could not list Home Assistant entities: %s", exc)
             return []
+
+    @api.get("/api/config/notify_targets")
+    async def get_notify_targets() -> list[dict]:
+        """Where Home Assistant can send a notification, for the push target of
+        the alerts: its notify actions (``notify.mobile_app_…``) and notify
+        entities.  Empty without Home Assistant or when it cannot be reached."""
+        client = app.ha_client()
+        if client is None:
+            return []
+        try:
+            # Actions that are not a target themselves.
+            skip = {"send_message", "persistent_notification", "notify"}
+            targets = [
+                {"value": f"notify.{name}", "label": name.replace("_", " "), "kind": "action"}
+                for name in await client.list_services("notify") if name not in skip
+            ]
+            targets += [
+                {"value": e["entity_id"], "label": e["name"] or e["entity_id"], "kind": "entity"}
+                for e in await client.list_entities() if e["entity_id"].startswith("notify.")
+            ]
+        except Exception as exc:  # noqa: BLE001
+            _log.info("Could not list the notification services of Home Assistant: %s", exc)
+            return []
+        seen: set[str] = set()
+        return [t for t in targets if not (t["value"] in seen or seen.add(t["value"]))]
 
     # ── changing ───────────────────────────────────────────────────────
 

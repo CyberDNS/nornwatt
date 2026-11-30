@@ -209,7 +209,7 @@ exactly what the loader accepts:
 | devices: capabilities, params, allowed connections | `CATEGORY_SCHEMAS` (`core/device_model.py`) |
 | devices: plugin settings, bindable capabilities, binding keys | each plugin's `register_device(..., settings=…, binding=…)` |
 | `tariffs:`, `forecasts:`, a device's `forecast:` | each plugin's `register_tariff` / `register_forecast(..., settings=…)` |
-| `backends`, `optimizer`, `controller`, `server`, `logging`, `energy_dashboard` | `SECTION_SCHEMAS` (`core/config_schema.py`) |
+| `backends`, `optimizer`, `controller`, `server`, `logging`, `energy_dashboard`, `alerts` | `SECTION_SCHEMAS` (`core/config_schema.py`) |
 | a device's `learning:` options | `LEARNING_OPTIONS` (`plugins/learned`), `THERMAL_LEARNING` (`core/config_schema.py`) |
 
 All of them are built from `ParamSpec`: a kind (`float`, `int`, `bool`, `str`,
@@ -297,6 +297,25 @@ which the observed devices follow the would-send setpoints; its slots are
 stored in `projected_savings_slots`.  New devices get `control: observe` from
 the config API (`create`); an entry without it is active, so existing
 configurations are unchanged.
+
+### Alerts: health checks, hysteresis and channels
+
+Problems that need the user's attention are found in one place and reported
+through every channel from there (#67):
+
+| Part | Role |
+|---|---|
+| `core/health.py` | The checks, pure: `HealthChecks.run(HealthSnapshot)` returns a `Finding` per problem seen right now, each with its severity and delays. `catalog()` lists every alert that can be raised with a configuration |
+| `core/alerts.py` | `AlertRegistry`: a finding becomes an alert after its `raise_after_s`, is cleared after being absent for `clear_after_s`, escalates after `escalate_after_s`. Stable keys (`device_unavailable.<device>`) |
+| `server/alerting.py` | `AlertService`, one per process (it survives reloads): builds the snapshot from the application every 30 s in its own task, applies the findings, stores changes (table `alerts`) and syncs the channels. The planning loop reports its runs to it |
+| `server/alert_channels.py` | `AlertNotifier`: `persistent_notification.create` / `dismiss` with a fixed id per alert, and the optional push through a `notify` action; failed calls are retried |
+| `plugins/mqtt_publisher.py` | A `problem` binary sensor per catalog entry and two summary sensors |
+
+The UI computes nothing itself: the status payload carries the active alerts
+(`alerts`), `GET /api/alerts` adds history, catalog and channels.  A new
+check is a method of `HealthChecks` plus, when it needs new facts, a field of
+the snapshot; it then reaches every channel.  A dry run keeps its alerts to
+its own UI and API (no notifications, no MQTT entities).
 
 ### Configuration needed: a config mistake never stops the process
 

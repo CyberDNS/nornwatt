@@ -7,7 +7,7 @@ UI can build a form for every part of it:
 
 ``SECTION_SCHEMAS``   sections that are one mapping of settings
                       (``backends``, ``optimizer``, ``controller``, ``server``,
-                      ``logging``, ``energy_dashboard``).
+                      ``logging``, ``energy_dashboard``, ``alerts``).
 ``COLLECTIONS``       sections that hold entries keyed by id, each configured
                       through a plugin ``type`` (``tariffs``, ``forecasts``).
 ``LEARNING_SCHEMAS``  the options of a device's ``learning:`` per category.
@@ -69,6 +69,15 @@ class CollectionSchema:
 
 
 _POSITIVE = {"minimum": 0, "exclusive_minimum": True}
+
+_SEVERITY_LABELS = {"info": "Info and above", "warning": "Warning and above",
+                    "critical": "Critical only"}
+
+
+def _min_severity(default: str, description: str) -> ParamSpec:
+    return ParamSpec(str, default=default, label="Notify for", description=description,
+                     choices=("info", "warning", "critical"), choice_labels=_SEVERITY_LABELS)
+
 
 SECTION_SCHEMAS: dict[str, SectionSchema] = {
     s.name: s
@@ -225,6 +234,63 @@ SECTION_SCHEMAS: dict[str, SectionSchema] = {
                 "learning": ParamSpec(object, widget="learning:consumer", when={"import_consumers": True},
                                       description="Whether and how the forecasts of the "
                                                   "imported consumers are learned"),
+            },
+        ),
+        SectionSchema(
+            "alerts", "Alerts",
+            "Nornwatt watches itself and its devices and raises an alert when something "
+            "needs your attention: a device that does not answer, a battery that does not "
+            "do what it is told, a plan that cannot be made. Alerts are always shown here "
+            "in Nornwatt, and as entities in Home Assistant when an MQTT broker is connected.",
+            {
+                "homeassistant": ParamSpec(
+                    dict, label="Home Assistant notifications",
+                    description="Alerts as notifications in Home Assistant, under the bell in "
+                                "its sidebar. A notification disappears by itself once the "
+                                "problem is gone",
+                    fields={
+                        "enabled": ParamSpec(bool, default=True, label="Show notifications",
+                                             description="Switch off to keep alerts out of "
+                                                         "Home Assistant's notifications"),
+                        "min_severity": _min_severity(
+                            "warning", "How serious an alert must be to get a notification"),
+                    }),
+                "push": ParamSpec(
+                    dict, label="Push to a phone",
+                    description="Serious alerts as a message on a phone, sent through a "
+                                "notification service of Home Assistant",
+                    fields={
+                        "target": ParamSpec(str, widget="notify_target", label="Send to",
+                                            description="The notification service of Home "
+                                                        "Assistant to send through, for the "
+                                                        "companion app e.g. "
+                                                        "notify.mobile_app_my_phone. Left "
+                                                        "empty, nothing is pushed"),
+                        "min_severity": _min_severity(
+                            "critical", "How serious an alert must be to be pushed. Critical "
+                                        "are for example a battery that has not followed for "
+                                        "half an hour, or devices released because no plan "
+                                        "could be made"),
+                    }),
+                "unavailable_after_min": ParamSpec(
+                    float, default=5, **_POSITIVE, label="Device not responding after (min)",
+                    description="A device or connection that has not answered for this long "
+                                "raises an alert"),
+                "not_following_after_min": ParamSpec(
+                    float, default=10, **_POSITIVE, label="Device not following after (min)",
+                    description="A battery, charger or switch that has not done what Nornwatt "
+                                "sent for this long raises an alert"),
+                "deviation_w": ParamSpec(
+                    float, default=300, **_POSITIVE, advanced=True,
+                    label="Tolerated power deviation (W)",
+                    description="A battery counts as not following when its measured power is "
+                                "further than this from the power sent, and further than 30 % "
+                                "of it"),
+                "ignore_devices": ParamSpec(
+                    list, items=ParamSpec(str, ref=("*",)), item_label="device",
+                    label="Devices without alerts",
+                    description="Devices that never raise an alert, e.g. a plug that is often "
+                                "switched off"),
             },
         ),
     )
