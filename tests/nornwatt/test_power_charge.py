@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
+from unittest import mock
 
 import pytest
 
@@ -145,17 +148,37 @@ def test_peak_from_history() -> None:
 # ── Planner ───────────────────────────────────────────────────────────────────
 
 
+# Mid-month: the 8 hours of the plan stay in one month.  (With the real clock
+# the month-peak tests failed on a month's last evening.)
+_MID_MONTH = datetime(2026, 11, 18, 10, 0, tzinfo=UTC)
+
+
+@contextlib.contextmanager
+def _optimizer_clock(at: datetime) -> Iterator[None]:
+    """Pin the optimizer's datetime.now() to *at*."""
+    import nornwatt.plugins.milp_highs.optimizer as om
+
+    class _Frozen(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return at if tz is None else at.astimezone(tz)
+
+    with mock.patch.object(om, "datetime", _Frozen):
+        yield
+
+
 async def _peak_import_kw(
     charges: PowerCharges | None,
     *,
     cheap_hours: int,
     month_peak_kw: float = 0.0,
     load_kw: float = 5.0,
+    at: datetime = _MID_MONTH,
 ) -> float:
     """Max planned 15-min import: a 5 kW house, one empty 10 kWh battery,
-    ``cheap_hours`` of cheap power, then expensive power for the rest."""
-    now = datetime.now(UTC).replace(second=0, microsecond=0)
-    start = now.replace(minute=now.minute - now.minute % 15)
+    ``cheap_hours`` of cheap power, then expensive power for the rest; the
+    plan made at *at* (a slot boundary)."""
+    start = at
     battery = StorageConstraints(
         device_id="bat", capacity_kwh=10.0, max_charge_kw=3.0, max_discharge_kw=3.0,
         min_soc_pct=0.0, max_soc_pct=100.0,
@@ -181,9 +204,9 @@ async def _peak_import_kw(
             if charges is not None else None
         ),
     )
-    plan = await MilpHigsOptimizer(step_minutes=15).optimize(ctx)
-    # Skip the (possibly partial) first slot: its kW is over less time.
-    return max(f.grid_import_kw for f in plan.flows[1:])
+    with _optimizer_clock(at):
+        plan = await MilpHigsOptimizer(step_minutes=15).optimize(ctx)
+    return max(f.grid_import_kw for f in plan.flows)
 
 
 async def test_threshold_is_kept_when_the_cheap_window_is_long_enough() -> None:
@@ -206,6 +229,17 @@ async def test_threshold_is_exceeded_when_avoiding_it_costs_more() -> None:
 async def test_month_peak_is_not_raised_when_that_costs_more() -> None:
     expensive = PowerCharges(peaks=(MonthlyPeak(eur_per_kw_month=10.0),))
     assert await _peak_import_kw(expensive, cheap_hours=2, month_peak_kw=6.0) <= 6.0 + 1e-3
+
+
+async def test_the_next_month_is_assumed_to_reach_this_months_peak() -> None:
+    # The plan of a month's last evening reaches into the next month.  Its
+    # first hours do not set the new month's peak (the rest of the month will
+    # reach this month's anyway), so charging now to discharge after midnight
+    # would only raise this month's peak.
+    last_evening = datetime(2026, 11, 30, 19, 0).astimezone().astimezone(UTC)
+    expensive = PowerCharges(peaks=(MonthlyPeak(eur_per_kw_month=10.0),))
+    assert await _peak_import_kw(
+        expensive, cheap_hours=2, month_peak_kw=6.0, at=last_evening) <= 6.0 + 1e-3
 
 
 async def test_month_peak_is_raised_when_that_is_cheaper() -> None:
