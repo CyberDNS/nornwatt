@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { Component } from 'vue'
 import type { FlowTile } from '../composables/usePowerFlow'
-import { BatteryMedium, Car, House, Sun, UtilityPole } from '@lucide/vue'
+import { BatteryMedium, Car, Heater, House, Sun, UtilityPole } from '@lucide/vue'
 import { useMediaQuery } from '@vueuse/core'
 import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
@@ -30,20 +30,31 @@ const NODES: Record<FlowTile['id'], Place> = {
   home: { icon: House, to: '/devices', color: 'var(--flow-home)' },
   battery: { icon: BatteryMedium, to: '/batteries', color: 'var(--flow-battery)' },
   ev: { icon: Car, to: '/cars', color: 'var(--flow-car)' },
+  heating: { icon: Heater, to: '/heating', color: 'var(--flow-heating)' },
 }
 // Two drawings: a wide one, and a narrow one for phones in which the same
 // circles and text take up more of the width.
 interface Drawing { w: number, h: number, hub: [number, number], at: Record<FlowTile['id'], [number, number]> }
 const WIDE: Drawing = {
   w: 640, h: 352, hub: [320, 168],
-  at: { solar: [320, 52], grid: [96, 168], home: [544, 168], battery: [196, 278], ev: [444, 278] },
+  at: { solar: [320, 52], grid: [96, 168], home: [544, 168], battery: [196, 278], ev: [444, 278], heating: [320, 278] },
 }
 const NARROW: Drawing = {
   w: 360, h: 352, hub: [180, 168],
-  at: { solar: [180, 50], grid: [52, 168], home: [308, 168], battery: [92, 278], ev: [268, 278] },
+  at: { solar: [180, 50], grid: [52, 168], home: [308, 168], battery: [92, 278], ev: [268, 278], heating: [180, 278] },
 }
 const narrow = useMediaQuery('(max-width: 640px)')
-const drawing = computed(() => (narrow.value ? NARROW : WIDE))
+// Heating and cooling sits below the hub; the battery and the cars then move
+// outwards and everything at the bottom a little down, so no labels meet.
+const drawing = computed<Drawing>(() => {
+  const d = narrow.value ? NARROW : WIDE
+  if (!props.tiles.some(t => t.id === 'heating')) return d
+  const out = narrow.value ? 64 : 170
+  return {
+    ...d, h: 388,
+    at: { ...d.at, battery: [out, 294], ev: [d.w - out, 294], heating: [d.hub[0], 304] },
+  }
+})
 const R = 34
 
 const nodes = computed(() => props.tiles.map((t) => {
@@ -102,7 +113,7 @@ const nodes = computed(() => props.tiles.map((t) => {
 </template>
 
 <style scoped>
-.flow { --flow-solar: var(--brand-bolt); --flow-grid: var(--series-import); --flow-home: var(--series-home); --flow-battery: var(--series-battery); --flow-car: var(--series-car); }
+.flow { --flow-solar: var(--brand-bolt); --flow-grid: var(--series-import); --flow-home: var(--series-home); --flow-battery: var(--series-battery); --flow-car: var(--series-car); --flow-heating: var(--series-heating); }
 .flow svg { display: block; width: 100%; max-width: 640px; height: auto; margin: 0 auto; }
 .flow-track { stroke: var(--border); stroke-width: 3; }
 .flow-dash { stroke-width: 3.5; stroke-dasharray: 2 11; animation: flow-in linear infinite; }

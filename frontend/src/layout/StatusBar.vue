@@ -1,9 +1,7 @@
 <script setup lang="ts">
 import type { Component, Ref } from 'vue'
 import type { FlowTone, Status } from '@/composables/usePowerFlow'
-import {
-  ArrowDownToLine, ArrowUpFromLine, BatteryCharging, BatteryMedium, Car, FlaskConical, House, Sun, UtilityPole,
-} from '@lucide/vue'
+import { ArrowDownToLine, ArrowUpFromLine, BatteryCharging, BatteryMedium, Car, FlaskConical, Heater, House, Sun, UtilityPole } from '@lucide/vue'
 import { computed, inject, onMounted, onUnmounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { usePowerFlow } from '@/composables/usePowerFlow'
@@ -48,8 +46,10 @@ const items = computed<Item[]>(() => tiles.value.map((t): Item => {
     }
     case 'ev':
       return { id: t.id, icon: Car, value: fmtPower(t.w), label: `Cars · ${t.dir}`, short: 'Cars', tone: t.tone, to: '/cars', primary: false }
+    case 'heating':
+      return { id: t.id, icon: Heater, value: fmtPower(t.w), label: `Heating & cooling · ${t.dir}`, short: 'Heating', tone: 'muted', to: '/heating', primary: false }
     default:
-      return { id: t.id, icon: House, value: fmtPower(t.w), label: 'Home · consuming', short: 'Home', tone: 'muted', to: '/', primary: false }
+      return { id: t.id, icon: House, value: fmtPower(t.w), label: `${t.label} · consuming`, short: t.label, tone: 'muted', to: '/', primary: false }
   }
 }))
 

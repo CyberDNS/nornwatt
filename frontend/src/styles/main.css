@@ -61,6 +61,8 @@
   --series-export: #e87ba4;
   --series-home: #6250d6;
   --series-car: #1baf7a;
+  --series-heating: #eb6834;
+  --series-import-alt: #a3302f;
   --series-saving: #008300;
   --series-neutral: #8b93a7;
 
@@ -117,6 +119,8 @@
   --series-export: #d55181;
   --series-home: #9085e9;
   --series-car: #199e70;
+  --series-heating: #d95926;
+  --series-import-alt: #f2a3a2;
   --series-saving: #0ca30c;
   --series-neutral: #737d96;
 

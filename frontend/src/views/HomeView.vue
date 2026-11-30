@@ -5,6 +5,7 @@ import { Check, ChevronRight } from '@lucide/vue'
 import { computed, inject, onMounted, onUnmounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import EnergyFlow from '../components/EnergyFlow.vue'
+import EnergyFlowsPanel from '../components/EnergyFlowsPanel.vue'
 import ObservingBanner from '../components/ObservingBanner.vue'
 import PowerChargeStatus from '../components/PowerChargeStatus.vue'
 import PlotlyChart from '../components/PlotlyChart.js'
@@ -23,7 +24,7 @@ import { plotTime, startOfToday } from '../lib/plotTime'
 // figures and the cars.  Every device has its own page under Devices.
 const status = inject('status') as Ref<Status | null>
 const { tiles, batterySocPct } = usePowerFlow(status)
-const { measured, planned, prices, energy, savings, selfSufficiency, controllable, loaded } = useToday(status)
+const { measured, planned, tariffPrices, energy, tariffs, savings, selfSufficiency, controllable, loaded } = useToday(status)
 const { cars, chargers } = useCars()
 
 // ── "now", for the marker in the charts ──
@@ -39,37 +40,51 @@ const nowMarker = computed(() => {
   }
 })
 
-// ── today: measured so far (solid) and planned ahead (dashed) ──
+// ── today: measured so far (solid) and expected ahead (dotted) ──
+// The consumption is stacked by what it is for; solar is the line over it,
+// so the part of the stack under the line is what solar could cover.
+type Row = (typeof measured.value)[number]
+const USES: { key: 'homeKw' | 'heatingKw' | 'carsKw', name: string, color: 'home' | 'heating' | 'car' }[] = [
+  { key: 'homeKw', name: 'Household', color: 'home' },
+  { key: 'heatingKw', name: 'Heating and cooling', color: 'heating' },
+  { key: 'carsKw', name: 'Cars', color: 'car' },
+]
 const todayTraces = computed(() => {
   const c = series()
-  const C = { solar: c.solar, home: c.home, soc: c.battery }
   const nowMs = now.value.getTime()
   const past = measured.value
   const ahead = planned.value.filter(p => new Date(p.t).getTime() >= nowMs - 15 * 60_000)
   if (!past.length && !ahead.length) return []
-  const x = (rows: typeof past) => rows.map(p => plotTime(p.t))
-  const line = (name: string, rows: typeof past, key: 'solarKw' | 'homeKw', color: string, future: boolean, fill = false) => ({
-    name: future ? `${name}, expected` : name, mode: 'lines', x: x(rows), y: rows.map(p => p[key]),
-    line: { color, width: future ? 1.6 : 2, dash: future ? 'dot' : 'solid', shape: 'hv' },
-    ...(fill ? { fill: 'tozeroy', fillcolor: withAlpha(color, future ? 0.1 : 0.25) } : {}),
-    legendgroup: name, showlegend: !future,
-    hovertemplate: `%{x|%H:%M}  %{y:.2f} kW<extra>${future ? `${name}, expected` : name}</extra>`,
+  const x = (rows: Row[]) => rows.map(p => plotTime(p.t))
+  // A use that is never there stays out of the chart and its legend.
+  const uses = USES.filter(u => u.key === 'homeKw' || [...past, ...ahead].some(p => p[u.key] > 0.005))
+  const area = (u: (typeof USES)[number], rows: Row[], future: boolean) => ({
+    name: future ? `${u.name}, expected` : u.name, mode: 'lines', x: x(rows), y: rows.map(p => p[u.key]),
+    stackgroup: future ? 'ahead' : 'past',
+    line: { color: c[u.color], width: future ? 1 : 0.8, dash: future ? 'dot' : 'solid', shape: 'hv' },
+    fillcolor: withAlpha(c[u.color], future ? 0.22 : 0.6),
+    legendgroup: u.name, showlegend: !future,
+    hovertemplate: `%{x|%H:%M}  %{y:.2f} kW<extra>${future ? `${u.name}, expected` : u.name}</extra>`,
   })
-  const soc = (rows: typeof past, future: boolean) => {
+  const solar = (rows: Row[], future: boolean) => ({
+    name: future ? 'Solar, expected' : 'Solar', mode: 'lines', x: x(rows), y: rows.map(p => p.solarKw),
+    line: { color: c.solar, width: future ? 1.8 : 2.4, dash: future ? 'dot' : 'solid', shape: 'hv' },
+    legendgroup: 'Solar', showlegend: !future,
+    hovertemplate: `%{x|%H:%M}  %{y:.2f} kW<extra>${future ? 'Solar, expected' : 'Solar'}</extra>`,
+  })
+  const soc = (rows: Row[], future: boolean) => {
     const r = rows.filter(p => p.socPct != null)
     return {
       name: future ? 'Battery, planned' : 'Battery', mode: 'lines', x: x(r), y: r.map(p => p.socPct), yaxis: 'y2',
-      line: { color: C.soc, width: future ? 1.6 : 2.2, dash: future ? 'dot' : 'solid' },
+      line: { color: c.battery, width: future ? 1.6 : 2.2, dash: future ? 'dot' : 'solid' },
       legendgroup: 'Battery', showlegend: !future,
       hovertemplate: `%{x|%H:%M}  %{y:.0f} %<extra>${future ? 'Battery, planned' : 'Battery'}</extra>`,
     }
   }
   const hasSoc = [...past, ...ahead].some(p => p.socPct != null)
   return [
-    line('Solar', past, 'solarKw', C.solar, false, true),
-    line('Solar', ahead, 'solarKw', C.solar, true, true),
-    line('Home', past, 'homeKw', C.home, false),
-    line('Home', ahead, 'homeKw', C.home, true),
+    ...uses.flatMap(u => [area(u, past, false), area(u, ahead, true)]),
+    solar(past, false), solar(ahead, true),
     ...(hasSoc ? [soc(past, false), soc(ahead, true)] : []),
   ]
 })
@@ -85,23 +100,49 @@ const todayLayout = computed(() => {
   }
 })
 
-// ── prices ahead ──
-const priceTraces = computed(() => {
-  if (!prices.value.length) return []
-  const color = series().import
-  const x = prices.value.map(p => plotTime(p.t))
-  const y = (estimated: boolean) => prices.value.map(p => (p.estimated === estimated ? p.price * 100 : null))
-  return [
-    { name: 'Import price', mode: 'lines', x, y: y(false), line: { color, width: 2, shape: 'hv' }, connectgaps: false,
-      hovertemplate: '%{x|%a %H:%M}  %{y:.1f} ct/kWh<extra></extra>' },
-    { name: 'Estimated', mode: 'lines', x, y: y(true), line: { color, width: 1.6, dash: 'dot', shape: 'hv' }, connectgaps: false,
-      hovertemplate: '%{x|%a %H:%M}  %{y:.1f} ct/kWh<extra>estimated</extra>' },
-  ]
+// ── the tariffs: what is billed apart from the house, and the grid energy of each ──
+const ownTariffs = computed(() => tariffs.value.filter(t => !t.default && t.devices.length))
+const ownTariffNote = computed(() => ownTariffs.value
+  .map(t => `${t.devices.join(', ')} ${t.devices.length > 1 ? 'are' : 'is'} billed on the ${t.label} tariff`).join(' · '))
+
+// ── prices ahead: a curve per tariff whose price changes, a figure for a fixed one ──
+const plottedPrices = computed(() => {
+  const moving = tariffPrices.value.filter(t => !t.fixed)
+  // Nothing changes at all: the default tariff's line, as a reference.
+  return moving.length ? moving : tariffPrices.value.filter(t => t.default)
 })
+const fixedPrices = computed(() => tariffPrices.value
+  .filter(t => t.fixed && !plottedPrices.value.includes(t))
+  .map(t => ({ id: t.tariff_id, label: t.label, price: fmtPrice(t.points[0]?.price) })))
+const priceTraces = computed(() => {
+  const c = series()
+  const several = plottedPrices.value.length > 1
+  return plottedPrices.value.flatMap((t, i) => {
+    const color = t.default ? c.import : i <= 1 ? c.importAlt : c.neutral
+    const x = t.points.map(p => plotTime(p.t))
+    const y = (estimated: boolean) => t.points.map(p => (p.estimated === estimated ? p.price * 100 : null))
+    const name = several ? t.label : 'Import price'
+    const tag = several ? t.label : ''
+    return [
+      { name, mode: 'lines', x, y: y(false), line: { color, width: 2, shape: 'hv' }, connectgaps: false, legendgroup: t.tariff_id,
+        hovertemplate: `%{x|%a %H:%M}  %{y:.1f} ct/kWh<extra>${tag}</extra>` },
+      ...(t.points.some(p => p.estimated)
+        ? [{ name: `${name}, estimated`, mode: 'lines', x, y: y(true), line: { color, width: 1.6, dash: 'dot', shape: 'hv' }, connectgaps: false,
+            legendgroup: t.tariff_id, showlegend: false,
+            hovertemplate: `%{x|%a %H:%M}  %{y:.1f} ct/kWh<extra>${tag ? `${tag}, ` : ''}estimated</extra>` }]
+        : []),
+    ]
+  })
+})
+const priceLayout = computed(() => ({
+  xaxis: { type: 'date', tickformat: '%H' }, yaxis: { title: 'ct/kWh' },
+  showlegend: plottedPrices.value.length > 1, ...nowMarker.value,
+}))
 const priceRange = computed(() => {
-  const real = prices.value.filter(p => !p.estimated)
-  const list = real.length ? real : prices.value
-  if (!list.length) return null
+  const points = (tariffPrices.value.find(t => t.default) ?? plottedPrices.value[0])?.points ?? []
+  const real = points.filter(p => !p.estimated)
+  const list = real.length ? real : points
+  if (!list.length || plottedPrices.value.every(t => t.fixed)) return null
   const lo = list.reduce((a, p) => (p.price < a.price ? p : a))
   const hi = list.reduce((a, p) => (p.price > a.price ? p : a))
   return { lo: `${fmtPrice(lo.price)} ${fmtWhen(lo.t)}`, hi: `${fmtPrice(hi.price)} ${fmtWhen(hi.t)}` }
@@ -253,6 +294,19 @@ const kwh = (v: number | null | undefined) => (v == null ? '—' : `${fmt(v, v <
             <dt>Cost</dt>
             <dd>{{ eur(savings?.cost) }}</dd>
           </div>
+          <div v-if="tariffs.length > 1" class="figures-wide" data-testid="today-tariffs">
+            <dt>From the grid, by tariff</dt>
+            <table class="tariff-table">
+              <tr v-for="t in tariffs" :key="t.tariff_id">
+                <th scope="row">
+                  {{ t.label }}
+                  <span v-if="t.devices.length" class="link-row-sub">{{ t.devices.join(', ') }}</span>
+                </th>
+                <td>{{ kwh(t.import_kwh) }}</td>
+                <td>{{ eur(t.cost_eur) }}</td>
+              </tr>
+            </table>
+          </div>
           <div class="figures-wide">
             <dt>Saved by planning</dt>
             <dd :class="gainClass(savings?.saving)" data-testid="today-saving">
@@ -353,9 +407,12 @@ const kwh = (v: number | null | undefined) => (v == null ? '—' : `${fmt(v, v <
         <span class="ev-actions-spacer" />
         <RouterLink to="/plan" class="section-link">Full plan ›</RouterLink>
       </div>
-      <PlotlyChart v-if="todayTraces.length" :traces="todayTraces" :layout="todayLayout" height="300px" data-testid="today-chart" />
+      <PlotlyChart v-if="todayTraces.length" :traces="todayTraces" :layout="todayLayout" height="320px" data-testid="today-chart" />
       <p v-else class="text-muted-foreground py-8 text-center text-sm">{{ loaded ? 'No data for today yet.' : 'Loading…' }}</p>
+      <p v-if="ownTariffNote && todayTraces.length" class="link-row-sub" style="white-space:normal" data-testid="own-tariff-note">{{ ownTariffNote }}.</p>
     </section>
+
+    <EnergyFlowsPanel />
 
     <div class="row2-eq">
       <section class="panel" aria-label="What happens next" data-testid="next-up">
@@ -378,12 +435,12 @@ const kwh = (v: number | null | undefined) => (v == null ? '—' : `${fmt(v, v <
       <section class="panel" aria-label="Prices ahead">
         <div class="panel-head">
           <h2>Prices ahead</h2>
-          <span v-if="priceRange" class="link-row-sub" style="white-space:normal">lowest {{ priceRange.lo }} · highest {{ priceRange.hi }}</span>
+          <span v-if="priceRange || fixedPrices.length" class="link-row-sub" style="white-space:normal">
+            <template v-if="priceRange">lowest {{ priceRange.lo }} · highest {{ priceRange.hi }}</template>
+            <span v-for="(t, i) in fixedPrices" :key="t.id" data-testid="fixed-prices">{{ i || priceRange ? ' · ' : '' }}{{ t.label }} {{ t.price }}, fixed</span>
+          </span>
         </div>
-        <PlotlyChart
-          v-if="priceTraces.length" :traces="priceTraces" height="220px"
-          :layout="{ xaxis: { type: 'date', tickformat: '%H' }, yaxis: { title: 'ct/kWh' }, showlegend: false, ...nowMarker }"
-        />
+        <PlotlyChart v-if="priceTraces.length" :traces="priceTraces" :layout="priceLayout" height="220px" data-testid="price-chart" />
         <p v-else class="text-muted-foreground py-4 text-sm">{{ loaded ? 'No prices available.' : 'Loading…' }}</p>
       </section>
     </div>
@@ -399,6 +456,10 @@ const kwh = (v: number | null | undefined) => (v == null ? '—' : `${fmt(v, v <
 .figures dd { font-size: 1.25rem; font-weight: 650; letter-spacing: -.01em; font-variant-numeric: tabular-nums; }
 .figures-wide { grid-column: 1 / -1; padding-top: 12px; border-top: 1px solid var(--border); }
 .figures-wide dd { display: flex; align-items: baseline; gap: 12px; }
+.tariff-table { width: 100%; margin-top: 4px; font-size: .9rem; font-variant-numeric: tabular-nums; }
+.tariff-table th { text-align: left; font-weight: 600; padding: 3px 0; color: var(--foreground); }
+.tariff-table th .link-row-sub { display: block; font-weight: 400; white-space: normal; }
+.tariff-table td { text-align: right; padding: 3px 0 3px 14px; white-space: nowrap; vertical-align: top; }
 .welcome { display: flex; flex-direction: column; gap: 12px; max-width: 760px; }
 .steps { display: flex; flex-direction: column; gap: 0; margin-top: 4px; }
 .steps li { display: flex; align-items: center; gap: 14px; padding: 12px 0; border-top: 1px solid var(--border); flex-wrap: wrap; }

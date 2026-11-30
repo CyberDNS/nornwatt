@@ -226,7 +226,7 @@ def test_heating_and_appliances_show_their_own_devices_when_switching(server, pa
     for _ in range(2):
         page.get_by_role("link", name="Appliances").click()
         expect(cards).to_have_text(["Television"])
-        page.get_by_role("link", name="Heating & cooling").click()
+        page.get_by_role("link", name="Heating & cooling", exact=True).click()
         expect(cards).to_have_text(["Aquarium", "Heat pump"])
     assert page.errors == []
 
