@@ -55,7 +55,16 @@ counted in either house until it is used.
 Cars work the same way with a FIFO ledger per charging session: energy one
 car got earlier than the other is held at its cost, and once both cars have
 charged the same kWh the difference in what they paid for it is booked.
-Energy the real car gets beyond what the uncontrolled car charges is neutral.
+
+The uncontrolled car charges what *it* needs for the plan's target: its own
+charge level is the real car's, less the energy the real car got beyond it.
+Energy the real car charged beyond the uncontrolled car (charged ahead for
+the next days, ``core/driving_habits``) outlives the session: at unplug it is
+kept per car with its cost (``SavingsState.ev_carry``).  In the car's next
+session with a plan the uncontrolled car, which never got it, has to charge
+it too; both are matched as usual, so the saving of charging ahead is booked
+when the uncontrolled car pays its later price.  Until then it is neutral.
+A session without a plan (or a guest) leaves it where it is.
 
 A car unplugged before its plan's deadline ends the session early.  The
 uncontrolled car is then recalculated backwards from the unplug moment: it
@@ -322,6 +331,11 @@ class EvSession:
     unc_by_slot: dict[str, float] = field(default_factory=dict)
     """Energy the uncontrolled car charged per slot (ISO start), so a
     recalculation at an early unplug knows which slots are still free."""
+    vehicle_id: str | None = None
+    """The car of the session (None: a guest, or not known yet)."""
+    carry_kwh: float = 0.0
+    """Energy the real car held beyond the uncontrolled one when the session
+    got its plan, put in front of ``real_queue`` (see the module docstring)."""
 
     @property
     def matched_kwh(self) -> float:
@@ -431,6 +445,9 @@ class SavingsState:
     rebuilt: dict[str, Any] | None = None
     """The last recomputation of recorded slots: ``from`` / ``to`` (ISO) and
     ``at``, the totals ``before`` and ``after`` (€) and the slot count."""
+    ev_carry: dict[str, list[list[float]]] = field(default_factory=dict)
+    """Per car: ``[kWh, €]`` the real car charged beyond the uncontrolled one
+    in past sessions and that is not matched yet (FIFO)."""
 
     def to_dict(self) -> dict[str, Any]:
         return {"version": STATE_VERSION, **asdict(self)}
@@ -449,6 +466,7 @@ class SavingsState:
             power={k: PowerChargeMeter.from_dict(v) for k, v in (data.get("power") or {}).items()},
             baseline=int(data.get("baseline") or 0),
             rebuilt=data.get("rebuilt"),
+            ev_carry={k: [list(q) for q in v] for k, v in (data.get("ev_carry") or {}).items()},
         )
 
 
@@ -706,6 +724,9 @@ class SavingsTracker:
         # and corrections to closed slots waiting to be persisted.
         self._prices: dict[datetime, float] = {}
         self._corrections: list[SlotCorrection] = []
+        self.forecast_ev_ahead: dict[str, tuple[float, float]] = {}
+        """After ``forecast``: per car ``(kWh, €)`` the real car got beyond
+        the uncontrolled one by the end of the steps."""
 
     @property
     def batteries(self) -> list[StorageConstraints]:
@@ -738,7 +759,9 @@ class SavingsTracker:
         Nothing of this tracker changes.  Threshold devices are not simulated:
         a plan carries their energy in its load, the same in both houses.
         Energy a car charges within the steps that the uncontrolled car
-        charges after them stays unmatched (neutral), as in the accounting.
+        charges after them stays unmatched (neutral), as in the accounting;
+        ``forecast_ev_ahead`` holds it per car afterwards (with what the car
+        got beyond the uncontrolled one before), for ``planned_saving``.
         """
         twin = SavingsTracker(
             self.batteries, self._step_minutes,
@@ -754,6 +777,16 @@ class SavingsTracker:
             slots += twin.tick(step)
         if twin._slot is not None and twin._slot.hours > 0:
             slots.append(twin._slot)
+        ahead: dict[str, list[float]] = {}
+        queues = [(ev.vehicle_id, ev.real_queue) for ev in twin.state.evs.values()]
+        queues += list(twin.state.ev_carry.items())
+        for vehicle_id, queue in queues:
+            if vehicle_id is None:
+                continue
+            acc = ahead.setdefault(vehicle_id, [0.0, 0.0])
+            acc[0] += sum(q[0] for q in queue)
+            acc[1] += sum(q[1] for q in queue)
+        self.forecast_ev_ahead = {k: (v[0], v[1]) for k, v in ahead.items() if v[0] > 1e-6}
         return slots
 
     def pop_corrections(self) -> list[SlotCorrection]:
@@ -776,14 +809,22 @@ class SavingsTracker:
         remaining_kwh: float | None,
         deadline: datetime | None,
         pv_only: bool = False,
+        vehicle_id: str | None = None,
     ) -> None:
         """Tell the uncontrolled car what the real car's charge plan asks for.
 
         Called whenever the charging goal is re-evaluated, for plugged-in cars
         only.  ``remaining_kwh=None`` (no plan) lets the uncontrolled car
-        charge like the real one.
+        charge like the real one.  *remaining_kwh* is what the real car still
+        needs for the target, negative when it is above the target already:
+        the uncontrolled car, which holds what the real car got beyond it
+        less, charges up to the target, never what the real car charges
+        beyond it.  *vehicle_id* (None: a guest) brings the energy that car
+        got beyond the uncontrolled one in earlier sessions into this one.
         """
         ev = self.state.evs.setdefault(device_id, EvSession())
+        if vehicle_id is not None and ev.vehicle_id is None:
+            ev.vehicle_id = vehicle_id
         if pv_only:
             ev.mode, ev.deadline = "pv_only", None
         elif remaining_kwh is None or deadline is None:
@@ -791,7 +832,13 @@ class SavingsTracker:
         else:
             ev.mode = "deadline"
             ev.deadline = deadline.astimezone(timezone.utc).isoformat()
-            ev.need_kwh = ev.real_kwh + max(0.0, remaining_kwh)
+            carry = self.state.ev_carry.pop(ev.vehicle_id, None) if ev.vehicle_id else None
+            if carry:
+                kwh = sum(q[0] for q in carry)
+                ev.real_queue[:0] = carry
+                ev.real_kwh += kwh
+                ev.carry_kwh += kwh
+            ev.need_kwh = max(ev.unc_kwh, ev.real_kwh + remaining_kwh)
 
     # -- live data ----------------------------------------------------------
 
@@ -1023,9 +1070,24 @@ class SavingsTracker:
             elif ev.plugged is False:
                 session = self.state.evs.pop(device_id, None)
                 if session is not None:
-                    self._settle_early_unplug(
+                    settled = self._settle_early_unplug(
                         device_id, session, previous, ev.max_kw, sample.import_price
                     )
+                    self._keep_carry(session, settled)
+
+    def _keep_carry(self, ev: EvSession, settled_kwh: float) -> None:
+        """At unplug: what the real car got beyond the uncontrolled one stays
+        with the car (after *settled_kwh* the early-unplug recalculation
+        matched)."""
+        if settled_kwh > 0:
+            _release(ev.real_queue, settled_kwh)
+        if ev.vehicle_id is None:
+            return
+        kwh = sum(q[0] for q in ev.real_queue)
+        if kwh > 0.01:
+            # One entry per session: the kWh at their average cost.
+            self.state.ev_carry.setdefault(ev.vehicle_id, []).append(
+                [kwh, sum(q[1] for q in ev.real_queue)])
 
     def _settle_early_unplug(
         self,
@@ -1034,18 +1096,19 @@ class SavingsTracker:
         unplugged: datetime,
         max_kw: float,
         fallback_price: float,
-    ) -> None:
+    ) -> float:
         """Recalculate the uncontrolled car of a session that ended before its
         deadline: it charges the energy the real car got (up to the plan's
         target) as late as possible before *unplugged*.  Booked into the open
-        slot or emitted as corrections for closed slots."""
+        slot or emitted as corrections for closed slots.  Returns the kWh
+        matched that way."""
         deadline = ev.deadline_dt()
         if ev.mode != "deadline" or deadline is None or unplugged >= deadline or max_kw <= 0:
-            return
+            return 0.0
         unmatched_real = sum(q[0] for q in ev.real_queue)
         missing = min(ev.real_kwh, ev.need_kwh) - ev.unc_kwh
         if missing <= 1e-6 or unmatched_real <= 1e-9:
-            return
+            return 0.0
         missing = min(missing, unmatched_real)
         real_cost_per_kwh = sum(q[1] for q in ev.real_queue) / unmatched_real
         plugged_at = (
@@ -1088,6 +1151,7 @@ class SavingsTracker:
                     uncontrolled_cost=kwh * price, real_cost=kwh * real_cost_per_kwh,
                     component=device_id,
                 ))
+        return missing - rest
 
     def _simulate(
         self,
@@ -1150,7 +1214,9 @@ class SavingsTracker:
             base = self.charger_baseline(device_id)
             if (base.profile == PV_CAR_FIRST) != pv_before_batteries:
                 return
-            need = ev.need_kwh if ev.mode == "deadline" else ev.real_kwh + max(
+            # Without a plan it charges like the real car this session; what
+            # the real car got beyond it before stays with the car.
+            need = ev.need_kwh if ev.mode == "deadline" else ev.real_kwh - ev.carry_kwh + max(
                 0.0, live.power_kw * hours
             )
             missing = max(0.0, need - ev.unc_kwh)
@@ -1413,6 +1479,8 @@ def planned_saving(
     batteries: Sequence[StorageConstraints],
     stored_values: Mapping[str, float],
     stored_at_start: Mapping[str, Mapping[str, Mapping[str, float]]] | None = None,
+    ev_ahead: Mapping[str, tuple[float, float]] | None = None,
+    ev_values: Mapping[str, float] | None = None,
 ) -> dict[str, Any]:
     """Sum the slots of ``SavingsTracker.forecast`` to the planned saving.
 
@@ -1431,7 +1499,10 @@ def planned_saving(
     cost in both houses, as in the realized saving: component
     ``battery_wear``.  ``stored_at_end`` counts usable energy (above the
     minimum SoC) at its value minus what it cost to store (its ledger share),
-    real minus uncontrolled.
+    real minus uncontrolled.  A car with a value in *ev_values* (€/kWh at the
+    wall: what charging later is expected to cost, ``core/driving_habits``)
+    adds the energy it got beyond the uncontrolled car, *ev_ahead*
+    ``(kWh, €)`` from ``SavingsTracker.forecast``, at that value minus its cost.
     """
     by_id = {sc.device_id: sc for sc in batteries}
     days: dict[str, dict[str, Any]] = {}
@@ -1478,6 +1549,10 @@ def planned_saving(
                 usable = max(0.0, kwh - sc.capacity_kwh * sc.min_soc_pct / 100.0)
                 avg_cost = value_by.get(device_id, 0.0) / kwh
                 stored_at_end += sign * usable * (stored_values[device_id] - avg_cost)
+    for vehicle_id, (kwh, cost) in (ev_ahead or {}).items():
+        value = (ev_values or {}).get(vehicle_id)
+        if value is not None and kwh > 0:
+            stored_at_end += kwh * value - cost
     rows = [{"date": date, **values} for date, values in sorted(days.items())]
     return {
         "start": slots[0].start.isoformat() if slots else None,

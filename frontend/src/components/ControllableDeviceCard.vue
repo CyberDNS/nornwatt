@@ -235,7 +235,18 @@ export default defineComponent({
 
     const currentReason = computed(() => props.device.plan?.current_reason ?? null)
 
-    return { chart, chartLayout, nothingPlanned, nothingText, modePillClass, modeLabel, liveValue, nextChange, currentReason }
+    // A car that is away but likely plugged in at its usual arrival: the plan
+    // already counts on it (an expected session).
+    const expectedText = computed(() => {
+      const e = props.device.expected
+      if (!e) return null
+      const at = new Date(e.from).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      const p = e.probability == null ? '' : ` (${Math.round(e.probability * 100)} % likely)`
+      return `Expected plugged in from ${at}${p} with about ${fmt(e.soc_pct, 0)} %: the plan below counts on it. `
+        + 'Nothing is charged until the car is really there.'
+    })
+
+    return { chart, chartLayout, nothingPlanned, nothingText, modePillClass, modeLabel, liveValue, nextChange, currentReason, expectedText }
   },
 })
 </script>
@@ -260,6 +271,7 @@ export default defineComponent({
       </PopoverRoot>
       <span v-if="nextChange" class="ctrl-next">{{ nextChange }}</span>
     </div>
+    <p v-if="expectedText" class="link-row-sub" style="white-space:normal;padding:2px 0 4px" data-testid="expected-session">{{ expectedText }}</p>
     <p v-if="nothingPlanned" class="link-row-sub" style="white-space:normal;padding:2px 0 8px" data-testid="nothing-planned">{{ nothingText }}</p>
     <MiniChart v-else :traces="chart.traces" :layout="chartLayout" />
   </div>

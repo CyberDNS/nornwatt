@@ -892,6 +892,8 @@ class ControlLoop:
             c.device_id
             for c in self._contributors
             if getattr(c, "is_ev", False)
+            # Not for a car that is only expected (the plan's expected session).
+            and getattr(c, "car_present", True)
             and (i := intents[c.device_id]) is not None
             and i.power_kw > 0.001
             and not i.grid_allowed

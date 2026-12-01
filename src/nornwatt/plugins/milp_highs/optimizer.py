@@ -874,11 +874,16 @@ class MilpHigsOptimizer:
                     # window already carries that forced energy in net_load;
                     # only the remaining charger capacity is free for phase 1.
                     slot_max_wh = max_wh
+                    if goal.available_from is not None:
+                        # An expected session: only from the expected arrival on.
+                        end = starts[t] + timedelta(hours=dur[t])
+                        h = max(0.0, (end - max(starts[t], goal.available_from)).total_seconds() / 3600.0)
+                        slot_max_wh = ev_max_w[goal.asset_id] * min(h, dur[t])
                     if goal.phase2_required_kwh > 0.01:
-                        slot_max_wh = max(
+                        slot_max_wh = min(slot_max_wh, max(
                             0.0,
                             max_wh - ev_max_w[goal.asset_id] * _mandatory_overlap_h(goal, starts[t], dur[t]),
-                        )
+                        ))
                     ev[key]    = pulp.LpVariable(f"ev__{goal.asset_id}__{t}",    lowBound=0, upBound=slot_max_wh)
                     ev_on[key] = pulp.LpVariable(f"ev_on__{goal.asset_id}__{t}", cat="Binary")
                     # pv_only goals may never use the grid → fix the binary to 0.
@@ -1132,18 +1137,35 @@ class MilpHigsOptimizer:
             best_export = max(export_prices) if export_prices else 0.0
             future_value_per_wh = max(0.0, (min(prices) + best_export) / 2.0) / _WH
         ev_shortfall: dict[str, pulp.LpVariable] = {}
+        # Learned driving habits: energy beyond the target, charged before a
+        # deadline inside the horizon, is worth what charging it later is
+        # expected to cost (goal.learned_value_eur_per_kwh, per wall kWh) up
+        # to goal.learned_extra_kwh.  Only on hard deadlines: beyond the
+        # horizon the soft phase-1 value above already covers the car.
+        ev_ahead: dict[str, pulp.LpVariable] = {}
+        ahead_value = []
         for goal in active_ev_goals:
             req_wh = ev_phase1_req_wh[goal.asset_id]
-            if req_wh <= 10.0:   # < 10 Wh ≈ negligible
-                continue
             phase1_slots = [
                 t for t in T
                 if t < len(ts_list) and ts_list[t] < goal.phase2_start_time
             ]
             if not phase1_slots:
                 continue
+            hard_deadline = horizon_end is None or goal.phase2_start_time <= horizon_end
+            ahead_wh = goal.learned_extra_kwh * _WH
+            if (hard_deadline and ahead_wh > 10.0 and goal.learned_value_eur_per_kwh > 0
+                    and not goal.pv_only):
+                delivered = pulp.lpSum(ev[(goal.asset_id, t)] for t in phase1_slots)
+                ahead = pulp.LpVariable(f"ev_ahead__{goal.asset_id}", lowBound=0, upBound=ahead_wh)
+                prob += delivered >= max(0.0, req_wh) + ahead, f"ev_phase1_deadline__{goal.asset_id}"
+                ev_ahead[goal.asset_id] = ahead
+                ahead_value.append(goal.learned_value_eur_per_kwh / _WH * ahead)
+                continue
+            if req_wh <= 10.0:   # < 10 Wh ≈ negligible
+                continue
             delivered = pulp.lpSum(ev[(goal.asset_id, t)] for t in phase1_slots)
-            if horizon_end is None or goal.phase2_start_time <= horizon_end:
+            if hard_deadline:
                 prob += delivered >= req_wh, f"ev_phase1_deadline__{goal.asset_id}"
                 continue
             hours_after = (goal.phase2_start_time - horizon_end).total_seconds() / 3600.0
@@ -1157,6 +1179,8 @@ class MilpHigsOptimizer:
             prob.setObjective(
                 prob.objective + future_value_per_wh * pulp.lpSum(ev_shortfall.values())
             )
+        if ahead_value:
+            prob.setObjective(prob.objective - pulp.lpSum(ahead_value))
 
         # Tight per-step big-M (Wh): max possible grid import = consumption surplus
         # + max charge capacity of all batteries + max charge capacity of all EVs.
@@ -1321,7 +1345,7 @@ class MilpHigsOptimizer:
             if n_hold:
                 hold_steps[td_id] = n_hold
 
-        variables = {"c": c, "d": d, "u": u, "e": e, "g_imp": g_imp, "g_exp": g_exp, "s_imp": s_imp, "x": x, "ev": ev, "ev_on": ev_on, "ev_grid": ev_grid, "run": run, "val": val,
+        variables = {"c": c, "d": d, "u": u, "e": e, "g_imp": g_imp, "g_exp": g_exp, "s_imp": s_imp, "x": x, "ev": ev, "ev_on": ev_on, "ev_grid": ev_grid, "ev_ahead": ev_ahead, "run": run, "val": val,
                      "hold_steps": hold_steps,
                      "conversion": conv}
         return prob, variables

@@ -105,6 +105,7 @@ def resolve_active_goals(
     overdue_dismissed: dict[str, date] | None = None,
     feasibility_margin: float = _FEASIBILITY_MARGIN,
     plugged_since: dict[str, datetime | None] | None = None,
+    keep_met: set[str] | frozenset[str] = frozenset(),
 ) -> list[EvChargingGoal]:
     """Compute an ``EvChargingGoal`` for every asset that has an active target.
 
@@ -137,6 +138,11 @@ def resolve_active_goals(
         off before the deadline, or during a container restart — is left
         behind, and the car follows the next scheduled target on replug.
         ``None`` (the argument itself) disables the gate, e.g. in tests.
+    keep_met:
+        asset_ids that keep a goal (nothing left to charge) when the SoC is
+        at or above the target already, while plugged in: cars that plan
+        with their learned driving habits may still charge ahead for the
+        next days before the deadline.
     """
     if now is None:
         now = datetime.now(timezone.utc)
@@ -211,7 +217,7 @@ def resolve_active_goals(
         target_soc, target_by, overdue = target_info
 
         # Skip if already at target
-        if current_soc >= target_soc:
+        if current_soc >= target_soc and not (connected and asset.asset_id in keep_met):
             _log.debug("Asset %r: SoC %.0f%% ≥ target %.0f%% — no goal needed",
                        asset.asset_id, current_soc, target_soc)
             continue

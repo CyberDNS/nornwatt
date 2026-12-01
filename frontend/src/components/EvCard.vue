@@ -235,11 +235,19 @@ export default defineComponent({
           by <strong>{{ dayLabel(nextTarget.date) }}, {{ nextTarget.target_by }}</strong>
         </template>
         <template v-else>No target this week</template>
-        <span class="ev-where">· charges when plugged in</span>
+        <span v-if="ev.habits?.expected" class="ev-where" data-testid="ev-expected">
+          · expected home {{ fmtDeadline(ev.habits.expected.from) }} with ~{{ fmt(ev.habits.expected.soc_pct) }}%,
+          {{ fmt(ev.habits.expected.probability * 100) }}% likely plugged in: planned
+        </span>
+        <span v-else class="ev-where">· charges when plugged in</span>
       </template>
       <template v-else-if="ev.goal">
         Target <strong>{{ fmt(ev.goal.target_soc_pct) }}%</strong>
         by <strong>{{ fmtDeadline(ev.goal.target_by) }}</strong>
+        <span v-if="ev.habits?.ahead" class="ev-where" data-testid="ev-ahead"
+              :title="`The learned driving habits: the next days are expected to need ${fmt(ev.habits.ahead.need_kwh)} kWh. Charged ahead only when cheaper than the ${(ev.habits.ahead.value_eur_per_kwh * 100).toFixed(1)} ct/kWh charging later is expected to cost.`">
+          · up to {{ fmt(ev.habits.ahead.soc_pct) }}% when cheap, for the next days
+        </span>
       </template>
       <template v-else>No active goal — PV-only charging</template>
       <span v-if="ev.disabled" class="pill pill-off">disabled</span>

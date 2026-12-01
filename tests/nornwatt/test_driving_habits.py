@@ -1,0 +1,526 @@
+"""Driving habits of a car: the model (core/driving_habits), the learner
+(plugins/learned/habits) and what the plan and the control loop make of it."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from datetime import UTC, date, datetime, time, timedelta
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from nornwatt.assets.ev import EvChargingAsset, build_goal_from_parts
+from nornwatt.core.driving_habits import (
+    DayRecord,
+    HabitsFit,
+    daily_use,
+    fit_habits,
+    intervals_from_states,
+    later_charging_price,
+    learned_extra_kwh,
+    merge_intervals,
+    presence_days,
+    quantile,
+)
+from nornwatt.core.models import (
+    DeviceState,
+    ForecastPoint,
+    ForecastQuantity,
+    StorageConstraints,
+)
+from nornwatt.core.optimizer import OptimizationContext
+from nornwatt.plugins.learned.habits import HabitsLearner, parse_exclude
+from nornwatt.plugins.milp_highs import MilpHigsOptimizer
+
+TZ = ZoneInfo("Europe/Berlin")
+MONDAY = date(2026, 11, 2)
+
+
+def _hours(day: date) -> list[datetime]:
+    start = datetime.combine(day, time(0), TZ)
+    return [(start + timedelta(hours=h)).astimezone(UTC) for h in range(24)]
+
+
+def _soc_days(uses_pct: list[float], first: date = MONDAY, start_soc: float = 80.0) -> dict[datetime, float]:
+    """A car that drives *uses_pct[i]* between 08:00 and 09:00 of day i and
+    charges back to *start_soc* between 22:00 and 23:00."""
+    out = {}
+    for i, use in enumerate(uses_pct):
+        for h, ts in enumerate(_hours(first + timedelta(days=i))):
+            if h < 9:
+                soc = start_soc
+            elif h < 23:
+                soc = start_soc - use
+            else:
+                soc = start_soc
+            out[ts] = soc
+    return out
+
+
+# ── daily use ────────────────────────────────────────────────────────────────
+
+
+def test_daily_use_is_the_sum_of_drops_and_ignores_charging() -> None:
+    soc = _soc_days([10, 20, 0])
+    days = daily_use(soc, 50.0, TZ, today=MONDAY + timedelta(days=3))
+    assert [days[MONDAY + timedelta(days=i)].kwh for i in range(3)] == [5.0, 10.0, 0.0]
+    assert all(r.source == "soc" for r in days.values())
+
+
+def test_daily_use_skips_today_and_incomplete_days() -> None:
+    soc = _soc_days([10, 10])
+    for h in range(4, 9):
+        del soc[_hours(MONDAY)[h]]
+    days = daily_use(soc, 50.0, TZ, today=MONDAY + timedelta(days=1))
+    assert MONDAY not in days                       # 20 hours only… and 4 missing
+    assert MONDAY + timedelta(days=1) not in days   # today
+
+
+def test_a_reading_flipping_between_two_values_is_not_driving() -> None:
+    soc = {ts: (50.0 if h % 2 else 51.0) for h, ts in enumerate(_hours(MONDAY))}
+    days = daily_use(soc, 77.0, TZ, today=MONDAY + timedelta(days=1))
+    assert days[MONDAY].kwh == 0.0
+
+
+def test_slow_drain_counts_once_it_passes_the_deadband() -> None:
+    soc = {ts: 60.0 - 0.1 * h for h, ts in enumerate(_hours(MONDAY))}  # -2.3 % over the day
+    days = daily_use(soc, 100.0, TZ, today=MONDAY + timedelta(days=1))
+    assert days[MONDAY].kwh == pytest.approx(1.5, abs=0.11)
+
+
+def test_odometer_gives_the_kilometres_of_each_day() -> None:
+    soc = _soc_days([10, 10])
+    odo = {}
+    for i in range(2):
+        for h, ts in enumerate(_hours(MONDAY + timedelta(days=i))):
+            odo[ts] = 1000.0 + 40 * i + (40 if h >= 9 else 0)
+    days = daily_use(soc, 50.0, TZ, today=MONDAY + timedelta(days=2), odometer_hourly=odo)
+    assert days[MONDAY + timedelta(days=1)].km == 40.0
+    assert days[MONDAY].km is None  # no day before it
+
+
+# ── presence ─────────────────────────────────────────────────────────────────
+
+
+def _at(day: date, hh: int, mm: int = 0) -> datetime:
+    return datetime.combine(day, time(hh, mm), TZ).astimezone(UTC)
+
+
+def test_presence_finds_departure_arrival_and_evening_plug_in() -> None:
+    home = [(_at(MONDAY, 0), _at(MONDAY + timedelta(days=1), 7, 30)),
+            (_at(MONDAY + timedelta(days=1), 18, 10), _at(MONDAY + timedelta(days=3), 0))]
+    plugged = [(_at(MONDAY + timedelta(days=1), 18, 20), _at(MONDAY + timedelta(days=2), 7, 0))]
+    days = presence_days(home, plugged, (_at(MONDAY, 0), _at(MONDAY + timedelta(days=3), 0)),
+                         TZ, today=MONDAY + timedelta(days=3))
+    tuesday = MONDAY + timedelta(days=1)
+    assert days[tuesday] == (7 * 60 + 30, 18 * 60 + 10, True)
+    # The first (partial) observed day is left out.
+    assert MONDAY not in days
+    assert days[MONDAY + timedelta(days=2)] == (None, None, False)
+
+
+def test_short_gaps_are_one_stay_and_states_become_intervals() -> None:
+    a, b = _at(MONDAY, 10), _at(MONDAY, 12)
+    assert merge_intervals([(a, b), (b + timedelta(minutes=5), b + timedelta(hours=1))]) == [
+        (a, b + timedelta(hours=1))]
+    changes = [(a, True), (b, False), (b + timedelta(hours=1), True), (b + timedelta(hours=2), None)]
+    assert intervals_from_states(changes, b + timedelta(hours=5)) == [
+        (a, b), (b + timedelta(hours=1), b + timedelta(hours=2))]
+
+
+# ── the model ────────────────────────────────────────────────────────────────
+
+
+def _records(kwh_by_offset: dict[int, float | None], **kw) -> dict[date, DayRecord]:
+    return {MONDAY + timedelta(days=i): DayRecord(day=MONDAY + timedelta(days=i), kwh=v,
+                                                  source="soc" if v is not None else None, **kw)
+            for i, v in kwh_by_offset.items()}
+
+
+NOW = datetime(2026, 12, 1, 12, tzinfo=UTC)
+
+
+def test_weekdays_with_enough_days_stand_on_their_own() -> None:
+    # Four weeks: 10 kWh on workdays, 2 kWh on Saturday, 30 kWh on Sunday.
+    kwh = {i: (10.0 if i % 7 < 5 else 2.0 if i % 7 == 5 else 30.0) for i in range(28)}
+    habits = fit_habits(_records(kwh), TZ, NOW, HabitsFit(min_days=14))
+    assert habits is not None and habits.confident and habits.days == 28
+    assert habits.weekdays[1].p80_kwh == 10.0 and not habits.weekdays[1].pooled
+    assert habits.weekdays[6].mean_kwh == 2.0
+    assert habits.weekdays[7].mean_kwh == 30.0
+    assert habits.mae_kwh == 0.0
+    assert habits.need_kwh(date(2026, 12, 6)) == 30.0  # a Sunday
+
+
+def test_a_weekday_with_few_days_takes_the_days_of_its_kind() -> None:
+    kwh = {0: 8.0, 1: 12.0, 2: 10.0, 5: 4.0}  # Mon, Tue, Wed, Sat
+    habits = fit_habits(_records(kwh), TZ, NOW, HabitsFit(min_days=14))
+    assert habits is not None and not habits.confident
+    assert habits.weekdays[4].pooled and habits.weekdays[4].mean_kwh == 10.0  # Thu: Mon–Wed
+    assert habits.weekdays[7].mean_kwh == 4.0  # Sun: the Saturday
+
+
+def test_long_trips_and_excluded_periods_are_left_out() -> None:
+    kwh = {i: 10.0 + (i % 3) for i in range(21)}
+    kwh[9] = 90.0  # a long trip
+    kwh[15] = 50.0  # in an excluded holiday
+    holiday = (datetime.combine(MONDAY + timedelta(days=15), time(0), TZ),
+               datetime.combine(MONDAY + timedelta(days=16), time(0), TZ))
+    records = _records(kwh)
+    habits = fit_habits(records, TZ, NOW, HabitsFit(exclude=[holiday]))
+    assert habits is not None
+    assert records[MONDAY + timedelta(days=9)].outlier
+    assert records[MONDAY + timedelta(days=15)].excluded
+    assert habits.days == 19 and habits.outliers == 1
+    assert max(h.p95_kwh for h in habits.weekdays.values()) <= 12.0
+
+
+def test_energy_per_km_fills_days_without_soc() -> None:
+    records = _records({i: 10.0 for i in range(6)})
+    for r in records.values():
+        r.km = 50.0
+    records[MONDAY + timedelta(days=6)] = DayRecord(day=MONDAY + timedelta(days=6), km=100.0)
+    habits = fit_habits(records, TZ, NOW)
+    assert habits is not None and habits.kwh_per_km == pytest.approx(0.2)
+    assert records[MONDAY + timedelta(days=6)].kwh == 20.0
+    assert records[MONDAY + timedelta(days=6)].source == "odometer"
+    assert habits.odometer_days == 1
+
+
+def test_departure_and_plug_in_share_per_weekday() -> None:
+    records = _records({i: 10.0 for i in range(14)})
+    for r in records.values():
+        if r.weekday <= 5:
+            r.departure_min, r.arrival_min, r.plugged_evening = 7 * 60, 18 * 60, True
+        else:
+            r.plugged_evening = r.weekday == 6
+    habits = fit_habits(records, TZ, NOW)
+    assert habits is not None
+    assert habits.weekdays[2].departure == "07:00" and habits.weekdays[2].arrival == "18:00"
+    assert habits.weekdays[2].plug_in_share == 1.0 and habits.weekdays[2].drives_share == 1.0
+    assert habits.weekdays[7].departure is None and habits.weekdays[7].plug_in_share == 0.0
+
+
+def test_the_model_survives_a_round_trip_through_json() -> None:
+    from nornwatt.core.driving_habits import DrivingHabits
+    habits = fit_habits(_records({i: 10.0 for i in range(14)}), TZ, NOW)
+    assert habits is not None
+    assert DrivingHabits.from_dict(habits.to_dict()) == habits
+    rec = DayRecord(day=MONDAY, kwh=3.0, km=10.0, source="soc", departure_min=420)
+    assert DayRecord.from_dict(rec.to_dict()) == rec
+
+
+# ── planning figures ─────────────────────────────────────────────────────────
+
+
+def _habits(kwh: float = 10.0):
+    habits = fit_habits(_records({i: kwh for i in range(14)}), TZ, NOW)
+    assert habits is not None
+    return habits
+
+
+def test_learned_extra_covers_the_next_days_and_a_reserve() -> None:
+    # Target 50 % of 77 kWh = 38.5 kWh; 3 days × 10 kWh + 20 % reserve = 45.4 kWh.
+    need = learned_extra_kwh(_habits(), date(2026, 12, 2), 50.0, 90.0, 77.0)
+    assert need.need_kwh == 30.0 and len(need.days) == 3
+    assert need.extra_kwh == pytest.approx(6.9)
+    # Never above the charge limit.
+    assert learned_extra_kwh(_habits(30.0), date(2026, 12, 2), 50.0, 90.0, 77.0).extra_kwh == pytest.approx(30.8)
+    # A target that already covers it: nothing extra.
+    assert learned_extra_kwh(_habits(), date(2026, 12, 2), 80.0, 90.0, 77.0).extra_kwh == 0.0
+
+
+def test_later_charging_price_is_the_cheapest_hours_of_past_days() -> None:
+    slots = []
+    for d in range(3):
+        start = datetime(2026, 11, 20 + d, tzinfo=UTC)
+        for h in range(24):
+            slots.append((start + timedelta(hours=h), 1.0, 0.10 + 0.01 * h))
+    assert later_charging_price(slots, UTC, hours_needed=2) == pytest.approx(0.105)
+    assert later_charging_price(slots[:30], UTC, hours_needed=2) is None  # one whole day only
+
+
+def test_quantile_interpolates() -> None:
+    assert quantile([1, 2, 3, 4, 5], 80) == pytest.approx(4.2)
+    assert quantile([], 50) == 0.0
+
+
+# ── the plan ─────────────────────────────────────────────────────────────────
+
+
+def _now() -> datetime:
+    return datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
+
+
+def _goal(now: datetime, *, soc: float = 40.0, target: float = 50.0, value: float = 0.0, extra: float = 0.0):
+    goal = build_goal_from_parts(
+        asset_id="ev1", device_id="cp", capacity_kwh=77.0,
+        max_charge_kw=11.0, min_charge_kw=4.14, charge_limit_soc_pct=90.0,
+        target_soc_pct=target, target_by=now + timedelta(hours=12), charge_curve=[],
+        current_soc_pct=soc, connected=True,
+    )
+    if extra:
+        goal = replace(goal, learned_extra_kwh=extra, learned_value_eur_per_kwh=value,
+                       learned_soc_pct=target + extra / 77.0 * 100.0, learned_need_kwh=30.0)
+    return goal
+
+
+async def _plan(now: datetime, goal, prices: list[float]):
+    ctx = OptimizationContext(
+        device_states={"cp": DeviceState(device_id="cp", soc_pct=goal.current_soc_pct, available=True),
+                       "bat": DeviceState(device_id="bat", soc_pct=10.0)},
+        # A small battery kept empty (the plan needs one).
+        storage_constraints=[StorageConstraints(device_id="bat", capacity_kwh=1.0, max_charge_kw=0.1,
+                                                max_discharge_kw=0.1, min_soc_pct=10.0, max_soc_pct=11.0)],
+        now=now,
+        forecasts={ForecastQuantity.PRICE: [ForecastPoint(timestamp=now + timedelta(hours=i), value=p)
+                                            for i, p in enumerate(prices)]},
+        horizon=timedelta(hours=24),
+        ev_charging_goals=[goal],
+    )
+    plan = await MilpHigsOptimizer(step_minutes=60, precision=0.5).optimize(ctx)
+    return sum(i.reserved_kwh for i in plan.intents if i.device_id == "cp"), plan
+
+
+# Cheap night (0.10) then expensive (0.40): charging later is expected at 0.20.
+PRICES = [0.10] * 4 + [0.40] * 20
+
+
+async def test_the_plan_charges_ahead_when_now_is_cheaper_than_later() -> None:
+    now = _now()
+    base, _ = await _plan(now, _goal(now), PRICES)
+    ahead, plan = await _plan(now, _goal(now, value=0.20, extra=10.0), PRICES)
+    assert base == pytest.approx(7.7, abs=0.1)
+    assert ahead == pytest.approx(17.7, abs=0.1)
+    reasons = [i.reason or "" for i in plan.intents if i.device_id == "cp"]
+    assert any("ahead for the next days" in r for r in reasons), reasons
+
+
+async def test_the_plan_does_not_charge_ahead_when_later_is_cheaper() -> None:
+    now = _now()
+    ahead, _ = await _plan(now, _goal(now, value=0.05, extra=10.0), PRICES)
+    assert ahead == pytest.approx(7.7, abs=0.1)
+
+
+async def test_a_met_target_can_still_charge_ahead() -> None:
+    now = _now()
+    goal = _goal(now, soc=60.0, value=0.20, extra=5.0)
+    assert goal.phase1_required_kwh == 0.0
+    ahead, _ = await _plan(now, goal, PRICES)
+    assert ahead == pytest.approx(5.0, abs=0.1)
+
+
+# ── control and goals ────────────────────────────────────────────────────────
+
+
+def test_the_stop_soc_rises_by_what_is_charged_ahead() -> None:
+    now = _now()
+    assert _goal(now).stop_soc_pct == 50.0
+    goal = _goal(now, soc=55.0, value=0.2, extra=7.7)
+    assert goal.stop_soc_pct == pytest.approx(60.0)
+    assert goal.hold_soc_pct == pytest.approx(60.0)
+
+
+def test_keep_met_keeps_a_goal_for_a_car_at_its_target() -> None:
+    from nornwatt.assets.ev import EvWeeklyTarget
+    from nornwatt.assets.loader import resolve_active_goals
+
+    now = datetime(2026, 12, 1, 18, tzinfo=UTC)
+    asset = EvChargingAsset(asset_id="ev1", device_id="cp", label="EV", capacity_kwh=77.0,
+                            max_charge_kw=11.0, charge_limit_soc_pct=90.0)
+    states = {"cp": DeviceState(device_id="cp", soc_pct=70.0, available=True)}
+    weekly = {"ev1": {d: EvWeeklyTarget(d, True, 50.0, "06:00") for d in range(1, 8)}}
+    assert resolve_active_goals([asset], states, weekly, {}, now=now) == []
+    goals = resolve_active_goals([asset], states, weekly, {}, now=now, keep_met={"ev1"})
+    assert len(goals) == 1 and goals[0].phase1_required_kwh == 0.0
+    assert goals[0].target_soc_pct == 50.0
+
+
+# ── the learner ──────────────────────────────────────────────────────────────
+
+
+class _HA:
+    def __init__(self, soc: dict[datetime, float], plugged: list[tuple[datetime, str]]) -> None:
+        self.soc, self.plugged = soc, plugged
+
+    async def get_statistics(self, ids, start, end=None, period="hour", types=(), units=None):
+        if ids == ["sensor.soc"]:
+            return {"sensor.soc": [{"start": ts, "mean": v} for ts, v in sorted(self.soc.items())
+                                   if start <= ts < (end or ts + timedelta(1))]}
+        return {}
+
+    async def get_history(self, ids, start, end=None):
+        return {"binary_sensor.plugged": [(ts, s) for ts, s in self.plugged if ts >= start]}
+
+
+class _Storage:
+    async def query_history(self, device_id, start, end, *, hourly=False):
+        return []
+
+    async def query_vehicle_sessions(self, start, end):
+        return [{"vehicle_id": "ev1", "started_at": _at(MONDAY + timedelta(days=20), 18).isoformat(),
+                 "ended_at": _at(MONDAY + timedelta(days=21), 7).isoformat()},
+                {"vehicle_id": "other", "started_at": _at(MONDAY, 1).isoformat(), "ended_at": None}]
+
+
+async def test_the_learner_fits_from_home_assistant_and_keeps_its_days(tmp_path) -> None:
+    soc = _soc_days([13.0] * 28)
+    plugged = []
+    for i in range(18, 28):
+        day = MONDAY + timedelta(days=i)
+        plugged += [(_at(day, 7, 15), "off"), (_at(day, 18, 0), "on")]
+    now = _at(MONDAY + timedelta(days=28), 12)
+    path = tmp_path / "habits_ev1.json"
+
+    def learner(ha) -> HabitsLearner:
+        return HabitsLearner(
+            "ev1", capacity_kwh=77.0, ha_client=ha, storage=_Storage(), use_in_plan=True,
+            soc_binding={"entity": "sensor.soc"}, plugged_binding={"entity": "binary_sensor.plugged"},
+            history_days=56, model_path=path,
+        )
+
+    lr = learner(_HA(soc, plugged))
+    habits = await lr.refit(now)
+    assert habits is not None and habits.days == 28 and lr.in_use
+    assert habits.weekdays[3].p80_kwh == pytest.approx(10.01)
+    assert habits.weekdays[3].departure == "07:15" and habits.weekdays[3].arrival == "18:00"
+    diag = await lr.diagnostics()
+    assert diag["kind"] == "habits" and diag["status"] == "learned" and len(diag["days"]) == 28
+
+    # Later the recorder has forgotten the plug states: the days keep them.
+    again = learner(_HA(soc, []))
+    await again.refit(now + timedelta(hours=7))
+    assert again.habits is not None and again.habits.weekdays[3].departure == "07:15"
+
+
+def test_exclude_periods_are_read_in_local_time() -> None:
+    out = parse_exclude([{"from": "2026-08-01 00:00", "to": "2026-08-15 00:00"}, {"from": "x"}], TZ)
+    assert out == [(datetime(2026, 8, 1, tzinfo=TZ), datetime(2026, 8, 15, tzinfo=TZ))]
+
+
+def test_summary_without_a_model() -> None:
+    lr = HabitsLearner("ev1", capacity_kwh=77.0)
+    assert lr.summary()["days"] == 0 and not lr.in_use
+
+
+# ── plug-in forecast ─────────────────────────────────────────────────────────
+
+
+def _plug_records(n_days: int = 28) -> dict[date, DayRecord]:
+    """Workdays: leaves 07:00, back 18:00, 12 kWh. Plugged in when it came
+    home below 60 %, not when above."""
+    records = _records({i: 12.0 for i in range(n_days)})
+    for i, r in enumerate(records.values()):
+        r.departure_min, r.arrival_min = 7 * 60, 18 * 60
+        r.evening_soc_pct = 40.0 if i % 2 else 75.0
+        r.plugged_evening = r.evening_soc_pct < 60
+    return records
+
+
+def test_a_fuller_car_is_plugged_in_less_often() -> None:
+    from nornwatt.core.driving_habits import plug_in_probability
+    habits = fit_habits(_plug_records(), TZ, NOW)
+    assert habits is not None and habits.plug_slope < 0 and habits.plug_evenings == 28
+    low, high = plug_in_probability(habits, 2, 35.0), plug_in_probability(habits, 2, 80.0)
+    assert low > 0.7
+    assert high < 0.3
+    # Without a SoC: the weekday's (smoothed) share.
+    assert plug_in_probability(habits, 2, None) == pytest.approx(0.5, abs=0.1)
+
+
+def test_few_evenings_learn_no_slope() -> None:
+    habits = fit_habits(_plug_records(4), TZ, NOW)
+    assert habits is not None and habits.plug_slope == 0.0
+
+
+def test_expected_arrival_takes_off_what_the_day_still_uses() -> None:
+    from nornwatt.core.driving_habits import expected_arrival, next_departure
+    habits = fit_habits(_plug_records(), TZ, NOW)
+    assert habits is not None
+    wednesday_noon = datetime(2026, 12, 2, 12, 0, tzinfo=TZ).astimezone(UTC)
+    # 60 % now, 4 kWh used since leaving: 8 of the 12 kWh still to go.
+    arr = expected_arrival(habits, wednesday_noon, TZ, 60.0, 80.0, used_today_kwh=4.0)
+    assert arr is not None
+    assert arr.at == datetime(2026, 12, 2, 18, 0, tzinfo=TZ)
+    assert arr.soc_pct == pytest.approx(50.0)
+    assert arr.probability > 0.5
+    # Late: still away after the usual arrival → expected now.
+    late = datetime(2026, 12, 2, 19, 30, tzinfo=TZ).astimezone(UTC)
+    assert expected_arrival(habits, late, TZ, 60.0, 80.0).at == late
+    # Too late in the evening: no arrival expected any more.
+    assert expected_arrival(habits, datetime(2026, 12, 2, 23, 30, tzinfo=TZ), TZ, 60.0, 80.0) is None
+    assert next_departure(habits, arr.at, TZ) == datetime(2026, 12, 3, 7, 0, tzinfo=TZ)
+
+
+async def test_an_expected_session_charges_only_after_the_arrival() -> None:
+    now = _now()
+    goal = _goal(now, soc=30.0, target=50.0)
+    arrival = now + timedelta(hours=6)
+    goal = replace(goal, available_from=arrival, predicted=True, plug_in_probability=0.8)
+    # Cheapest before the arrival: the plan must still wait for the car.
+    prices = [0.05] * 6 + [0.30] * 18
+    total, plan = await _plan(now, goal, prices)
+    assert total == pytest.approx(15.4, abs=0.1)
+    ev = [i for i in plan.intents if i.device_id == "cp" and i.power_kw > 0]
+    assert ev and min(i.timestep for i in ev) >= arrival
+    assert all((i.reason or "").startswith("Expected:") for i in ev)
+
+
+def _fake_app(habits, *, threshold: float = 0.7, weekly=None, status=None):
+    from types import SimpleNamespace
+
+    from nornwatt.assets.loader import vehicle_assets
+    from nornwatt.core.device_model import DeviceCategory, DeviceSpec
+
+    vehicle = DeviceSpec(id="ev1", category=DeviceCategory.VEHICLE, type="homeassistant_vehicle",
+                         params={"capacity_kwh": 80.0, "charge_limit_soc_pct": 90.0,
+                                 "timezone": "Europe/Berlin"})
+    charger = DeviceSpec(id="cp", category=DeviceCategory.CHARGER, type="openwb_mqtt",
+                         params={"max_power_kw": 11.0, "min_power_kw": 4.14, "default_vehicle": "ev1"})
+    learner = SimpleNamespace(habits=habits, in_use=True, tz=TZ, plug_in_threshold=threshold,
+                              need_quantile=80, reserve_soc_pct=20.0)
+    sessions = SimpleNamespace(status=lambda vid: status or {"charger_id": "cp", "state": "default"})
+    app = SimpleNamespace(
+        _habits_learners={"ev1": learner}, _ev_left_soc={},
+        _optimizer=SimpleNamespace(_step_min=15), _ev_feasibility_margin=1.2,
+        _fleet=SimpleNamespace(sessions=sessions, chargers={"cp": charger}, vehicles={"ev1": vehicle}),
+        _ev_weekly_plans={"ev1": weekly or {}}, _ev_day_overrides={},
+    )
+    from nornwatt.server import Application
+    app._expected_target = lambda *a: Application._expected_target(app, *a)
+    return app, vehicle_assets({"ev1": vehicle})["ev1"]
+
+
+def _expected(app, template, now, soc=60.0):
+    from nornwatt.server import Application
+    states = {"ev1": DeviceState(device_id="ev1", soc_pct=soc)}
+    return Application._expected_sessions(app, [template], states, set(), now + timedelta(hours=24), now=now)
+
+
+def test_the_server_expects_a_session_at_the_default_charger() -> None:
+    from nornwatt.assets.ev import EvWeeklyTarget
+    habits = fit_habits(_plug_records(), TZ, NOW)
+    weekly = {4: EvWeeklyTarget(4, True, 80.0, "06:30")}  # Thursday
+    app, template = _fake_app(habits, weekly=weekly)
+    now = datetime(2026, 12, 2, 12, 0, tzinfo=TZ).astimezone(UTC)  # Wednesday noon
+    (goal,) = _expected(app, template, now, soc=45.0)
+    assert goal.predicted and goal.device_id == "cp"
+    assert goal.available_from == datetime(2026, 12, 2, 18, 0, tzinfo=TZ)
+    assert goal.current_soc_pct == pytest.approx(30.0)   # 45 % − 12 kWh of 80
+    assert goal.target_soc_pct == 80.0
+    assert goal.target_by == datetime(2026, 12, 3, 6, 30, tzinfo=TZ)
+    # Without a weekly target: the learned need by the usual departure.
+    app, template = _fake_app(habits)
+    (goal,) = _expected(app, template, now, soc=45.0)
+    assert goal.target_soc_pct == pytest.approx(20.0 + 12.0 / 80.0 * 100.0)
+    assert goal.target_by == datetime(2026, 12, 3, 7, 0, tzinfo=TZ)
+
+
+def test_no_session_is_expected_when_unlikely_or_the_charger_is_taken() -> None:
+    habits = fit_habits(_plug_records(), TZ, NOW)
+    now = datetime(2026, 12, 2, 12, 0, tzinfo=TZ).astimezone(UTC)
+    # Comes home nearly full: rarely plugged in then.
+    app, template = _fake_app(habits)
+    assert _expected(app, template, now, soc=95.0) == []
+    app, template = _fake_app(habits, status={"charger_id": "cp", "state": "taken", "by": "guest"})
+    assert _expected(app, template, now, soc=45.0) == []

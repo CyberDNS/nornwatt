@@ -69,11 +69,15 @@ from ..assets.ev import (
     EvChargingGoal,
     EvDayOverride,
     EvWeeklyTarget,
+    build_goal_from_parts,
+    compute_wall_kwh,
     default_weekly_target,
 )
 from ..assets.fleet import VehicleFleet
 from ..assets.loader import (
     asset_zoneinfo,
+    at_charger,
+    effective_day_target,
     resolve_active_goals,
     upcoming_days,
 )
@@ -400,11 +404,24 @@ def _learning_category(item: dict[str, Any]) -> str:
     temperature and day type, times an hourly shape), ``pv`` (the PV system
     learned from its production against past weather forecasts),
     ``thermal`` (devices kept between a min and a max: aquarium, fridge, AC)
-    and ``storage`` (battery round-trip efficiency from closed
-    charge/discharge cycles)."""
-    return {"thermal": "thermal", "efficiency": "storage", "pv": "pv"}.get(
+    ``storage`` (battery round-trip efficiency from closed
+    charge/discharge cycles) and ``habits`` (a car's daily energy use,
+    departure and arrival)."""
+    return {"thermal": "thermal", "efficiency": "storage", "pv": "pv", "habits": "habits"}.get(
         item.get("kind", ""), "consumption"
     )
+
+
+def _expected_json(goal: EvChargingGoal) -> dict[str, Any]:
+    """An expected session (a car that is away) as the API shows it."""
+    return {
+        "charger_id": goal.device_id,
+        "from": goal.available_from.isoformat() if goal.available_from else None,
+        "soc_pct": round(goal.current_soc_pct, 1),
+        "probability": goal.plug_in_probability,
+        "target_soc_pct": goal.target_soc_pct,
+        "target_by": goal.target_by.isoformat(),
+    }
 
 
 def _learned_device_id(item: dict[str, Any]) -> str:
@@ -841,6 +858,10 @@ class Application:
         self._thermal_learners: dict[str, Any] = {}
         self._efficiency_learners: dict[str, Any] = {}
         self._regulation_learners: dict[str, Any] = {}
+        self._habits_learners: dict[str, Any] = {}
+        # vehicle id → (SoC, when) as it left its charger: what it has used
+        # since tells how much it still uses before coming home.
+        self._ev_left_soc: dict[str, tuple[float, datetime]] = {}
         self._threshold_contributors: list[ThresholdControlContributor] = []
         self._ev_weekly_plans: dict[str, dict[int, EvWeeklyTarget]] = {}
         self._ev_day_overrides: dict[str, dict[date, EvDayOverride]] = {}
@@ -1193,6 +1214,12 @@ class Application:
         from ..plugins.learned.efficiency import build_efficiency_learners  # noqa: PLC0415
         self._efficiency_learners = build_efficiency_learners(
             self._storage_constraints, self._cfg.devices, self._storage,
+            self._build_ctx.data_dir,
+        )
+        # Driving habits per car (plugins/learned/habits).
+        from ..plugins.learned.habits import build_habits_learners
+        self._habits_learners = build_habits_learners(
+            self._cfg.devices, self._build_ctx.ha_client, self._storage,
             self._build_ctx.data_dir,
         )
         # What each battery leaves at the meter while regulating
@@ -1887,6 +1914,9 @@ class Application:
                           " (unplugged)" if ch.unplugged else "")
                 if ch.vehicle_id is not None:
                     self._ev_plugged_since[ch.vehicle_id] = None
+                    left = self._registry.latest_state(ch.vehicle_id)
+                    if ch.unplugged and left is not None and left.soc_pct is not None:
+                        self._ev_left_soc[ch.vehicle_id] = (left.soc_pct, now)
                     if ch.vehicle_id in self._ev_force_charge:
                         await self._clear_force_charge(
                             ch.vehicle_id,
@@ -2242,13 +2272,31 @@ class Application:
                 [a.asset_id for a in excluded_disabled],
                 [a.asset_id for a in excluded_force],
             )
+        habits = getattr(self, "_habits_learners", {})
+        for learner in habits.values():
+            learner.schedule_refit()
         ev_goals = resolve_active_goals(
             active_assets, device_states, self._ev_weekly_plans, self._ev_day_overrides,
             overdue_dismissed=self._ev_overdue_dismissed,
             plugged_since=self._ev_plugged_since,
             feasibility_margin=self._ev_feasibility_margin,
+            keep_met={vid for vid, lr in habits.items() if lr.in_use},
+        )
+        horizon_end = datetime.now(UTC) + effective_horizon
+        # Cars that are away but likely plugged in at their usual arrival:
+        # an expected session, for the optimizer only.
+        ev_goals += self._expected_sessions(
+            [a for a in active_assets if not a.device_id], device_states,
+            {g.device_id for g in ev_goals}, horizon_end,
+        )
+        ev_goals = await self._apply_learned_habits(
+            ev_goals, horizon_end,
+            [p.value for p in forecasts.get(ForecastQuantity.PRICE) or []],
         )
         self._last_ev_goals = ev_goals
+        planned_goals = ev_goals
+        # Control, savings and the charger's SoC limit only see real sessions.
+        ev_goals = [g for g in ev_goals if not g.predicted]
         self._update_savings_ev_needs(ev_goals, device_states)
         # Assets with a chargepoint that isn't currently reporting `connected`
         # get no goal at all this cycle — worth surfacing since it means the
@@ -2283,7 +2331,7 @@ class Application:
                 asset = assets_by_device.get(contrib.device_id)
                 force = self._ev_force_charge.get(asset.asset_id) if asset else None
                 device.update_target_soc(
-                    force if force is not None else (goal.target_soc_pct if goal else None)
+                    force if force is not None else (goal.stop_soc_pct if goal else None)
                 )
         if ev_goals:
             _log.info(
@@ -2327,7 +2375,7 @@ class Application:
             horizon=effective_horizon,
             battery_cost_basis=self._ledger.all_cost_bases(),
             battery_refill_kwh=battery_refill,
-            ev_charging_goals=ev_goals,
+            ev_charging_goals=planned_goals,
             secondary_loads=secondary_loads,
             max_import_kw=self._topology.max_import_kw if self._topology else None,
             power_charges=self._power_charge_context(),
@@ -3192,8 +3240,13 @@ class Application:
         mean_price = sum(f.import_price * f.hours for f in flows) / sum(f.hours for f in flows)
         for sc in self._storage_constraints:
             value.setdefault(sc.device_id, mean_price * sc.discharge_efficiency)
+        # Energy a car got beyond the uncontrolled one (charged ahead with its
+        # learned driving habits) is worth what charging it later costs.
+        ev_values = {g.asset_id: g.learned_value_eur_per_kwh for g in getattr(self, "_last_ev_goals", [])
+                     if g.learned_value_eur_per_kwh > 0}
         return {"created_at": plan.created_at.isoformat(),
-                **planned_saving(slots, self._savings.batteries, value, stored_at_start)}
+                **planned_saving(slots, self._savings.batteries, value, stored_at_start,
+                                 ev_ahead=self._savings.forecast_ev_ahead, ev_values=ev_values)}
 
     def _savings_trackers(self) -> list[SavingsTracker]:
         """The savings accounting and the projected one (observe mode): both
@@ -3475,18 +3528,206 @@ class Application:
             for tracker in self._savings_trackers():
                 self._set_ev_goal(tracker, cid, goal)
 
+    def _expected_sessions(
+        self,
+        away: list[EvChargingAsset],
+        device_states: dict[str, Any],
+        busy_chargers: set[str],
+        horizon_end: datetime,
+        now: datetime | None = None,
+    ) -> list[EvChargingGoal]:
+        """An expected session per car that is away and plans with its
+        learned driving habits, when it is likely plugged in at its usual
+        arrival (``core/driving_habits``: ``expected_arrival``, at least the
+        car's ``plug_in_threshold_pct``): at its default (or selected)
+        charger, from the arrival on, with the SoC it is expected to come
+        home with, towards the next weekly target (else the learned need of
+        the next day, by its usual departure).  For the optimizer only."""
+        from ..core.driving_habits import expected_arrival
+
+        now = now or datetime.now(UTC)
+        step = timedelta(minutes=self._optimizer._step_min)
+        out: list[EvChargingGoal] = []
+        for template in away:
+            vid = template.asset_id
+            learner = getattr(self, "_habits_learners", {}).get(vid)
+            habits = learner.habits if learner is not None else None
+            if learner is None or habits is None or not learner.in_use:
+                continue
+            status = self._fleet.sessions.status(vid)
+            cid = status.get("charger_id")
+            if status.get("state") not in ("default", "selected") or not cid \
+                    or cid in busy_chargers or cid not in self._fleet.chargers:
+                continue
+            state = device_states.get(vid)
+            if state is None or state.soc_pct is None:
+                continue
+            used = None
+            left = self._ev_left_soc.get(vid)
+            tz = learner.tz
+            if left is not None and left[1].astimezone(tz).date() == now.astimezone(tz).date():
+                used = max(0.0, (left[0] - state.soc_pct) / 100.0 * template.capacity_kwh)
+            arrival = expected_arrival(habits, now, tz, state.soc_pct, template.capacity_kwh,
+                                       used_today_kwh=used)
+            if arrival is None or arrival.probability < learner.plug_in_threshold \
+                    or arrival.at >= horizon_end:
+                continue
+            start = max(arrival.at, now + step)  # never the slot running now
+            asset = at_charger(template, self._fleet.chargers[cid],
+                               self._fleet.vehicles[vid].params.get("max_charge_kw"))
+            target = self._expected_target(asset, habits, learner, start)
+            if target is None:
+                continue
+            target_soc, target_by = target
+            goal = build_goal_from_parts(
+                asset_id=vid, device_id=cid, capacity_kwh=asset.capacity_kwh,
+                max_charge_kw=asset.max_charge_kw, min_charge_kw=asset.min_charge_kw,
+                charge_limit_soc_pct=asset.charge_limit_soc_pct, target_soc_pct=target_soc,
+                target_by=target_by, charge_curve=asset.charge_curve,
+                current_soc_pct=arrival.soc_pct, connected=True, now=start,
+                feasibility_margin=self._ev_feasibility_margin,
+            )
+            out.append(dataclasses.replace(
+                goal, available_from=start, predicted=True, plug_in_probability=arrival.probability,
+            ))
+            _log.info(
+                "Expected session %s at %s from %s with %.0f%% (%.0f%% likely) → %.0f%% by %s",
+                vid, cid, start.isoformat(timespec="minutes"), arrival.soc_pct,
+                arrival.probability * 100, target_soc, target_by.isoformat(timespec="minutes"),
+            )
+        return out
+
+    def _expected_target(
+        self, asset: EvChargingAsset, habits: Any, learner: Any, start: datetime,
+    ) -> tuple[float, datetime] | None:
+        """``(target SoC, by)`` of an expected session starting at *start*:
+        the first weekly target after it (within two days), else the learned
+        need of the next day by its usual departure."""
+        from ..core.driving_habits import next_departure
+
+        tz = asset_zoneinfo(asset)
+        weekly = self._ev_weekly_plans.get(asset.asset_id, {})
+        overrides = self._ev_day_overrides.get(asset.asset_id, {})
+        day = start.astimezone(tz).date()
+        for k in range(3):
+            d = day + timedelta(days=k)
+            found = effective_day_target(weekly, overrides, d)
+            if found is None:
+                continue
+            soc, hhmm, _source = found
+            hh, _, mm = hhmm.partition(":")
+            by = datetime.combine(d, datetime.min.time(), tz).replace(hour=int(hh), minute=int(mm))
+            if by > start:
+                return soc, by.astimezone(UTC)
+        dep = next_departure(habits, start, learner.tz)
+        if dep is None:
+            return None
+        need = habits.need_kwh(dep.astimezone(learner.tz).date(), learner.need_quantile)
+        soc = min(asset.charge_limit_soc_pct,
+                  learner.reserve_soc_pct + need / asset.capacity_kwh * 100.0)
+        return soc, dep.astimezone(UTC)
+
+    async def _apply_learned_habits(
+        self, goals: list[EvChargingGoal], horizon_end: datetime, horizon_prices: list[float],
+    ) -> list[EvChargingGoal]:
+        """Give each goal of a car that plans with its learned driving habits
+        the energy beyond its target the next days are expected to need, and
+        what charging it later is expected to cost (``core/driving_habits``).
+
+        Only goals with a deadline inside the horizon that the car can still
+        reach normally: a PV-only, overdue or unreachable goal, or a target
+        above the charge limit, stays as it is."""
+        from ..core.driving_habits import (
+            later_charging_price,
+            learned_extra_kwh,
+            quantile,
+        )
+
+        learners = getattr(self, "_habits_learners", {})
+        out: list[EvChargingGoal] = []
+        slots: list[dict] | None = None
+        now = datetime.now(UTC)
+        for goal in goals:
+            learner = learners.get(goal.asset_id)
+            habits = learner.habits if learner is not None else None
+            if (learner is None or habits is None or not learner.in_use or not goal.connected
+                    or goal.pv_only or goal.overdue or goal.infeasible
+                    or goal.phase2_required_kwh > 0.01 or goal.target_by > horizon_end
+                    or goal.capacity_kwh <= 0):
+                out.append(goal)
+                continue
+            from_soc = max(goal.target_soc_pct, goal.current_soc_pct)
+            asset = next((a for a in self._ev_assets if a.asset_id == goal.asset_id), None)
+            limit = asset.charge_limit_soc_pct if asset is not None else goal.charge_limit_soc_pct
+            need = learned_extra_kwh(
+                habits, goal.target_by.astimezone(learner.tz).date(), from_soc, float(limit),
+                goal.capacity_kwh, lookahead_days=learner.lookahead_days,
+                reserve_soc_pct=learner.reserve_soc_pct, q=learner.need_quantile,
+            )
+            if need.extra_kwh <= 0.01:
+                out.append(goal)
+                continue
+            soc = min(float(limit), from_soc + need.extra_kwh / goal.capacity_kwh * 100.0)
+            wall = compute_wall_kwh(from_soc, soc, goal.capacity_kwh, goal.charge_curve)
+            # What charging later costs: the cheapest hours of the past days
+            # for a day's use; without them, the lower quarter of the plan's prices.
+            if slots is None:
+                try:
+                    slots = await self._storage.query_savings_slots(now - timedelta(days=8), now)
+                except Exception as exc:  # noqa: BLE001
+                    _log.debug("Learned habits: no past prices: %s", exc)
+                    slots = []
+            day_kwh = need.need_kwh / max(1, len(need.days))
+            hours = day_kwh / max(goal.max_charge_kw, 0.1)
+            value = later_charging_price(
+                ((r["slot_start"], r["hours"], r["import_price"]) for r in slots), learner.tz, hours,
+            )
+            if value is None and horizon_prices:
+                value = quantile(horizon_prices, 25)
+            if not value or value <= 0:
+                out.append(goal)
+                continue
+            _log.info(
+                "Learned habits %s: %.1f kWh ahead (to %.0f%%) for %s, worth %.3f €/kWh",
+                goal.asset_id, wall, soc, ", ".join(need.days), value,
+            )
+            out.append(dataclasses.replace(
+                goal, learned_extra_kwh=round(wall, 3), learned_value_eur_per_kwh=round(value, 4),
+                learned_soc_pct=round(soc, 1), learned_need_kwh=need.need_kwh,
+            ))
+        return out
+
+    def _vehicle_habits(self, vehicle_id: str, goal: EvChargingGoal | None) -> dict | None:
+        """The car's learned driving habits as ``/api/vehicles`` shows them."""
+        learner = getattr(self, "_habits_learners", {}).get(vehicle_id)
+        if learner is None:
+            return None
+        out = learner.summary()
+        if goal is not None and goal.predicted:
+            out["expected"] = _expected_json(goal)
+        if goal is not None and goal.learned_extra_kwh > 0.01:
+            out["ahead"] = {
+                "extra_kwh": goal.learned_extra_kwh,
+                "soc_pct": goal.learned_soc_pct,
+                "value_eur_per_kwh": goal.learned_value_eur_per_kwh,
+                "need_kwh": goal.learned_need_kwh,
+            }
+        return out
+
     @staticmethod
     def _set_ev_goal(tracker: SavingsTracker, cid: str, goal: EvChargingGoal | None) -> None:
         if goal is None or not goal.connected:
             tracker.set_ev_goal(cid, None, None)
         elif goal.pv_only:
-            tracker.set_ev_goal(cid, None, None, pv_only=True)
+            tracker.set_ev_goal(cid, None, None, pv_only=True, vehicle_id=goal.asset_id)
         else:
-            tracker.set_ev_goal(
-                cid,
-                goal.phase1_required_kwh + goal.phase2_required_kwh,
-                goal.target_by,
-            )
+            remaining = goal.phase1_required_kwh + goal.phase2_required_kwh
+            if remaining <= 0.01:
+                # At or above the target (kept to charge ahead): how far above,
+                # so the uncontrolled car does not copy what is charged ahead.
+                remaining = -compute_wall_kwh(goal.target_soc_pct, goal.current_soc_pct,
+                                              goal.capacity_kwh, goal.charge_curve)
+            tracker.set_ev_goal(cid, remaining, goal.target_by, vehicle_id=goal.asset_id)
 
     async def _virtual_history(
         self, device_id: str, begin: datetime, end: datetime, *, hourly: bool,
@@ -4371,6 +4612,7 @@ class Application:
                 *((p, True) for p in self._forecast_providers if hasattr(p, "diagnostics")),
                 *((t, False) for t in self._thermal_learners.values()),
                 *((e, False) for e in self._efficiency_learners.values()),
+                *((h, False) for h in getattr(self, "_habits_learners", {}).values()),
             ]
             if device_id is not None:
                 # Which learner belongs to the device is in its (cheap) summary.
@@ -4395,6 +4637,17 @@ class Application:
                 if eff.in_use:
                     asyncio.create_task(self._run_plan())
                 return {"ok": True, "fitted_at": est.fitted_at}
+            habits = next(
+                (lr for lr in getattr(self, "_habits_learners", {}).values() if lr.id == forecast_id),
+                None,
+            )
+            if habits is not None:
+                model = await habits.refit()
+                if model is None:
+                    raise HTTPException(409, f"No driving habits learned: {habits._last_error}")
+                if habits.in_use:
+                    asyncio.create_task(self._run_plan())
+                return {"ok": True, "fitted_at": model.fitted_at}
             learner = next(
                 (lr for lr in self._thermal_learners.values() if lr.id == forecast_id), None
             )
@@ -4649,6 +4902,8 @@ class Application:
                 overdue_dismissed=self._ev_overdue_dismissed,
                 plugged_since=self._ev_plugged_since,
                 feasibility_margin=self._ev_feasibility_margin,
+                keep_met={vid for vid, lr in getattr(self, "_habits_learners", {}).items()
+                          if lr.in_use},
             )
             result = []
             for asset in self._ev_assets:
@@ -4695,6 +4950,9 @@ class Application:
                         "phase2_start":     planned.phase2_start_time.isoformat() if planned else goal.target_by.isoformat(),
                     } if goal else None,
                     "force_charge": {"target_soc_pct": force} if force is not None else None,
+                    # What the learned driving habits add to the last plan:
+                    # energy beyond the target charged ahead for the next days.
+                    "habits": self._vehicle_habits(asset.asset_id, planned),
                     "next_days": upcoming_days(
                         asset,
                         self._ev_weekly_plans.get(asset.asset_id, {}),
@@ -4773,10 +5031,16 @@ class Application:
 
                 # EV intents are sparse (only charging steps); build a lookup
                 # and walk every plan timestamp to reconstruct the SoC trajectory.
-                intent_by_ts = {i.timestep: i for i in _sorted_intents(asset.device_id)}
                 ev_goal = next((g for g in self._last_ev_goals if g.asset_id == asset.asset_id), None)
+                # A car that is away: the charging the plan expects once it is
+                # back (an expected session), from the SoC it comes home with.
+                expected = ev_goal if ev_goal is not None and ev_goal.predicted else None
+                plan_device = asset.device_id or (expected.device_id if expected else "")
+                intent_by_ts = {i.timestep: i for i in _sorted_intents(plan_device)} if plan_device else {}
                 phase2_start = ev_goal.phase2_start_time if ev_goal else None
                 energy_kwh = (soc_pct or 0.0) / 100.0 * asset.capacity_kwh
+                if expected is not None:
+                    energy_kwh = expected.current_soc_pct / 100.0 * asset.capacity_kwh
                 cap_limit = asset.capacity_kwh * asset.charge_limit_soc_pct / 100.0
                 steps = []
                 for ts in all_plan_ts:
@@ -4818,6 +5082,7 @@ class Application:
                         "steps": steps,
                         "next_change": _next_change(from_active),
                     },
+                    "expected": _expected_json(expected) if expected else None,
                 })
 
             # ── Storage devices ─────────────────────────────────────────

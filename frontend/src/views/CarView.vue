@@ -1,16 +1,19 @@
 <script setup lang="ts">
-import { computed, inject } from 'vue'
+import { computed, inject, nextTick, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
+import { fetchLearned } from '../api.js'
 import ControllableDeviceCard from '../components/ControllableDeviceCard.vue'
 import DeviceControls from '../components/DeviceControls.vue'
 import DeviceHistory from '../components/DeviceHistory.vue'
 import DeviceSavings from '../components/DeviceSavings.vue'
 import EvCard from '../components/EvCard.vue'
+import LearnedModel from '../components/LearnedModel.vue'
 import TimeSection from '../components/TimeSection.vue'
 import { useCars } from '../composables/useCars'
 import { usePageTitle } from '../composables/usePageTitle'
 import { planning } from '../composables/useStatus.js'
 import { chargerOf } from '../stores/inventory'
+import { learnedTitle } from '../lib/learned'
 
 // One car: #/cars/<vehicle>, matched by vehicle id or label, case-insensitively.
 // The same page as every device, in the order of time: now, future, past.
@@ -36,6 +39,24 @@ const charger = computed(() => (car.value
 // The savings group is the charger this car is the default car of.
 const savingsGroup = computed(() =>
   chargers.value.find(c => c.default_vehicle === car.value?.vehicle_id)?.charger_id ?? null)
+
+// What was learned about the car: its driving habits.
+/* eslint-disable @typescript-eslint/no-explicit-any */
+const learned = ref<any[]>([])
+const learnedLoaded = ref(false)
+async function loadLearned(id: string | undefined) {
+  if (!id) return
+  try {
+    learned.value = (await fetchLearned({ deviceId: id })).filter((i: any) => i.device_id === id)
+  } catch { /* the section says that nothing is learned */ }
+  learnedLoaded.value = true
+  // A link from the Learning overview points at this section.
+  if (route.hash === '#learned' && learned.value.length) {
+    await nextTick()
+    document.getElementById('learned')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
+}
+watch(() => (embed.value ? undefined : car.value?.vehicle_id), loadLearned, { immediate: true })
 
 usePageTitle(() => car.value?.label ?? (loaded.value ? 'Unknown car' : ''), [{ title: 'Cars', to: '/cars' }])
 </script>
@@ -90,9 +111,13 @@ usePageTitle(() => car.value?.label ?? (loaded.value ? 'Unknown car' : ''), [{ t
           :group="savingsGroup"
           reason="savings are kept per charger, under its default car. This car is no charger's default car, so its charging counts for the car that is."
         />
-        <p class="section-note" data-testid="device-learned-none">
-          <b>What was learned:</b> nothing is learned about cars yet. When and how far a car charges comes from its
-          charging targets.
+        <div v-for="item in learned" id="learned" :key="item.id" class="full panel">
+          <h3>What was learned<span class="link-row-sub"> · {{ learnedTitle(item) }}</span></h3>
+          <LearnedModel :item="item" part="learned" @refresh="loadLearned(car.vehicle_id)" />
+        </div>
+        <p v-if="learnedLoaded && !learned.length" class="section-note" data-testid="device-learned-none">
+          <b>What was learned:</b> nothing yet. Nornwatt learns the car's driving habits from its SoC once
+          it has a capacity and a SoC with history.
         </p>
       </TimeSection>
     </template>

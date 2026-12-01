@@ -176,6 +176,38 @@ class EvChargingGoal:
     # met — the deadline was missed and we keep forcing full power to catch
     # up rather than silently rolling over to the next scheduled day.
     overdue: bool = False
+    # Learned driving habits (``core/driving_habits``), only for a car that
+    # plans with them: wall energy beyond the target the plan may charge
+    # before target_by, and what each kWh of it is worth (what charging it
+    # later is expected to cost).  ``learned_soc_pct`` is the SoC it reaches;
+    # ``learned_need_kwh`` the expected use it covers (battery kWh).
+    learned_extra_kwh: float = 0.0
+    learned_value_eur_per_kwh: float = 0.0
+    learned_soc_pct: float | None = None
+    learned_need_kwh: float = 0.0
+    # An expected session (``core/driving_habits``: the car is away and is
+    # likely plugged in at its usual arrival): planned from ``available_from``
+    # on, with the SoC it is expected to come home with.  Only the optimizer
+    # sees such a goal; the control loop and the savings wait for the real
+    # plug-in.
+    available_from: datetime | None = None
+    predicted: bool = False
+    plug_in_probability: float | None = None
+
+    @property
+    def stop_soc_pct(self) -> float:
+        """The SoC charging stops at: the target, or beyond it the SoC the
+        learned habits make worth charging ahead."""
+        if self.learned_soc_pct is not None and self.learned_extra_kwh > 0.01:
+            return max(self.target_soc_pct, self.learned_soc_pct)
+        return self.target_soc_pct
+
+    @property
+    def hold_soc_pct(self) -> float:
+        """The SoC the car holds at until a top-off above the charge limit."""
+        if self.learned_soc_pct is not None and self.learned_extra_kwh > 0.01:
+            return max(self.charge_limit_soc_pct, self.learned_soc_pct)
+        return self.charge_limit_soc_pct
 
 
 # ---------------------------------------------------------------------------
@@ -368,6 +400,12 @@ class EvChargerContributor:
         """``pv_only`` / ``instant`` / ``off`` for a guest car; ``None`` for a known vehicle."""
         self._guest_mode = mode
 
+    @property
+    def car_present(self) -> bool:
+        """A car is at this charger: one of the vehicles (with a goal; an
+        expected session never reaches the contributor) or a guest."""
+        return self._active_goal is not None or self._guest_mode is not None
+
     def update_goal(self, goal: EvChargingGoal | None) -> None:
         """Replace the current charging goal (called by the planning loop)."""
         self._active_goal = goal
@@ -484,10 +522,11 @@ class EvChargerContributor:
                 current_soc=current_soc,
             )
 
-        # Target fully met → Stop
-        if goal is not None and current_soc >= goal.target_soc_pct:
+        # Target fully met → Stop (beyond it, only what the learned habits
+        # make worth charging ahead, as planned)
+        if goal is not None and current_soc >= goal.stop_soc_pct:
             return self._decide(
-                _STOP, f"target {goal.target_soc_pct:.0f}% reached",
+                _STOP, f"target {goal.stop_soc_pct:.0f}% reached",
                 current_soc=current_soc, goal=goal,
             )
 
@@ -506,10 +545,10 @@ class EvChargerContributor:
                 )
 
         # At charge limit but phase2 window not yet open → hold (Stop)
-        if goal is not None and current_soc >= goal.charge_limit_soc_pct:
+        if goal is not None and current_soc >= goal.hold_soc_pct:
             return self._decide(
                 _STOP,
-                f"at charge_limit {goal.charge_limit_soc_pct:.0f}% — holding until "
+                f"at charge_limit {goal.hold_soc_pct:.0f}% — holding until "
                 f"phase2 opens at {goal.phase2_start_time.isoformat()}",
                 current_soc=current_soc, goal=goal,
             )

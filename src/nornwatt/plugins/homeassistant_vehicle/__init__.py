@@ -10,6 +10,7 @@ Nissan, …), bound to capabilities::
       capabilities:
         soc_pct:       { entity: sensor.bandit_state_of_charge_car }
         range_km:      { entity: sensor.large_garage_bandit_range }      # optional
+        odometer_km:   { entity: sensor.large_garage_bandit_odometer }   # optional
         plugged:       { entity: binary_sensor.large_garage_bandit_plugged_in }  # optional
         location_home: { entity: device_tracker.bandit }                 # optional
       refresh_entity: button.large_garage_bandit_refresh_data  # optional
@@ -41,14 +42,14 @@ from .._homeassistant.bindings import bindings_for, parse_bindings
 
 _log = logging.getLogger(__name__)
 
-_BINDABLE = {Cap.SOC_PCT, Cap.RANGE_KM, Cap.PLUGGED, Cap.LOCATION_HOME}
+_BINDABLE = {Cap.SOC_PCT, Cap.RANGE_KM, Cap.ODOMETER_KM, Cap.PLUGGED, Cap.LOCATION_HOME}
 
 
 def register(registry: PluginRegistry) -> None:
     registry.register_device(
         "homeassistant_vehicle", _build,
         title="Car from Home Assistant",
-        description="SoC, range, plug and location from the car integration in Home Assistant.",
+        description="SoC, range, odometer, plug and location from the car integration in Home Assistant.",
         categories={C.VEHICLE},
         bindable=_BINDABLE,
         bindings=bindings_for(_BINDABLE),

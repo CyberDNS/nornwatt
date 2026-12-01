@@ -1,5 +1,6 @@
 <script>
 import { defineComponent, ref, computed } from 'vue'
+import { RouterLink } from 'vue-router'
 import { refitLearned } from '../api.js'
 import PlotlyChart from './PlotlyChart.js'
 import { learnedStatus } from '../lib/learned'
@@ -23,7 +24,11 @@ const C = {
   window:   'rgba(235,104,52,.10)',  // efficiency: balance windows
   windowAlt: 'rgba(235,104,52,.18)',
   configured: '#8b93a7',             // efficiency: configured value
+  odometer: 'rgba(42,120,214,.45)',  // habits: energy from the odometer
 }
+
+const WEEKDAY_NAMES = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
+const QUANTILE_TEXT = { 50: 'a typical day (P50)', 80: 'a busier day (P80)', 95: 'almost every day (P95)' }
 
 const RANGES = [
   { days: 30,  label: '30 d' },
@@ -55,7 +60,7 @@ function hinge(model, t) {
 
 export default defineComponent({
   name: 'LearnedModel',
-  components: { PlotlyChart },
+  components: { RouterLink, PlotlyChart },
   props: {
     item: { type: Object, required: true },   // one entry of /api/learned
     // What to show: 'forecast' — what the model expects for the next days
@@ -75,6 +80,7 @@ export default defineComponent({
     const isThermal = computed(() => item.value?.kind === 'thermal')
     const isEfficiency = computed(() => item.value?.kind === 'efficiency')
     const isPv = computed(() => item.value?.kind === 'pv')
+    const isHabits = computed(() => item.value?.kind === 'habits')
     const showForecast = computed(() => props.part !== 'learned')
     const showLearned = computed(() => props.part !== 'forecast')
 
@@ -370,11 +376,46 @@ export default defineComponent({
       : `${fmt(Math.abs(az), 0)}° ${az < 0 ? 'east' : 'west'} of south`)
     const shadedBins = computed(() => Object.values(model.value?.shading ?? {}).filter(v => v < 0.9).length)
 
+    // ── car: driving habits ─────────────────────────────────────────────
+    const habitRows = computed(() => {
+      const w = model.value?.weekdays ?? {}
+      return [1, 2, 3, 4, 5, 6, 7].map(d => ({ name: WEEKDAY_NAMES[d - 1], ...(w[d] ?? w[String(d)] ?? {}) }))
+    })
+    const share = v => (v == null ? '—' : `${Math.round(v * 100)} %`)
+    const quantileText = computed(() => QUANTILE_TEXT[item.value?.settings?.need_quantile] ?? QUANTILE_TEXT[80])
+    const habitDays = computed(() => (item.value?.days ?? []).filter(d => d.kwh != null))
+    const habitTraces = computed(() => {
+      const days = habitDays.value
+      if (!days.length) return []
+      const group = (name, color, keep) => {
+        const rows = days.filter(keep)
+        return rows.length ? {
+          // An explicit width: a trace with a single day would get almost none.
+          name, type: 'bar', marker: { color }, x: rows.map(d => d.day), y: rows.map(d => d.kwh),
+          width: rows.map(() => 0.8 * 86400000),
+          customdata: rows.map(d => (d.km == null ? '' : ` · ${fmt(d.km, 0)} km`)),
+          hovertemplate: '%{x|%a %d.%m.} · %{y:.1f} kWh%{customdata}<extra>' + name + '</extra>',
+        } : null
+      }
+      return [
+        group('From the SoC', C.actual, d => d.source === 'soc' && !d.outlier && !d.excluded),
+        group('From the odometer', C.odometer, d => d.source === 'odometer' && !d.outlier && !d.excluded),
+        group('Long trip (left out)', C.outlier, d => d.outlier),
+        group('Excluded', C.excluded, d => d.excluded && !d.outlier),
+      ].filter(Boolean)
+    })
+    const habitLayout = {
+      barmode: 'overlay', bargap: 0.15,
+      xaxis: { type: 'date', tickformat: '%a %d.%m.' },
+      yaxis: { title: 'kWh per day' },
+    }
+
     const excludedDays = computed(() =>
       (item.value?.days ?? []).filter(d => d.status === 'excluded' || d.status === 'outlier').reverse())
 
     return {
-      item, model, isTemp, isThermal, isEfficiency, isPv, showForecast, showLearned, error, busy, refit,
+      item, model, isTemp, isThermal, isEfficiency, isPv, isHabits, showForecast, showLearned, error, busy, refit,
+      habitRows, habitTraces, habitLayout, share, quantileText,
       pvForecastTraces, azimuthText, shadedBins,
       pct, bal, measured, lossText, windowsNewestFirst, socTraces, socLayout,
       tUnit, rate, thermalModes, modeName, thermalForm, thermalTraces, thermalLayout,
@@ -600,6 +641,87 @@ export default defineComponent({
           The planner uses these rates; until a model is learned it uses the configured ones.
         </div>
       </details>
+    </template></template>
+
+    <!-- ── car: driving habits ── -->
+    <template v-else-if="isHabits"><template v-if="showLearned">
+      <div class="kpis">
+        <div class="card">
+          <div class="k">Days learned</div>
+          <div class="v">{{ model?.days ?? 0 }}</div>
+          <div class="savings-sub">
+            {{ model?.confident ? 'enough to plan with' : `${item.min_days} needed to plan with` }}<template
+              v-if="model?.outliers"> · {{ model.outliers }} long {{ model.outliers === 1 ? 'trip' : 'trips' }} left out</template></div>
+        </div>
+        <div class="card">
+          <div class="k">Predictable to</div>
+          <div class="v">{{ model?.mae_kwh == null ? '—' : '± ' + fmt(model.mae_kwh) + ' kWh' }}</div>
+          <div class="savings-sub">per day, against the other days of its weekday</div>
+        </div>
+        <div class="card" v-if="item.plug_examples?.length">
+          <div class="k">Plugged in at night</div>
+          <div class="savings-sub" style="margin-top:4px">on a workday, coming home with</div>
+          <div v-for="e in item.plug_examples" :key="e.soc_pct" style="white-space:nowrap">
+            {{ e.soc_pct }} % → <b>{{ share(e.probability) }}</b>
+          </div>
+          <div class="savings-sub" v-if="!model?.plug_slope">not enough evenings yet to tell by the charge level</div>
+        </div>
+        <div class="card" v-if="model?.kwh_per_km != null">
+          <div class="k">Energy per 100 km</div>
+          <div class="v">{{ fmt(model.kwh_per_km * 100) }} kWh</div>
+          <div class="savings-sub">from the SoC and the odometer<template
+            v-if="model.odometer_days"> · {{ model.odometer_days }} {{ model.odometer_days === 1 ? 'day' : 'days' }} from the odometer alone</template></div>
+        </div>
+      </div>
+
+      <div class="subpanel">
+        <h3>By weekday</h3>
+        <div class="table-scroll"><table data-testid="habits-weekdays">
+          <thead><tr>
+            <th>Day</th><th>Typical</th><th>Busier (P80)</th><th>P95</th>
+            <th>Leaves</th><th>Back</th><th>Plugged in at night</th>
+          </tr></thead>
+          <tbody>
+            <tr v-for="r in habitRows" :key="r.name">
+              <td>{{ r.name }}<span v-if="r.pooled" title="Too few days of its own: learned from all days of its kind">*</span></td>
+              <td>{{ fmt(r.p50_kwh) }} kWh</td>
+              <td>{{ fmt(r.p80_kwh) }} kWh</td>
+              <td>{{ fmt(r.p95_kwh) }} kWh</td>
+              <td>{{ r.departure ?? '—' }}</td>
+              <td>{{ r.arrival ?? '—' }}</td>
+              <td>{{ share(r.plug_in_share) }}</td>
+            </tr>
+          </tbody>
+        </table></div>
+        <div class="footnote">
+          Energy the car's battery used per day. * Too few days of its own yet: learned from all
+          weekdays (Monday to Friday) or the weekend. Leaves and back are the typical (median) times, shown
+          when the car leaves on most of those days.
+        </div>
+      </div>
+
+      <div class="subpanel">
+        <h3>Energy used per day</h3>
+        <PlotlyChart v-if="habitTraces.length" :traces="habitTraces" :layout="habitLayout" height="300px" />
+        <p v-else class="panel-hint">No complete day of the car's SoC yet.</p>
+      </div>
+
+      <p class="section-note" data-testid="habits-plan-note">
+        <template v-if="item.use_in_plan">
+          <b>In the plan:</b> before a charging target's deadline, the plan may charge what the
+          {{ item.settings.lookahead_days }} days after it are expected to need — for {{ quantileText }}, keeping
+          {{ fmt(item.settings.reserve_soc_pct, 0) }} % in reserve — when charging now is cheaper than charging later
+          is expected to cost. The targets stay as you set them. While the car is away, the plan counts on it
+          being plugged in at its usual arrival when that is at least {{ fmt(item.settings.plug_in_threshold_pct, 0) }} %
+          likely, from the charge level it is expected to come home with.
+          <template v-if="!model?.confident">It starts once {{ item.min_days }} days are learned.</template>
+        </template>
+        <template v-else>
+          <b>Not used by the plan.</b> Turn on <i>Plan with the learned driving habits</i> in the
+          <RouterLink class="section-link" :to="{ path: '/settings/devices', query: { device: item.device_id } }">car's settings ›</RouterLink>
+          to charge ahead for the next days when that is cheaper.
+        </template>
+      </p>
     </template></template>
 
     <!-- ── PV: learned from the measured production ── -->
