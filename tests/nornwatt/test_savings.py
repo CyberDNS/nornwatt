@@ -464,6 +464,44 @@ class TestHousekeeping:
         tracker.tick(_sample(1, 0.0, stored=MIN - 0.05))  # both idle near empty
         assert tracker.state.unc["bat"].stored_kwh == pytest.approx(MIN - 0.05)
 
+    def test_real_battery_resting_inside_the_band_does_not_refill_the_uncontrolled_one(
+        self,
+    ) -> None:
+        # The real battery rests a little above its minimum (a Zendure that
+        # stops at 6 % with a 5 % minimum) while the house draws 0.5 kW all
+        # night.  The uncontrolled battery uses the 0.1 kWh it has above its
+        # minimum once; resyncing it to the real one each time it runs down
+        # would let it cover the load for hours from a battery that never
+        # empties.
+        rest = MIN + 0.1
+        tracker = SavingsTracker([BAT], step_minutes=60)
+        slots = _run(tracker, [_sample(m, 0.5, stored=rest) for m in range(6 * 60 + 1)])
+        unc_out = -sum(s.uncontrolled_battery_kwh for s in slots)
+        assert unc_out == pytest.approx(0.1, abs=1e-6)
+        assert tracker.state.unc["bat"].stored_kwh == pytest.approx(MIN)
+        assert sum(s.components.get("batteries", 0.0) for s in slots) > -0.1 * 0.30
+
+    def test_empty_resync_lifts_a_drifted_battery_only_to_its_minimum(self) -> None:
+        tracker = SavingsTracker([BAT], step_minutes=60)
+        tracker.tick(_sample(0, 0.0, stored=MIN + 0.1))
+        tracker.state.unc["bat"] = Ledger(MIN - 0.5, 0.0)
+        tracker.tick(_sample(1, 0.0, stored=MIN + 0.1))
+        unc = tracker.state.unc["bat"]
+        assert unc.stored_kwh == pytest.approx(MIN)
+        assert unc.cost_per_kwh == pytest.approx(tracker.state.real["bat"].cost_per_kwh)
+
+    def test_full_resync_does_not_lower_the_uncontrolled_battery_below_full(self) -> None:
+        full = BAT.capacity_kwh
+        tracker = SavingsTracker([BAT], step_minutes=60)
+        tracker.tick(_sample(0, 0.0, stored=full - 0.1))
+        tracker.state.unc["bat"] = Ledger(full, full * 0.10)
+        tracker.tick(_sample(1, 0.0, stored=full - 0.1))
+        assert tracker.state.unc["bat"].stored_kwh == pytest.approx(full)
+        # ... but one below the real battery is raised to it.
+        tracker.state.unc["bat"] = Ledger(full - 0.15, 0.0)
+        tracker.tick(_sample(2, 0.0, stored=full - 0.1))
+        assert tracker.state.unc["bat"].stored_kwh == pytest.approx(full - 0.1)
+
     def test_long_gap_restarts_level_with_reality_and_books_nothing(self) -> None:
         tracker = SavingsTracker([BAT], step_minutes=15)
         slots = _run(tracker, [_sample(0, -2.0, stored=5.0), _sample(1, -2.0, stored=5.0)])
