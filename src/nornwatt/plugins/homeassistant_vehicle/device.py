@@ -64,6 +64,7 @@ class HAVehicleDevice:
             ),
         }
         for cap, key in ((Capability.RANGE_KM, "range_km"),
+                         (Capability.ODOMETER_KM, "odometer_km"),
                          (Capability.PLUGGED, "car_plugged"),
                          (Capability.LOCATION_HOME, "location_home")):
             if cap in self._bindings:

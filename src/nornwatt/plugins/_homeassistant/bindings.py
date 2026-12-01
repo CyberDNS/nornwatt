@@ -81,6 +81,7 @@ CAPABILITY_KINDS: dict[Capability, ValueKind] = {
     Capability.BATTERY_POWER_W: ValueKind.POWER,
     Capability.SOC_PCT: ValueKind.PERCENT,
     Capability.RANGE_KM: ValueKind.DISTANCE,
+    Capability.ODOMETER_KM: ValueKind.DISTANCE,
     Capability.TEMPERATURE_C: ValueKind.TEMPERATURE,
     Capability.PLUGGED: ValueKind.BOOL,
     Capability.LOCATION_HOME: ValueKind.BOOL,

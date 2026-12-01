@@ -89,6 +89,7 @@ class Capability(str, Enum):
     PHASE_POWER_W = "phase_power_w"
     SOC_PCT = "soc_pct"
     RANGE_KM = "range_km"
+    ODOMETER_KM = "odometer_km"
     PLUGGED = "plugged"
     LOCATION_HOME = "location_home"
     TEMPERATURE_C = "temperature_c"
@@ -411,6 +412,7 @@ UNAVAILABLE_AFTER_LABEL = "Unavailable after (s)"
 CAPABILITY_TITLES = {
     "power_w": "Power", "energy_in_kwh": "Energy consumed", "energy_out_kwh": "Energy fed in",
     "phase_power_w": "Power per phase", "soc_pct": "State of charge", "range_km": "Range",
+    "odometer_km": "Odometer",
     "plugged": "Plugged in", "location_home": "At home", "temperature_c": "Temperature",
     "switch": "On/off switch", "power_setpoint": "Power control", "phases": "Phase switching",
     "battery_power_w": "Power at the battery",
@@ -667,6 +669,58 @@ _VEHICLE_PARAMS = {
         bool, default=False, label="Send SoC to the charger",
         description="Nornwatt sends the car's SoC, measured or estimated, to the charger. "
                     "Needs the ID in the charger system"),
+    "use_learned_habits": ParamSpec(
+        bool, default=False, label="Plan with the learned driving habits",
+        description="Nornwatt learns how much energy the car uses per day and when it leaves "
+                    "and comes back. With this on, the plan charges energy for the next days "
+                    "ahead of a charging target when charging now is cheaper than what "
+                    "charging later is expected to cost. The targets themselves stay as you "
+                    "set them"),
+    "habits_learning": ParamSpec(
+        dict, advanced=True, label="Driving habits",
+        description="How the car's driving habits are learned and used by the plan",
+        fields={
+            "history_days": ParamSpec(float, minimum=7, default=56, label="Days of history",
+                                      description="Days of the car's history the habits are "
+                                                  "learned from"),
+            "min_days": ParamSpec(int, minimum=1, default=14, label="Days needed",
+                                  description="Days with a known energy use needed before the "
+                                              "plan uses the habits"),
+            "lookahead_days": ParamSpec(int, minimum=0, maximum=7, default=2,
+                                        label="Days to charge ahead",
+                                        description="Days after the target's day whose expected "
+                                                    "use may be charged before its deadline"),
+            "reserve_soc_pct": ParamSpec(float, minimum=0, maximum=100, default=20,
+                                         label="Reserve (%)",
+                                         description="SoC the car should still have after the "
+                                                     "days charged ahead"),
+            "need_quantile": ParamSpec(int, choices=(50, 80, 95), default=80,
+                                       label="Expected use",
+                                       choice_labels={"50": "Typical day (P50)",
+                                                      "80": "A busier day (P80)",
+                                                      "95": "Almost every day (P95)"},
+                                       description="Which day's use the plan charges ahead "
+                                                   "for: higher is safer and charges more"),
+            "plug_in_threshold_pct": ParamSpec(
+                float, minimum=0, maximum=100, default=70, label="Expect a plug-in from (%)",
+                description="While the car is away, the plan counts on it being plugged in at "
+                            "its usual arrival time when the learned chance of that is at least "
+                            "this, and plans its charging until the next departure"),
+            "refit_interval_h": ParamSpec(float, minimum=0, exclusive_minimum=True, default=6,
+                                          description="Hours between two refits, when the habits "
+                                                      "are learned again from the history"),
+            "exclude": ParamSpec(list, label="Excluded periods", item_label="period",
+                                 description="Periods that are not learned from, e.g. a "
+                                             "holiday or a long trip. In local time",
+                                 items=ParamSpec(dict, fields={
+                                     "from": ParamSpec(str, required=True,
+                                                       label="From (YYYY-MM-DD HH:MM)",
+                                                       description="Start of the period"),
+                                     "to": ParamSpec(str, required=True,
+                                                     label="To (YYYY-MM-DD HH:MM)",
+                                                     description="End of the period"),
+                                 })),
+        }),
     "refresh_after_min": ParamSpec(
         float, label="Refresh when SoC is older than (min)", minimum=1,
         description="While the car charges, Nornwatt presses the car's Refresh button when "
@@ -815,7 +869,7 @@ CATEGORY_SCHEMAS: dict[DeviceCategory, CategorySchema] = {
             "Electric vehicle; charged through a charger session.",
             title="Vehicle",
             required_capabilities=_caps(_C.SOC_PCT),
-            optional_capabilities=_caps(_C.RANGE_KM, _C.PLUGGED, _C.LOCATION_HOME),
+            optional_capabilities=_caps(_C.RANGE_KM, _C.ODOMETER_KM, _C.PLUGGED, _C.LOCATION_HOME),
             params=_VEHICLE_PARAMS,
         ),
         CategorySchema(

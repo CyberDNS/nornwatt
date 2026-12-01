@@ -402,6 +402,8 @@ def _explain_ev(goal: EvChargingGoal, inp: ExplainInputs, duals, marginal, site_
     deadline = goal.phase2_start_time
     hard = f"ev_phase1_deadline__{a}" in duals
     deadline_binds = abs(duals.get(f"ev_phase1_deadline__{a}", 0.0)) > _EPS_DUAL
+    ahead_var = (v.get("ev_ahead") or {}).get(a)
+    ahead_kwh = ((pulp.value(ahead_var) or 0.0) / _WH) if ahead_var is not None else 0.0
     for t in range(n):
         ref = inp.slot_starts[t]
         overlap = inp.mandatory_overlap_h.get((goal.device_id, t), 0.0)
@@ -429,6 +431,12 @@ def _explain_ev(goal: EvChargingGoal, inp: ExplainInputs, duals, marginal, site_
             f" towards {goal.charge_limit_soc_pct:.0f}% by {_when(deadline, ref)}"
             if goal.phase1_required_kwh > 0.01 else ""
         )
+        if ahead_kwh > 0.01:
+            target += (
+                f", and {ahead_kwh:.1f} kWh ahead for the next days (the learned driving "
+                f"habits; charging later is expected to cost "
+                f"{_eur(goal.learned_value_eur_per_kwh)}/kWh)"
+            )
         if not grid:
             if abs(duals.get(f"ev_pv_surplus__{a}__{t}", 0.0)) > _EPS_DUAL:
                 binding.append("pv_surplus")
@@ -439,10 +447,17 @@ def _explain_ev(goal: EvChargingGoal, inp: ExplainInputs, duals, marginal, site_
         elif hard:
             if deadline_binds:
                 binding.append("ev_deadline")
-            text = (
-                f"Charging from grid at {_eur(mu)}/kWh: among the cheapest slots to charge "
-                f"{goal.phase1_required_kwh:.1f} kWh{target}."
-            )
+            if goal.phase1_required_kwh > 0.01:
+                text = (
+                    f"Charging from grid at {_eur(mu)}/kWh: among the cheapest slots to charge "
+                    f"{goal.phase1_required_kwh:.1f} kWh{target}."
+                )
+            else:
+                text = (
+                    f"Charging from grid at {_eur(mu)}/kWh: {ahead_kwh:.1f} kWh ahead for the "
+                    f"next days, cheaper now than the {_eur(goal.learned_value_eur_per_kwh)}/kWh "
+                    "charging later is expected to cost (the learned driving habits)."
+                )
         else:
             text = (
                 f"Charging from grid at {_eur(mu)}/kWh{target}: cheaper now than "
@@ -450,6 +465,17 @@ def _explain_ev(goal: EvChargingGoal, inp: ExplainInputs, duals, marginal, site_
             )
         binding += site_binding(t)
         out.reasons[(goal.device_id, t)] = SlotReason(reason=text, binding=binding)
+    if goal.predicted and goal.available_from is not None:
+        # An expected session: the car is away now.
+        prefix = (
+            f"Expected: the car is usually plugged in from {_when(goal.available_from, inp.slot_starts[0])}"
+            + (f" ({goal.plug_in_probability:.0%} likely)" if goal.plug_in_probability is not None else "")
+            + f", with about {goal.current_soc_pct:.0f}%. "
+        )
+        for t in range(n):
+            r = out.reasons.get((goal.device_id, t))
+            if r is not None:
+                r.reason = prefix + r.reason
 
 
 def _explain_threshold(tc: ThresholdConstraints, inp: ExplainInputs, marginal,

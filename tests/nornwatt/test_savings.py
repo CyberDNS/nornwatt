@@ -869,3 +869,97 @@ class TestPowerCharges:
         assert state is not None
         assert state.power == tracker.state.power
         assert state.power["real"].month_peak_kw(T0) == pytest.approx(9.0)
+
+
+class TestChargingAhead:
+    """Energy the real car charges beyond its target (learned driving habits)
+    is not copied by the uncontrolled car, outlives the session and is booked
+    when the uncontrolled car charges it later."""
+
+    @staticmethod
+    def _ev(kw: float, plugged: bool = True) -> EvLive:
+        return EvLive(plugged=plugged, power_kw=kw, max_kw=11.0)
+
+    def _session_one(self) -> tuple[SavingsTracker, list[SavingsSlot]]:
+        # Target needs 5 kWh by 03:00; the real car charges 11 kWh at 0.20 in
+        # the first hour (6 kWh ahead), the last hour costs 0.40.
+        tracker = SavingsTracker([BAT], step_minutes=60)
+        tracker.tick(_sample(0, 0.0, ev=self._ev(0.0)))
+        deadline = T0 + timedelta(hours=3)
+        tracker.set_ev_goal("cp", 5.0, deadline, vehicle_id="ev1")
+
+        def price(m: int) -> float:
+            return 0.20 if m <= 60 else 0.30 if m <= 120 else 0.40
+
+        slots = []
+        for m in range(1, 182):
+            if m == 61:
+                # The replan after the hour: 6 kWh above the target.
+                tracker.set_ev_goal("cp", -6.0, deadline, vehicle_id="ev1")
+            kw = 11.0 if m <= 60 else 0.0
+            slots += tracker.tick(_sample(m, kw, price=price(m), ev=self._ev(kw)))
+        slots += _run(tracker, [_sample(181 + m, 0.0, ev=self._ev(0.0, plugged=False)) for m in range(1, 61)])
+        return tracker, slots
+
+    def test_the_uncontrolled_car_charges_only_up_to_the_target(self) -> None:
+        tracker, slots = self._session_one()
+        assert sum(s.uncontrolled_ev_kwh for s in slots) == pytest.approx(5.0)
+        assert sum(s.saving for s in slots) == pytest.approx(5.0 * (0.40 - 0.20))
+        # The 6 kWh ahead stay with the car, at what they cost.
+        assert tracker.state.evs == {}
+        (carry,) = tracker.state.ev_carry["ev1"]
+        assert carry == pytest.approx([6.0, 1.20])
+
+    def test_energy_charged_ahead_is_booked_in_the_next_session(self) -> None:
+        tracker, _ = self._session_one()
+        start = 300
+        tracker.tick(_sample(start, 0.0, ev=self._ev(0.0)))
+        # Next night: the real car needs 4 kWh for its target, the
+        # uncontrolled car 4 + the 6 it never got.
+        tracker.set_ev_goal("cp", 4.0, T0 + timedelta(minutes=start + 180), vehicle_id="ev1")
+        assert "ev1" not in tracker.state.ev_carry
+
+        def price(m: int) -> float:
+            return 0.20 if m <= 60 else 0.30 if m <= 120 else 0.40
+
+        samples = [
+            _sample(start + m, 4.0 if m <= 60 else 0.0, price=price(m),
+                    ev=self._ev(4.0 if m <= 60 else 0.0))
+            for m in range(1, 182)
+        ]
+        slots = _run(tracker, samples)
+        assert sum(s.uncontrolled_ev_kwh for s in slots) == pytest.approx(10.0)
+        # 10 kWh at 0.40 against 6 kWh (earlier, 0.20) + 4 kWh (0.20).
+        assert sum(s.ev_saving for s in slots) == pytest.approx(10.0 * 0.40 - 2.00)
+
+    def test_a_car_above_its_target_next_time_keeps_what_is_left(self) -> None:
+        tracker, _ = self._session_one()
+        start = 300
+        tracker.tick(_sample(start, 0.0, ev=self._ev(0.0)))
+        # 2 kWh above the next target: the uncontrolled car (6 kWh lower)
+        # needs 4 kWh; 2 kWh stay ahead.
+        tracker.set_ev_goal("cp", -2.0, T0 + timedelta(minutes=start + 60), vehicle_id="ev1")
+        slots = _run(tracker, [_sample(start + m, 0.0, ev=self._ev(0.0)) for m in range(1, 62)])
+        slots += _run(tracker, [_sample(start + 61 + m, 0.0, ev=self._ev(0.0, plugged=False))
+                                for m in range(1, 5)])
+        assert sum(s.uncontrolled_ev_kwh for s in slots) == pytest.approx(4.0)
+        (carry,) = tracker.state.ev_carry["ev1"]
+        assert carry[0] == pytest.approx(2.0)
+
+    def test_a_session_without_a_plan_leaves_the_carry_alone(self) -> None:
+        tracker, _ = self._session_one()
+        tracker.tick(_sample(300, 0.0, ev=self._ev(0.0)))
+        tracker.set_ev_goal("cp", None, None)
+        _run(tracker, [_sample(300 + m, 2.0, ev=self._ev(2.0)) for m in range(1, 62)])
+        assert tracker.state.ev_carry["ev1"][0] == pytest.approx([6.0, 1.20])
+
+    def test_the_carry_survives_a_restart(self) -> None:
+        tracker, _ = self._session_one()
+        state = SavingsState.from_dict(json.loads(json.dumps(tracker.state.to_dict())))
+        assert state is not None and state.ev_carry == {"ev1": [[pytest.approx(6.0), pytest.approx(1.2)]]}
+
+    def test_the_planned_saving_values_energy_charged_ahead(self) -> None:
+        from nornwatt.core.savings import planned_saving
+        out = planned_saving([], [BAT], {}, ev_ahead={"ev1": (6.0, 1.20), "ev2": (3.0, 0.9)},
+                                     ev_values={"ev1": 0.35})
+        assert out["stored_at_end"] == pytest.approx(6.0 * 0.35 - 1.20)
