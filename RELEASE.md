@@ -134,7 +134,9 @@ No manual steps needed.
 4. Automation publishes `:edge` and `:v0.2.0` Docker images, and creates a
    **draft** GitHub Release with auto-generated notes.
 5. Rewrite the release body in the GitHub Releases UI into user-friendly
-   language, then **publish** it.
+   language, including the **"What you need to do"** section (see
+   [Compatibility of configuration and data](#compatibility-of-configuration-and-data)),
+   then **publish** it.
 6. Publishing triggers a PR in `CyberDNS/hassio-addons-repository` updating
    `nornwatt-edge/` with the version and the curated notes.
 
@@ -146,6 +148,31 @@ Once a version has been running on edge long enough to be considered stable:
 3. Automation retags `:latest` in GHCR to point at the exact same image
    (no rebuild) and opens a PR updating `nornwatt/` (prod) with the
    version and changelog entry copied from edge.
+
+---
+
+## Compatibility of configuration and data
+
+Users update through the add-on and expect their installation to keep working. From the closed beta on, every
+release follows these rules:
+
+- **No breaking change without a migration.** A change to `config.yaml`, `secrets.yaml` or the database either
+  migrates automatically at startup, or the old form is reported in the UI's "configuration needed" state with the
+  exact fix. It never stops Nornwatt (see #133). Automatic config migrations go through the config store, so comments,
+  `!secret` tags and the rest of the file stay as they are.
+- **Removed or renamed settings** are accepted with a warning for at least one release before they become an error,
+  where that is possible. The message names the replacement.
+- **Database changes** are additive (new tables or columns, migrated at startup). The previous release must still be
+  able to start on the migrated database, so rolling back the add-on works. If a change cannot meet this, the release
+  notes say so and tell users to keep the backup Home Assistant takes before the update.
+- **Home Assistant entities** keep their unique ids. A rename that changes entity ids needs a migration or is listed
+  as a change users have to act on.
+- **Release notes** of an edge release always contain a section **"What you need to do"**: either the steps for each
+  change that needs action, or "Nothing".
+- The REST API and MCP tools may still change during 0.x; changes are listed in the release notes.
+
+Rolling back is described for users on the documentation's beta-tester page (restore the backup taken before the
+update, or pin the previous image tag for a container).
 
 ---
 
