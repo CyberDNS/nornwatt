@@ -35,10 +35,11 @@ and what comes later. Open items link to their GitHub issue.
 - [x] Persisted plans, plan snapshots, control execution log and SoC corrections
 - [x] Explicit behaviours for batteries and chargers (`charge`, `discharge`, `hold`, `absorb_surplus`, `self_consumption`, `stop`) next to the watt value; devices declare what they support (#127)
 - [x] A failing device no longer aborts the control tick; the others still get their commands (#125)
-- [x] Fail-safe: every controllable device has a `release()` back to its own behaviour; stale-plan and control-loop watchdogs; status in `/api/status` and a UI notice (#135, #138); running on the live installation
+- [x] Fail-safe: every controllable device has a `release()` back to its own behaviour; stale-plan and control-loop watchdogs; status in `/api/status` and a UI notice (#135, #138); tested on the live installation (2026-11-30)
 - [x] Observe mode: new devices only observe ("would send" in the execution log, projected savings); control switched on per device (#134, #149)
 - [x] Terminal value aware of the next day's PV refill; SoC line in the battery plan charts (#145)
 - [x] Plan decisions explained per device and slot (#70, #151)
+- [x] Hold reasons for batteries compared per kWh stored, standby use named (#196)
 - [x] Battery self-consumption modelled in planner, savings and control, learned from the energy balance (#159); efficiency learning robust for batteries that snap to 100 % (#156)
 - [x] SMA discharge reaches its setpoint despite the inverter's own draw (#157)
 - [x] Fixed loss while converting in the battery model (`charge_loss_w` / `discharge_loss_w`): planner, savings, SMA commands; measured directly from battery-side power (`battery_power_w`, SMA) or learned from the energy balance; measured values in the SMA profile (#169)
@@ -66,6 +67,7 @@ and what comes later. Open items link to their GitHub issue.
 - [x] Flat-rate and static-profile tariffs/forecasts
 - [x] Time-of-use tariff (day/night, weekday, season), composable on top of another tariff (`base:`), with a UI editor (#104, #146)
 - [x] Power-dependent charges: power threshold (Luxembourg) and monthly peak (Flanders), in planning and savings (#105, #148)
+- [x] A later month in the plan starts from this month's peak (#192)
 - [x] ENTSO-E day-ahead tariff for every EU price zone, with fees, taxes and markup (#103, #150); unknown prices estimated from the latest local day
 - [x] Past data imported from Home Assistant into the hourly history, one entity per direction (#161)
 - [x] ioBroker-based plugins removed; a config using one fails at startup and names the replacement (#112)
@@ -108,6 +110,9 @@ and what comes later. Open items link to their GitHub issue.
 ### Onboarding and support
 - [x] Zero-config start that never blocks: no / empty / invalid config starts in a "configuration needed" state with the problems in the UI; the add-on connects to its own Home Assistant automatically (#133)
 - [x] Issue forms for device requests and problem reports; version shown in the UI (#101, #141)
+- [x] Alerts: health checks with hysteresis; Nornwatt UI (page, notices, status bar), Home Assistant notification bell, optional push, MQTT problem sensors, `GET /api/alerts` and MCP (#67) (#191)
+- [x] Support page: anonymised support bundle with a preview of every file, optional age encryption for the maintainers, replay scenario (#102, #193)
+- [x] Replay: optimizer inputs recorded for every plan; `nornwatt replay plans|simulate` re-makes past plans or simulates a window with another config, from a database copy or a support bundle (#68, #194)
 - [x] Config UI: one signed entity or separate import/export entities (#153); faster Learning page (#154)
 
 ### Savings and accounting
@@ -120,6 +125,7 @@ and what comes later. Open items link to their GitHub issue.
 - [x] Battery wear counted in both houses (#147); stored energy valued correctly in older slots (#142)
 - [x] One baseline for the uncontrolled house, every device on its own logic with a baseline profile per device; planned saving shown next to the realized one; recorded slots recomputed (#170, #171, #178)
 - [x] Uncontrolled battery: leaves at the meter what the real one leaves while regulating (#184); resync only at a shared SoC limit and with the real ledger's cost (#181, #188)
+- [x] Resync at a battery limit no longer refills the uncontrolled battery (#195); a recompute books threshold devices again (#198)
 
 ### UI, integration and operations
 - [x] Built-in web UI: live state, plan, savings charts, per-vehicle plan views (embeddable)
@@ -137,15 +143,15 @@ and what comes later. Open items link to their GitHub issue.
 
 ---
 
-## Next: closed beta (milestone "Closed beta")
+## Next: closed beta (milestone "Closed beta", all issues done)
 
-Everything marked done above is deployed on the live installation. Open before the first 3–5 testers:
+Everything marked done above is deployed on the live installation. Done for the beta: fail-safe (tested live),
+observe mode, zero-config start, alerts, support page, issue forms, tariffs incl. ENTSO-E and Luxembourg power charges,
+plan explanations, user guide with troubleshooting and a beta-tester page (#136), license, compatibility and rollback
+rules in `RELEASE.md` (#137). Left:
 
-- [ ] Fail-safe test on the live installation: stop the add-on and check that SMA, Zendure, openWB and the aquarium switch return to their own behaviour (#135)
-- [x] Alerts: health checks with hysteresis; Nornwatt UI (page, notices, status bar), Home Assistant notification bell, optional push, MQTT problem sensors, `GET /api/alerts` and MCP (#67)
-- [ ] Support page with anonymised support bundle; v1 without encryption is enough for the beta (#102)
-- [ ] Documentation gaps: troubleshooting / FAQ and beta-tester page (#136); data and privacy is done
-- [ ] Beta logistics: tester guide, rule "no breaking config change without migration", rollback, tester overview (#137)
+- [ ] Release **v0.3.0 on edge** (v0.2.0 predates alerts, the support page and replay), with a "What you need to do" section
+- [ ] Invite the first 3–5 testers (tester overview kept privately)
 
 ## Next: vehicles
 
@@ -155,7 +161,6 @@ Everything marked done above is deployed on the live installation. Open before t
 
 ## Next: plan quality
 
-- [ ] Replay and backtest past days with different code or config (#68), incl. learned baseline vs. static profile
 - [ ] Baseline shape scaled by day length / season (left out of #65)
 - [ ] Multi-day price forecasts and a long-horizon (strategic) planning layer above the 48 h MILP (#110)
 - [ ] MILP scalability: instrumentation, fewer binaries, warm start, coarser far horizon (#72); not urgent since `precision: 0.1`
@@ -168,7 +173,6 @@ Everything marked done above is deployed on the live installation. Open before t
 
 ## Community readiness
 
-- [ ] Support bundle encryption and replayable scenario after the beta v1 (#102)
 - [x] Generic devices via Home Assistant entities for all categories, with presets (#106); still open: presets marked "not yet" verified on real installations
 - [ ] Generic devices: OCPP 1.6J (#107), Modbus SunSpec (#108)
 
