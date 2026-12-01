@@ -12,6 +12,7 @@ the network) and the in-memory log buffer; see ``nornwatt.support``.
 
 from __future__ import annotations
 
+import gzip
 import logging
 import os
 import platform
@@ -200,14 +201,15 @@ def mount_support_api(api: FastAPI, app: Application) -> None:
         out = []
         for name, content in files.items():
             decoded = None
-            if not name.endswith(".gz"):
-                try:
-                    decoded = content.decode()
-                except UnicodeDecodeError:
-                    pass
+            try:
+                # Compressed files are shown unpacked: what is shared is their content.
+                raw = gzip.decompress(content) if name.endswith(".gz") else content
+                decoded = raw.decode()
+            except (UnicodeDecodeError, OSError):
+                pass
             out.append({
                 "name": name, "size": len(content),
-                # None: binary (the replay series), shown by name and size only.
+                # None: not text, shown by name and size only.
                 "text": decoded[:_PREVIEW_CHARS] if decoded is not None else None,
                 "truncated": decoded is not None and len(decoded) > _PREVIEW_CHARS,
             })

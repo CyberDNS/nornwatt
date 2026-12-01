@@ -172,7 +172,7 @@ class MilpHigsOptimizer:
         if n_steps == 0:
             return EnergyPlan(horizon_hours=horizon_h, step_minutes=self._step_min)
 
-        real_now = datetime.now(timezone.utc)
+        real_now = context.now or datetime.now(timezone.utc)
         _now = real_now.replace(second=0, microsecond=0)
         # Floor to the step boundary so timestamps align with price/PV forecasts
         now = _now - timedelta(minutes=_now.minute % self._step_min)
@@ -616,6 +616,8 @@ class MilpHigsOptimizer:
         )
 
         return EnergyPlan(
+            # A replayed plan is made at the recorded moment.
+            **({"created_at": context.now} if context.now is not None else {}),
             horizon_hours=horizon_h,
             step_minutes=self._step_min,
             intents=all_intents,

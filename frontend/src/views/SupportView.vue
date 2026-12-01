@@ -155,7 +155,7 @@ const sectionTitle = (file: string) => {
     'plan_inputs.json': 'status', 'plans.json': 'plans', 'execution.json': 'execution',
     'savings.json': 'savings', 'log.txt': 'logs',
   }
-  const id = file.startsWith('scenario/') ? 'scenario' : map[file]
+  const id = file.startsWith('scenario/') ? 'scenario' : file.startsWith('plan_inputs/') ? 'plans' : map[file]
   return info.value?.sections.find(s => s.id === id)?.title ?? 'Summary'
 }
 
@@ -297,9 +297,7 @@ onMounted(async () => {
               <span class="text-muted-foreground text-xs">{{ sectionTitle(f.name) }} · {{ formatSize(f.size) }}</span>
             </summary>
             <pre v-if="f.text != null" class="bg-muted max-h-96 overflow-auto border-t p-3 text-xs leading-relaxed">{{ f.text }}</pre>
-            <p v-else class="text-muted-foreground border-t p-3 text-xs">
-              Compressed numbers (power and state of charge per device every 5 minutes), no names.
-            </p>
+            <p v-else class="text-muted-foreground border-t p-3 text-xs">Not text: shown by name and size only.</p>
             <p v-if="f.truncated" class="text-muted-foreground border-t px-3 py-2 text-xs">Shown in part; the bundle holds all of it.</p>
           </details>
         </div>

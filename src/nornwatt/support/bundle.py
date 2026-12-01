@@ -64,7 +64,7 @@ SECTIONS: tuple[Section, ...] = (
     Section("status", "Current state", "Live values, setpoints and the optimizer's inputs at the "
             "time the bundle is made."),
     Section("plans", "Plans", "The plans made in the time window, with the reason per device and "
-                              "slot."),
+                              "slot, and what each plan was made from (prices, forecasts, limits)."),
     Section("execution", "Execution", "Per slot and device: planned power, setpoint sent and "
                                       "measured power."),
     Section("savings", "Savings", "Savings slots of the time window with all cost components."),
@@ -111,6 +111,13 @@ class DeviceInfo:
 
 def _json(data: Any) -> bytes:
     return json.dumps(data, indent=1, ensure_ascii=False, default=str).encode()
+
+
+def _gzip(data: Any) -> bytes:
+    buf = io.BytesIO()
+    with gzip.GzipFile(fileobj=buf, mode="wb", mtime=0) as gz:
+        gz.write(json.dumps(data, separators=(",", ":"), default=str).encode())
+    return buf.getvalue()
 
 
 def _iso(ts: datetime) -> str:
@@ -175,18 +182,23 @@ async def collect(
         times = [_iso(start), *_pick_evenly(made, MAX_PLANS - 1)]
         plans = []
         picked = list(dict.fromkeys(times))
-        for i, at in enumerate(picked):
-            # The first and the last plan whole (what was planned beyond the
-            # window explains a decision in it); the others only the window.
-            params = {"at": at, "detail": "true"}
-            if 0 < i < len(picked) - 1:
-                params |= window
-            plan = await fetch("/api/plan/snapshot", params)
+        for at in picked:
+            # Whole plans: what was planned beyond the window explains a
+            # decision in it, and a replay compares whole horizons.
+            plan = await fetch("/api/plan/snapshot", {"at": at, "detail": "true"})
             if plan is not None and all(p["created_at"] != plan["created_at"] for p in plans):
                 plans.append(plan)
         files["plans.json"] = _json(a.data({
             **window, "made_in_window": len(made), "plans": plans,
         }))
+        # What each plan was made from, to make it again (replay, #68).
+        for plan in plans:
+            inputs = await fetch("/api/plan/snapshot/inputs", {"at": plan["created_at"]})
+            if inputs is not None:
+                stamp = plan["created_at"].replace(":", "").replace("+0000", "Z")
+                files[f"plan_inputs/{stamp}.json.gz"] = _gzip({
+                    "created_at": plan["created_at"], "inputs": a.data(inputs),
+                })
 
     if "execution" in want:
         files["execution.json"] = _json(a.data(await fetch("/api/execution", window)))
@@ -265,6 +277,16 @@ async def _scenario(
             }
         day += timedelta(days=1)
 
+    # The battery cost history (ledger) of the window: what each kWh stored
+    # cost, for the savings of a simulated execution.
+    # Recorded every control tick: the last entry of each 5-minute step is enough.
+    ledger: dict[str, list[dict[str, Any]]] = {}
+    for battery, rows in (history.get("ledger") or {}).items():
+        last: dict[int, dict[str, Any]] = {}
+        for row in rows:
+            k = int((datetime.fromisoformat(row["t"]) - first) / step)
+            last[k] = row
+        ledger[a.device_id(battery)] = [last[k] for k in sorted(last)]
     meta = {
         "day": start.astimezone().date().isoformat(),
         "timezone": str(start.astimezone().tzinfo),
@@ -281,6 +303,7 @@ async def _scenario(
     return {
         "scenario/meta.json": _json(meta),
         "scenario/plans.json": _json(a.data(plans)),
+        "scenario/ledger.json": _json(a.data(ledger)),
         "scenario/series.json.gz": buf.getvalue(),
     }
 

@@ -39,13 +39,58 @@ report), `system.json`, `devices.json`, `config.yaml` (anonymised),
 `execution.json`, `savings.json`, `log.txt`, and `scenario/` in the layout of
 the dev-stack scenarios (`meta.json`, `series.json.gz` with
 `<device>.power_w` / `<device>.soc_pct` every 5 minutes, `plans.json` with the
-day-ahead prices and PV forecast per day; `extract` adds an empty
-`energy_prefs.json` and `statistics.json.gz`). Replaying it against changed
-code or config is #68.
+day-ahead prices and PV forecast per day, `ledger.json` with the batteries'
+cost history; `extract` adds an empty `energy_prefs.json` and
+`statistics.json.gz`), and `plan_inputs/` with what each plan was made from.
+A bundle can be replayed like a database (next section).
 
 A new key pair (if the identity is lost, old bundles can no longer be read):
 `uv run python scripts/support_bundle.py keygen -o <file>`, then put the
 printed `age1…` key into `DEFAULT_RECIPIENT`.
+
+## Replaying past plans
+
+Every plan is stored with the optimizer's inputs it was made from
+(`plan_snapshots.inputs`, `src/nornwatt/replay/inputs.py`): device states,
+battery and threshold-device limits, forecasts, the price schedules the
+tariffs gave, car goals, cost bases, power charges, thermal models and the
+moment it was made. `nornwatt replay` makes those plans again with the code
+it runs from, offline, from a copy of the database or from a support bundle:
+
+```bash
+# a copy of the add-on's database (opened read-only)
+uv run nornwatt replay plans    nornwatt.db --from 2026-11-28 --to 2026-11-30
+uv run nornwatt replay simulate nornwatt.db --from 2026-11-28 --to 2026-11-30 --config alt.yaml
+# a support bundle (-i: identity file of an encrypted one)
+uv run nornwatt replay plans bundle-encrypted.zip -i support-identity.txt --from … --to …
+```
+
+* **`plans`** makes every plan of the window again and compares it with the
+  plan made then: the planned grid cost of its horizon, the energy left in
+  the batteries at its end, *net Δ* (cost minus the value of that energy at
+  the cost basis), the largest difference in planned power per device over
+  the first 4 hours, and the solve time. `≈` marks plans as good as the one
+  made then within the solver's tolerance (the MIP gap of the precision):
+  between such plans the devices can differ.
+* **`simulate`** runs the window again with the measured load and PV, the
+  batteries following plans made again at the moments they were made, each
+  from the batteries' *simulated* state of charge. The batteries follow the
+  control loop's rules (`StorageControlContributor`) within their limits and
+  efficiencies; cars and threshold devices do what they did. Both houses, the
+  real and the simulated one, are scored by the savings accounting
+  (`core/savings_rebuild`), with the same battery limits (those of `--config`
+  if given). Run it once without `--config` first: the difference between the
+  real and the simulated house then is the noise of the simplified control.
+* **`--config alt.yaml`** replaces the optimizer settings (step, precision,
+  horizon) and the battery and threshold-device limits by those of another
+  configuration (devices matched by id; no plugins are built, no secrets
+  needed). **Other code**: run the command from another checkout.
+  `--json FILE` writes everything.
+
+Plans made in the container and replayed here can differ within the solver's
+tolerance (another HiGHS build, another search path). To measure a change,
+replay the window with both versions and compare the two runs, not each with
+the plans made then. Plans from before inputs were recorded are skipped.
 
 ## Developing the web UI
 
