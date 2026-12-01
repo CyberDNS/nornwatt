@@ -153,6 +153,14 @@ drifted by and takes over the real cost (keeping the uncontrolled battery's
 own average cost would price the next refill at whatever its remainder
 happened to cost).  None of this is booked.
 
+A resync never hands the uncontrolled battery energy it could still use: at
+the empty limit it is not raised above its minimum (nor above the real
+battery), at the full limit it is not lowered below its maximum (nor below the
+real battery).  A real battery resting a percent inside the band (a Zendure
+that stops at 6 % with a 5 % minimum) would otherwise refill the uncontrolled
+one for free each time it has run down to its minimum, and the uncontrolled
+house would discharge all night from a battery that never empties.
+
 There is no resync by the calendar.  When the two batteries are apart, the
 difference is the optimisation itself: energy the real house bought cheaply
 and still holds.  Handing it to the uncontrolled house at the real cost gives
@@ -174,12 +182,14 @@ from .thermal_model import ThermalModel, device_mode
 
 STATE_VERSION = 2
 
-BASELINE_VERSION = 3
+BASELINE_VERSION = 4
 """Version of what the uncontrolled house does.  Slots recorded with an older
 one are recomputed from the history where it reaches (``savings_rebuild``):
 1 = every device on its own logic, baseline per device (#170);
 2 = a battery resync takes over the real ledger's cost, not only its energy;
-3 = batteries are resynced only at a shared SoC limit, never by the calendar."""
+3 = batteries are resynced only at a shared SoC limit, never by the calendar;
+4 = a resync at the empty limit no longer lifts the uncontrolled battery above
+    its minimum (at the full limit: no longer lowers it below its maximum)."""
 
 # Live samples further apart than this are not bridged: the time in between
 # is left out of both houses instead of being priced with a stale reading.
@@ -274,10 +284,18 @@ class Ledger:
         self.stored_kwh = max(0.0, stored_kwh)
         self.value_eur = avg * self.stored_kwh
 
-    def match(self, other: Ledger) -> None:
-        """Take over *other*'s stored energy and its cost (housekeeping)."""
-        self.stored_kwh = max(0.0, other.stored_kwh)
-        self.value_eur = max(0.0, other.value_eur) if self.stored_kwh > 0 else 0.0
+    def match(self, other: Ledger, stored_kwh: float | None = None) -> None:
+        """Take over *other*'s stored energy and its cost (housekeeping).
+
+        *stored_kwh*: hold this much instead of *other*'s energy, at
+        *other*'s average cost.
+        """
+        if stored_kwh is None:
+            self.stored_kwh = max(0.0, other.stored_kwh)
+            self.value_eur = max(0.0, other.value_eur) if self.stored_kwh > 0 else 0.0
+            return
+        self.stored_kwh = max(0.0, stored_kwh)
+        self.value_eur = max(0.0, other.cost_per_kwh * self.stored_kwh)
 
 
 @dataclass
@@ -1321,20 +1339,28 @@ class SavingsTracker:
         *active*: batteries that charged or discharged this tick in either
         house — one just leaving a limit must not be pulled back to it, and the
         other house must not be handed energy the real battery is just storing.
+
+        The uncontrolled battery keeps what it could still use: near empty it
+        is not lifted above its minimum, near full not lowered below its
+        maximum (see the module docstring, *Housekeeping*).
         """
         for device_id, sc in self._batteries.items():
             real, unc = self.state.real.get(device_id), self.state.unc.get(device_id)
             if real is None or unc is None:
                 continue
             band = sc.capacity_kwh * LIMIT_BAND_PCT / 100.0
-            low = sc.capacity_kwh * sc.min_soc_pct / 100.0 + band
-            high = sc.capacity_kwh * sc.max_soc_pct / 100.0 - band
-            idle = device_id not in active
-            both_empty = idle and real.stored_kwh <= low and unc.stored_kwh <= low
-            both_full = idle and real.stored_kwh >= high and unc.stored_kwh >= high
-            if both_empty or both_full:
-                unc.match(real)
-                self.state.last_resync[device_id] = now.isoformat()
+            floor = sc.capacity_kwh * sc.min_soc_pct / 100.0
+            ceiling = sc.capacity_kwh * sc.max_soc_pct / 100.0
+            low, high = floor + band, ceiling - band
+            if device_id in active:
+                continue
+            if real.stored_kwh <= low and unc.stored_kwh <= low:
+                unc.match(real, min(real.stored_kwh, max(unc.stored_kwh, floor)))
+            elif real.stored_kwh >= high and unc.stored_kwh >= high:
+                unc.match(real, max(real.stored_kwh, min(unc.stored_kwh, ceiling)))
+            else:
+                continue
+            self.state.last_resync[device_id] = now.isoformat()
 
     def _reset(self, sample: LiveSample) -> None:
         """Restart the uncontrolled house level with reality (after a gap)."""
