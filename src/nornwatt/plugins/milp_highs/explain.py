@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pulp
 
@@ -247,11 +247,26 @@ def _explain_battery(sc, inp: ExplainInputs, duals, marginal, imports, exports, 
     def next_use(t: int) -> tuple[str, float]:
         """Where energy stored in slot *t* goes: ("from 18:00 (€0.41/kWh)",
         €/kWh per AC kWh discharged) — the next discharge block, its prices
-        weighted by the energy discharged — or the end of the plan."""
+        weighted by the energy discharged — or, when nothing is discharged
+        any more, the battery's own standby consumption (when it drains the
+        battery to its minimum before the plan ends: below it the grid would
+        have to supply it) or the end of the plan."""
         s = next((s for s in range(t + 1, n) if d[s] > _EPS_WH), None)
         if s is None:
+            if sc.self_consumption_w > 0:
+                low = next((k for k in range(t + 1, n) if e[k] <= e_min + _EPS_WH), None)
+                if low is not None:
+                    empty_at = inp.slot_starts[low] + timedelta(hours=inp.dur_h[low])
+                    where = (
+                        "by its own standby consumption, which drains it to its minimum "
+                        f"by {_when(empty_at, inp.slot_starts[t])}"
+                    )
+                    return where, inp.prices[low] / eta_d
             tv = inp.terminal_value.get(b, 0.0)
-            return f"beyond the end of the plan (valued {_eur(tv)}/kWh stored)", tv * eta_d
+            # No "(valued …)" here: what one more kWh is worth is the
+            # stored-energy value the reasons quote (the end value is not
+            # it, e.g. above the next day's PV refill).
+            return "beyond the end of the plan", tv * eta_d
         block = [s]
         while block[-1] + 1 < n and d[block[-1] + 1] > _EPS_WH:
             block.append(block[-1] + 1)
@@ -361,9 +376,14 @@ def _explain_battery(sc, inp: ExplainInputs, duals, marginal, imports, exports, 
                     "than it saves."
                 )
             else:
+                # Both on the same basis, per kWh stored: the value of keeping
+                # it against what it saves discharged now (η_d of it reaches
+                # the house).
                 text = (
-                    f"Holding the charge for use {where}: discharging now would save only "
-                    f"{_eur(mu)}/kWh" + (" (the house load is already covered)." if covered else ".")
+                    f"Holding the charge for use {where}: it is worth {_eur(val_t)}/kWh stored, "
+                    f"discharging now would save only {_eur(mu * eta_d)}/kWh stored "
+                    f"({_eur(mu)}/kWh × {eta_d:.2f} efficiency"
+                    + ("; the house load is already covered)." if covered else ").")
                 )
         out.reasons[(b, t)] = SlotReason(
             reason=text + _limited(binding, details)
