@@ -177,6 +177,7 @@ async def _run(config_path: Path, db_path: Path) -> None:
 
 _HELP = """\
 Usage: python -m nornwatt [config.yaml] [--db path/to/history.db]
+       python -m nornwatt replay plans|simulate SOURCE --from … --to …   (see replay --help)
 
 Options:
   -c, --config FILE   Path to config YAML (default: ./config.yaml or /config/config.yaml in HA)
@@ -186,6 +187,11 @@ Options:
 
 
 def main() -> None:
+    if sys.argv[1:2] == ["replay"]:
+        # Offline: make past plans again (nornwatt/replay, #68).
+        from .replay.cli import main as replay_main
+
+        sys.exit(replay_main(sys.argv[2:]))
     if any(a in sys.argv[1:] for a in ("-h", "--help")):
         print(_HELP, end="")
         return

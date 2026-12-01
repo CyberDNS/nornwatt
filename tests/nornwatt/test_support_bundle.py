@@ -74,6 +74,10 @@ class FakeApi:
                 ]}
             return {"created_at": params["at"], "intents": [
                 {"device_id": "banzert", "reason": "charge for the 07:00 target"}]}
+        if path == "/api/plan/snapshot/inputs":
+            return {"format_version": 1, "site": {"grid_meter_id": "grid"},
+                    "context": {"device_states": {"banzert": {"device_id": "banzert", "soc_pct": 63.0}},
+                                "now": params["at"]}}
         if path == "/api/execution":
             return {"slots": [{"device_id": "bat", "setpoint_w": 1200}]}
         if path == "/api/savings/slots":
@@ -84,7 +88,9 @@ class FakeApi:
                 "bat": [{"t": (START + timedelta(minutes=5)).isoformat(), "power_w": 800.0,
                          "soc_pct": 50.0}],
                 "banzert": [{"t": START.isoformat(), "power_w": None, "soc_pct": 63.0}],
-            }, "derived": []}
+            }, "derived": [], "ledger": {"bat": [
+                {"t": (START + timedelta(seconds=s)).isoformat(), "cost_basis": s}
+                for s in (0, 5, 299, 300, 310)]}}
         return None
 
 
@@ -118,8 +124,20 @@ async def test_full_bundle_has_every_section_anonymised() -> None:
         "manifest.json", "system.json", "devices.json", "config.yaml", "status.json",
         "plan_inputs.json", "plans.json", "execution.json", "savings.json", "log.txt",
         "scenario/meta.json", "scenario/plans.json", "scenario/series.json.gz",
-    }
-    everything = b"".join(c for n, c in files.items() if not n.endswith(".gz")).decode()
+        "scenario/ledger.json",
+    } | {n for n in files if n.startswith("plan_inputs/")}
+    inputs = [n for n in files if n.startswith("plan_inputs/")]
+    assert len(inputs) == 8  # every plan in the bundle
+    recorded = json.loads(gzip.decompress(files[min(inputs)]))
+    assert recorded["created_at"] == START.isoformat()
+    assert recorded["inputs"]["context"]["device_states"] == {
+        "vehicle_1": {"device_id": "vehicle_1", "soc_pct": 63.0}}
+    # One entry per 5 minutes (the last of each).
+    assert json.loads(files["scenario/ledger.json"]) == {"bat": [
+        {"t": (START + timedelta(seconds=299)).isoformat(), "cost_basis": 299},
+        {"t": (START + timedelta(seconds=310)).isoformat(), "cost_basis": 310}]}
+    everything = b"".join(
+        gzip.decompress(c) if n.endswith(".gz") else c for n, c in files.items()).decode()
     for leak in ("192.168", "Banzert", "banzert", "abc123def456"):
         assert leak not in everything, leak
 
@@ -171,7 +189,7 @@ async def test_plans_are_limited_and_spread_over_the_window() -> None:
     finally:
         bundle.MAX_PLANS = original
     snaps = [p for path, p in api.calls if path == "/api/plan/snapshot"]
-    assert ["start" in p for p in snaps] == [False, True, True, False]  # first, last whole
+    assert not any("start" in p for p in snaps)  # whole plans
     ats = [p["at"] for p in snaps]
     assert ats[0] == START.isoformat()  # the plan running when the window starts
     assert len(ats) == 4

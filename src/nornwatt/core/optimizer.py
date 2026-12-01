@@ -119,6 +119,9 @@ class OptimizationContext:
     it to and when (``ThresholdControlContributor.state_since``).  The
     optimizer holds a device in that state for what is left of its minimum
     run or off time, as the control loop will.  Missing = no hold."""
+    now: datetime | None = None
+    """The moment the plan is made.  None: the current time.  Set when the
+    context is recorded, so a replay solves for the same moment (#68)."""
     producer_device_ids: set[str] = field(default_factory=set)
     """Device IDs of category pv (PV panels).
 

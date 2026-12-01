@@ -184,6 +184,9 @@ from ..plugins.mqtt_publisher import (
     charging_mode_from_behaviour,
     select_discovery_devices,
 )
+from ..replay.inputs import PlanRecorder
+from ..replay.inputs import compress as compress_inputs
+from ..replay.inputs import decompress as decompress_inputs
 from ..storage.sqlite import HISTORY_5M_RETENTION, SqliteStorageBackend
 from ..version import version_info, version_label
 from .alerting import AlertService
@@ -2331,7 +2334,11 @@ class Application:
             producer_device_ids={
                 d.device_id for d in self._registry.by_category(DeviceCategory.PV)
             },
+            now=datetime.now(UTC),
         )
+        # The tariffs of this solve record what they answer, so the plan's
+        # inputs can be stored with it and the plan made again (#68).
+        recorder = PlanRecorder(context)
 
         # Two-stage solve: when no plan is active yet (first run after
         # startup), compute a coarse fast-pass plan immediately so the UI
@@ -2356,7 +2363,7 @@ class Application:
                 _log.warning("Fast first-pass optimizer failed: %s", exc)
 
         try:
-            plan = await self._optimizer.optimize(context)
+            plan = await self._optimizer.optimize(recorder.context)
         except Exception as exc:  # noqa: BLE001
             _log.error("Optimizer failed: %s", exc)
             self._alerts.plan_failed(exc)
@@ -2369,7 +2376,8 @@ class Application:
 
         day_ahead = self._is_day_ahead_plan(plan)
         try:
-            await self._storage.save_plan_snapshot(plan, day_ahead=day_ahead)
+            await self._storage.save_plan_snapshot(
+                plan, day_ahead=day_ahead, inputs=self._recorded_inputs(recorder))
         except Exception as exc:  # noqa: BLE001 — reporting must never block planning
             _log.warning("Could not save plan snapshot: %s", exc)
         try:
@@ -2397,6 +2405,21 @@ class Application:
     # ------------------------------------------------------------------
     # Control loop
     # ------------------------------------------------------------------
+
+    def _recorded_inputs(self, recorder: PlanRecorder) -> bytes | None:
+        """The optimizer inputs of the plan just made, compressed, with what
+        a replay needs besides them (``replay/inputs.py``)."""
+        try:
+            opt = self._cfg.optimizer or {}
+            return compress_inputs(recorder.dump(site={
+                "grid_meter_id": self._grid_meter_id,
+                "step_minutes": int(opt.get("step_minutes", 60)),
+                "precision": float(opt.get("precision", 0.5)),
+                "pv_opportunity_price": self._pv_opportunity_price,
+            }))
+        except Exception as exc:  # noqa: BLE001 — a plan without inputs beats none
+            _log.warning("Could not record the plan's inputs: %s", exc)
+            return None
 
     async def _control_task(self) -> None:
         """Send setpoints on every control tick based on the active plan."""
@@ -4086,6 +4109,16 @@ class Application:
                 _as_utc(start) if start is not None else None,
                 _as_utc(end) if end is not None else None,
             )
+
+        @api.get("/api/plan/snapshot/inputs")
+        async def get_plan_snapshot_inputs(at: datetime) -> JSONResponse:
+            """The optimizer's inputs of the plan made at exactly *at* (its
+            ``created_at``): the context it was solved from, to make it again
+            (``replay``, #68).  404 for plans from before inputs were recorded."""
+            blob = await self._storage.load_plan_inputs(_as_utc(at))
+            if blob is None:
+                raise HTTPException(status_code=404, detail="no recorded inputs for this plan")
+            return JSONResponse(decompress_inputs(blob))
 
         @api.get("/api/execution")
         async def get_execution(

@@ -321,8 +321,9 @@ CREATE TABLE IF NOT EXISTS power_charge_state (
 """
 
 # Plan fidelity diagnostics, purged with the history (see purge_before).
-# Every published plan, zlib-compressed JSON (~6 kB); day_ahead = 1 marks the
-# plan that froze a day's savings prediction.
+# Every published plan, zlib-compressed JSON (~6-15 kB); day_ahead = 1 marks the
+# plan that froze a day's savings prediction.  ``inputs`` (added for #68): the
+# optimizer inputs it was made from, compressed (~7 kB), see replay/inputs.py.
 _CREATE_PLAN_SNAPSHOTS_TABLE = """
 CREATE TABLE IF NOT EXISTS plan_snapshots (
     created_at TEXT PRIMARY KEY,
@@ -563,6 +564,8 @@ class SqliteStorageBackend:
             await self._db.execute(_CREATE_SAVINGS_SLOTS_TABLE.format(table=slots_table))
             await self._add_missing_columns(slots_table, _SAVINGS_SLOTS_ADDED_COLUMNS)
         await self._db.execute(_CREATE_PLAN_SNAPSHOTS_TABLE)
+        # The optimizer's inputs of the plan (replay/inputs.py, #68).
+        await self._add_missing_columns("plan_snapshots", {"inputs": "BLOB"})
         await self._db.execute(_CREATE_PLANNED_SAVINGS_TABLE)
         await self._db.execute(_CREATE_CONTROL_EXECUTION_TABLE)
         await self._add_missing_columns("control_execution", _CONTROL_EXECUTION_ADDED_COLUMNS)
@@ -1423,28 +1426,44 @@ class SqliteStorageBackend:
         ) as cursor:
             return {row[0]: row[1] for row in await cursor.fetchall()}
 
-    async def save_plan_snapshot(self, plan: EnergyPlan, day_ahead: bool = False) -> None:
-        """Persist *plan*; ``day_ahead=True`` marks it as a day-ahead plan."""
+    async def save_plan_snapshot(
+        self, plan: EnergyPlan, day_ahead: bool = False, inputs: bytes | None = None
+    ) -> None:
+        """Persist *plan*; ``day_ahead=True`` marks it as a day-ahead plan.
+        *inputs*: the optimizer's inputs it was made from, compressed
+        (``replay.inputs.compress``)."""
         assert self._db is not None, "Call start() before save_plan_snapshot()"
         blob = zlib.compress(plan.model_dump_json().encode(), 6)
         await self._db.execute(
-            "INSERT INTO plan_snapshots (created_at, day_ahead, plan) VALUES (?, ?, ?)"
+            "INSERT INTO plan_snapshots (created_at, day_ahead, plan, inputs) VALUES (?, ?, ?, ?)"
             " ON CONFLICT(created_at) DO UPDATE SET"
-            " day_ahead = MAX(day_ahead, excluded.day_ahead), plan = excluded.plan",
-            (_utc_iso(plan.created_at), int(day_ahead), blob),
+            " day_ahead = MAX(day_ahead, excluded.day_ahead), plan = excluded.plan,"
+            " inputs = excluded.inputs",
+            (_utc_iso(plan.created_at), int(day_ahead), blob, inputs),
         )
         await self._db.commit()
 
     async def list_plan_snapshots(self, start: datetime, end: datetime) -> list[dict]:
-        """``{created_at, day_ahead}`` of the plans made in ``[start, end)``."""
+        """``{created_at, day_ahead, inputs}`` of the plans made in ``[start, end)``
+        (``inputs``: whether its optimizer inputs were recorded)."""
         assert self._db is not None, "Call start() before list_plan_snapshots()"
         async with self._db.execute(
-            "SELECT created_at, day_ahead FROM plan_snapshots"
+            "SELECT created_at, day_ahead, inputs IS NOT NULL FROM plan_snapshots"
             " WHERE created_at >= ? AND created_at < ? ORDER BY created_at",
             (_utc_iso(start), _utc_iso(end)),
         ) as cursor:
             rows = await cursor.fetchall()
-        return [{"created_at": r[0], "day_ahead": bool(r[1])} for r in rows]
+        return [{"created_at": r[0], "day_ahead": bool(r[1]), "inputs": bool(r[2])} for r in rows]
+
+    async def load_plan_inputs(self, created_at: datetime) -> bytes | None:
+        """The recorded optimizer inputs (compressed) of the plan made at
+        exactly *created_at*, or None."""
+        assert self._db is not None, "Call start() before load_plan_inputs()"
+        async with self._db.execute(
+            "SELECT inputs FROM plan_snapshots WHERE created_at = ?", (_utc_iso(created_at),)
+        ) as cursor:
+            row = await cursor.fetchone()
+        return row[0] if row is not None else None
 
     async def load_plan_snapshot(
         self, at: datetime, day_ahead_only: bool = False
