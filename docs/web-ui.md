@@ -10,7 +10,7 @@ run, devices that do not respond.
 | Overview | **Home** (power flow, today on one timeline, what the plan does next, today's figures, cars), **Plan** (the optimizer's plan) |
 | Devices | **Cars**, **Batteries**, **Heating & loads** (each only when the house has such devices) and **All devices** |
 | Insights | **Savings** and **Learning** for the whole house, with links to the devices |
-| System | **Settings** (see [Configuring in the UI](configuration.md#configuring-in-the-ui)) |
+| System | **Settings** (see [Configuring in the UI](configuration.md#configuring-in-the-ui)), **Support** (see below) |
 
 Every device has its own page with the same sections in the same order: now,
 plan, history, what it saved, what was learned about it. Sections a device has
@@ -33,6 +33,35 @@ back. Home Assistant's URL follows the page that is open, so links and reloads
 come back to it. To keep both sidebars side by side, turn off *Use the whole
 screen in Home Assistant* under Settings → User interface; that setting and the
 theme (light, dark, like the device) are stored per browser.
+
+## Support: reporting a problem
+
+**Support** turns a problem into a problem report on GitHub:
+
+1. Describe what happened and what you expected, and pick the time window
+   (the last 1, 6 or 24 hours or 3 days, or any window up to 3 days).
+2. Choose what goes into the **support bundle**: system and versions, devices,
+   `config.yaml`, the current state, the plans, the execution log and the
+   savings of the window, the log lines, and a replay scenario (measured power
+   and state of charge every 5 minutes, day-ahead prices and PV forecast).
+   *Show what is shared* lists every file as it would be shared.
+3. *Download bundle*, then *Open problem report on GitHub*: the report form
+   opens with the description, version and time filled in. Drag the bundle into
+   its "Support bundle" field and submit.
+
+The bundle is always anonymised: secret values, passwords, tokens, keys,
+IP addresses, host names, URLs, coordinates, serial numbers and MAC addresses
+are removed. With *Replace names* (default), Home Assistant entity ids, device
+labels and car names become `sensor.entity_1`, `Label 1`, `Vehicle 1`. With
+*Encrypt* (default), the bundle is encrypted with [age](https://age-encryption.org)
+for the maintainers' public key, so it can be attached to the public issue but
+only the maintainers can open it. `server.support_recipient` sets another key
+(e.g. for a fork).
+
+Log lines are kept in memory (the last 3 days, up to 50 000 lines, at the
+configured log level): a bundle has no lines from before the last restart.
+Nothing is sent anywhere by Nornwatt; you download the file and share it
+yourself.
 
 ## Embedding the UI in a dashboard
 

@@ -191,6 +191,7 @@ from .config_api import mount_config_api
 from .mcp_tools import mount_mcp_server
 from .remote_access import DEFAULT_TRUSTED_HOSTS, MCP_PATH, ApiAccessMiddleware
 from .shutdown import ShutdownMiddleware
+from .support_api import mount_support_api
 
 _log = logging.getLogger(__name__)
 
@@ -4186,7 +4187,6 @@ class Application:
         @api.get("/api/debug/plan_inputs")
         async def debug_plan_inputs() -> dict:
             """Debug: show what the optimizer would receive on the next plan run."""
-            from .server import _collect_forecasts, _infer_effective_horizon  # noqa: PLC0415
             device_states = {
                 did: state
                 for device in self._registry.all()
@@ -4571,6 +4571,9 @@ class Application:
 
         # ── Configuration editor (server/config_api.py) ────────────────
         mount_config_api(api, self)
+
+        # ── Support bundles (server/support_api.py) ─────────────────────
+        mount_support_api(api, self)
 
         # ── EV charging targets ────────────────────────────────────────
 

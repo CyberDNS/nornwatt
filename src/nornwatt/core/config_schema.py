@@ -193,6 +193,12 @@ SECTION_SCHEMAS: dict[str, SectionSchema] = {
                                            description="Addresses that keep full access "
                                                        "without the token. Left empty: Home "
                                                        "Assistant (ingress) and this machine"),
+                "support_recipient": ParamSpec(str, restart=True, advanced=True,
+                                               label="Support bundle key",
+                                               description="Public age key (age1…) that "
+                                                           "encrypted support bundles are made "
+                                                           "for. Left empty: the Nornwatt "
+                                                           "maintainers' key"),
                 "history_retention_days": ParamSpec(float, default=8, label="Diagnostics kept (days)",
                                                     **_POSITIVE,
                                                     description="Days that past plans, the "

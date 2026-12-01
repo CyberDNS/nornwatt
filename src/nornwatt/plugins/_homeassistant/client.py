@@ -175,6 +175,11 @@ class HAClient:
             for name in (item.get("services") or {})
         )
 
+    @property
+    def ha_version(self) -> str | None:
+        """Version of the connected Home Assistant (None before connecting)."""
+        return self._ws.ha_version if self._ws is not None else None
+
     # ------------------------------------------------------------------
     # Entities
     # ------------------------------------------------------------------

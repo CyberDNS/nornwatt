@@ -28,6 +28,7 @@ dependencies = [
     "mcp>=1.10",
     "smllib>=1.7",
     "ruamel-yaml>=0.18",
+    "cryptography>=42",  # support bundles: age encryption (nornwatt/support/age.py)
 ]
 
 [project.scripts]
