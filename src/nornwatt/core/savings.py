@@ -182,14 +182,17 @@ from .thermal_model import ThermalModel, device_mode
 
 STATE_VERSION = 2
 
-BASELINE_VERSION = 4
+BASELINE_VERSION = 5
 """Version of what the uncontrolled house does.  Slots recorded with an older
 one are recomputed from the history where it reaches (``savings_rebuild``):
 1 = every device on its own logic, baseline per device (#170);
 2 = a battery resync takes over the real ledger's cost, not only its energy;
 3 = batteries are resynced only at a shared SoC limit, never by the calendar;
 4 = a resync at the empty limit no longer lifts the uncontrolled battery above
-    its minimum (at the full limit: no longer lowers it below its maximum)."""
+    its minimum (at the full limit: no longer lowers it below its maximum);
+5 = a recompute also books the threshold devices again: their recorded energy
+    is priced on the recomputed flows of each house instead of keeping the
+    saving booked against the old baseline."""
 
 # Live samples further apart than this are not bridged: the time in between
 # is left out of both houses instead of being priced with a stale reading.
@@ -495,6 +498,10 @@ class LiveSample:
     draws 11 kW) is measurement skew, not free energy."""
     devices: Mapping[str, DeviceLive] = field(default_factory=dict)
     """Threshold devices (see ``SavingsTracker`` *devices*)."""
+    uncontrolled_devices: Mapping[str, DeviceLive] | None = None
+    """Replay only (``core/savings_rebuild``): what the uncontrolled
+    thermostat of each threshold device did, as recorded.  Given, the
+    thermostat is not simulated: its energy and value are taken from here."""
 
 
 @dataclass
@@ -1239,6 +1246,15 @@ class SavingsTracker:
         """Advance each uncontrolled thermostat by one interval; return the
         energy each device used (kWh)."""
         used: dict[str, float] = {}
+        if sample.uncontrolled_devices is not None:
+            for device_id, rec in sample.uncontrolled_devices.items():
+                if device_id not in self._devices:
+                    continue
+                sim = self.state.devices.setdefault(device_id, DeviceSim())
+                if rec.value is not None:
+                    sim.value = rec.value
+                used[device_id] = max(0.0, rec.power_kw or 0.0) * hours
+            return used
         for device_id, tc in self._devices.items():
             sim = self.state.devices.setdefault(device_id, DeviceSim())
             live = sample.devices.get(device_id)
@@ -1323,7 +1339,10 @@ class SavingsTracker:
             sim.pending_eur[1] += _release(sim.unc_queue, matched)
 
     def _resync_devices(self, sample: LiveSample) -> None:
-        """Set every simulated value back to the measured one (after a gap)."""
+        """Set every simulated value back to the measured one (after a gap).
+        Not in a replay: the recorded values already are what happened."""
+        if sample.uncontrolled_devices is not None:
+            return
         for device_id, sim in self.state.devices.items():
             live = sample.devices.get(device_id)
             if live is None or live.value is None:

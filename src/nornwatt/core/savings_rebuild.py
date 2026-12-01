@@ -17,8 +17,11 @@ What differs from the live accounting (which books every control tick):
 * What a regulating battery leaves at its meter (``core/regulation``) counts
   with its net only: import and export at the same time are netted in the
   real house's means, so the uncontrolled house is not charged for them.
-* Threshold devices are not simulated again; the caller keeps what was
-  recorded for them.
+* Threshold devices are not simulated again: what each house's device did
+  is taken from the recorded slots (energy spread evenly over the slot's
+  buckets, ``HistoryBucket.devices``) and booked on the recomputed flows, so
+  its kWh are priced with what each house's batteries really held then.  A
+  slot without such a record keeps the component booked for it.
 """
 
 from __future__ import annotations
@@ -27,7 +30,14 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
-from .savings import _MAX_GAP_S, EvLive, LiveSample, SavingsSlot, SavingsTracker
+from .savings import (
+    _MAX_GAP_S,
+    DeviceLive,
+    EvLive,
+    LiveSample,
+    SavingsSlot,
+    SavingsTracker,
+)
 
 __all__ = ["HistoryBucket", "RebuildSession", "rebuild_slots", "session_goals"]
 
@@ -50,6 +60,9 @@ class HistoryBucket:
     export_price: float
     pv_kw: float | None = None
     cost_basis: Mapping[str, float] = field(default_factory=dict)
+    devices: Mapping[str, tuple[DeviceLive, DeviceLive]] = field(default_factory=dict)
+    """Per threshold device ``(real, uncontrolled)``: mean power and the value
+    at the end of the bucket, as recorded."""
 
 
 @dataclass(frozen=True)
@@ -139,6 +152,8 @@ def rebuild_slots(
             stored_kwh=dict(b.stored_kwh), ev=ev, secondary=list(b.secondary),
             import_price=b.import_price, export_price=b.export_price,
             cost_basis=dict(b.cost_basis), pv_kw=b.pv_kw,
+            devices={d: real for d, (real, _unc) in b.devices.items()},
+            uncontrolled_devices={d: unc for d, (_real, unc) in b.devices.items()},
         )
 
     for b in buckets:
