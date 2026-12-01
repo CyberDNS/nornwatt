@@ -3214,6 +3214,7 @@ class Application:
         failure leaves the recorded slots untouched."""
         from zoneinfo import ZoneInfo
 
+        from ..core.savings import DeviceLive
         from ..core.savings_rebuild import (
             HistoryBucket,
             RebuildSession,
@@ -3251,6 +3252,7 @@ class Application:
                 if tariff_id in prices
             ]
             basis = self._ledger.all_cost_bases()
+            threshold_ids = {tc.device_id for tc in self._threshold_constraints}
 
             buckets: list[HistoryBucket] = []
             energy: dict[str, list[tuple[datetime, float]]] = {cid: [] for cid in chargers}
@@ -3273,6 +3275,15 @@ class Application:
                 for cid, kw in ev_kw.items():
                     energy[cid].append((start, kw * hours))
                 pv_row = pv.get(start)
+                devices: dict[str, tuple[DeviceLive, DeviceLive]] = {}
+                slot_h = old.get("hours") or 0.0
+                for device_id, rec in ((old.get("detail") or {}).get("devices") or {}).items():
+                    if device_id not in threshold_ids or slot_h <= 0:
+                        continue
+                    devices[device_id] = (
+                        DeviceLive((rec.get("real_kwh") or 0.0) / slot_h, rec.get("real_value")),
+                        DeviceLive((rec.get("unc_kwh") or 0.0) / slot_h, rec.get("unc_value")),
+                    )
                 buckets.append(HistoryBucket(
                     start=start,
                     site_net_kw=grid[start].power_w / 1000.0,
@@ -3289,6 +3300,7 @@ class Application:
                     pv_kw=abs(pv_row.power_w) / 1000.0 if pv_row is not None and pv_row.power_w is not None
                     else None,
                     cost_basis=basis,
+                    devices=devices,
                 ))
             if not buckets:
                 return
@@ -3321,20 +3333,30 @@ class Application:
                 old = by_start.get(slot.start)
                 if old is not None:
                     before += old["uncontrolled_cost"] - old["real_cost"]
-                    # Threshold devices are not simulated again: what was
-                    # recorded for them stays (their energy is in the load of
-                    # both houses here).
+                    # Threshold devices were booked again from their recorded
+                    # energy; one without a record in this slot keeps what
+                    # was booked for it (its energy is in the load of both
+                    # houses here).
+                    old_devices = (old.get("detail") or {}).get("devices") or {}
                     for key, value in (old.get("components") or {}).items():
-                        if key not in fixed:
+                        if key not in fixed and key not in old_devices:
                             slot.add_component(key, value)
                             slot.uncontrolled_cost += value
-                    slot.devices = (old.get("detail") or {}).get("devices") or {}
+                    slot.devices = {**old_devices, **slot.devices}
                 after += slot.saving
                 await self._storage.save_savings_slot(slot)
             if not slots:
                 return
 
-            tracker.state.devices = old_state.devices
+            # The rebuilt energy queues go on; the thermostat itself (its
+            # value and on/off state) runs on where the live one stands.
+            for device_id, live_sim in old_state.devices.items():
+                sim = tracker.state.devices.get(device_id)
+                if sim is None:
+                    tracker.state.devices[device_id] = live_sim
+                    continue
+                sim.value, sim.running, sim.since = live_sim.value, live_sim.running, live_sim.since
+                sim.last_resync = live_sim.last_resync
             tracker.state.power = old_state.power      # the month's peaks as metered live
             tracker.state.baseline = BASELINE_VERSION
             tracker.state.rebuilt = {
