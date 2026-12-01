@@ -107,7 +107,29 @@ async def test_discharge_and_hold_compare_with_the_stored_energy_value() -> None
         assert "house_load" in i.binding_constraints
     holding = [i for i in intents[8:16] if abs(i.power_kw) < 1e-6 and "Holding" in i.reason]
     assert holding, [i.reason for i in intents[8:16]]
-    assert "discharging now would save only €0.20/kWh" in holding[0].reason
+    # Both sides per kWh stored: 0.20 €/kWh × 0.95 of it reaching the house.
+    reason = holding[0].reason
+    assert f"it is worth €{holding[0].energy_value_eur_per_kwh:.2f}/kWh stored" in reason
+    assert "discharging now would save only €0.19/kWh stored (€0.20/kWh × 0.95 efficiency)" in reason
+
+
+async def test_hold_for_the_battery_s_own_standby_names_it() -> None:
+    # Flat prices: nothing to gain by shifting, so the battery only holds.
+    # Its standby draw (100 W over 24 h = 2.4 kWh) drains the 0.5 kWh above
+    # its minimum before the plan ends: that is what the charge is for, not
+    # some use after the end of the plan.
+    now = _now()
+    ctx = _ctx(
+        now, prices=[0.30] * 24,
+        device_states={"bat": DeviceState(device_id="bat", soc_pct=15.0)},
+        storage_constraints=[_battery(self_consumption_w=100.0)],
+    )
+    plan = await MilpHigsOptimizer(step_minutes=60).optimize(ctx)
+    holding = [i for i in _by_slot(plan, "bat") if "Holding" in i.reason]
+    assert holding, [i.reason for i in _by_slot(plan, "bat")]
+    reason = holding[0].reason
+    assert "for use by its own standby consumption, which drains it to its minimum by " in reason
+    assert "beyond the end of the plan" not in reason
 
 
 async def test_explanation_does_not_change_the_plan(monkeypatch) -> None:
