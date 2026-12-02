@@ -91,12 +91,21 @@ def _savings(hours: float, n_slots: int) -> dict:
         # Yesterday is over, today is half realized and half planned, tomorrow is planned.
         "days": [
             {"date": (now - timedelta(days=1)).date().isoformat(), "realized": 0.31,
-             "planned": None, "day_ahead": 0.40},
-            {"date": now.date().isoformat(), "realized": 0.12, "planned": 0.25, "day_ahead": 0.30},
+             "planned": None, "day_ahead": 0.40,
+             "components": {"batteries": {"realized": 0.21, "planned": None, "day_ahead": 0.33},
+                            "cp": {"realized": 0.10, "planned": None, "day_ahead": 0.07}}},
+            {"date": now.date().isoformat(), "realized": 0.12, "planned": 0.25, "day_ahead": 0.30,
+             "components": {"batteries": {"realized": 0.08, "planned": 0.19, "day_ahead": 0.24},
+                            "cp": {"realized": 0.04, "planned": 0.06, "day_ahead": 0.06}}},
             {"date": (now + timedelta(days=1)).date().isoformat(), "realized": None,
-             "planned": 0.55, "day_ahead": None},
+             "planned": 0.55, "day_ahead": None, "components": {}},
         ],
-        "planned": {"created_at": now.isoformat(), "total": 0.90, "stored_at_end": 0.10, "days": []},
+        "planned": {"created_at": now.isoformat(), "total": 0.90, "stored_at_end": 0.10, "days": [
+            {"date": now.date().isoformat(), "planned": 0.25,
+             "components": {"batteries": 0.19, "cp": 0.06}},
+            {"date": (now + timedelta(days=1)).date().isoformat(), "planned": 0.55,
+             "components": {"batteries": 0.50, "cp": 0.05}},
+        ]},
         "slots": slots if hours <= 72 else None,
         "groups": GROUPS,
     }
@@ -217,6 +226,29 @@ def test_realized_and_planned_are_shown_per_day(server, page) -> None:
     assert "0.10" in page.locator('[data-testid="savings-stored-at-end"]').inner_text()
     assert page.locator('[data-testid="savings-stored"]').count() == 0
     assert "Still stored" not in page.locator(".savings-kpis").inner_text()
+
+
+@pytest.mark.parametrize("server", [288], indirect=True, ids=["three_days"])
+def test_planned_per_device_in_the_breakdown_and_per_day(server, page) -> None:
+    """Where it comes from: realized and planned per group; a day row opens
+    to realized, planned and expected as the day began per group."""
+    page.goto(f"{server}/#/savings")
+    breakdown = page.get_by_test_id("savings-breakdown")
+    breakdown.wait_for()
+    batteries = breakdown.locator(".link-row", has_text="Batteries")
+    assert "0.69" in batteries.get_by_test_id("savings-breakdown-planned").inner_text()
+    assert "0.80" in breakdown.locator(".savings-total").inner_text()  # days, not stored_at_end
+
+    panel = page.get_by_test_id("savings-days")
+    assert panel.get_by_test_id("savings-day-components").count() == 0
+    panel.get_by_test_id("savings-day-today").click()
+    detail = panel.get_by_test_id("savings-day-components")
+    rows = detail.locator("tr").all_inner_texts()
+    assert "Batteries" in rows[0] and "0.08" in rows[0] and "0.19" in rows[0] and "0.24" in rows[0]
+    assert "Family car" in rows[1] and "0.04" in rows[1]
+    panel.get_by_test_id("savings-day-today").click()
+    assert panel.get_by_test_id("savings-day-components").count() == 0
+    assert page.errors == []
 
 
 @pytest.mark.parametrize("server", [288], indirect=True, ids=["three_days"])

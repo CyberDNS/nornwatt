@@ -175,14 +175,50 @@ async def test_planned_saving_of_a_plan_and_the_day_ahead_record(tmp_path: Path)
         plan = _plan().model_copy(update={"created_at": T0 - timedelta(hours=12, minutes=5)})
         await app._update_planned_saving(plan, {}, day_ahead=True)
         kept = await app._storage.query_planned_savings(today, today)
-        assert kept == {today.isoformat(): pytest.approx(0.20)}
+        assert kept == {today.isoformat(): {"planned": pytest.approx(0.20),
+                                            "components": {"batteries": pytest.approx(0.20)}}}
 
         days = await app._savings_days([], T0)
         row = next(d for d in days if d["date"] == today.isoformat())
         assert row == {"date": today.isoformat(), "realized": 0.0,
-                       "planned": pytest.approx(0.20), "day_ahead": pytest.approx(0.20)}
+                       "planned": pytest.approx(0.20), "day_ahead": pytest.approx(0.20),
+                       "components": {"batteries": {"realized": 0.0, "planned": pytest.approx(0.20),
+                                                    "day_ahead": pytest.approx(0.20)}}}
         # Days before without any record are left out.
         assert [d["date"] for d in days] == [today.isoformat()]
+    finally:
+        await app._storage.stop()
+
+
+async def test_savings_days_per_component(tmp_path: Path) -> None:
+    """Each day lists realized, planned and day-ahead per component; a
+    day-ahead record kept before components were recorded has none."""
+    app = await _app(tmp_path)
+    try:
+        today = T0.astimezone().date()
+        yesterday = today - timedelta(days=1)
+        await app._storage.save_planned_saving(yesterday, T0 - timedelta(days=1, hours=12), 0.5)
+        await app._update_planned_saving(_plan(), {}, day_ahead=False)
+        noon = datetime(yesterday.year, yesterday.month, yesterday.day, 12).astimezone()
+        rows = [
+            {"slot_start": noon, "uncontrolled_cost": 1.0, "real_cost": 0.6,
+             "components": {"batteries": 0.3, "car": 0.1}},
+            {"slot_start": T0, "uncontrolled_cost": 0.5, "real_cost": 0.45,
+             "components": {"car": 0.05}},
+        ]
+        days = {d["date"]: d for d in await app._savings_days(rows, T0)}
+        past = days[yesterday.isoformat()]
+        assert past["realized"] == pytest.approx(0.4)
+        assert past["day_ahead"] == pytest.approx(0.5)
+        assert past["components"] == {
+            "batteries": {"realized": pytest.approx(0.3), "planned": None, "day_ahead": None},
+            "car": {"realized": pytest.approx(0.1), "planned": None, "day_ahead": None},
+        }
+        now = days[today.isoformat()]
+        assert now["components"] == {
+            "batteries": {"realized": 0.0, "planned": pytest.approx(0.20), "day_ahead": None},
+            "car": {"realized": pytest.approx(0.05), "planned": 0.0, "day_ahead": None},
+        }
     finally:
         await app._storage.stop()
 
