@@ -3145,23 +3145,31 @@ class Application:
         """Realized and planned saving per local day, for today, the days the
         active plan reaches and the last week::
 
-            {"date", "realized", "planned", "day_ahead"}
+            {"date", "realized", "planned", "day_ahead",
+             "components": {id: {"realized", "planned", "day_ahead"}}}
 
         ``realized``: booked so far that day (None for a day to come).
         ``planned``: what the active plan expects of the rest of that day
         (None for a past day).  ``day_ahead``: what the plan made as the day
         began expected of the whole day (None when it was not recorded) — to
-        hold against ``realized`` once the day is over.  A past day without
-        any record is left out."""
+        hold against ``realized`` once the day is over.  ``components``: the
+        same three per component (batteries, each car and device, battery
+        wear, power charges); a figure the day has none of is None, and the
+        day-ahead one also where it was kept before components were recorded.
+        A past day without any record is left out."""
         today = now.astimezone().date()
         first = today - timedelta(days=7)
         realized: dict[str, float] = defaultdict(float)
+        realized_by: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
         for row in rows:
             day = row["slot_start"].astimezone().date()
             if day >= first:
-                realized[day.isoformat()] += row["uncontrolled_cost"] - row["real_cost"]
-        planned = {d["date"]: d["planned"] for d in (self._planned_saving or {}).get("days", [])}
-        last = max([today.isoformat(), *planned])
+                key = day.isoformat()
+                realized[key] += row["uncontrolled_cost"] - row["real_cost"]
+                for cid, value in (row.get("components") or {}).items():
+                    realized_by[key][cid] += value
+        plan_days = {d["date"]: d for d in (self._planned_saving or {}).get("days", [])}
+        last = max([today.isoformat(), *plan_days])
         day_ahead = await self._storage.query_planned_savings(first, date.fromisoformat(last))
         out = []
         day = first
@@ -3170,11 +3178,22 @@ class Application:
             if day < today and key not in realized and key not in day_ahead:
                 day += timedelta(days=1)
                 continue  # nothing was recorded that day
+            got = realized_by.get(key, {}) if day <= today else None
+            plan = (plan_days.get(key) or {}).get("components") if day >= today else None
+            ahead = (day_ahead.get(key) or {}).get("components")
+            ids = sorted({*(got or {}), *(plan or {}), *(ahead or {})})
             out.append({
                 "date": key,
                 "realized": realized.get(key, 0.0) if day <= today else None,
-                "planned": planned.get(key) if day >= today else None,
-                "day_ahead": day_ahead.get(key),
+                "planned": plan_days[key]["planned"] if day >= today and key in plan_days else None,
+                "day_ahead": day_ahead[key]["planned"] if key in day_ahead else None,
+                "components": {
+                    cid: {
+                        "realized": got.get(cid, 0.0) if got is not None else None,
+                        "planned": plan.get(cid, 0.0) if plan is not None else None,
+                        "day_ahead": ahead.get(cid, 0.0) if ahead is not None else None,
+                    } for cid in ids
+                },
             })
             day += timedelta(days=1)
         return out
@@ -3193,7 +3212,8 @@ class Application:
         coming = (plan.created_at.astimezone() + timedelta(hours=12)).date()
         for day in self._planned_saving["days"]:
             if day["date"] == coming.isoformat():
-                await self._storage.save_planned_saving(coming, plan.created_at, day["planned"])
+                await self._storage.save_planned_saving(
+                    coming, plan.created_at, day["planned"], day["components"])
 
     def _planned_saving_of(
         self, plan: EnergyPlan, device_states: dict[str, Any],

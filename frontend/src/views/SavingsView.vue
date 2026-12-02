@@ -1,6 +1,6 @@
 <script setup>
-import { ChevronRight, Settings } from '@lucide/vue'
-import { computed, onMounted } from 'vue'
+import { ChevronDown, ChevronRight, Settings } from '@lucide/vue'
+import { computed, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import InfoHint from '../components/InfoHint.vue'
 import PlotlyChart from '../components/PlotlyChart.js'
@@ -29,9 +29,40 @@ const baseline = computed(() => groups.value.flatMap(g => g.baseline ?? []))
 const today = computed(() => days.value.find(d => d.realized != null && d.planned != null) ?? null)
 const coming = computed(() => days.value.filter(d => d.realized == null))
 const past = computed(() => days.value.filter(d => d.planned == null).reverse())
+const dayRows = computed(() => [
+  ...[...coming.value].reverse().map(d => ({ d, kind: 'coming' })),
+  ...(today.value ? [{ d: today.value, kind: 'today' }] : []),
+  ...past.value.map(d => ({ d, kind: 'past' })),
+])
 // Realized savings to show.  The planned saving and the baseline are known
 // from the first plan, before any slot is booked.
 const hasData = computed(() => !!totals.value && buckets.value.length > 0)
+
+// What the active plan still expects of each group over the days it reaches
+// (the rest of today and the coming days): a forecast, in no total.
+const plannedBy = computed(() => {
+  const out = {}
+  for (const d of planned.value?.days ?? [])
+    for (const [id, v] of Object.entries(d.components ?? {})) out[id] = (out[id] ?? 0) + v
+  return out
+})
+const plannedDays = computed(() => (planned.value?.days ?? []).reduce((a, d) => a + d.planned, 0))
+
+// Day rows open to one row per group: realized, planned and expected as the
+// day began, per car, the batteries and each device.
+const open = ref(new Set())
+const toggle = date => {
+  const s = new Set(open.value)
+  s.has(date) ? s.delete(date) : s.add(date)
+  open.value = s
+}
+const labelOf = computed(() => Object.fromEntries(groups.value.map(g => [g.id, g.label])))
+const order = computed(() => Object.fromEntries(groups.value.map((g, i) => [g.id, i])))
+const componentsOf = d => Object.entries(d.components ?? {})
+  .map(([id, c]) => ({ id, label: labelOf.value[id] ?? id, ...c }))
+  .filter(c => [c.realized, c.planned, c.day_ahead].some(v => v != null && Math.abs(v) >= 0.005))
+  .sort((a, b) => (order.value[a.id] ?? 99) - (order.value[b.id] ?? 99) || a.label.localeCompare(b.label))
+const money = v => (v == null ? '—' : eur(v, true))
 const dateTime = iso => new Date(iso).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
 const dayLabel = iso => new Date(`${iso}T12:00:00`).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })
 </script>
@@ -87,16 +118,25 @@ const dayLabel = iso => new Date(`${iso}T12:00:00`).toLocaleDateString(undefined
       </div>
 
       <div v-if="panels.length" class="panel full" data-testid="savings-breakdown">
-        <h2>Where it comes from</h2>
+        <h2>Where it comes from <InfoHint>Realized: booked in this window. Planned: what the current plan still expects of the rest of today and the coming days it reaches, a forecast that every new plan replaces and that is added to no total. Per day under "Realized and planned".</InfoHint></h2>
         <div class="link-list">
+          <div class="link-row savings-cols">
+            <span class="link-row-main" />
+            <span class="link-row-value">Realized</span>
+            <span class="link-row-value">Planned</span>
+            <span class="link-row-chevron" />
+          </div>
           <RouterLink v-for="p in panels" :key="p.id" :to="savingsLink(p)" class="link-row">
             <span class="link-row-main">{{ p.label }}</span>
             <span class="link-row-value" :class="gainClass(p.saving)">{{ eur(p.saving, true) }}</span>
+            <span class="link-row-value savings-planned" :class="gainClass(plannedBy[p.id] ?? 0)"
+                  data-testid="savings-breakdown-planned">{{ planned ? eur(plannedBy[p.id] ?? 0, true) : '—' }}</span>
             <ChevronRight class="link-row-chevron" />
           </RouterLink>
           <div class="link-row savings-total">
             <span class="link-row-main">Saved</span>
             <span class="link-row-value" :class="gainClass(headline)">{{ eur(headline, true) }}</span>
+            <span class="link-row-value savings-planned" :class="gainClass(plannedDays)">{{ planned ? eur(plannedDays, true) : '—' }}</span>
             <span class="link-row-chevron" />
           </div>
         </div>
@@ -110,24 +150,32 @@ const dayLabel = iso => new Date(`${iso}T12:00:00`).toLocaleDateString(undefined
           <thead>
             <tr><th>Day</th><th>Realized</th><th>Planned</th><th>Expected as the day began</th></tr>
           </thead>
-          <tbody>
-            <tr v-for="d in [...coming].reverse()" :key="d.date" data-testid="savings-day-coming">
-              <td>{{ dayLabel(d.date) }}</td><td>—</td>
-              <td :class="gainClass(d.planned)">{{ d.planned == null ? '—' : eur(d.planned, true) }}</td>
-              <td>{{ d.day_ahead == null ? '—' : eur(d.day_ahead, true) }}</td>
-            </tr>
-            <tr v-if="today" data-testid="savings-day-today">
-              <td>{{ dayLabel(today.date) }} (today)</td>
-              <td :class="gainClass(today.realized)">{{ eur(today.realized, true) }}</td>
-              <td :class="gainClass(today.planned)">{{ eur(today.planned, true) }}</td>
-              <td>{{ today.day_ahead == null ? '—' : eur(today.day_ahead, true) }}</td>
-            </tr>
-            <tr v-for="d in past" :key="d.date" data-testid="savings-day-past">
-              <td>{{ dayLabel(d.date) }}</td>
-              <td :class="gainClass(d.realized)">{{ eur(d.realized, true) }}</td><td>—</td>
-              <td>{{ d.day_ahead == null ? '—' : eur(d.day_ahead, true) }}</td>
-            </tr>
-          </tbody>
+          <template v-for="r in dayRows" :key="r.d.date">
+            <tbody>
+              <tr :data-testid="`savings-day-${r.kind}`" class="savings-day" :class="{ open: open.has(r.d.date) }"
+                  @click="toggle(r.d.date)">
+                <td>
+                  <component :is="open.has(r.d.date) ? ChevronDown : ChevronRight" :size="14" class="savings-day-chevron" />
+                  {{ dayLabel(r.d.date) }}{{ r.kind === 'today' ? ' (today)' : '' }}
+                </td>
+                <td :class="r.d.realized == null ? '' : gainClass(r.d.realized)">{{ money(r.d.realized) }}</td>
+                <td :class="r.d.planned == null ? '' : gainClass(r.d.planned)">{{ money(r.d.planned) }}</td>
+                <td>{{ money(r.d.day_ahead) }}</td>
+              </tr>
+            </tbody>
+            <tbody v-if="open.has(r.d.date)" class="savings-day-detail" data-testid="savings-day-components">
+              <tr v-for="c in componentsOf(r.d)" :key="c.id">
+                <td>{{ c.label }}</td>
+                <td :class="c.realized == null ? '' : gainClass(c.realized)">{{ money(c.realized) }}</td>
+                <td :class="c.planned == null ? '' : gainClass(c.planned)">{{ money(c.planned) }}</td>
+                <td>{{ money(c.day_ahead) }}</td>
+              </tr>
+              <tr v-if="!componentsOf(r.d).length"><td colspan="4" class="panel-hint">Nothing per device for this day.</td></tr>
+              <tr v-else-if="r.d.day_ahead != null && componentsOf(r.d).every(c => c.day_ahead == null)">
+                <td colspan="4" class="panel-hint">Expected as the day began was kept only in total for this day.</td>
+              </tr>
+            </tbody>
+          </template>
         </table>
         <p v-if="planned && Math.abs(planned.stored_at_end) >= 0.005" class="panel-hint" data-testid="savings-stored-at-end">
           When the plan ends, the batteries hold energy worth {{ eur(planned.stored_at_end, true) }} more than
@@ -173,4 +221,14 @@ const dayLabel = iso => new Date(`${iso}T12:00:00`).toLocaleDateString(undefined
 .savings-total { font-weight: 650; border-top: 2px solid var(--border); }
 .savings-total .link-row-main { font-weight: 650; }
 .link-row-chevron:empty { width: 16px; flex: none; }
+.link-row .link-row-value { min-width: 5.5em; text-align: right; }
+.savings-planned { font-weight: 500; }
+.savings-cols { border-top: none; padding-top: 0; padding-bottom: 2px; }
+.savings-cols .link-row-value { font-weight: 500; font-size: .78rem; color: var(--muted-foreground); }
+.savings-days td:not(:first-child) { white-space: nowrap; }
+.savings-day { cursor: pointer; }
+.savings-day:hover td { background: var(--muted); }
+.savings-day-chevron { display: inline; vertical-align: -2px; margin-right: 2px; color: var(--muted-foreground); }
+.savings-day-detail td { border-top: none; padding-top: 2px; padding-bottom: 2px; font-size: .8rem; }
+.savings-day-detail td:first-child { padding-left: 22px; color: var(--muted-foreground); }
 </style>

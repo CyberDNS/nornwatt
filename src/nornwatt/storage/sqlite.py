@@ -57,6 +57,7 @@ import zlib
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
 
 import aiosqlite
 
@@ -338,7 +339,8 @@ _CREATE_PLANNED_SAVINGS_TABLE = """
 CREATE TABLE IF NOT EXISTS planned_savings (
     day        TEXT PRIMARY KEY,
     created_at TEXT NOT NULL,
-    planned    REAL NOT NULL
+    planned    REAL NOT NULL,
+    components TEXT
 )
 """
 
@@ -567,6 +569,8 @@ class SqliteStorageBackend:
         # The optimizer's inputs of the plan (replay/inputs.py, #68).
         await self._add_missing_columns("plan_snapshots", {"inputs": "BLOB"})
         await self._db.execute(_CREATE_PLANNED_SAVINGS_TABLE)
+        # Per component (batteries, each car and device), JSON.
+        await self._add_missing_columns("planned_savings", {"components": "TEXT"})
         await self._db.execute(_CREATE_CONTROL_EXECUTION_TABLE)
         await self._add_missing_columns("control_execution", _CONTROL_EXECUTION_ADDED_COLUMNS)
         await self._db.execute(_CREATE_ALERTS_TABLE)
@@ -1408,23 +1412,35 @@ class SqliteStorageBackend:
     # Plan snapshots and control execution log
     # ------------------------------------------------------------------
 
-    async def save_planned_saving(self, day: date, created_at: datetime, planned: float) -> None:
-        """Keep what the day-ahead plan expected local day *day* to save."""
+    async def save_planned_saving(
+        self, day: date, created_at: datetime, planned: float,
+        components: dict[str, float] | None = None,
+    ) -> None:
+        """Keep what the day-ahead plan expected local day *day* to save,
+        in total and per component (batteries, each car and device)."""
         assert self._db is not None, "Call start() before save_planned_saving()"
         await self._db.execute(
-            "INSERT OR REPLACE INTO planned_savings VALUES (?, ?, ?)",
-            (day.isoformat(), _utc_iso(created_at), planned),
+            "INSERT OR REPLACE INTO planned_savings (day, created_at, planned, components)"
+            " VALUES (?, ?, ?, ?)",
+            (day.isoformat(), _utc_iso(created_at), planned,
+             json.dumps(components) if components is not None else None),
         )
         await self._db.commit()
 
-    async def query_planned_savings(self, first: date, last: date) -> dict[str, float]:
-        """``{local day (ISO): planned saving}`` of the days *first*..*last*."""
+    async def query_planned_savings(self, first: date, last: date) -> dict[str, dict[str, Any]]:
+        """``{local day (ISO): {"planned": €, "components": {id: €} | None}}``
+        of the days *first*..*last* (``components`` is None for a day kept
+        before they were recorded)."""
         assert self._db is not None, "Call start() before query_planned_savings()"
         async with self._db.execute(
-            "SELECT day, planned FROM planned_savings WHERE day BETWEEN ? AND ? ORDER BY day",
+            "SELECT day, planned, components FROM planned_savings"
+            " WHERE day BETWEEN ? AND ? ORDER BY day",
             (first.isoformat(), last.isoformat()),
         ) as cursor:
-            return {row[0]: row[1] for row in await cursor.fetchall()}
+            return {
+                row[0]: {"planned": row[1], "components": json.loads(row[2]) if row[2] else None}
+                for row in await cursor.fetchall()
+            }
 
     async def save_plan_snapshot(
         self, plan: EnergyPlan, day_ahead: bool = False, inputs: bytes | None = None

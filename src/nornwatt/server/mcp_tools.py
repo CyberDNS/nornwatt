@@ -56,7 +56,8 @@ energy is expected to bring is the planned saving: get_savings 'planned' is
 what the active plan expects per local day ('stored_at_end': energy the real
 house still holds beyond the uncontrolled one when the plan ends, at the
 plan's value of stored energy), and 'days' sets realized next to planned per
-day ('day_ahead': what the plan made as the day began expected of it). A
+day ('day_ahead': what the plan made as the day began expected of it;
+'components': the same per group, ids as in 'groups'). A
 planned saving is a forecast of hours the next plan forecasts again: never
 add it to a total. Battery wear is a cost in both houses:
 each kWh stored costs purchase price / (cycle life x capacity), booked when
