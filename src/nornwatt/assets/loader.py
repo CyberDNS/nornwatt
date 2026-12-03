@@ -211,6 +211,7 @@ def resolve_active_goals(
                     current_soc_pct=current_soc,
                     connected=connected,
                     pv_only=True,
+                    power_curve=asset.power_curve,
                 ))
             continue
 
@@ -237,6 +238,7 @@ def resolve_active_goals(
             now=now,
             overdue=overdue,
             feasibility_margin=feasibility_margin,
+            power_curve=asset.power_curve,
         )
         if goal.overdue:
             _log.warning(

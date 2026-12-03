@@ -126,6 +126,7 @@ from ..core.forecast import ForecastProvider
 from ..core.grid_limit import GridLimit
 from ..core.ledger import BatteryCostLedger
 from ..core.models import (
+    Behaviour,
     DeviceState,
     EnergyPlan,
     ForecastPoint,
@@ -405,9 +406,11 @@ def _learning_category(item: dict[str, Any]) -> str:
     learned from its production against past weather forecasts),
     ``thermal`` (devices kept between a min and a max: aquarium, fridge, AC)
     ``storage`` (battery round-trip efficiency from closed
-    charge/discharge cycles) and ``habits`` (a car's daily energy use,
-    departure and arrival)."""
-    return {"thermal": "thermal", "efficiency": "storage", "pv": "pv", "habits": "habits"}.get(
+    charge/discharge cycles), ``habits`` (a car's daily energy use,
+    departure and arrival) and ``power`` (the power a battery or car takes
+    and gives at each SoC)."""
+    return {"thermal": "thermal", "efficiency": "storage", "pv": "pv", "habits": "habits",
+            "power_curve": "power"}.get(
         item.get("kind", ""), "consumption"
     )
 
@@ -857,6 +860,7 @@ class Application:
         self._threshold_constraints: list[ThresholdConstraints] = []
         self._thermal_learners: dict[str, Any] = {}
         self._efficiency_learners: dict[str, Any] = {}
+        self._power_curve_learners: dict[str, Any] = {}
         self._regulation_learners: dict[str, Any] = {}
         self._habits_learners: dict[str, Any] = {}
         # vehicle id → (SoC, when) as it left its charger: what it has used
@@ -1216,6 +1220,13 @@ class Application:
             self._storage_constraints, self._cfg.devices, self._storage,
             self._build_ctx.data_dir,
         )
+        # Charge / discharge power by SoC per battery and car
+        # (plugins/learned/power_curve, #203).
+        from ..plugins.learned.power_curve import build_power_curve_learners
+        self._power_curve_learners = build_power_curve_learners(
+            self._storage_constraints, self._cfg.devices, self._build_ctx.data_dir,
+        )
+        self._fleet.power_curves = self._vehicle_power_curve
         # Driving habits per car (plugins/learned/habits).
         from ..plugins.learned.habits import build_habits_learners
         self._habits_learners = build_habits_learners(
@@ -2750,6 +2761,11 @@ class Application:
         except Exception as exc:  # noqa: BLE001 — learning must never block control
             if self._dry_run_log_gate.changed("regulation_error", repr(exc)):
                 _log.warning("Regulation learning failed: %s", exc)
+        try:
+            self._observe_power_curves(now, device_states)
+        except Exception as exc:  # noqa: BLE001 — learning must never block control
+            if self._dry_run_log_gate.changed("power_curve_error", repr(exc)):
+                _log.warning("Power curve learning failed: %s", exc)
 
         try:
             await self._track_savings(now, current_price, device_states)
@@ -3593,8 +3609,9 @@ class Application:
                     or arrival.at >= horizon_end:
                 continue
             start = max(arrival.at, now + step)  # never the slot running now
-            asset = at_charger(template, self._fleet.chargers[cid],
-                               self._fleet.vehicles[vid].params.get("max_charge_kw"))
+            asset = self._fleet.with_power_curve(at_charger(
+                template, self._fleet.chargers[cid],
+                self._fleet.vehicles[vid].params.get("max_charge_kw")))
             target = self._expected_target(asset, habits, learner, start)
             if target is None:
                 continue
@@ -3605,7 +3622,7 @@ class Application:
                 charge_limit_soc_pct=asset.charge_limit_soc_pct, target_soc_pct=target_soc,
                 target_by=target_by, charge_curve=asset.charge_curve,
                 current_soc_pct=arrival.soc_pct, connected=True, now=start,
-                feasibility_margin=self._ev_feasibility_margin,
+                feasibility_margin=self._ev_feasibility_margin, power_curve=asset.power_curve,
             )
             out.append(dataclasses.replace(
                 goal, available_from=start, predicted=True, plug_in_probability=arrival.probability,
@@ -3976,6 +3993,9 @@ class Application:
             regulation = getattr(self, "_regulation_learners", {}).get(sc.device_id)
             if regulation is not None:
                 sc = regulation.apply(sc)
+            curve = getattr(self, "_power_curve_learners", {}).get(sc.device_id)
+            if curve is not None:
+                sc = curve.apply(sc)
             learner = self._efficiency_learners.get(sc.device_id)
             if learner is None:
                 out.append(sc)
@@ -3984,6 +4004,71 @@ class Application:
                 learner.schedule_refit()
             out.append(learner.apply(sc))
         return out
+
+    def _vehicle_power_curve(self, vehicle_id: str, max_charge_kw: float) -> Any:
+        """A car's learned charge power curve when the plan uses it, else None
+        (``VehicleFleet.power_curves``)."""
+        learner = getattr(self, "_power_curve_learners", {}).get(vehicle_id)
+        return learner.vehicle_curve(max_charge_kw) if learner is not None else None
+
+    def _observe_power_curves(self, now: datetime, device_states: dict[str, Any]) -> None:
+        """Feed the power curve learners (plugins/learned/power_curve): per
+        battery and per car at a charger, what the control loop asked for
+        (its last setpoint, in force since the previous tick), what the
+        device does and its SoC.
+
+        A device that follows the surplus or the load by itself counts as
+        limited only when the meter shows what it left (export while it
+        should charge more, import while it should discharge more).  Cars
+        only learn while charging at a commanded power: a charger following
+        the surplus by itself keeps a reserve and switches phases."""
+        learners = getattr(self, "_power_curve_learners", None)
+        if not learners or self._dry_run:
+            return
+        loop = self._control_loop
+        zone_w = self._default_zone_grid_power_w(device_states)
+        if zone_w is None and self._grid_meter_id:
+            grid = device_states.get(self._grid_meter_id)
+            zone_w = grid.power_w if grid is not None and grid.available else None
+
+        def confirmed(behaviour: Any, setpoint: float) -> bool:
+            if behaviour in (Behaviour.CHARGE, Behaviour.DISCHARGE):
+                return True
+            if zone_w is None:
+                return False
+            return zone_w < -100.0 if setpoint > 0 else zone_w > 100.0
+
+        for sc in self._storage_constraints:
+            did = sc.device_id
+            learner = learners.get(did)
+            state = device_states.get(did)
+            if learner is None or did in self._observed:
+                continue
+            if state is None or not state.available:
+                learner.observe(now, None, None, None)
+                continue
+            setpoint = loop.last_setpoints.get(did)
+            behaviour = loop.last_behaviours.get(did)
+            learner.observe(
+                now, setpoint, state.power_w, state.soc_pct,
+                confirmed=setpoint is not None and confirmed(behaviour, setpoint),
+            )
+        for cid in self._fleet.chargers:
+            session = self._fleet.sessions.sessions.get(cid)
+            vid = session.vehicle_id if session is not None else None
+            learner = learners.get(vid) if vid is not None else None
+            if learner is None:
+                continue
+            state = device_states.get(cid)
+            behaviour = loop.last_behaviours.get(cid)
+            if (cid in self._observed or state is None or not state.available
+                    or behaviour is not Behaviour.CHARGE):
+                learner.observe(now, None, None, None)
+                continue
+            learner.observe(
+                now, loop.last_setpoints.get(cid), state.power_w,
+                self._fleet.estimators[vid].state.soc_pct,
+            )
 
     def _regulation_of(self, sc: StorageConstraints) -> Any:
         """What *sc*'s battery leaves at the meter, as measured so far."""
@@ -4633,6 +4718,7 @@ class Application:
                 *((t, False) for t in self._thermal_learners.values()),
                 *((e, False) for e in self._efficiency_learners.values()),
                 *((h, False) for h in getattr(self, "_habits_learners", {}).values()),
+                *((c, False) for c in getattr(self, "_power_curve_learners", {}).values()),
             ]
             if device_id is not None:
                 # Which learner belongs to the device is in its (cheap) summary.
@@ -4657,6 +4743,16 @@ class Application:
                 if eff.in_use:
                     asyncio.create_task(self._run_plan())
                 return {"ok": True, "fitted_at": est.fitted_at}
+            curve = next(
+                (lr for lr in getattr(self, "_power_curve_learners", {}).values()
+                 if lr.id == forecast_id),
+                None,
+            )
+            if curve is not None:
+                curve.refit()
+                if curve.in_use:
+                    asyncio.create_task(self._run_plan())
+                return {"ok": True, "fitted_at": datetime.now(UTC).isoformat()}
             habits = next(
                 (lr for lr in getattr(self, "_habits_learners", {}).values() if lr.id == forecast_id),
                 None,
@@ -4885,6 +4981,11 @@ class Application:
                         "efficiency": (
                             self._efficiency_learners[sc.device_id].summary()
                             if sc.device_id in self._efficiency_learners else None
+                        ),
+                        # Power by SoC, learned (plugins/learned/power_curve).
+                        "power_curve": (
+                            self._power_curve_learners[sc.device_id].summary()
+                            if sc.device_id in self._power_curve_learners else None
                         ),
                         # What it leaves at the meter while regulating, as
                         # measured (plugins/learned/regulation).

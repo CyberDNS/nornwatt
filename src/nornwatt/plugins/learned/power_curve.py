@@ -1,0 +1,287 @@
+"""PowerCurveLearner: learns how much power a battery or car takes and gives
+at each SoC (#203).
+
+Fed live by the control loop: every tick, the power it asked the device for,
+the measured power and the SoC (a car's estimated SoC, at its charger).  The
+measurement and the fit are in ``core/power_curve``.  The samples are kept in
+``learned_models/power_curve_<id>.json``.
+
+Configured on the battery or vehicle::
+
+    - id: zendure
+      category: battery
+      params:
+        max_charge_kw: 2.4
+        power_curve: learned     # default: configured
+
+Every battery and car is learned, so the Learning tab shows the curve before
+you switch it to ``learned``.  In use:
+
+- **battery:** the plan and the savings accounting's uncontrolled house
+  charge and discharge at most the learned power at each SoC
+  (``StorageConstraints.charge_limits`` / ``discharge_limits``);
+- **car:** its top-off before a deadline takes as long as the learned curve
+  says (``EvChargingAsset.power_curve``), and the plan charges each slot at
+  most the learned power at the SoC the car has by then.  The configured
+  ``charge_curve`` then no longer stands in for the taper: only its
+  efficiency below the first point is used.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from collections.abc import Mapping
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from ...core.device_model import DeviceCategory, DeviceSpec
+from ...core.models import StorageConstraints
+from ...core.power_curve import (
+    CHARGE,
+    DISCHARGE,
+    MIN_LIMITED_MINUTES,
+    N_BINS,
+    PowerCurve,
+    PowerCurveMeasurement,
+    bin_centre,
+)
+
+_log = logging.getLogger(__name__)
+
+_SAVE_EVERY = timedelta(minutes=15)
+
+_CAR_STOP_W = 300.0
+"""A car below this has stopped charging (its own limit, or done)."""
+
+_CAR_RATED_KW = 22.0
+"""Reference for a car without its own ``max_charge_kw``: limits are kept in
+kW, and the charger's limit caps them when used."""
+
+MODES = ("configured", "learned")
+
+
+class PowerCurveLearner:
+    """Keeps the learned power curve of one battery or car up to date."""
+
+    def __init__(
+        self,
+        device_id: str,
+        *,
+        kind: str,
+        rated_charge_kw: float,
+        rated_discharge_kw: float | None = None,
+        mode: str = "configured",
+        label: str = "",
+        stop_w: float = 50.0,
+        model_path: Path | None = None,
+    ) -> None:
+        self.device_id = device_id
+        self.kind = kind   # "battery" | "vehicle"
+        self.rated = {CHARGE: rated_charge_kw, DISCHARGE: rated_discharge_kw}
+        self.mode = mode if mode in MODES else "configured"
+        self.label = label or device_id.replace("_", " ").title()
+        self._model_path = model_path
+        self._measurement = PowerCurveMeasurement(stop_w=stop_w)
+        self._curves: dict[str, PowerCurve] = {}
+        self._last_save: datetime | None = None
+        self._updated_at: datetime | None = None
+        self._load()
+        self._refit()
+
+    @property
+    def id(self) -> str:
+        return f"power_curve:{self.device_id}"
+
+    @property
+    def directions(self) -> tuple[str, ...]:
+        return (CHARGE,) if self.rated[DISCHARGE] is None else (CHARGE, DISCHARGE)
+
+    def curve(self, direction: str) -> PowerCurve:
+        """The learned curve of *direction* (flat at the rated power until learned)."""
+        return self._curves.get(direction) or PowerCurve(rated_kw=self.rated[direction] or 0.0)
+
+    @property
+    def learned(self) -> bool:
+        """True when some direction tapers below its rated power."""
+        return any(self.curve(d).tapers for d in self.directions)
+
+    @property
+    def in_use(self) -> bool:
+        """True when the plan runs on the learned curve."""
+        return self.mode == "learned" and self.learned
+
+    # ── observing ──────────────────────────────────────────────────────
+
+    def observe(
+        self, ts: datetime, requested_w: float | None, measured_w: float | None,
+        soc_pct: float | None, *, confirmed: bool = True,
+    ) -> None:
+        """One control tick (see ``PowerCurveMeasurement.observe``)."""
+        self._measurement.observe(ts, requested_w, measured_w, soc_pct, confirmed=confirmed)
+        if self._last_save is None:
+            self._last_save = ts
+        elif ts - self._last_save >= _SAVE_EVERY:
+            self._last_save = ts
+            self._measurement.prune(ts)
+            self._refit()
+            self._updated_at = ts
+            self._save()
+
+    def _refit(self) -> None:
+        self._curves = {
+            d: self._measurement.fit(d, self.rated[d] or 0.0) for d in self.directions
+        }
+
+    def refit(self) -> None:
+        """Fit the curve from the samples now (the Learning tab's refit)."""
+        self._refit()
+
+    # ── use ────────────────────────────────────────────────────────────
+
+    def apply(self, sc: StorageConstraints) -> StorageConstraints:
+        """*sc* with the learned limits when they are in use, else unchanged."""
+        if not self.in_use:
+            return sc
+        charge = self._measurement.fit(CHARGE, sc.max_charge_kw)
+        discharge = self._measurement.fit(DISCHARGE, sc.max_discharge_kw)
+        return sc.model_copy(update={
+            "charge_limits": list(charge.limits) if charge.tapers else [],
+            "discharge_limits": list(discharge.limits) if discharge.tapers else [],
+        })
+
+    def vehicle_curve(self, rated_kw: float) -> PowerCurve | None:
+        """A car's learned charge curve against *rated_kw* (its limit at the
+        charger it is at), or None when not in use."""
+        if not self.in_use:
+            return None
+        curve = self._measurement.fit(CHARGE, rated_kw)
+        return curve if curve.tapers else None
+
+    # ── diagnostics ────────────────────────────────────────────────────
+
+    def summary(self) -> dict[str, Any]:
+        return {
+            "mode": self.mode,
+            "in_use": self.in_use,
+            "learned": self.learned,
+            **{d: self.curve(d).values() for d in self.directions},
+        }
+
+    async def diagnostics(self, *, detail: bool = True) -> dict[str, Any]:
+        """Learning-tab payload: per direction, the learned limit and the
+        minutes behind it per 5 % SoC bin."""
+        minutes = {d: self._measurement.minutes(d) for d in self.directions}
+        has_data = any(m["limited"] or m["followed"] for d in minutes for m in minutes[d])
+        if self.in_use:
+            status = "learned"
+        elif self.learned:
+            status = "observing"
+        elif has_data:
+            status = "collecting"
+        else:
+            status = "no_model"
+        directions = []
+        for d in self.directions:
+            curve = self.curve(d)
+            directions.append({
+                "direction": d,
+                "rated_kw": curve.rated_kw,
+                "tapers": curve.tapers,
+                "bins": [
+                    {
+                        "soc_pct": bin_centre(i),
+                        "limit_kw": round(v, 3),
+                        "learned": curve.limits[i] is not None,
+                        "limited_minutes": minutes[d][i]["limited"],
+                        "followed_minutes": minutes[d][i]["followed"],
+                    }
+                    for i, v in enumerate(curve.values())
+                ],
+            })
+        return {
+            "id": self.id,
+            "kind": "power_curve",
+            "category": "power",
+            "device_id": self.device_id,
+            "device_kind": self.kind,
+            "label": self.label,
+            "status": status,
+            "mode": self.mode,
+            "in_use": self.in_use,
+            "fitted_at": self._updated_at.isoformat() if self._updated_at else None,
+            "min_limited_minutes": MIN_LIMITED_MINUTES,
+            "bin_count": N_BINS,
+            "directions": directions,
+        }
+
+    # ── persistence ────────────────────────────────────────────────────
+
+    def _load(self) -> None:
+        if self._model_path is None or not self._model_path.exists():
+            return
+        try:
+            data = json.loads(self._model_path.read_text())
+            self._measurement.load(data.get("bins") or {})
+            if data.get("updated_at"):
+                self._updated_at = datetime.fromisoformat(data["updated_at"])
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("%s: could not read %s: %s", self.id, self._model_path, exc)
+
+    def _save(self) -> None:
+        if self._model_path is None:
+            return
+        data = {
+            "bins": self._measurement.to_dict(),
+            "updated_at": self._updated_at.isoformat() if self._updated_at else None,
+        }
+        try:
+            self._model_path.parent.mkdir(parents=True, exist_ok=True)
+            self._model_path.write_text(json.dumps(data))
+        except OSError as exc:
+            _log.warning("%s: could not save %s: %s", self.id, self._model_path, exc)
+
+    def save(self) -> None:
+        self._save()
+
+
+def _mode(spec: DeviceSpec) -> str:
+    mode = str(spec.params.get("power_curve", "configured"))
+    if mode not in MODES:
+        _log.warning("%s: power_curve must be 'configured' or 'learned', not %r — using configured",
+                     spec.id, mode)
+        return "configured"
+    return mode
+
+
+def build_power_curve_learners(
+    constraints: list[StorageConstraints],
+    devices: Mapping[str, DeviceSpec],
+    data_dir: Path | None,
+) -> dict[str, PowerCurveLearner]:
+    """One learner per battery and per vehicle."""
+    out: dict[str, PowerCurveLearner] = {}
+
+    def path(device_id: str) -> Path | None:
+        return data_dir / "learned_models" / f"power_curve_{device_id}.json" if data_dir else None
+
+    for sc in constraints:
+        spec = devices.get(sc.device_id)
+        if spec is None:
+            continue
+        out[sc.device_id] = PowerCurveLearner(
+            sc.device_id, kind="battery", mode=_mode(spec), label=spec.label or "",
+            rated_charge_kw=sc.max_charge_kw, rated_discharge_kw=sc.max_discharge_kw,
+            stop_w=max(sc.standby_w, 1.0), model_path=path(sc.device_id),
+        )
+    for spec in devices.values():
+        if spec.category is not DeviceCategory.VEHICLE:
+            continue
+        rated = spec.params.get("max_charge_kw")
+        out[spec.id] = PowerCurveLearner(
+            spec.id, kind="vehicle", mode=_mode(spec), label=spec.label or "",
+            rated_charge_kw=float(rated) if rated else _CAR_RATED_KW,
+            stop_w=_CAR_STOP_W, model_path=path(spec.id),
+        )
+    return out

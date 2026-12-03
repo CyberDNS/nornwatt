@@ -50,6 +50,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 
 from ..core.models import Behaviour
+from ..core.power_curve import PowerCurve
 
 if TYPE_CHECKING:
     from ..core.control import ControlIntent, LiveSituation
@@ -129,6 +130,10 @@ class EvChargingAsset:
     charge_limit_soc_pct: float = 100.0
     charge_curve: list[ChargeCurvePoint] = field(default_factory=list)
     timezone: str = "Europe/Berlin"
+    # The car's learned charge power by SoC (#203), when the plan uses it:
+    # the top-off takes as long as it says, and ``charge_curve`` then only
+    # carries the efficiency (see learned_charge_curve).
+    power_curve: PowerCurve | None = None
 
 
 def default_weekly_target(
@@ -193,6 +198,22 @@ class EvChargingGoal:
     available_from: datetime | None = None
     predicted: bool = False
     plug_in_probability: float | None = None
+    # The car's learned charge power by SoC (#203), or None.
+    power_curve: PowerCurve | None = None
+
+    @property
+    def phase2_power_kw(self) -> float:
+        """The mean power of the mandatory top-off: the maximum, or with a
+        learned power curve what it averages over the block."""
+        if self.power_curve is not None and self.phase2_duration_h > 1e-6:
+            return min(self.max_charge_kw, self.phase2_required_kwh / self.phase2_duration_h)
+        return self.max_charge_kw
+
+    def charge_limit_kw(self, soc_pct: float) -> float:
+        """The most the car takes at *soc_pct* (kW)."""
+        if self.power_curve is None:
+            return self.max_charge_kw
+        return min(self.max_charge_kw, self.power_curve.limit_kw(soc_pct))
 
     @property
     def stop_soc_pct(self) -> float:
@@ -253,6 +274,30 @@ def compute_wall_kwh(
     return total
 
 
+def learned_charge_curve(charge_curve: list[ChargeCurvePoint]) -> list[ChargeCurvePoint]:
+    """*charge_curve* without its taper, for a car with a learned power
+    curve: the efficiency below its first point at every SoC (the learned
+    curve has the slowing down, the efficiency curve would count it twice)."""
+    if not charge_curve:
+        return []
+    first = min(charge_curve, key=lambda p: p.soc_pct)
+    return [ChargeCurvePoint(100.0, first.efficiency)]
+
+
+def _hours_to_charge(
+    from_soc_pct: float, to_soc_pct: float, capacity_kwh: float, max_charge_kw: float,
+    charge_curve: list[ChargeCurvePoint], power_curve: PowerCurve | None,
+) -> float:
+    """Hours from *from_soc_pct* to *to_soc_pct* at the most the car takes."""
+    if power_curve is None:
+        wall = compute_wall_kwh(from_soc_pct, to_soc_pct, capacity_kwh, charge_curve)
+        return wall / max_charge_kw if max_charge_kw > 0 else 0.0
+    eff = min(charge_curve, key=lambda p: p.soc_pct).efficiency if charge_curve else 1.0
+    return power_curve.hours_to_charge(
+        from_soc_pct, to_soc_pct, capacity_kwh, efficiency=eff, cap_kw=max_charge_kw,
+    )
+
+
 def build_goal_from_parts(
     asset_id: str,
     device_id: str,
@@ -269,6 +314,7 @@ def build_goal_from_parts(
     now: datetime | None = None,
     overdue: bool = False,
     feasibility_margin: float = _FEASIBILITY_MARGIN,
+    power_curve: PowerCurve | None = None,
 ) -> EvChargingGoal:
     """Construct an ``EvChargingGoal`` with pre-computed phase fields.
 
@@ -282,6 +328,10 @@ def build_goal_from_parts(
     no time budget left to be clever about it.  *overdue* forces the same
     merge unconditionally (used when ``target_by`` itself is already in the
     past and the target still hasn't been reached).
+
+    With a learned *power_curve* (#203), the top-off and the feasibility
+    check take as long as the curve says instead of assuming
+    ``max_charge_kw`` throughout.
     """
     effective_limit = min(charge_limit_soc_pct, target_soc_pct)
 
@@ -300,22 +350,36 @@ def build_goal_from_parts(
     phase2_kwh = compute_wall_kwh(
         max(effective_limit, current_soc_pct), target_soc_pct, capacity_kwh, charge_curve
     )
-    phase2_h = phase2_kwh / max_charge_kw if max_charge_kw > 0 else 0.0
+    phase2_h = _hours_to_charge(
+        max(effective_limit, current_soc_pct), target_soc_pct, capacity_kwh, max_charge_kw,
+        charge_curve, power_curve,
+    ) if phase2_kwh > 0 else 0.0
     phase2_start = target_by - timedelta(hours=phase2_h)
 
     infeasible = False
     if now is not None and not overdue and (phase1_kwh + phase2_kwh) > 0.01:
         available_h = (target_by - now).total_seconds() / 3600.0
-        deliverable_kwh = max_charge_kw * max(0.0, available_h)
-        required_with_margin = (phase1_kwh + phase2_kwh) * feasibility_margin
-        if available_h <= 0 or required_with_margin > deliverable_kwh + 0.01:
-            infeasible = True
+        if power_curve is None:
+            deliverable_kwh = max_charge_kw * max(0.0, available_h)
+            required_with_margin = (phase1_kwh + phase2_kwh) * feasibility_margin
+            if available_h <= 0 or required_with_margin > deliverable_kwh + 0.01:
+                infeasible = True
+        else:
+            needed_h = _hours_to_charge(
+                current_soc_pct, target_soc_pct, capacity_kwh, max_charge_kw,
+                charge_curve, power_curve,
+            )
+            if available_h <= 0 or needed_h * feasibility_margin > available_h + 1e-6:
+                infeasible = True
 
     if (infeasible or overdue) and (phase1_kwh + phase2_kwh) > 0.01:
         # No time left to distinguish phase1/phase2 — force full power for
         # everything still needed, starting immediately.
         phase1_kwh, phase2_kwh = 0.0, phase1_kwh + phase2_kwh
-        phase2_h = phase2_kwh / max_charge_kw if max_charge_kw > 0 else 0.0
+        phase2_h = _hours_to_charge(
+            current_soc_pct, target_soc_pct, capacity_kwh, max_charge_kw,
+            charge_curve, power_curve,
+        )
         phase2_start = now if now is not None else phase2_start
 
     return EvChargingGoal(
@@ -337,6 +401,7 @@ def build_goal_from_parts(
         pv_only=pv_only,
         infeasible=infeasible,
         overdue=overdue,
+        power_curve=power_curve,
     )
 
 

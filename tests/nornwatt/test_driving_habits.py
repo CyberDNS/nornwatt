@@ -483,7 +483,8 @@ def _fake_app(habits, *, threshold: float = 0.7, weekly=None, status=None):
     app = SimpleNamespace(
         _habits_learners={"ev1": learner}, _ev_left_soc={},
         _optimizer=SimpleNamespace(_step_min=15), _ev_feasibility_margin=1.2,
-        _fleet=SimpleNamespace(sessions=sessions, chargers={"cp": charger}, vehicles={"ev1": vehicle}),
+        _fleet=SimpleNamespace(sessions=sessions, chargers={"cp": charger}, vehicles={"ev1": vehicle},
+                               with_power_curve=lambda asset: asset),
         _ev_weekly_plans={"ev1": weekly or {}}, _ev_day_overrides={},
     )
     from nornwatt.server import Application

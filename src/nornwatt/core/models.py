@@ -14,6 +14,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from .device_model import DeviceCategory
+from .power_curve import N_BINS, PowerCurve
 from .regulation import RegulationError
 
 
@@ -187,10 +188,37 @@ class StorageConstraints(BaseModel):
     the battery neither charges nor discharges (see ``standby_w`` and
     ``self_consumption_w`` for that)."""
 
+    charge_limits: list[float | None] = Field(default_factory=list)
+    discharge_limits: list[float | None] = Field(default_factory=list)
+    """The most power (kW) per 5 % SoC bin while charging / discharging,
+    learned from the battery (``core/power_curve``, #203); empty or ``None``
+    where ``max_charge_kw`` / ``max_discharge_kw`` applies.  The planner and
+    the savings accounting's uncontrolled house both use it."""
+
     regulation: RegulationError = RegulationError()
     """What the battery leaves at the meter while it regulates on it
     (``core/regulation``): measured on the real house, never configured.
     Only the savings accounting's uncontrolled house uses it."""
+
+    def charge_curve(self) -> PowerCurve:
+        """The charge power by SoC (flat at ``max_charge_kw`` unless learned)."""
+        return _curve(self.max_charge_kw, self.charge_limits)
+
+    def discharge_curve(self) -> PowerCurve:
+        """The discharge power by SoC (flat at ``max_discharge_kw`` unless learned)."""
+        return _curve(self.max_discharge_kw, self.discharge_limits)
+
+    def charge_limit_kw(self, soc_pct: float | None) -> float:
+        """The most the battery charges with at *soc_pct* (kW)."""
+        if not self.charge_limits or soc_pct is None:
+            return self.max_charge_kw
+        return self.charge_curve().limit_kw(soc_pct)
+
+    def discharge_limit_kw(self, soc_pct: float | None) -> float:
+        """The most the battery discharges with at *soc_pct* (kW)."""
+        if not self.discharge_limits or soc_pct is None:
+            return self.max_discharge_kw
+        return self.discharge_curve().limit_kw(soc_pct)
 
     def stored_from_ac_kwh(self, ac_kwh: float, hours: float) -> float:
         """Stored energy gained by charging *ac_kwh* (AC side) over *hours*."""
@@ -230,6 +258,12 @@ class StorageConstraints(BaseModel):
         if self.purchase_price_eur and self.cycle_life and self.capacity_kwh:
             return self.purchase_price_eur / (self.cycle_life * self.capacity_kwh)
         return 0.0
+
+
+def _curve(rated_kw: float, limits: list[float | None]) -> PowerCurve:
+    if len(limits) != N_BINS:
+        return PowerCurve(rated_kw=rated_kw)
+    return PowerCurve(rated_kw=rated_kw, limits=tuple(limits))
 
 
 class ThresholdConstraints(BaseModel):

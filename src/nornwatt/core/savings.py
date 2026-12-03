@@ -1190,7 +1190,9 @@ class SavingsTracker:
 
         def charge_headroom(device_id: str) -> float:
             sc = self._batteries[device_id]
-            return max(0.0, sc.max_charge_kw * hours - charge.get(device_id, 0.0))
+            # At most what it takes at its SoC (learned power curve, #203).
+            soc = led[device_id].stored_kwh / sc.capacity_kwh * 100.0 if sc.capacity_kwh > 0 else None
+            return max(0.0, sc.charge_limit_kw(soc) * hours - charge.get(device_id, 0.0))
 
         # Forced recharge below min SoC happens in both houses.
         for device_id, kwh in forced.items():
@@ -1296,7 +1298,8 @@ class SavingsTracker:
             net, both = left_at_meter(
                 sc.regulation.discharge_import_w, sc.regulation.discharge_export_w)
             wanted = max(0.0, want - net)
-            give = min(wanted, sc.max_discharge_kw * hours, sc.ac_from_stored_kwh(usable, hours))
+            soc = led[device_id].stored_kwh / sc.capacity_kwh * 100.0 if sc.capacity_kwh > 0 else None
+            give = min(wanted, sc.discharge_limit_kw(soc) * hours, sc.ac_from_stored_kwh(usable, hours))
             if give > 0 and give >= wanted - 1e-12:
                 churn += min(both, give)
             if give > 0:
