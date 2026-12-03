@@ -29,14 +29,16 @@ report (``restore_estimate``).
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Any
 
 from ..core.device_model import DeviceCategory, DeviceSpec
 from ..core.models import DeviceState
+from ..core.power_curve import PowerCurve
 from ..core.vehicles import ChargingSession, SessionChange, SessionManager, SocEstimator
-from .ev import EvChargerContributor, EvChargingAsset
+from .ev import EvChargerContributor, EvChargingAsset, learned_charge_curve
 from .loader import at_charger, guest_asset, vehicle_assets
 
 # Longest poll gap integrated as charging energy (longer gaps: the energy is
@@ -81,6 +83,8 @@ class VehicleFleet:
             cid: EvChargerContributor(guest_asset(spec)) for cid, spec in self.chargers.items()
         }
         self._last_poll: dict[str, datetime] = {}
+        # vehicle id, its max power at the charger → learned power curve or None
+        self.power_curves: Callable[[str, float], PowerCurve | None] | None = None
         # Vehicles whose estimate has not been checked against the charger's
         # recorded energy yet (see estimates_to_restore).
         self._restore_pending: set[str] = set(self.vehicles)
@@ -95,10 +99,21 @@ class VehicleFleet:
             if cid is None:
                 out.append(template)
             else:
-                out.append(at_charger(
+                out.append(self.with_power_curve(at_charger(
                     template, self.chargers[cid], self.vehicles[vid].params.get("max_charge_kw"),
-                ))
+                )))
         return out
+
+    def with_power_curve(self, asset: EvChargingAsset) -> EvChargingAsset:
+        """*asset* (a car at a charger) with its learned charge power curve,
+        when the plan uses it (``power_curves``, set by the server from the
+        learners in plugins/learned/power_curve; #203)."""
+        if self.power_curves is None:
+            return asset
+        curve = self.power_curves(asset.asset_id, asset.max_charge_kw)
+        if curve is None:
+            return asset
+        return replace(asset, power_curve=curve, charge_curve=learned_charge_curve(asset.charge_curve))
 
     def apply(self, disabled: set[str], force_charge: Mapping[str, float]) -> None:
         """Point each charger's contributor at the vehicle (or guest) now there."""

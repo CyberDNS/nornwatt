@@ -101,6 +101,7 @@ from ...core.models import (
 )
 from ...core.optimizer import OptimizationContext
 from ...core.power_charge import INTERVAL_H, PowerChargeContext, interval_start, month_key
+from ...core.power_curve import CHARGE, DISCHARGE
 from ...core.thermal_model import ThermalModel, device_mode
 from .explain import ExplainInputs, explain, solve_duals
 
@@ -272,7 +273,7 @@ class MilpHigsOptimizer:
             for t in range(n_steps):
                 overlap_h = _mandatory_overlap_h(goal, slot_starts[t], dur_h[t])
                 if overlap_h > 0:
-                    net_load[t] += goal.max_charge_kw * overlap_h
+                    net_load[t] += goal.phase2_power_kw * overlap_h
                     mandatory_slots += 1
             # overdue goals have phase2_start_time == now, target_by in the
             # past — there's no sensible future window to inject, and the
@@ -469,7 +470,7 @@ class MilpHigsOptimizer:
                 overlap_h = _mandatory_overlap_h(goal, slot_starts[t], dur_h[t])
                 if overlap_h <= 0:
                     continue
-                mandatory_kwh = goal.max_charge_kw * overlap_h
+                mandatory_kwh = goal.phase2_power_kw * overlap_h
                 existing = next(
                     (i for i in ev_intents
                      if i.device_id == goal.device_id and i.timestep == ts),
@@ -483,7 +484,7 @@ class MilpHigsOptimizer:
                 ev_intents.append(ControlIntent(
                     device_id=goal.device_id,
                     timestep=ts,
-                    power_kw=round(goal.max_charge_kw, 4),
+                    power_kw=round(goal.phase2_power_kw, 4),
                     grid_allowed=True,
                     reserved_kwh=round(mandatory_kwh, 4),
                 ))
@@ -548,7 +549,7 @@ class MilpHigsOptimizer:
                 kw = _kw(variables["ev"].get((goal.asset_id, t)), t)
                 if goal.phase2_required_kwh > 0.01:
                     overlap_h = _mandatory_overlap_h(goal, slot_starts[t], dur_h[t])
-                    kw += goal.max_charge_kw * overlap_h / dur_h[t]
+                    kw += goal.phase2_power_kw * overlap_h / dur_h[t]
                 if kw > 1e-6:
                     out[goal.device_id] = round(kw, 4)
             return out
@@ -882,7 +883,7 @@ class MilpHigsOptimizer:
                     if goal.phase2_required_kwh > 0.01:
                         slot_max_wh = min(slot_max_wh, max(
                             0.0,
-                            max_wh - ev_max_w[goal.asset_id] * _mandatory_overlap_h(goal, starts[t], dur[t]),
+                            max_wh - goal.phase2_power_kw * _WH * _mandatory_overlap_h(goal, starts[t], dur[t]),
                         ))
                     ev[key]    = pulp.LpVariable(f"ev__{goal.asset_id}__{t}",    lowBound=0, upBound=slot_max_wh)
                     ev_on[key] = pulp.LpVariable(f"ev_on__{goal.asset_id}__{t}", cat="Binary")
@@ -1096,6 +1097,34 @@ class MilpHigsOptimizer:
                 prob += ev[key] >= min_wh * ev_on[key], f"ev_min__{goal.asset_id}__{t}"
                 prob += ev[key] <= max_wh * ev_on[key], f"ev_max__{goal.asset_id}__{t}"
 
+        # ── EV learned power curve (core/power_curve, #203) ────────────
+        # A car with a learned curve gains each slot at most what it reaches
+        # at its most power from the SoC it has by then: the SoC it starts
+        # the plan with plus what the plan charged before.
+        for goal in active_ev_goals:
+            curve = goal.power_curve
+            if curve is None or goal.capacity_kwh <= 0:
+                continue
+            first = min(goal.charge_curve, key=lambda p: p.soc_pct) if goal.charge_curve else None
+            eff = first.efficiency if first else 1.0
+            pct_per_wh = 100.0 * eff / (goal.capacity_kwh * _WH)
+            lines_by_h: dict[float, list[tuple[float, float]]] = {}
+            charged = 0
+            for t in T:
+                key = (goal.asset_id, t)
+                if key not in ev_on:
+                    continue
+                key_h = round(dur[t], 6)
+                if key_h not in lines_by_h:
+                    lines_by_h[key_h] = curve.step_lines(dur[t], goal.capacity_kwh, eff, CHARGE)
+                soc_start = goal.current_soc_pct + pct_per_wh * charged
+                for k, (a_pct, s_pct) in enumerate(lines_by_h[key_h]):
+                    prob += (
+                        pct_per_wh * ev[key] <= a_pct + s_pct * soc_start,
+                        f"ev_curve__{goal.asset_id}__{t}__{k}",
+                    )
+                charged = charged + ev[key]
+
         # ── EV source constraint: PV slot ⇒ capped to forecast surplus ─
         # A slot is either grid-sourced (ev_grid=1 → Instant Charging, power
         # up to max) or PV-sourced (ev_grid=0 → openWB PV mode).  PV mode can
@@ -1219,6 +1248,11 @@ class MilpHigsOptimizer:
             eta_c = sc.charge_efficiency
             eta_d = sc.discharge_efficiency
             e_init_wh = bat_e_init_wh[b]
+            cap_wh = sc.capacity_kwh * _WH
+            charge_curve = sc.charge_curve() if sc.charge_limits and cap_wh > 0 else None
+            discharge_curve = sc.discharge_curve() if sc.discharge_limits and cap_wh > 0 else None
+            charge_lines: dict[float, list[tuple[float, float]]] = {}
+            discharge_lines: dict[float, list[tuple[float, float]]] = {}
 
             for t in T:
                 # Charge only when u=1; discharge only when u=0
@@ -1247,7 +1281,30 @@ class MilpHigsOptimizer:
                     - f_d * d[(b, t)] / eta_d - drain,
                     f"soc__{b}__{t}",
                 )
-
+                # Learned power curve (core/power_curve, #203): the stored
+                # energy a step gains / loses is at most how far the battery
+                # gets at its most power from the SoC it starts the step at.
+                if charge_curve is not None or discharge_curve is not None:
+                    soc_prev = e_prev * (100.0 / cap_wh)
+                    key_h = round(dur[t], 6)
+                    if charge_curve is not None:
+                        if key_h not in charge_lines:
+                            charge_lines[key_h] = charge_curve.step_lines(
+                                dur[t], sc.capacity_kwh, eta_c, CHARGE)
+                        for k, (a_pct, s_pct) in enumerate(charge_lines[key_h]):
+                            prob += (
+                                eta_c * f_c * c[(b, t)] <= cap_wh / 100.0 * (a_pct + s_pct * soc_prev),
+                                f"c_curve__{b}__{t}__{k}",
+                            )
+                    if discharge_curve is not None:
+                        if key_h not in discharge_lines:
+                            discharge_lines[key_h] = discharge_curve.step_lines(
+                                dur[t], sc.capacity_kwh, eta_d, DISCHARGE)
+                        for k, (a_pct, s_pct) in enumerate(discharge_lines[key_h]):
+                            prob += (
+                                f_d * d[(b, t)] / eta_d <= cap_wh / 100.0 * (a_pct + s_pct * soc_prev),
+                                f"d_curve__{b}__{t}__{k}",
+                            )
 
         # ── EV PV slots: no grid import while the car charges from PV ────
         # A PV-labelled slot (ev_on=1, ev_grid=0) executes as openWB PV mode,

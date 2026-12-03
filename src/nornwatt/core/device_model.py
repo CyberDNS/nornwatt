@@ -534,6 +534,14 @@ _BATTERY_PARAMS = {
                                           description="Hours between two refits, when the values are "
                                                       "measured again from the history"),
         }),
+    "power_curve": ParamSpec(
+        str, default="configured", label="Power used for planning",
+        choices=("configured", "learned"),
+        choice_labels={"configured": "Max power at every SoC", "learned": "Learned power curve"},
+        description="Whether the plan expects the battery to charge and discharge at its "
+                    "max power at every SoC, or at the power Nornwatt measured at each SoC: "
+                    "most batteries charge slower when nearly full, and many discharge "
+                    "slower when nearly empty"),
     "purchase_price_eur": ParamSpec(
         float, label="Purchase price (€)", minimum=0,
         description="What the battery cost, without installation. With the cycle life it "
@@ -656,6 +664,14 @@ _VEHICLE_PARAMS = {
                                                 "as a fraction (0.55 = 55 %)"),
         }),
     ),
+    "power_curve": ParamSpec(
+        str, default="configured", label="Charge power used for planning",
+        choices=("configured", "learned"),
+        choice_labels={"configured": "Charge curve above", "learned": "Learned power curve"},
+        description="Whether the plan uses the charge curve above for how charging slows "
+                    "down as the battery fills, or the charging power Nornwatt measured at "
+                    "each SoC. With the learned curve, only the efficiency up to the first "
+                    "point of the charge curve is used"),
     "timezone": ParamSpec(
         str, advanced=True, default="Europe/Berlin", label="Time zone",
         description="Time zone the times of the car's weekly plan are in"),

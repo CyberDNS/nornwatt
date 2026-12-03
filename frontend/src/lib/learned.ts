@@ -3,7 +3,7 @@
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export interface LearnedKind {
-  id: 'consumption' | 'pv' | 'thermal' | 'storage' | 'habits'
+  id: 'consumption' | 'pv' | 'thermal' | 'storage' | 'habits' | 'power'
   title: string
   about: string
 }
@@ -19,11 +19,14 @@ export const LEARNED_KINDS: LearnedKind[] = [
     about: 'Efficiency and constant self-consumption from the energy balance: the charged and discharged energy against the change of the stored energy over long windows. Tells the planner what shifting and holding energy really costs.' },
   { id: 'habits', title: 'Driving habits',
     about: 'How much energy each car uses per weekday, when it leaves and comes back and how often it is plugged in at night, from its SoC, odometer and charging sessions. Lets the planner charge ahead for the next days when that is cheaper.' },
+  { id: 'power', title: 'Charging and discharging power',
+    about: 'How much power each battery and car takes and gives at each SoC: most slow down when nearly full, many batteries also when nearly empty. Learned from the minutes they gave clearly less than Nornwatt asked for. Tells the planner how long a top-off really takes.' },
 ]
 
 export function learnedKind(item: any): LearnedKind['id'] {
   return item.category ?? (item.kind === 'thermal' ? 'thermal' : item.kind === 'efficiency' ? 'storage'
-    : item.kind === 'pv' ? 'pv' : item.kind === 'habits' ? 'habits' : 'consumption')
+    : item.kind === 'pv' ? 'pv' : item.kind === 'habits' ? 'habits' : item.kind === 'power_curve' ? 'power'
+    : 'consumption')
 }
 
 /** The status pill: whether planning uses what was learned. */
@@ -39,6 +42,12 @@ export function learnedStatus(item: any): { cls: string, text: string } {
     if (s === 'learned') return { cls: 'pill-ok', text: 'Used by the plan' }
     if (s === 'observing') return { cls: 'pill-warn', text: 'Learned, not used by the plan' }
     if (s === 'collecting') return { cls: 'pill-warn', text: `Collecting (${item.model?.days ?? 0} of ${item.min_days ?? 14} days)` }
+    return { cls: 'pill-off', text: 'Not enough data yet' }
+  }
+  if (item?.kind === 'power_curve') {
+    if (s === 'learned') return { cls: 'pill-ok', text: 'Learned curve in plan' }
+    if (s === 'observing') return { cls: 'pill-warn', text: 'Learned, plan uses max power' }
+    if (s === 'collecting') return { cls: 'pill-warn', text: 'Collecting, no slowing down seen yet' }
     return { cls: 'pill-off', text: 'Not enough data yet' }
   }
   if (item?.kind === 'thermal') {
@@ -70,6 +79,7 @@ export function learnedTitle(item: any): string {
     case 'thermal': return 'Heating and cooling behaviour'
     case 'storage': return 'Efficiency'
     case 'habits': return 'Driving habits'
+    case 'power': return 'Power by SoC'
     default: return 'Consumption forecast'
   }
 }
@@ -93,6 +103,10 @@ export function learnedHeadline(item: any): string {
     const workdays = [1, 2, 3, 4, 5].map(d => (w[d] ?? w[String(d)])?.p50_kwh ?? 0)
     const typical = workdays.reduce((a, b) => a + b, 0) / workdays.length
     return `~${typical.toFixed(0)} kWh per workday · ${item.model.days} days`
+  }
+  if (item.kind === 'power_curve') {
+    const slows = (item.directions ?? []).filter((d: any) => d.tapers).map((d: any) => d.direction)
+    return slows.length ? `slows down ${slows.join(' and ')}` : 'no slowing down seen'
   }
   if (item.kind === 'thermal') {
     const rmse = num(item.model?.rmse, 3)
