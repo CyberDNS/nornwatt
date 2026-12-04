@@ -122,6 +122,39 @@ def test_dst_market_days(start: str, quarters: int) -> None:
         minutes=15 * quarters)
 
 
+def _sequenced(seq: int | None, period: str) -> str:
+    """A ``TimeSeries`` element with an optional classification sequence."""
+    tag = "classificationSequence_AttributeInstanceComponent.position"
+    seq_el = f"<{tag}>{seq}</{tag}>" if seq is not None else ""
+    return (f"<TimeSeries><mRID>{seq}</mRID><businessType>A62</businessType>"
+            f"{seq_el}<curveType>A03</curveType>{period}</TimeSeries>")
+
+
+def _doc_series(*series: str) -> str:
+    return (f'<?xml version="1.0" encoding="utf-8"?>'
+            f'<Publication_MarketDocument xmlns="{NS}"><mRID>x</mRID><type>A44</type>'
+            f"{''.join(series)}</Publication_MarketDocument>")
+
+
+def test_only_the_first_classification_sequence_is_read() -> None:
+    # DE-LU and AT publish each day twice; ENTSO-E lists sequence 2 first.
+    # Sequence 1 is the SDAC price (2026-12-04 04:00-05:00 UTC, real values).
+    start, end = "2026-12-04T04:00Z", "2026-12-04T05:00Z"
+    doc = _doc_series(
+        _sequenced(2, _period(start, end, "PT15M", {1: 256.0, 2: 266.01, 3: 283.01, 4: 314.51})),
+        _sequenced(1, _period(start, end, "PT15M", {1: 281.47, 2: 278.16, 3: 278.06, 4: 320.16})),
+    )
+    assert [p.price_eur_per_kwh for p in parse_a44(doc)] == pytest.approx(
+        [0.28147, 0.27816, 0.27806, 0.32016])
+
+
+def test_series_without_a_sequence_are_read() -> None:
+    # NL, FR, …: one series per day, no classification sequence.
+    doc = _doc_series(_sequenced(None, _period(
+        "2026-12-04T04:00Z", "2026-12-04T04:30Z", "PT15M", {1: 100.0, 2: 110.0})))
+    assert [p.price_eur_per_kwh for p in parse_a44(doc)] == pytest.approx([0.1, 0.11])
+
+
 def test_no_data_is_empty_other_acknowledgements_raise() -> None:
     assert parse_a44(_ack("999", "No matching data found")) == []
     with pytest.raises(EntsoeApiError, match="refused"):
