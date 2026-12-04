@@ -251,7 +251,7 @@ controller:
 # Alerts: Nornwatt watches itself and its devices (a device that does not
 # answer, a battery that does not follow, failed planning, missing prices …).
 # Alerts are always shown in the web UI and, with an MQTT broker, as entities
-# in Home Assistant. Everything here is optional. See docs/alerts.md.
+# in Home Assistant. Everything here is optional. See https://nornwatt.com/docs/using/alerts/
 # alerts:
 #   homeassistant:
 #     enabled: true            # notifications under the bell in Home Assistant
@@ -273,7 +273,7 @@ server:
   # Optional: token for read-only access from outside Home Assistant ingress
   # (REST GET requests and the MCP endpoint at /mcp). Without it the API has
   # no authentication — fine as long as only ingress can reach it. See
-  # docs/api.md. Generate one with: openssl rand -hex 32
+  # https://nornwatt.com/docs/reference/api-and-mcp/ Generate one with: openssl rand -hex 32
   # api_token: !secret nornwatt_api_token
   # Addresses that keep full access without a token (default: the HA ingress
   # proxy 172.30.32.2 and localhost).
@@ -353,7 +353,7 @@ devices:
     metered_by: household_meter
     profile: sma_sunny_boy_storage
     host: 192.168.x.x
-    # control: observe              # plan only, send nothing (see docs/control.md);
+    # control: observe              # plan only, send nothing (see https://nornwatt.com/docs/using/control-and-safety/);
     #                               # not set = active (controlled)
     params:
       capacity_kwh: 7.4

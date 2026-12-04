@@ -7,6 +7,4 @@
 .pytest_cache
 frontend/node_modules
 src/nornwatt/frontend
-notebooks
-example-data
 tests
