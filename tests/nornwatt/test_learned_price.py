@@ -596,7 +596,8 @@ class TestApplicationEstimates:
     """``Application._extend_tariff_schedule``: the spot forecast, else the last day repeated."""
 
     def _published(self) -> tuple[SpotCurve, list[TariffPoint]]:
-        today = datetime.now(UTC).astimezone(BERLIN).replace(hour=0, minute=0, second=0, microsecond=0)
+        # A day of this machine's time zone: the repeat takes its template day in local time.
+        today = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
         start, end = today.astimezone(UTC), (today + timedelta(days=1)).astimezone(UTC)
         curve = _curve(start, end, end + timedelta(days=2))
         return curve, _tariff(curve)
