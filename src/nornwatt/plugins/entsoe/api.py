@@ -14,6 +14,14 @@ EUR/MWh).  Positions left out repeat the previous price (curve type A03).
 Where a zone publishes the same day in several resolutions, the finest one
 wins.  No data for the period comes back as an ``Acknowledgement_MarketDocument``.
 
+Some zones (DE-LU, AT, …) publish each day as several series that differ only
+in ``classificationSequence_AttributeInstanceComponent.position``.  Sequence 1
+is the SDAC day-ahead price (the one EPEX, Tibber and the public price
+sites show); the others are further price series for the same day, so only
+the lowest sequence is read.  A series without the element counts as
+sequence 1.  The sequence is not sent as a request parameter: zones with a
+single series (NL, FR, …) answer it with "no data".
+
 Cache
 -----
 Like the Tibber client: 60 min normally, 5 min while tomorrow's prices are
@@ -152,6 +160,15 @@ class _Segment:
     prices: dict[int, float]        # position (1-based) → EUR/MWh
 
 
+def _sequence(ts: ET.Element) -> int:
+    """Classification sequence of a ``TimeSeries`` (1 when not given)."""
+    s = _text(ts, "classificationSequence_AttributeInstanceComponent.position")
+    try:
+        return int(s) if s else 1
+    except ValueError:
+        return 1
+
+
 def parse_a44(xml: str | bytes) -> list[TariffPoint]:
     """Day-ahead prices in a ``Publication_MarketDocument``, EUR/kWh.
 
@@ -173,7 +190,11 @@ def parse_a44(xml: str | bytes) -> list[TariffPoint]:
         raise EntsoeApiError(f"unexpected answer {kind!r}")
 
     segments: list[_Segment] = []
-    for ts in _children(root, "TimeSeries"):
+    series = [(_sequence(ts), ts) for ts in _children(root, "TimeSeries")]
+    first = min((seq for seq, _ in series), default=1)
+    for seq, ts in series:
+        if seq != first:
+            continue  # a further price series of the same day, not the SDAC price
         for period in _children(ts, "Period"):
             interval = _child(period, "timeInterval")
             start_s, end_s = _text(interval, "start"), _text(interval, "end")
