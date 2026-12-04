@@ -42,6 +42,7 @@ Usage (programmatic)::
 from __future__ import annotations
 
 import asyncio
+import bisect
 import contextlib
 import dataclasses
 import json
@@ -153,6 +154,8 @@ from ..core.power_charge import (
     peak_from_history,
 )
 from ..core.price_curve import PriceCurveHistory, build_price_slots
+from ..core.price_history import TariffPriceHistory, weekly_mean_estimates
+from ..core.price_model import fit_tariff_mapping
 from ..core.projection import ObservedProjection
 from ..core.registry import DeviceRegistry
 from ..core.savings import (
@@ -701,6 +704,86 @@ def _extend_tariff_schedule_with_daily_repeat(
         cursor += step
 
     return out, estimated_ts
+
+
+def _extend_tariff_schedule_with_spot_forecast(
+    schedule: list[TariffPoint],
+    curve: Any,
+    horizon: timedelta,
+    *,
+    now: datetime | None = None,
+    tz: tzinfo | None = None,
+    band: dict[datetime, tuple[float, float]] | None = None,
+) -> tuple[list[TariffPoint], set[datetime]] | None:
+    """Extend a tariff schedule with prices estimated from a spot price forecast.
+
+    *curve* is the ``SpotCurve`` of a ``learned_price`` forecast: the
+    published spot prices of the last days and the estimates after them.  The
+    relation between the tariff's published prices and the spot price
+    (``core.price_model.fit_tariff_mapping``: a factor and an offset per time
+    of day, exact for spot + fees + VAT) is applied to the spot prices after
+    the tariff's last published one.
+
+    Returns None when the tariff does not follow this spot price or the
+    forecast does not continue the schedule; the caller then repeats the last
+    day (``_extend_tariff_schedule_with_daily_repeat``).
+
+    *band*, when given, is filled with ``timestamp → (low, high)`` for the
+    estimates that come with an uncertainty band (the range 80 % of the
+    model's errors stayed in), as tariff prices.
+    """
+    pts = sorted(schedule, key=lambda p: p.timestamp)
+    diffs = [b.timestamp - a.timestamp for a, b in pairwise(pts) if b.timestamp > a.timestamp]
+    if not diffs:
+        return None
+    step = min(diffs)
+    quarter = timedelta(minutes=15)
+    if step < quarter or step % quarter:
+        return None
+    local = tz or datetime.now().astimezone().tzinfo or UTC
+    spot_by_ts: dict[datetime, float] = {e.timestamp: e.price for e in curve.estimates}
+    spot_by_ts.update(curve.published)       # a published spot price wins over its estimate
+    band_by_ts = {e.timestamp: (e.low, e.high) for e in curve.estimates
+                  if e.low is not None and e.high is not None and e.timestamp not in curve.published}
+
+    def spot_at(ts: datetime) -> float | None:
+        """Mean spot price of the tariff slot starting at *ts*."""
+        values = [spot_by_ts.get(ts + i * quarter) for i in range(step // quarter)]
+        return None if any(v is None for v in values) else sum(values) / len(values)  # type: ignore[arg-type]
+
+    def tod_s(ts: datetime) -> int:
+        lt = ts.astimezone(local)
+        return lt.hour * 3600 + lt.minute * 60
+
+    pairs: list[tuple[int, float, float]] = []
+    for p in pts:
+        spot = spot_at(p.timestamp) if p.timestamp in curve.published else None
+        if spot is not None:
+            pairs.append((tod_s(p.timestamp), spot, float(p.price_eur_per_kwh)))
+    mapping = fit_tariff_mapping(pairs)
+    if mapping is None:
+        return None
+
+    now = now or datetime.now(UTC)
+    target_end = now + horizon
+    out = list(pts)
+    estimated_ts: set[datetime] = set()
+    cursor = pts[-1].timestamp + step
+    while cursor <= target_end:
+        spot = spot_at(cursor)
+        if spot is None:
+            break
+        out.append(TariffPoint(timestamp=cursor,
+                               price_eur_per_kwh=mapping.apply(spot, tod_s(cursor))))
+        estimated_ts.add(cursor)
+        edges = [band_by_ts.get(cursor + i * quarter) for i in range(step // quarter)]
+        if band is not None and all(e is not None for e in edges):
+            band[cursor] = (
+                mapping.apply(sum(e[0] for e in edges) / len(edges), tod_s(cursor)),  # type: ignore[index]
+                mapping.apply(sum(e[1] for e in edges) / len(edges), tod_s(cursor)),  # type: ignore[index]
+            )
+        cursor += step
+    return (out, estimated_ts) if estimated_ts else None
 
 
 async def _collect_forecasts(
@@ -2227,11 +2310,11 @@ class Application:
         # The MILP fetches prices from tariffs internally, but the cached forecasts
         # dict is used by /api/forecast for the UI — it needs prices too.
         if not forecasts.get(ForecastQuantity.PRICE):
-            for tariff in self._tariffs.values():
+            for fallback_id, tariff in self._tariffs.items():
                 try:
                     sched = await tariff.price_schedule(self._horizon)
                     if sched and any(tp.price_eur_per_kwh > 0.001 for tp in sched):
-                        ext, est_ts = _extend_tariff_schedule_with_daily_repeat(sched, self._horizon)
+                        ext, est_ts = await self._extend_tariff_schedule(sched, fallback_id)
                         forecasts[ForecastQuantity.PRICE] = [
                             ForecastPoint(timestamp=tp.timestamp, value=tp.price_eur_per_kwh)
                             for tp in ext
@@ -6438,6 +6521,15 @@ class Application:
                 "kw": [round(nn_value(pts, t), 4) for t in timestamps],
             })
 
+        price_estimated = [nn_flag(self._last_price_estimated_by_ts, t) for t in timestamps]
+        variable_estimated = [
+            nn_flag(self._last_variable_price_estimated_by_ts, t) for t in timestamps
+        ]
+        sources = getattr(self, "_price_estimate_source", {})
+        variable_id = self._pick_ui_variable_tariff_id()
+        price_band = self._price_band_series(self._cfg.default_tariff_id, timestamps, price_estimated)
+        variable_band = self._price_band_series(variable_id, timestamps, variable_estimated)
+
         return {
             "consumption_by_device": by_device,
             "default_tariff": {
@@ -6447,11 +6539,15 @@ class Application:
             "tariff_prices": await self._other_tariff_prices(timestamps),
             "timestamps":    [t.isoformat() for t in timestamps],
             "prices":        [nn_value(pts_price, t) for t in timestamps],
-            "price_is_estimated": [nn_flag(self._last_price_estimated_by_ts, t) for t in timestamps],
+            "price_is_estimated": price_estimated,
             "variable_prices": [nn_value(pts_var_price, t) for t in timestamps],
-            "variable_price_is_estimated": [
-                nn_flag(self._last_variable_price_estimated_by_ts, t) for t in timestamps
-            ],
+            "variable_price_is_estimated": variable_estimated,
+            # How the estimated prices were made (spot_forecast, spot_weekly_mean, weekly_mean,
+            # daily_repeat) and, for a spot forecast, the range 80 % of its errors stayed in.
+            "price_estimate_source": sources.get(self._cfg.default_tariff_id or ""),
+            "price_low": price_band[0], "price_high": price_band[1],
+            "variable_price_estimate_source": sources.get(variable_id or ""),
+            "variable_price_low": variable_band[0], "variable_price_high": variable_band[1],
             "export_prices": [ep_value(t) for t in timestamps],
             "pv_kw":         [ff_value(pts_pv, t) for t in timestamps],
             "pv_is_estimated": [nn_flag(self._last_pv_estimated_by_ts, t) for t in timestamps],
@@ -6497,6 +6593,76 @@ class Application:
         self._tariff_price_cache = (time.monotonic(), prices)
         return prices
 
+    async def _extend_tariff_schedule(
+        self, schedule: list[TariffPoint], tariff_id: str | None = None,
+    ) -> tuple[list[TariffPoint], set[datetime]]:
+        """A tariff schedule extended with estimated prices beyond the published ones.
+
+        In this order: from a spot price forecast (``type: learned_price``)
+        when one is configured and the tariff follows that spot price; the
+        mean of the last week's prices of the tariff per time of day, once
+        four days of them have been seen; the last day repeated at half its
+        swing.
+        """
+        history: dict[datetime, float] = {}
+        sources: dict[str, str] = self.__dict__.setdefault("_price_estimate_source", {})
+        bands: dict[str, dict[datetime, tuple[float, float]]] = self.__dict__.setdefault(
+            "_price_estimate_band", {})
+        key = tariff_id or ""
+        bands.pop(key, None)
+        if tariff_id is not None:
+            store = getattr(self, "_tariff_price_history", None)
+            if store is None:
+                data_dir = getattr(getattr(self, "_build_ctx", None), "data_dir", None)
+                store = self._tariff_price_history = TariffPriceHistory(
+                    data_dir / "tariff_price_history.json" if data_dir is not None else None)
+            store.record(tariff_id, schedule)
+            history = store.prices(tariff_id)
+        for provider in getattr(self, "_forecast_providers", []):
+            if getattr(provider, "quantity", None) is not ForecastQuantity.SPOT_PRICE:
+                continue
+            band: dict[datetime, tuple[float, float]] = {}
+            try:
+                curve = await provider.spot_curve()
+                ext = _extend_tariff_schedule_with_spot_forecast(
+                    schedule, curve, self._horizon, band=band) if curve is not None else None
+            except Exception as exc:  # noqa: BLE001 — estimating must never break planning
+                _log.warning("Spot price forecast %r failed: %s",
+                             getattr(provider, "forecast_id", "?"), exc)
+                ext = None
+            if ext is not None:
+                sources[key] = "spot_forecast" if curve.source == "model" else "spot_weekly_mean"
+                if band:
+                    bands[key] = band
+                return ext
+        repeat = _extend_tariff_schedule_with_daily_repeat(schedule, self._horizon)
+        sources[key] = "daily_repeat"
+        if repeat[1] and history:
+            # The same slots as the repeat would fill, from the week instead of one day.
+            weekly = weekly_mean_estimates(
+                schedule, history, max(repeat[1]),
+                datetime.now().astimezone().tzinfo or UTC)
+            if weekly is not None:
+                sources[key] = "weekly_mean"
+                return weekly
+        return repeat
+
+    def _price_band_series(
+        self, tariff_id: str | None, timestamps: list[datetime], estimated: list[bool],
+    ) -> tuple[list[float | None], list[float | None]]:
+        """The band of a tariff's estimated prices on the plan's *timestamps* (None without)."""
+        band = getattr(self, "_price_estimate_band", {}).get(tariff_id or "", {})
+        low: list[float | None] = []
+        high: list[float | None] = []
+        starts = sorted(band)
+        for ts, est in zip(timestamps, estimated):
+            i = bisect.bisect_right(starts, ts) - 1
+            # The slot of the tariff the plan step lies in (tariffs step by an hour at most).
+            edges = band[starts[i]] if est and i >= 0 and ts - starts[i] < timedelta(hours=1) else None
+            low.append(round(edges[0], 5) if edges else None)
+            high.append(round(edges[1], 5) if edges else None)
+        return low, high
+
     async def _build_tariff_zone_inputs(
         self,
     ) -> tuple[list[ForecastPoint], dict[datetime, bool], list[SecondaryTariffLoad]]:
@@ -6527,7 +6693,7 @@ class Application:
             return [], {}, []
         if not sched or not any(tp.price_eur_per_kwh > 0.001 for tp in sched):
             return [], {}, []
-        ext, est_ts = _extend_tariff_schedule_with_daily_repeat(sched, self._horizon)
+        ext, est_ts = await self._extend_tariff_schedule(sched, primary_id)
         primary_prices = [
             ForecastPoint(timestamp=tp.timestamp, value=tp.price_eur_per_kwh) for tp in ext
         ]
@@ -6578,7 +6744,7 @@ class Application:
                 # No price for this tariff: its load stays in the total
                 # consumption and is billed at the default price.
                 continue
-            t_ext, _ = _extend_tariff_schedule_with_daily_repeat(t_sched, self._horizon)
+            t_ext, _ = await self._extend_tariff_schedule(t_sched, tariff_id)
             secondary.append(
                 SecondaryTariffLoad(
                     tariff_id=tariff_id,
@@ -6634,7 +6800,7 @@ class Application:
             sched = await tariff.price_schedule(self._horizon)
             if not sched:
                 return [], {}
-            ext, est_ts = _extend_tariff_schedule_with_daily_repeat(sched, self._horizon)
+            ext, est_ts = await self._extend_tariff_schedule(sched, tariff_id)
             pts = [
                 ForecastPoint(timestamp=tp.timestamp, value=tp.price_eur_per_kwh)
                 for tp in ext

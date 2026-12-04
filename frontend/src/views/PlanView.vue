@@ -194,7 +194,21 @@ const priceTraces = computed(() => {
   const estimated: boolean[] = f.variable_price_is_estimated ?? []
   const ct = (v: number | null | undefined) => (v == null ? null : v * 100)
   const hover = '%{x|%a %H:%M}  %{y:.1f} ct/kWh<extra>%{fullData.name}</extra>'
+  // With a learned price forecast: the range 8 of 10 of its errors stayed in.
+  const variable = !!f.variable_prices?.length
+  const low: (number | null)[] = (variable ? f.variable_price_low : f.price_low) ?? []
+  const high: (number | null)[] = (variable ? f.variable_price_high : f.price_high) ?? []
+  const band = low.some(v => v != null)
+    ? [
+        { name: 'low', mode: 'lines', x: x.value, y: low.map(ct), line: { width: 0, shape: 'hv' },
+          connectgaps: false, hoverinfo: 'skip', showlegend: false },
+        { name: 'Where 8 of 10 prices landed', mode: 'lines', x: x.value, y: high.map(ct),
+          line: { width: 0, shape: 'hv' }, connectgaps: false, fill: 'tonexty',
+          fillcolor: withAlpha(c.import, 0.18), hoverinfo: 'skip', showlegend: false },
+      ]
+    : []
   return [
+    ...band,
     { name: 'Import', mode: 'lines', x: x.value, y: prices.map((p, i) => (estimated[i] ? null : ct(p))),
       line: { color: c.import, shape: 'hv' }, connectgaps: false, hovertemplate: hover },
     { name: 'Import, estimated', mode: 'lines', x: x.value, y: prices.map((p, i) => (estimated[i] ? ct(p) : null)),
@@ -203,6 +217,22 @@ const priceTraces = computed(() => {
     { name: 'Export', mode: 'lines', x: x.value, y: (f.export_prices ?? []).map(ct),
       line: { color: c.export, shape: 'hv' }, hovertemplate: hover },
   ]
+})
+
+// How the prices beyond the published ones were estimated.
+const estimateHint = computed(() => {
+  const f = forecast.value
+  if (!f) return ''
+  const variable = !!f.variable_prices?.length
+  const estimated: boolean[] = (variable ? f.variable_price_is_estimated : f.price_is_estimated) ?? []
+  if (!estimated.some(Boolean)) return ''
+  const source = variable ? f.variable_price_estimate_source : f.price_estimate_source
+  return ({
+    spot_forecast: 'Dotted: estimated by the learned price forecast; 8 of 10 of its estimates landed inside the shaded range.',
+    spot_weekly_mean: 'Dotted: estimated from the mean of the last week, until the price forecast is fitted.',
+    weekly_mean: 'Dotted: estimated from the mean of the last week.',
+    daily_repeat: 'Dotted: estimated by repeating the last day, flattened.',
+  } as Record<string, string>)[source] ?? 'Dotted: estimated, not published yet.'
 })
 
 // ── the plan per device, by what the devices are for ──
@@ -246,7 +276,10 @@ const groups = computed(() => PURPOSE_ORDER
       </div>
       <div class="panel">
         <h2>Electricity prices</h2>
-        <p class="panel-hint">What a kilowatt-hour costs from the grid and what it earns when fed in.</p>
+        <p class="panel-hint">
+          What a kilowatt-hour costs from the grid and what it earns when fed in.
+          <template v-if="estimateHint"> {{ estimateHint }}</template>
+        </p>
         <PlotlyChart :traces="priceTraces" :layout="{ yaxis: { title: 'ct/kWh' }, xaxis: XAXIS }" height="250px" />
       </div>
     </div>

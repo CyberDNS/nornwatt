@@ -339,6 +339,7 @@ class ForecastQuantity(str, Enum):
     """The physical quantity a ForecastProvider predicts."""
 
     PRICE = "price"
+    SPOT_PRICE = "spot_price"      # the bidding zone's day-ahead price, before a tariff's formula
     PV_GENERATION = "pv_generation"
     CONSUMPTION = "consumption"
 

@@ -19,7 +19,15 @@ in ``classificationSequence_AttributeInstanceComponent.position``.  Sequence 1
 is the SDAC day-ahead price (the one EPEX, Tibber and the public price
 sites show); the others are further price series for the same day, so only
 the lowest sequence is read.  A series without the element counts as
-sequence 1.  The sequence is not sent as a request parameter: zones with a
+sequence 1.
+
+The further series are not the same prices again: for DE-LU, sequence 2 is
+there before the SDAC result, also for days two and three ahead (on a Friday
+evening for Saturday to Monday), and differs from the result by 9 % on
+average (126 days of 2026).  It looks like an earlier auction held on working
+days.  It must never be taken for the day-ahead price, so a day that only
+has sequence 2 has no day-ahead price yet; the learned price forecast uses
+it as its estimate for such a day (``parse_a44_sequences``).  The sequence is not sent as a request parameter: zones with a
 single series (NL, FR, …) answer it with "no data".
 
 Cache
@@ -169,11 +177,25 @@ def _sequence(ts: ET.Element) -> int:
         return 1
 
 
-def parse_a44(xml: str | bytes) -> list[TariffPoint]:
+def parse_a44(xml: str | bytes, sequence: int | None = None) -> list[TariffPoint]:
     """Day-ahead prices in a ``Publication_MarketDocument``, EUR/kWh.
 
-    Returns ``[]`` for an ``Acknowledgement_MarketDocument`` with reason
-    999 (no data for the period); raises for other acknowledgements.
+    *sequence*: the classification sequence to read; None reads the lowest
+    one of the document.  Returns ``[]`` for an
+    ``Acknowledgement_MarketDocument`` with reason 999 (no data for the
+    period); raises for other acknowledgements.
+    """
+    by_seq = parse_a44_sequences(xml)
+    if sequence is None:
+        sequence = min(by_seq, default=1)
+    return by_seq.get(sequence, [])
+
+
+def parse_a44_sequences(xml: str | bytes) -> dict[int, list[TariffPoint]]:
+    """The price series of a ``Publication_MarketDocument`` by classification sequence, EUR/kWh.
+
+    ``{}`` for an ``Acknowledgement_MarketDocument`` with reason 999 (no data
+    for the period); raises for other acknowledgements.
     """
     try:
         root = ET.fromstring(xml)
@@ -184,17 +206,14 @@ def parse_a44(xml: str | bytes) -> list[TariffPoint]:
         reason = _child(root, "Reason")
         code, text = _text(reason, "code"), _text(reason, "text") or ""
         if code == "999":
-            return []
+            return {}
         raise EntsoeApiError(f"ENTSO-E refused the request ({code}): {text[:200]}")
     if kind != "Publication_MarketDocument":
         raise EntsoeApiError(f"unexpected answer {kind!r}")
 
-    segments: list[_Segment] = []
-    series = [(_sequence(ts), ts) for ts in _children(root, "TimeSeries")]
-    first = min((seq for seq, _ in series), default=1)
-    for seq, ts in series:
-        if seq != first:
-            continue  # a further price series of the same day, not the SDAC price
+    found: dict[int, list[_Segment]] = {}
+    for ts in _children(root, "TimeSeries"):
+        seq = _sequence(ts)
         for period in _children(ts, "Period"):
             interval = _child(period, "timeInterval")
             start_s, end_s = _text(interval, "start"), _text(interval, "end")
@@ -207,9 +226,12 @@ def parse_a44(xml: str | bytes) -> list[TariffPoint]:
                 if pos is not None and amount is not None:
                     prices[int(pos)] = float(amount)
             if prices:
-                segments.append(_Segment(_parse_time(start_s), _parse_time(end_s),
-                                         _parse_resolution(res_s), prices))
+                found.setdefault(seq, []).append(_Segment(
+                    _parse_time(start_s), _parse_time(end_s), _parse_resolution(res_s), prices))
+    return {seq: _points(segments) for seq, segments in found.items()}
 
+
+def _points(segments: list[_Segment]) -> list[TariffPoint]:
     # Finest resolution first; a coarser segment only fills what is not covered.
     segments.sort(key=lambda s: (s.step, s.start))
     covered: list[tuple[datetime, datetime]] = []
@@ -217,7 +239,7 @@ def parse_a44(xml: str | bytes) -> list[TariffPoint]:
     for seg in segments:
         if any(a <= seg.start and seg.end <= b for a, b in covered):
             continue  # a finer resolution has this span already
-        n =round((seg.end - seg.start) / seg.step)
+        n = round((seg.end - seg.start) / seg.step)
         last: float | None = None
         for pos in range(1, n + 1):
             last = seg.prices.get(pos, last)   # A03: a missing position repeats
@@ -229,6 +251,114 @@ def parse_a44(xml: str | bytes) -> list[TariffPoint]:
             by_ts[t] = last / 1000.0
         covered.append((seg.start, seg.end))
     return [TariffPoint(timestamp=t, price_eur_per_kwh=p) for t, p in sorted(by_ts.items())]
+
+
+def parse_quantities(xml: str | bytes) -> dict[str, dict[datetime, float]]:
+    """Quantities (MW) of a ``GL_MarketDocument`` (load or generation forecast).
+
+    Returns production type (``psrType``, ``""`` for load) → start of the
+    interval → MW; ``{}`` when there is no data for the period.  Positions
+    left out (solar at night) are simply missing.
+    """
+    try:
+        root = ET.fromstring(xml)
+    except ET.ParseError as exc:
+        raise EntsoeApiError(f"unreadable answer: {exc}") from exc
+    kind = _local(root.tag)
+    if kind == "Acknowledgement_MarketDocument":
+        reason = _child(root, "Reason")
+        code, text = _text(reason, "code"), _text(reason, "text") or ""
+        if code == "999":
+            return {}
+        raise EntsoeApiError(f"ENTSO-E refused the request ({code}): {text[:200]}")
+    out: dict[str, dict[datetime, float]] = {}
+    for ts in _children(root, "TimeSeries"):
+        psr = _text(_child(ts, "MktPSRType"), "psrType") or ""
+        series = out.setdefault(psr, {})
+        for period in _children(ts, "Period"):
+            start_s = _text(_child(period, "timeInterval"), "start")
+            res_s = _text(period, "resolution")
+            if not (start_s and res_s):
+                continue
+            start, step = _parse_time(start_s), _parse_resolution(res_s)
+            for point in _children(period, "Point"):
+                pos, qty = _text(point, "position"), _text(point, "quantity")
+                if pos is not None and qty is not None:
+                    series[start + (int(pos) - 1) * step] = float(qty)
+    return out
+
+
+#: Production types of the wind and solar forecast (document A69).
+PSR_SOLAR, PSR_WIND_OFFSHORE, PSR_WIND_ONSHORE = "B16", "B18", "B19"
+
+
+async def _request(http: httpx.AsyncClient, api_url: str, params: dict[str, Any]) -> bytes:
+    resp = await http.get(api_url, params=params)
+    if resp.status_code == 401:
+        raise EntsoeApiError("ENTSO-E rejected the API token (HTTP 401)")
+    if resp.status_code != 200 and "Acknowledgement_MarketDocument" not in resp.text:
+        raise EntsoeApiError(f"ENTSO-E API HTTP {resp.status_code}: {resp.text[:200]}")
+    return resp.content
+
+
+def _period(start: datetime, end: datetime) -> dict[str, str]:
+    return {"periodStart": start.astimezone(UTC).strftime("%Y%m%d%H%M"),
+            "periodEnd": end.astimezone(UTC).strftime("%Y%m%d%H%M")}
+
+
+async def fetch_prices(
+    http: httpx.AsyncClient, token: str, eic: str, start: datetime, end: datetime,
+    *, api_url: str = API_URL,
+) -> tuple[dict[datetime, float], dict[datetime, float]]:
+    """``(day-ahead prices, prices of the earlier auction)`` of *start* … *end*, EUR/MWh.
+
+    The day-ahead prices are classification sequence 1 only, the earlier
+    auction's sequence 2 (see the module docstring; empty for zones with one
+    series).  At most a year per request.
+    """
+    body = await _request(http, api_url, {
+        "securityToken": token, "documentType": "A44", "in_Domain": eic, "out_Domain": eic,
+        **_period(start, end)})
+    by_seq = parse_a44_sequences(body)
+
+    def series(seq: int) -> dict[datetime, float]:
+        return {p.timestamp: p.price_eur_per_kwh * 1000.0 for p in by_seq.get(seq, [])
+                if start <= p.timestamp < end}
+
+    return series(1), series(2)
+
+
+async def fetch_load_forecast(
+    http: httpx.AsyncClient, token: str, eic: str, start: datetime, end: datetime,
+    *, api_url: str = API_URL,
+) -> dict[datetime, float]:
+    """Day-ahead total load forecast (MW, document A65) of *start* … *end*."""
+    body = await _request(http, api_url, {
+        "securityToken": token, "documentType": "A65", "processType": "A01",
+        "outBiddingZone_Domain": eic, **_period(start, end)})
+    series = parse_quantities(body)
+    return {t: v for t, v in series.get("", {}).items() if start <= t < end}
+
+
+async def fetch_wind_solar_forecast(
+    http: httpx.AsyncClient, token: str, eic: str, start: datetime, end: datetime,
+    *, api_url: str = API_URL,
+) -> tuple[dict[datetime, float], dict[datetime, float]]:
+    """Day-ahead ``(wind, solar)`` generation forecast (MW, document A69).
+
+    Wind is onshore plus offshore.  Solar has no values at night.
+    """
+    body = await _request(http, api_url, {
+        "securityToken": token, "documentType": "A69", "processType": "A01",
+        "in_Domain": eic, **_period(start, end)})
+    series = parse_quantities(body)
+    wind: dict[datetime, float] = {}
+    for psr in (PSR_WIND_ONSHORE, PSR_WIND_OFFSHORE):
+        for t, v in series.get(psr, {}).items():
+            if start <= t < end:
+                wind[t] = wind.get(t, 0.0) + v
+    solar = {t: v for t, v in series.get(PSR_SOLAR, {}).items() if start <= t < end}
+    return wind, solar
 
 
 # ---------------------------------------------------------------------------

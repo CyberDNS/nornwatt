@@ -3,7 +3,7 @@
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export interface LearnedKind {
-  id: 'consumption' | 'pv' | 'thermal' | 'storage' | 'habits' | 'power'
+  id: 'consumption' | 'pv' | 'thermal' | 'storage' | 'habits' | 'power' | 'price'
   title: string
   about: string
 }
@@ -21,6 +21,8 @@ export const LEARNED_KINDS: LearnedKind[] = [
     about: 'How much energy each car uses per weekday, when it leaves and comes back and how often it is plugged in at night, from its SoC, odometer and charging sessions. Lets the planner charge ahead for the next days when that is cheaper.' },
   { id: 'power', title: 'Charging and discharging power',
     about: 'How much power each battery and car takes and gives at each SoC: most slow down when nearly full, many batteries also when nearly empty. Learned from the minutes they gave clearly less than Nornwatt asked for. Tells the planner how long a top-off really takes.' },
+  { id: 'price', title: 'Electricity prices',
+    about: 'The spot price of the days after the published day-ahead prices, learned from the price history and from the load, wind and solar power that weather forecasts imply. Gives the plan its estimated prices.' },
 ]
 
 export function learnedKind(item: any): LearnedKind['id'] {
@@ -49,6 +51,11 @@ export function learnedStatus(item: any): { cls: string, text: string } {
     if (s === 'observing') return { cls: 'pill-warn', text: 'Learned, plan uses max power' }
     if (s === 'collecting') return { cls: 'pill-warn', text: 'Collecting, no slowing down seen yet' }
     return { cls: 'pill-off', text: 'Not enough data yet' }
+  }
+  if (item?.kind === 'price') {
+    if (s === 'fitted') return { cls: 'pill-ok', text: 'Model active' }
+    if (s === 'weekly_mean') return { cls: 'pill-warn', text: 'Using the mean of the last week' }
+    return { cls: 'pill-off', text: 'No prices yet' }
   }
   if (item?.kind === 'thermal') {
     return s === 'learned'
@@ -80,6 +87,7 @@ export function learnedTitle(item: any): string {
     case 'storage': return 'Efficiency'
     case 'habits': return 'Driving habits'
     case 'power': return 'Power by SoC'
+    case 'price': return 'Spot price forecast'
     default: return 'Consumption forecast'
   }
 }
@@ -107,6 +115,13 @@ export function learnedHeadline(item: any): string {
   if (item.kind === 'power_curve') {
     const slows = (item.directions ?? []).filter((d: any) => d.tapers).map((d: any) => d.direction)
     return slows.length ? `slows down ${slows.join(' and ')}` : 'no slowing down seen'
+  }
+  if (item.kind === 'price') {
+    // Measured on published days once there is a week of them, else on the days it learned from.
+    const measured = (item.accuracy ?? []).find((a: any) => a.lead === 1)
+    if (measured && measured.days >= 7) return `±${(measured.mae / 10).toFixed(1)} ct/kWh one day ahead, measured`
+    const trained = (item.model?.leads ?? []).find((l: any) => l.lead === 1)
+    return trained ? `±${(trained.mae / 10).toFixed(1)} ct/kWh one day ahead` : 'no model yet'
   }
   if (item.kind === 'thermal') {
     const rmse = num(item.model?.rmse, 3)
