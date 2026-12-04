@@ -1,0 +1,186 @@
+<script setup lang="ts">
+import { computed, onMounted, ref } from 'vue'
+import { fetchLearned, refitLearned } from '../api.js'
+import { series, withAlpha } from '../lib/chartTheme'
+import { fmt, fmtDateTime } from '../lib/format'
+import { learnedStatus } from '../lib/learned'
+import { plotTime } from '../lib/plotTime'
+import PlotlyChart from './PlotlyChart.js'
+
+// The learned spot price forecast (an entry of /api/learned with kind
+// "price"): the estimates for the days after the published prices with the
+// range most errors stayed in, and how far off it was, per day ahead, on the
+// days whose prices are published by now.  The API gives EUR/MWh; shown in
+// ct/kWh like every other price.
+/* eslint-disable @typescript-eslint/no-explicit-any */
+const props = defineProps<{ id: string }>()
+const item = ref<any | null>(null)
+const error = ref('')
+const busy = ref(false)
+
+async function load() {
+  try {
+    const rows = await fetchLearned({ deviceId: props.id })
+    item.value = rows.find((r: any) => r.id === props.id) ?? null
+    error.value = ''
+  } catch (e) {
+    error.value = String((e as Error).message ?? e)
+  }
+}
+onMounted(load)
+
+async function refit() {
+  if (busy.value) return
+  busy.value = true
+  try {
+    await refitLearned(props.id)
+    await load()
+  } catch (e) {
+    error.value = String((e as Error).message ?? e)
+  } finally {
+    busy.value = false
+  }
+}
+
+const ct = (eurMwh: number | null | undefined) => (eurMwh == null ? null : eurMwh / 10)
+const status = computed(() => learnedStatus(item.value))
+const fittedAt = computed(() => (item.value?.model?.fitted_at ? fmtDateTime(item.value.model.fitted_at) : '—'))
+const HOVER = '%{x|%a %H:%M}  %{y:.1f} ct/kWh<extra>%{fullData.name}</extra>'
+
+const forecastTraces = computed(() => {
+  const f = item.value?.forecast
+  if (!f) return []
+  const c = series()
+  const est: any[] = f.estimates ?? []
+  const x = est.map(e => plotTime(e.t))
+  const banded = est.some(e => e.low != null)
+  return [
+    { name: 'Published', mode: 'lines', x: (f.published ?? []).map((p: any) => plotTime(p.t)),
+      y: (f.published ?? []).map((p: any) => ct(p.price)), line: { color: c.import, shape: 'hv' }, hovertemplate: HOVER },
+    ...(banded
+      ? [
+          { name: 'low', mode: 'lines', x, y: est.map(e => ct(e.low)), line: { width: 0, shape: 'hv' },
+            hoverinfo: 'skip', showlegend: false },
+          { name: 'Where 8 of 10 prices landed', mode: 'lines', x, y: est.map(e => ct(e.high)),
+            line: { width: 0, shape: 'hv' }, fill: 'tonexty', fillcolor: withAlpha(c.import, 0.18), hoverinfo: 'skip' },
+        ]
+      : []),
+    { name: 'Estimated', mode: 'lines', x, y: est.map(e => ct(e.price)),
+      line: { color: c.import, dash: 'dot', shape: 'hv' }, hovertemplate: HOVER },
+  ]
+})
+
+// Per day ahead: measured on the days published since, and on the days it learned from.
+const rows = computed(() => {
+  const measured = new Map<number, any>((item.value?.accuracy ?? []).map((a: any) => [a.lead, a]))
+  const trained = new Map<number, any>((item.value?.model?.leads ?? []).map((l: any) => [l.lead, l]))
+  const leads = [...new Set([...measured.keys(), ...trained.keys()])].sort((a, b) => a - b)
+  return leads.map((lead) => {
+    const m = measured.get(lead)
+    return {
+      lead,
+      days: m?.days ?? 0,
+      mae: ct(m?.mae),
+      pct: m ? (100 * m.mae) / Math.max(m.mean_price, 1) : null,
+      repeat: ct(m?.repeat_mae),
+      trained: ct(trained.get(lead)?.mae),
+    }
+  })
+})
+const leadName = (lead: number) => (lead === 1 ? '1st day' : lead === 2 ? '2nd day' : lead === 3 ? '3rd day' : `${lead}th day`)
+
+// The last days: the real prices and what was estimated one and two days ahead.
+const recentTraces = computed(() => {
+  const recent: any[] = item.value?.recent ?? []
+  if (!recent.length) return []
+  const c = series()
+  const x: string[] = []
+  const real: (number | null)[] = []
+  const lead1: (number | null)[] = []
+  const lead2: (number | null)[] = []
+  for (const day of recent) {
+    const start = new Date(`${day.date}T00:00:00`).getTime()
+    day.real.forEach((v: number, i: number) => {
+      x.push(plotTime(new Date(start + i * 900_000).toISOString()))
+      real.push(ct(v))
+      lead1.push(ct(day.leads?.['1']?.[i]))
+      lead2.push(ct(day.leads?.['2']?.[i]))
+    })
+  }
+  return [
+    { name: 'Published', mode: 'lines', x, y: real, line: { color: c.import, shape: 'hv' }, hovertemplate: HOVER },
+    { name: 'Estimated 1 day ahead', mode: 'lines', x, y: lead1, connectgaps: false,
+      line: { color: c.export, dash: 'dot', shape: 'hv' }, hovertemplate: HOVER },
+    { name: 'Estimated 2 days ahead', mode: 'lines', x, y: lead2, connectgaps: false,
+      line: { color: c.solar, dash: 'dot', shape: 'hv' }, hovertemplate: HOVER },
+  ]
+})
+const XAXIS = { type: 'date', tickformat: '%a %H:%M' }
+// Days ENTSO-E already lists the prices of an earlier auction for.
+const usesAuction = computed(() => (item.value?.forecast?.estimates ?? []).some((e: any) => e.source === 'auction'))
+</script>
+
+<template>
+  <div class="learned" data-testid="price-forecast">
+    <div v-if="error" class="ev-error">{{ error }}</div>
+    <div v-if="!item && !error" class="text-muted-foreground py-2 text-sm">Loading…</div>
+    <template v-if="item">
+      <div class="learn-head">
+        <span :class="['pill', status.cls]">{{ status.text }}</span>
+        <span class="learn-spacer"></span>
+        <span class="stamp">Fitted {{ fittedAt }}</span>
+        <button class="btn btn-neutral" :disabled="busy" @click="refit">
+          {{ busy ? 'Refitting…' : 'Refit now' }}
+        </button>
+      </div>
+      <div v-if="item.last_error" class="footnote">Last update failed: {{ item.last_error }}</div>
+
+      <div class="row2">
+        <div class="subpanel">
+          <h3>Spot price, published and estimated ({{ item.zone }})</h3>
+          <PlotlyChart :traces="forecastTraces" :layout="{ yaxis: { title: 'ct/kWh' }, xaxis: XAXIS }" height="260px" data-testid="price-forecast-chart" />
+          <div class="footnote">
+            The spot price of the bidding zone, without fees and taxes. Each tariff that follows it gets its
+            estimated prices from these.
+            <template v-if="usesAuction">
+              The first estimated days are the prices of an earlier auction that ENTSO-E already lists for
+              them; the days after come from the model.
+            </template>
+            <template v-if="item.status === 'weekly_mean'">
+              Estimated with the mean of the last week per time of day{{ item.has_weather_model ? ' until the model is fitted' : ': the model with weather forecasts is not available for this zone' }}.
+            </template>
+          </div>
+        </div>
+        <div class="subpanel">
+          <h3>How far off it was</h3>
+          <table data-testid="price-forecast-accuracy">
+            <thead>
+              <tr><th>After the published days</th><th>Measured</th><th>Repeating the last day</th><th>On the days learned from</th></tr>
+            </thead>
+            <tbody>
+              <tr v-for="r in rows" :key="r.lead">
+                <td>{{ leadName(r.lead) }}</td>
+                <td>
+                  <template v-if="r.days">± {{ fmt(r.mae, 1) }} ct ({{ fmt(r.pct, 0) }} %) · {{ r.days }} {{ r.days === 1 ? 'day' : 'days' }}</template>
+                  <template v-else>not yet</template>
+                </td>
+                <td>{{ r.repeat == null ? '—' : `± ${fmt(r.repeat, 1)} ct` }}</td>
+                <td>{{ r.trained == null ? '—' : `± ${fmt(r.trained, 1)} ct` }}</td>
+              </tr>
+            </tbody>
+          </table>
+          <div class="footnote">
+            Mean error per quarter hour in ct/kWh. Measured: the first estimate made for a day against the
+            prices published for it later, over the last 90 days. Repeating the last day: what the estimate
+            without this forecast would have been off by on the same days.
+          </div>
+        </div>
+      </div>
+
+      <div v-if="recentTraces.length" class="subpanel">
+        <h3>The last days: published and what was estimated before</h3>
+        <PlotlyChart :traces="recentTraces" :layout="{ yaxis: { title: 'ct/kWh' }, xaxis: { type: 'date', tickformat: '%d.%m.' } }" height="260px" />
+      </div>
+    </template>
+  </div>
+</template>

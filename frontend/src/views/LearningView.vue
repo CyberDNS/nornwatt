@@ -5,9 +5,10 @@ import type { Status } from '../composables/usePowerFlow'
 import { computed, inject, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { fetchLearned } from '../api.js'
+import PriceForecast from '../components/PriceForecast.vue'
 import { labelOf } from '../composables/useStatus.js'
 import { deviceLink, learnedDeviceId } from '../lib/deviceLinks'
-import { learnedHeadline, learnedStatus, learnedTitle } from '../lib/learned'
+import { LEARNED_KINDS, learnedHeadline, learnedStatus, learnedTitle } from '../lib/learned'
 import { PURPOSE_ORDER, PURPOSE_TITLES, purposeOf } from '../lib/purposes'
 import { vehicles } from '../stores/inventory'
 
@@ -46,8 +47,11 @@ const ABOUT: Record<string, string> = {
   heating_cooling: 'How much heating and cooling consume per day, from the outdoor temperature and the kind of day; and for the loads Nornwatt runs, how fast their value drifts while idle and moves while running.',
   appliance: 'Daily energy per consumer from the kind of day, spread over the day with a learned hourly shape. Feeds the consumption forecast.',
 }
+// A price forecast belongs to no device: it has its own panel with its charts.
+const priceItems = computed(() => items.value.filter(i => i.kind === 'price'))
+const PRICE_KIND = LEARNED_KINDS.find(k => k.id === 'price')!
 const groups = computed(() => PURPOSE_ORDER
-  .map(p => ({ id: p, title: PURPOSE_TITLES[p], about: ABOUT[p] ?? '', items: items.value.filter(i => purpose(i) === p) }))
+  .map(p => ({ id: p, title: PURPOSE_TITLES[p], about: ABOUT[p] ?? '', items: items.value.filter(i => i.kind !== 'price' && purpose(i) === p) }))
   .filter(g => g.items.length))
 
 const counts = computed(() => {
@@ -81,6 +85,11 @@ const name = (item: any) => item.label ?? labelOf(learnedDeviceId(item))
         Learned from what was measured: {{ counts.ok }} of {{ counts.total }} models are in use by the planner.
         Open a device for the charts: what was learned under Past, the forecast it gives under Future.
       </p>
+      <div v-for="i in priceItems" :key="i.id" class="panel full" data-testid="learned-price">
+        <h2>{{ PRICE_KIND.title }} <span class="link-row-sub">· {{ learnedHeadline(i) }}</span></h2>
+        <p class="panel-hint">{{ PRICE_KIND.about }}</p>
+        <PriceForecast :id="i.id" />
+      </div>
       <div v-for="g in groups" :key="g.id" class="panel full" :data-testid="'learned-' + g.id">
         <h2>{{ g.title }}</h2>
         <p class="panel-hint">{{ g.about }}</p>

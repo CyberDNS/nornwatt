@@ -79,6 +79,8 @@ class Overrides:
     storage: dict[str, StorageConstraints] = field(default_factory=dict)
     threshold: dict[str, Any] = field(default_factory=dict)
     source: str | None = None
+    #: Any other change to the recorded inputs of a plan (e.g. other estimated prices).
+    transform: Callable[[OptimizationContext], OptimizationContext] | None = None
 
     def optimizer(self, site: Mapping[str, Any]) -> MilpHigsOptimizer:
         return MilpHigsOptimizer(
@@ -97,7 +99,9 @@ class Overrides:
                 self.threshold.get(tc.device_id, tc) for tc in context.threshold_constraints]
         if self.horizon is not None:
             changes["horizon"] = min(context.horizon, self.horizon)
-        return dataclasses.replace(context, **changes) if changes else context
+        if changes:
+            context = dataclasses.replace(context, **changes)
+        return self.transform(context) if self.transform is not None else context
 
 
 class _AnySecret:
