@@ -134,6 +134,26 @@ SECTION_SCHEMAS: dict[str, SectionSchema] = {
                                        description="How close to the best possible plan the "
                                                    "result must be. A smaller value takes "
                                                    "longer to compute"),
+                "outlook_hours": ParamSpec(
+                    float, minimum=0, maximum=168, default=120, label="Outlook (h)",
+                    description="How far past the planning horizon the plan looks, in "
+                                "coarse steps on estimated prices: a car with a deadline in "
+                                "three days charges on the cheapest of those days, and the "
+                                "batteries are filled for an expensive day ahead. Needs a "
+                                "spot price forecast; reaches as far as it and the PV "
+                                "forecast do. 0 turns it off"),
+                "outlook_step_minutes": ParamSpec(
+                    int, minimum=15, maximum=240, default=60, advanced=True,
+                    label="Outlook slot length (min)",
+                    description="Length of one step of the outlook, a multiple of the slot "
+                                "length"),
+                "outlook_price_margin": ParamSpec(
+                    float, minimum=0, maximum=1, default=0.0, advanced=True,
+                    label="Caution with estimated prices",
+                    description="Which price the outlook plans with: 0 is the estimate, 1 "
+                                "the upper edge of its range. Above 0 the plan buys "
+                                "earlier rather than wait for a cheaper day that is only "
+                                "estimated"),
                 "algorithm": ParamSpec(str, legacy=True, description="Only 'milp' exists; not used"),
             },
         ),

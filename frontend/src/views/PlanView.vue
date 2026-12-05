@@ -7,6 +7,7 @@ import { planning, planVersion } from '../composables/useStatus.js'
 import { series, withAlpha } from '../lib/chartTheme'
 import { deviceLink } from '../lib/deviceLinks'
 import { fmtDateTime } from '../lib/format'
+import { outlookDays, outlookSeries } from '../lib/outlook'
 import { plotTime } from '../lib/plotTime'
 import { PURPOSE_ORDER, PURPOSE_TITLES, purposeOf } from '../lib/purposes'
 
@@ -149,6 +150,38 @@ const flowLayout = computed(() => ({
   ],
 }))
 
+// ── the outlook: the days after the plan, in coarse steps on estimated prices ──
+const outlook = computed(() => outlookSeries(plan.value?.outlook ?? []))
+const outlookRange = computed(() => outlookDays(plan.value?.outlook ?? []))
+const outlookTraces = computed(() => {
+  const o = outlook.value
+  if (!o.mid.length) return []
+  const c = series()
+  const at = o.mid.map(plotTime)
+  const down = (y: number[]) => y.map(v => -v)
+  const bar = (name: string, y: number[], color: string) => ({
+    name, type: 'bar', x: at, y, width: o.widthMs, marker: { color }, customdata: y.map(Math.abs),
+    hovertemplate: '%{x|%a %H:%M}  %{customdata:.2f} kW<extra>%{fullData.name}</extra>',
+  })
+  return [
+    bar('Solar', o.solar, c.solar),
+    bar('From the batteries', o.fromBatteries, c.battery),
+    bar('From the grid', o.fromGrid, c.import),
+    bar('House', down(o.house), c.home),
+    ...(has(o.cars) ? [bar('Cars', down(o.cars), c.car)] : []),
+    bar('Into the batteries', down(o.intoBatteries), withAlpha(c.battery, 0.5)),
+    ...(has(o.toGrid) ? [bar('To the grid', down(o.toGrid), c.export)] : []),
+    { name: 'Import price, estimated', mode: 'lines', x: o.priceX.map(plotTime), y: o.priceCt, yaxis: 'y2',
+      line: { color: c.neutral, dash: 'dot', width: 1.6 },
+      hovertemplate: '%{x|%a %H:%M}  %{y:.1f} ct/kWh<extra>%{fullData.name}</extra>' },
+  ]
+})
+const outlookLayout = computed(() => ({
+  yaxis: { title: 'kW', zeroline: true },
+  yaxis2: { title: 'ct/kWh', overlaying: 'y', side: 'right', showgrid: false, rangemode: 'tozero' },
+  xaxis: { type: 'date', tickformat: '%a %H', tickangle: 0 }, bargap: 0,
+}))
+
 // ── the forecasts the plan is built on ──
 const SHADES = [0.75, 0.45, 0.28, 0.6]
 const forecastTraces = computed(() => {
@@ -282,6 +315,17 @@ const groups = computed(() => PURPOSE_ORDER
         </p>
         <PlotlyChart :traces="priceTraces" :layout="{ yaxis: { title: 'ct/kWh' }, xaxis: XAXIS }" height="250px" />
       </div>
+    </div>
+
+    <div v-if="outlookTraces.length" class="full panel" data-testid="plan-outlook">
+      <h2>Outlook: {{ outlookRange }}</h2>
+      <p class="panel-hint">
+        What the plan expects to do in the days after it, in hourly steps on estimated prices. The plan above
+        already counts on it: a car that has until then charges on the cheapest of these days, and the
+        batteries are filled now for an expensive day ahead. Nothing here is fixed; every new plan decides
+        these days again, with the prices and forecasts it has by then.
+      </p>
+      <PlotlyChart :traces="outlookTraces" :layout="outlookLayout" barmode="relative" height="280px" />
     </div>
 
     <div v-for="g in groups" :key="g.id" class="full panel" :data-testid="'plan-' + g.id">

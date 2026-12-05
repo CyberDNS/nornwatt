@@ -110,7 +110,11 @@ def build_mcp_server(api: FastAPI) -> MCPServer:
         stored energy, prices, marginal price), predicted economics and the
         control intents, each with the reason for it ('reason'), the
         constraints limiting it ('binding_constraints') and, for batteries,
-        the value of one more kWh stored ('energy_value_eur_per_kwh')."""
+        the value of one more kWh stored ('energy_value_eur_per_kwh').
+        'outlook': the flows of the days after the plan in coarse steps
+        (each with its 'hours'), on estimated prices; the plan counts on
+        them (a deadline or an expensive day after its horizon) but only the
+        plan itself is carried out."""
         return await get("/api/plan", detail="true")
 
     @mcp.tool(annotations=_READ_ONLY)

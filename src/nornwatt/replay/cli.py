@@ -20,7 +20,7 @@ import asyncio
 import json
 import logging
 import sys
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -117,6 +117,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--from", dest="start", required=True)
     parser.add_argument("--to", dest="end", required=True)
     parser.add_argument("--config", help="alternative config.yaml")
+    parser.add_argument("--outlook-hours", type=float,
+                        help="plan with at most this much of the recorded outlook after the "
+                             "horizon (0 = without it)")
+    parser.add_argument("--outlook-price-margin", type=float,
+                        help="plan the outlook this far (0 … 1) towards the upper edge of the "
+                             "estimated prices' band")
     parser.add_argument("-i", "--identity", help="identity file for an encrypted bundle")
     parser.add_argument("--json", help="write the full result to this file")
     parser.add_argument("-q", "--quiet", action="store_true", help="no progress")
@@ -126,6 +132,10 @@ def main(argv: list[str] | None = None) -> int:
     start, end = _when(args.start), _when(args.end)
     source = open_source(args.source, args.identity)
     overrides = load_overrides(args.config) if args.config else Overrides()
+    if args.outlook_hours is not None:
+        overrides.outlook = timedelta(hours=args.outlook_hours)
+    if args.outlook_price_margin is not None:
+        overrides.outlook_price_margin = args.outlook_price_margin
 
     def tick(*_: Any) -> None:
         if not args.quiet:

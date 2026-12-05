@@ -485,6 +485,26 @@ def _infer_effective_horizon(
     return step_td * n_steps
 
 
+def _infer_outlook(
+    forecasts: dict[ForecastQuantity, list[ForecastPoint]],
+    horizon: timedelta,
+    cap: timedelta,
+    now: datetime | None = None,
+) -> timedelta:
+    """How far the outlook after *horizon* can reach: to the last price and
+    the last PV forecast point (a site without a PV forecast: the last
+    price), at most *cap*.  Zero when the data ends with the horizon."""
+    now = now or datetime.now(UTC)
+    limits = [
+        max(p.timestamp for p in pts)
+        for quantity in (ForecastQuantity.PRICE, ForecastQuantity.PV_GENERATION)
+        if (pts := forecasts.get(quantity))
+    ]
+    if not forecasts.get(ForecastQuantity.PRICE):
+        return timedelta(0)
+    return max(timedelta(0), min(min(limits) - now - horizon, cap))
+
+
 #: Window after the planning horizon whose PV surplus counts as refill.
 _REFILL_WINDOW = timedelta(hours=24)
 
@@ -1140,6 +1160,11 @@ class Application:
         )
         horizon_h = int(opt.get("horizon_hours", 24))
         self._horizon = timedelta(hours=horizon_h)
+        # Days after the plan that are planned along in coarse steps, as far
+        # as a spot price forecast and the PV forecast reach (#110).  0 = none.
+        self._outlook = timedelta(hours=max(0.0, float(opt.get("outlook_hours", 120))))
+        # How far prices and forecasts are asked for.
+        self._forecast_span = self._horizon + self._outlook
 
         # 2 — Build devices / tariffs / topology (shared connection pool)
         SharedPool.begin_build()
@@ -1177,9 +1202,14 @@ class Application:
         composition = compose(self._cfg.devices, plugin_registry.param_defaults)
         self._storage_constraints = composition.storage_constraints
         self._threshold_constraints = composition.threshold_constraints
+        outlook_settings = {
+            "outlook_step_minutes": int(opt.get("outlook_step_minutes", 60)),
+            "outlook_price_margin": float(opt.get("outlook_price_margin", 0.0)),
+        }
         self._optimizer = MilpHigsOptimizer(
             step_minutes=int(opt.get("step_minutes", 60)),
             precision=float(opt.get("precision", 0.5)),
+            **outlook_settings,
         )
         # Coarse-but-instant optimizer for the first pass after startup:
         # publishes a plan within ~a second so the UI is never empty while
@@ -1187,6 +1217,7 @@ class Application:
         self._fast_optimizer = MilpHigsOptimizer(
             step_minutes=int(opt.get("step_minutes", 60)),
             precision=0.0,
+            **outlook_settings,
         )
 
         # 7 — Ledger + control loop
@@ -2205,7 +2236,7 @@ class Application:
         """PV surplus each battery can take in during the 24 h after the
         plan (see ``_battery_refill_kwh``); empty when unknown."""
         start = datetime.now(UTC) + effective_horizon
-        span = effective_horizon + _REFILL_WINDOW + timedelta(hours=1)
+        span = max(effective_horizon, self._forecast_span) + _REFILL_WINDOW + timedelta(hours=1)
         providers = [
             p for p in self._forecast_providers
             if getattr(p, "quantity", None) in (ForecastQuantity.PV_GENERATION, ForecastQuantity.CONSUMPTION)
@@ -2285,7 +2316,9 @@ class Application:
                             sc.device_id, stored_kwh, derived_soc,
                         )
 
-        forecasts = await _collect_forecasts(self._forecast_providers, self._horizon)
+        # Prices and forecasts are asked for the horizon and the outlook after
+        # it; the horizon itself is still capped at ``horizon_hours`` below.
+        forecasts = await _collect_forecasts(self._forecast_providers, self._forecast_span)
 
         # Price the plan per metering zone: the default tariff's price is what
         # every flexible device pays, and consumers on another tariff (e.g. a
@@ -2294,10 +2327,20 @@ class Application:
             primary_prices,
             price_estimated_by_ts,
             secondary_loads,
-        ) = await self._build_tariff_zone_inputs()
+        ) = await self._build_tariff_zone_inputs(self._forecast_span)
         if primary_prices:
             forecasts[ForecastQuantity.PRICE] = primary_prices
         self._last_price_estimated_by_ts = price_estimated_by_ts
+        # Only a spot price forecast says something about the days after the
+        # plan; a repeated day or the last week's mean does not (no outlook).
+        primary_key = self._cfg.default_tariff_id or ""
+        price_reaches_ahead = bool(primary_prices) and getattr(
+            self, "_price_estimate_source", {}).get(primary_key) == "spot_forecast"
+        price_high = [
+            ForecastPoint(timestamp=ts, value=high)
+            for ts, (_low, high) in sorted(
+                getattr(self, "_price_estimate_band", {}).get(primary_key, {}).items())
+        ]
 
         # UI chart series: keep a dedicated variable-only import price curve
         # (e.g. Tibber spot) so the chart is not blended with flat tariffs.
@@ -2332,7 +2375,7 @@ class Application:
             estimated_prices=self._last_price_estimated_by_ts, pv_points=len(pv_points),
             horizon=self._horizon,
         )
-        pv_ext, pv_est_ts = _extend_forecast_points_with_daily_repeat(pv_points, self._horizon)
+        pv_ext, pv_est_ts = _extend_forecast_points_with_daily_repeat(pv_points, self._forecast_span)
         if pv_ext:
             forecasts[ForecastQuantity.PV_GENERATION] = pv_ext
         self._last_pv_estimated_by_ts = {
@@ -2347,6 +2390,12 @@ class Application:
         effective_horizon = _infer_effective_horizon(
             forecasts, self._optimizer._step_min, self._horizon
         )
+        outlook = (
+            _infer_outlook(forecasts, effective_horizon, self._outlook)
+            if price_reaches_ahead and self._outlook > timedelta(0) else timedelta(0)
+        )
+        if outlook < timedelta(minutes=self._optimizer._outlook_step_min):
+            outlook = timedelta(0)
 
         # Compute active EV goals from current SoC + weekly plan/overrides.
         # Disabled chargepoints are excluded from planning and control;
@@ -2445,14 +2494,14 @@ class Application:
                 ],
             )
 
-        thermal_models, ambient_forecasts = await self._thermal_inputs(effective_horizon)
+        thermal_models, ambient_forecasts = await self._thermal_inputs(effective_horizon + outlook)
         storage_constraints = self._planning_storage_constraints(refit=True)
         self._schedule_history_imports()
         for tracker in self._savings_trackers():
             tracker.set_batteries(storage_constraints)
         if self._projection is not None:
             self._projection.set_batteries(storage_constraints)
-        battery_refill = await self._battery_refill(effective_horizon, storage_constraints)
+        battery_refill = await self._battery_refill(effective_horizon + outlook, storage_constraints)
         context = OptimizationContext(
             device_states=device_states,
             storage_constraints=storage_constraints,
@@ -2467,6 +2516,8 @@ class Application:
             tariffs=self._tariffs,
             forecasts=forecasts,
             horizon=effective_horizon,
+            outlook=outlook,
+            price_high=price_high if outlook else [],
             battery_cost_basis=self._ledger.all_cost_bases(),
             battery_refill_kwh=battery_refill,
             ev_charging_goals=planned_goals,
@@ -2512,7 +2563,8 @@ class Application:
             return
         self._alerts.plan_made(hit_time_limit=self._optimizer.last_hit_time_limit)
 
-        _log.info("New plan: %d intents  horizon=%s  (cap=%s)", len(plan.intents), effective_horizon, self._horizon)
+        _log.info("New plan: %d intents  horizon=%s  (cap=%s)  outlook=%s (%d steps)",
+                  len(plan.intents), effective_horizon, self._horizon, outlook, len(plan.outlook))
         await self._bus.publish(PlanUpdatedEvent(plan=plan))
         await self._bus.flush()
 
@@ -2557,6 +2609,8 @@ class Application:
                 "grid_meter_id": self._grid_meter_id,
                 "step_minutes": int(opt.get("step_minutes", 60)),
                 "precision": float(opt.get("precision", 0.5)),
+                "outlook_step_minutes": int(opt.get("outlook_step_minutes", 60)),
+                "outlook_price_margin": float(opt.get("outlook_price_margin", 0.0)),
                 "pv_opportunity_price": self._pv_opportunity_price,
             }))
         except Exception as exc:  # noqa: BLE001 — a plan without inputs beats none
@@ -4487,6 +4541,13 @@ class Application:
             return {
                 "created_at": plan.created_at.isoformat(),
                 "step_minutes": plan.step_minutes,
+                # The days after the plan in coarse steps (each with its
+                # ``hours``), on estimated prices: what the plan expects to do
+                # there.  Not followed; the next plans decide those days.
+                "outlook": [
+                    f.model_dump(mode="json") for f in plan.outlook
+                    if start is None and end is None
+                ],
                 # Solved site flows (effective PV incl. live floor, grid
                 # import/export) — the UI should use these instead of
                 # re-deriving import from the raw forecast series.
@@ -6595,6 +6656,7 @@ class Application:
 
     async def _extend_tariff_schedule(
         self, schedule: list[TariffPoint], tariff_id: str | None = None,
+        horizon: timedelta | None = None,
     ) -> tuple[list[TariffPoint], set[datetime]]:
         """A tariff schedule extended with estimated prices beyond the published ones.
 
@@ -6602,8 +6664,9 @@ class Application:
         when one is configured and the tariff follows that spot price; the
         mean of the last week's prices of the tariff per time of day, once
         four days of them have been seen; the last day repeated at half its
-        swing.
+        swing.  *horizon*: how far (default: the planning horizon).
         """
+        horizon = horizon or self._horizon
         history: dict[datetime, float] = {}
         sources: dict[str, str] = self.__dict__.setdefault("_price_estimate_source", {})
         bands: dict[str, dict[datetime, tuple[float, float]]] = self.__dict__.setdefault(
@@ -6625,7 +6688,7 @@ class Application:
             try:
                 curve = await provider.spot_curve()
                 ext = _extend_tariff_schedule_with_spot_forecast(
-                    schedule, curve, self._horizon, band=band) if curve is not None else None
+                    schedule, curve, horizon, band=band) if curve is not None else None
             except Exception as exc:  # noqa: BLE001 — estimating must never break planning
                 _log.warning("Spot price forecast %r failed: %s",
                              getattr(provider, "forecast_id", "?"), exc)
@@ -6635,7 +6698,7 @@ class Application:
                 if band:
                     bands[key] = band
                 return ext
-        repeat = _extend_tariff_schedule_with_daily_repeat(schedule, self._horizon)
+        repeat = _extend_tariff_schedule_with_daily_repeat(schedule, horizon)
         sources[key] = "daily_repeat"
         if repeat[1] and history:
             # The same slots as the repeat would fill, from the week instead of one day.
@@ -6664,7 +6727,7 @@ class Application:
         return low, high
 
     async def _build_tariff_zone_inputs(
-        self,
+        self, horizon: timedelta | None = None,
     ) -> tuple[list[ForecastPoint], dict[datetime, bool], list[SecondaryTariffLoad]]:
         """Return the optimizer's price inputs, split by metering zone.
 
@@ -6681,19 +6744,23 @@ class Application:
 
         Returns ``([], {}, [])`` when the default tariff has no usable price
         schedule; the caller then falls back to any tariff with prices.
+
+        *horizon*: how far prices and loads are asked for and estimated
+        (default: the planning horizon).
         """
+        horizon = horizon or self._horizon
         primary_id = self._cfg.default_tariff_id
         primary = self._tariffs.get(primary_id) if primary_id else None
         if primary is None:
             return [], {}, []
         try:
-            sched = await primary.price_schedule(self._horizon)
+            sched = await primary.price_schedule(horizon)
         except Exception as exc:  # noqa: BLE001
             _log.debug("Default tariff %r has no price schedule: %s", primary_id, exc)
             return [], {}, []
         if not sched or not any(tp.price_eur_per_kwh > 0.001 for tp in sched):
             return [], {}, []
-        ext, est_ts = await self._extend_tariff_schedule(sched, primary_id)
+        ext, est_ts = await self._extend_tariff_schedule(sched, primary_id, horizon)
         primary_prices = [
             ForecastPoint(timestamp=tp.timestamp, value=tp.price_eur_per_kwh) for tp in ext
         ]
@@ -6723,7 +6790,7 @@ class Application:
                     )
                 if provider is None or provider.quantity != ForecastQuantity.CONSUMPTION:
                     continue
-                pts = await provider.get_forecast(self._horizon)
+                pts = await provider.get_forecast(horizon)
             except Exception as exc:  # noqa: BLE001
                 _log.debug("Could not build forecast for %s: %s", device_id, exc)
                 continue
@@ -6737,14 +6804,14 @@ class Application:
             if not loads:
                 continue
             try:
-                t_sched = await self._tariffs[tariff_id].price_schedule(self._horizon)
+                t_sched = await self._tariffs[tariff_id].price_schedule(horizon)
             except Exception:  # noqa: BLE001
                 t_sched = None
             if not t_sched:
                 # No price for this tariff: its load stays in the total
                 # consumption and is billed at the default price.
                 continue
-            t_ext, _ = await self._extend_tariff_schedule(t_sched, tariff_id)
+            t_ext, _ = await self._extend_tariff_schedule(t_sched, tariff_id, horizon)
             secondary.append(
                 SecondaryTariffLoad(
                     tariff_id=tariff_id,

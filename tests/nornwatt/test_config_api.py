@@ -298,7 +298,7 @@ async def test_settings_section_is_changed_in_place(running) -> None:
     assert bad.status_code == 422
     assert bad.json()["detail"]["errors"] == [
         ("optimizer: unknown setting 'horizon' (allowed: horizon_hours, step_minutes, precision, "
-         "algorithm)")
+         "outlook_hours, outlook_step_minutes, outlook_price_margin, algorithm)")
     ]
 
 

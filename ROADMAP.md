@@ -162,7 +162,9 @@ rules in `RELEASE.md` (#137). Left:
 ## Next: plan quality
 
 - [ ] Baseline shape scaled by day length / season (left out of #65)
-- [ ] Multi-day price forecasts and a long-horizon (strategic) planning layer above the 48 h MILP (#110)
+- [x] Multi-day price forecasts (#205) and an outlook on the days after the plan: the same MILP in hourly steps on estimated prices, for deadlines and expensive days after the horizon (#110)
+- [ ] Cars over several days: every target of the week and the driving in between in one plan (follows #110, #111)
+- [ ] Outlook: choose the caution with estimated prices by replay over several weeks of recorded outlooks (#110)
 - [ ] MILP scalability: instrumentation, fewer binaries, warm start, coarser far horizon (#72); not urgent since `precision: 0.1`
 
 ## Later: features

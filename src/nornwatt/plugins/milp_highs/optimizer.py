@@ -67,6 +67,21 @@ Inputs from OptimizationContext
 * ``tariffs``              — used as a fallback for prices when no PRICE
                              forecast is present.
 * ``horizon``              — planning window (default 24 h).
+* ``outlook``              — time after the horizon planned in coarse steps.
+
+Outlook (#110)
+--------------
+The steps of ``step_minutes`` cover ``context.horizon``; this is the plan the
+control loop follows.  ``context.outlook`` adds the days after it in steps of
+``outlook_step_minutes`` to the same model, on the estimated prices and the
+forecasts that reach that far: a deadline after the horizon is then a hard
+constraint whose energy goes to the cheapest slots of the whole span, and the
+batteries' end value applies at the end of the outlook instead of the end of
+the horizon.  An outlook step takes the mean of the fine steps it covers
+(price, PV, load); the charger minimum and the on/off steps of threshold
+devices are not modelled there (a car may charge any energy in an hour, a
+cooler runs a share of it).  Only the horizon's part is returned as intents
+and flows; the outlook's flows are ``EnergyPlan.outlook``.
 
 Output
 ------
@@ -84,7 +99,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 
 import pulp
 
@@ -151,11 +166,28 @@ class MilpHigsOptimizer:
         Below ~0.45 the gap exceeds the ~1e-4 € tie-break terms, so
         battery dispatch *ordering* may become arbitrary among cost-equal
         plans; plan economics are unaffected beyond the gap itself.
+    outlook_step_minutes:
+        Step length of the outlook (``context.outlook``), rounded to a
+        multiple of ``step_minutes``.
+    outlook_price_margin:
+        Share (0 … 1) of the way from an estimated price to the upper edge of
+        its band (``context.price_high``) that the outlook plans with.  0 =
+        the estimate itself; above it, buying later looks more expensive, so
+        the plan buys earlier and keeps more stored energy.
     """
 
-    def __init__(self, step_minutes: int = 60, precision: float = 0.5) -> None:
+    def __init__(
+        self,
+        step_minutes: int = 60,
+        precision: float = 0.5,
+        outlook_step_minutes: int = 60,
+        outlook_price_margin: float = 0.0,
+    ) -> None:
         self._step_min = step_minutes
         self._precision = min(max(float(precision), 0.0), 1.0)
+        # An outlook step is a whole number of plan steps (it takes their mean).
+        self._outlook_step_min = max(1, round(outlook_step_minutes / step_minutes)) * step_minutes
+        self._outlook_margin = min(max(float(outlook_price_margin), 0.0), 1.0)
         self.last_hit_time_limit = False
         """The last solve stopped at its time limit (health checks)."""
 
@@ -184,21 +216,40 @@ class MilpHigsOptimizer:
         # capacity nor under-states the live setpoint.
         first_slot_h = max(1 / 60, (now + step_td - real_now).total_seconds() / 3600.0)
         dur_h = [min(step_h, first_slot_h)] + [step_h] * (n_steps - 1)
+
+        # ── Outlook: coarse steps after the horizon (see module docstring) ──
+        n_fine = n_steps
+        fine_end = now + step_td * n_fine
+        samples = [1] * n_fine          # plan steps each slot covers
+        for start, end in _outlook_slots(
+            fine_end, fine_end + context.outlook, step_td,
+            timedelta(minutes=self._outlook_step_min),
+        ):
+            timestamps.append(start)
+            samples.append(round((end - start) / step_td))
+            dur_h.append((end - start).total_seconds() / 3600.0)
+        n_steps = len(timestamps)
         slot_starts = [max(timestamps[0], real_now)] + timestamps[1:]
+        span = context.horizon + (context.outlook if n_steps > n_fine else timedelta(0))
+
+        def series(points: list[ForecastPoint]) -> list[float]:
+            return _interpolate_kw(points, timestamps, samples, step_td)
 
         # ── Prices ────────────────────────────────────────────────────
-        prices = await self._resolve_prices(context, timestamps)
-        export_prices = await self._resolve_export_prices(context, timestamps)
+        prices = await self._resolve_prices(context, timestamps, samples, span)
+        export_prices = await self._resolve_export_prices(context, timestamps, samples, span)
+        if self._outlook_margin > 0 and context.price_high and n_steps > n_fine:
+            # Estimated prices of the outlook, moved towards the upper edge
+            # of their band.
+            high = series(context.price_high)
+            for t in range(n_fine, n_steps):
+                prices[t] += self._outlook_margin * max(0.0, high[t] - prices[t])
 
         # ── Net load (kWh per step) ────────────────────────────────────
         # net_load > 0  → home consumes from grid
         # net_load < 0  → PV surplus fed to grid (before battery action)
-        consumption_kw = _interpolate_kw(
-            context.forecasts.get(ForecastQuantity.CONSUMPTION, []), timestamps
-        )
-        pv_kw = _interpolate_kw(
-            context.forecasts.get(ForecastQuantity.PV_GENERATION, []), timestamps
-        )
+        consumption_kw = series(context.forecasts.get(ForecastQuantity.CONSUMPTION, []))
+        pv_kw = series(context.forecasts.get(ForecastQuantity.PV_GENERATION, []))
 
         # ── Live-PV blend for the current hour ────────────────────────
         # Hourly PV forecasts (e.g. pvforecast iobroker) often return 0 or a
@@ -244,12 +295,8 @@ class MilpHigsOptimizer:
         # ── Separately billed loads (e.g. heat pump on its own tariff) ──
         # CONSUMPTION is the site total; carve these loads out of it so the
         # primary zone only carries what is billed at the primary price.
-        secondary_kw = [
-            _interpolate_kw(sl.load, timestamps) for sl in context.secondary_loads
-        ]
-        secondary_prices = [
-            _interpolate_kw(sl.prices, timestamps) for sl in context.secondary_loads
-        ]
+        secondary_kw = [series(sl.load) for sl in context.secondary_loads]
+        secondary_prices = [series(sl.prices) for sl in context.secondary_loads]
         if secondary_kw:
             consumption_kw = [
                 max(0.0, c - sum(kw[t] for kw in secondary_kw))
@@ -396,7 +443,7 @@ class MilpHigsOptimizer:
             for tc in threshold_devices
         }
         ambient_series = {
-            device_id: _interpolate_kw(points, timestamps)
+            device_id: series(points)
             for device_id, points in context.ambient_forecasts.items()
             if points
         }
@@ -418,12 +465,16 @@ class MilpHigsOptimizer:
                 context.max_import_kw * _WH if context.max_import_kw is not None else None
             ),
             power_charges=context.power_charges,
+            tail_from=n_fine if n_steps > n_fine else None,
         )
         t0 = time.monotonic()
         # Solve in a worker thread: prob.solve() blocks for up to the full
         # time limit, and running it on the event loop would freeze every
         # API endpoint (and the control loop) for the duration.
-        status = await asyncio.to_thread(prob.solve, self._get_solver())
+        # The gap is relative to the cost of the whole span: with an outlook
+        # the same share would leave more of the horizon's cost undecided.
+        gap_scale = sum(dur_h[:n_fine]) / sum(dur_h)
+        status = await asyncio.to_thread(prob.solve, self._get_solver(gap_scale))
         quality = _solve_quality(prob)
         # For the health checks: a plan that keeps stopping at the time limit.
         self.last_hit_time_limit = "time limit reached" in quality
@@ -505,7 +556,7 @@ class MilpHigsOptimizer:
             tolerance_kwh = max(0.1, goal.max_charge_kw * step_h * 1.5)
             # Deadline beyond the horizon: only what's worth charging now is
             # planned (see the soft phase-1 constraint), the rest comes later.
-            beyond_horizon = goal.phase2_start_time > timestamps[-1] + step_td
+            beyond_horizon = goal.phase2_start_time > timestamps[-1] + timedelta(hours=dur_h[-1])
             under_scheduled = (
                 not goal.overdue and not beyond_horizon
                 and scheduled_kwh < required_kwh - tolerance_kwh
@@ -555,11 +606,14 @@ class MilpHigsOptimizer:
             return out
 
         def _threshold_kw(t: int) -> float:
-            return sum(
-                tc.rated_power_kw
+            # An outlook step runs a device for a share of the step.
+            runs = [
+                (tc, pulp.value(variables["run"].get((tc.device_id, t))) or 0.0)
                 for tc in threshold_devices
-                if (pulp.value(variables["run"].get((tc.device_id, t))) or 0.0) > 0.5
-            )
+            ]
+            if t >= n_fine:
+                return sum(tc.rated_power_kw * share for tc, share in runs)
+            return sum(tc.rated_power_kw for tc, share in runs if share > 0.5)
 
         flows = [
             PlanFlow(
@@ -616,13 +670,15 @@ class MilpHigsOptimizer:
             ),
         )
 
+        # Only the horizon is the plan; the outlook's flows go with it for display.
         return EnergyPlan(
             # A replayed plan is made at the recorded moment.
             **({"created_at": context.now} if context.now is not None else {}),
             horizon_hours=horizon_h,
             step_minutes=self._step_min,
-            intents=all_intents,
-            flows=flows,
+            intents=[i for i in all_intents if i.timestep < fine_end],
+            flows=flows[:n_fine],
+            outlook=flows[n_fine:],
         )
 
     async def _explain(
@@ -688,6 +744,7 @@ class MilpHigsOptimizer:
         secondary_prices: list[list[float]] | None = None,
         max_import_w: float | None = None,
         power_charges: PowerChargeContext | None = None,
+        tail_from: int | None = None,
     ) -> tuple[pulp.LpProblem, dict]:
         """Construct the PuLP problem and return (problem, variables dict).
 
@@ -721,6 +778,11 @@ class MilpHigsOptimizer:
         power_charges:
             Power-dependent charges on the site import (``core/power_charge``),
             see ``_power_charge_cost``.
+        tail_from:
+            First step of the outlook (None = none).  From there on the steps
+            are coarse: a car's charger minimum and a threshold device's
+            on/off decision are not modelled (continuous), and neither are
+            minimum run and off times.
         """
         prob = pulp.LpProblem("energy_cost_optimizer", pulp.LpMinimize)
         T = range(n_steps)
@@ -751,6 +813,7 @@ class MilpHigsOptimizer:
         # Per-slot duration (h): slot 0 may be partial, see optimize().
         dur = dur_h if dur_h is not None else [step_h] * n_steps
         starts = slot_starts if slot_starts is not None else list(ts_list)
+        n_plan = tail_from if tail_from is not None else n_steps   # steps before the outlook
 
         # Per-battery W / Wh limits (power_w × step_h = energy_wh)
         bat_max_charge_w    = {sc.device_id: sc.max_charge_kw    * _WH for sc in batteries}
@@ -886,10 +949,13 @@ class MilpHigsOptimizer:
                             max_wh - goal.phase2_power_kw * _WH * _mandatory_overlap_h(goal, starts[t], dur[t]),
                         ))
                     ev[key]    = pulp.LpVariable(f"ev__{goal.asset_id}__{t}",    lowBound=0, upBound=slot_max_wh)
-                    ev_on[key] = pulp.LpVariable(f"ev_on__{goal.asset_id}__{t}", cat="Binary")
+                    # Outlook steps: no on/off decision (a share of the step).
+                    cat = "Binary" if t < n_plan else "Continuous"
+                    ev_on[key] = pulp.LpVariable(
+                        f"ev_on__{goal.asset_id}__{t}", cat=cat, lowBound=0, upBound=1)
                     # pv_only goals may never use the grid → fix the binary to 0.
                     ev_grid[key] = pulp.LpVariable(
-                        f"ev_grid__{goal.asset_id}__{t}", cat="Binary",
+                        f"ev_grid__{goal.asset_id}__{t}", cat=cat, lowBound=0,
                         upBound=0 if goal.pv_only else 1,
                     )
                 else:
@@ -903,7 +969,9 @@ class MilpHigsOptimizer:
         for tc in active_threshold_devices:
             td_id = tc.device_id
             for t in T:
-                run[(td_id, t)] = pulp.LpVariable(f"run__{td_id}__{t}", cat="Binary")
+                run[(td_id, t)] = pulp.LpVariable(
+                    f"run__{td_id}__{t}", cat="Binary" if t < n_plan else "Continuous",
+                    lowBound=0, upBound=1)
                 val[(td_id, t)] = pulp.LpVariable(
                     f"val__{td_id}__{t}",
                     lowBound=tc.bottom_threshold,
@@ -1092,7 +1160,8 @@ class MilpHigsOptimizer:
                 key = (goal.asset_id, t)
                 if key not in ev_on:
                     continue
-                min_wh = ev_min_w[goal.asset_id] * dur[t]
+                # No charger minimum in the outlook: a step there is not one session.
+                min_wh = ev_min_w[goal.asset_id] * dur[t] if t < n_plan else 0.0
                 max_wh = ev_max_w[goal.asset_id] * dur[t]
                 prob += ev[key] >= min_wh * ev_on[key], f"ev_min__{goal.asset_id}__{t}"
                 prob += ev[key] <= max_wh * ev_on[key], f"ev_max__{goal.asset_id}__{t}"
@@ -1160,7 +1229,10 @@ class MilpHigsOptimizer:
         # price). Forcing all of it into the horizon charged too early, and
         # for pv_only goals without enough forecast PV it made the whole
         # model infeasible, freezing every device on the previous plan.
-        horizon_end = ts_list[-1] + timedelta(hours=step_h) if ts_list else None
+        horizon_end = (
+            ts_list[-1] + timedelta(hours=dur[-1] if tail_from is not None else step_h)
+            if ts_list else None
+        )
         future_value_per_wh = 0.0
         if prices:
             best_export = max(export_prices) if export_prices else 0.0
@@ -1377,14 +1449,14 @@ class MilpHigsOptimizer:
         for tc in active_threshold_devices:
             td_id = tc.device_id
             run_init = 1.0 if initial_running.get(td_id) else 0.0
-            for t in T:
+            for t in range(n_plan):
                 r_prev = run_init if t == 0 else run[(td_id, t - 1)]
-                for k in range(1, _steps_covering(dur, t, tc.min_runtime_h)):
+                for k in range(1, min(_steps_covering(dur, t, tc.min_runtime_h), n_plan - t)):
                     prob += (
                         run[(td_id, t + k)] >= run[(td_id, t)] - r_prev,
                         f"min_runtime__{td_id}__{t}__{k}",
                     )
-                for k in range(1, _steps_covering(dur, t, tc.min_offtime_h)):
+                for k in range(1, min(_steps_covering(dur, t, tc.min_offtime_h), n_plan - t)):
                     prob += (
                         run[(td_id, t + k)] <= 1 - r_prev + run[(td_id, t)],
                         f"min_offtime__{td_id}__{t}__{k}",
@@ -1415,6 +1487,8 @@ class MilpHigsOptimizer:
         self,
         context: OptimizationContext,
         timestamps: list[datetime],
+        samples: list[int] | None = None,
+        span: timedelta | None = None,
     ) -> list[float]:
         """Return an export (feed-in) price (€/kWh) for every timestamp.
 
@@ -1425,7 +1499,8 @@ class MilpHigsOptimizer:
         """
         for tariff in context.tariffs.values():
             try:
-                sched: list[TariffPoint] = await tariff.export_price_schedule(context.horizon)
+                sched: list[TariffPoint] = await tariff.export_price_schedule(
+                    span or context.horizon)
                 if sched and any(tp.price_eur_per_kwh > 0.001 for tp in sched):
                     points = [
                         ForecastPoint(timestamp=tp.timestamp, value=tp.price_eur_per_kwh)
@@ -1435,7 +1510,7 @@ class MilpHigsOptimizer:
                         "MilpHigsOptimizer: using tariff %r for export prices",
                         tariff.tariff_id,
                     )
-                    return _interpolate_kw(points, timestamps)
+                    return _interpolate_kw(points, timestamps, samples, self._step_td)
             except Exception as exc:  # noqa: BLE001
                 _log.warning(
                     "MilpHigsOptimizer: export tariff %r failed: %s",
@@ -1448,6 +1523,8 @@ class MilpHigsOptimizer:
         self,
         context: OptimizationContext,
         timestamps: list[datetime],
+        samples: list[int] | None = None,
+        span: timedelta | None = None,
     ) -> list[float]:
         """Return a price (€/kWh) for every timestamp.
 
@@ -1458,11 +1535,11 @@ class MilpHigsOptimizer:
         """
         price_fc = context.forecasts.get(ForecastQuantity.PRICE, [])
         if price_fc:
-            return _interpolate_kw(price_fc, timestamps)
+            return _interpolate_kw(price_fc, timestamps, samples, self._step_td)
 
         for tariff in context.tariffs.values():
             try:
-                sched: list[TariffPoint] = await tariff.price_schedule(context.horizon)
+                sched: list[TariffPoint] = await tariff.price_schedule(span or context.horizon)
                 if not sched or not any(tp.price_eur_per_kwh > 0.001 for tp in sched):
                     _log.debug(
                         "MilpHigsOptimizer: tariff %r has no non-zero import prices — skipping",
@@ -1608,7 +1685,11 @@ class MilpHigsOptimizer:
                 result[tc.device_id] = left
         return result
 
-    def _get_solver(self) -> pulp.LpSolver:
+    @property
+    def _step_td(self) -> timedelta:
+        return timedelta(minutes=self._step_min)
+
+    def _get_solver(self, gap_scale: float = 1.0) -> pulp.LpSolver:
         """Return the HiGHS solver; fall back to CBC if unavailable.
 
         Both the MIP gap and the time limit follow ``precision`` (see class
@@ -1618,7 +1699,7 @@ class MilpHigsOptimizer:
         The limit is only omitted at precision 1.0 (legacy exact mode).
         """
         p = self._precision
-        gap = 10.0 ** -(2.0 + 7.0 * p)
+        gap = 10.0 ** -(2.0 + 7.0 * p) * gap_scale
         time_limit = None if p >= 1.0 else 5.0 + 55.0 * p
         if "HiGHS" in pulp.listSolvers(onlyAvailable=True):
             return pulp.HiGHS(msg=False, gapAbs=gap, gapRel=gap, timeLimit=time_limit)
@@ -1724,7 +1805,7 @@ def _power_charge_cost(
     connection.  With slots of up to 15 minutes (dividing 15) the slots are
     grouped into those intervals exactly, and the running interval includes
     what was already drawn in it (``ctx.interval_import_kwh``).  Longer
-    slots can only see their own average, which assumes the import is flat
+    slots (and the outlook's) can only see their own average, which assumes the import is flat
     within the slot (a 15-minute peak inside it is not visible).
 
     ``power_threshold``  per interval *i*:  ``x[i] ≥ E[i] − threshold × h[i]``,
@@ -1748,7 +1829,7 @@ def _power_charge_cost(
     # Interval → (slots, hours, energy already drawn in Wh)
     groups: dict[datetime, tuple[list[int], float, float]] = {}
     for t, start in enumerate(starts):
-        if exact:
+        if exact and dur[t] <= INTERVAL_H + 1e-9:
             iv = interval_start(start)
             prior = (
                 ctx.interval_import_kwh * _WH
@@ -1785,8 +1866,30 @@ def _power_charge_cost(
     return pulp.lpSum(terms)
 
 
+def _outlook_slots(
+    start: datetime, end: datetime, step: timedelta, outlook_step: timedelta,
+) -> list[tuple[datetime, datetime]]:
+    """The outlook's slots ``(start, end)`` between *start* and *end*: on the
+    clock grid of *outlook_step* (hourly forecasts and prices change there),
+    so the first one is shorter when *start* is off that grid.  Every slot is
+    a whole number of *step*; what is left of *end* below a step is dropped."""
+    out: list[tuple[datetime, datetime]] = []
+    end = start + step * int((end - start) / step)
+    epoch = datetime(2000, 1, 1, tzinfo=UTC)
+    cursor = start
+    while cursor < end:
+        nxt = epoch + outlook_step * (int((cursor - epoch) / outlook_step) + 1)
+        nxt = min(nxt, end)
+        out.append((cursor, nxt))
+        cursor = nxt
+    return out
+
+
 def _interpolate_kw(
-    points: list[ForecastPoint], timestamps: list[datetime]
+    points: list[ForecastPoint],
+    timestamps: list[datetime],
+    samples: list[int] | None = None,
+    step: timedelta | None = None,
 ) -> list[float]:
     """Map forecast points onto *timestamps* via forward-fill (hold-previous).
 
@@ -1797,6 +1900,9 @@ def _interpolate_kw(
     aligned.  (Nearest-neighbour shifted everything half a step early:
     12:45 took 13:00's value.)  Before the first point the first value is
     held.  Returns ``0.0`` for every timestamp when *points* is empty.
+
+    *samples* (with *step*): how many steps of *step* each timestamp's slot
+    covers; a slot of several takes the mean of their values (the outlook).
     """
     if not points:
         return [0.0] * len(timestamps)
@@ -1804,11 +1910,20 @@ def _interpolate_kw(
     out: list[float] = []
     j = 0
     prev = pts[0]
-    for ts in timestamps:  # timestamps are ascending
+
+    def at(ts: datetime) -> float:
+        nonlocal j, prev
         while j < len(pts) and pts[j].timestamp <= ts:
             prev = pts[j]
             j += 1
-        out.append(float(prev.value))
+        return float(prev.value)
+
+    for i, ts in enumerate(timestamps):  # timestamps are ascending
+        n = samples[i] if samples is not None and step is not None else 1
+        if n <= 1:
+            out.append(at(ts))
+        else:
+            out.append(sum(at(ts + step * k) for k in range(n)) / n)
     return out
 
 
