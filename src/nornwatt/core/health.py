@@ -132,6 +132,11 @@ class ControlHealth:
     max_soc_pct: float = 100.0
     controls_charge: bool = True
     """False: the device has no command for charging (it charges on its own)."""
+    forced_charge: bool = False
+    """The battery charges on its own right now and says so (it calibrates
+    its state of charge, ``DeviceState.forced_charge_w``): nothing to follow."""
+    grid_power_w: float | None = None
+    """Power at the grid connection (+ = import), when known."""
 
 
 @dataclass(frozen=True)
@@ -343,11 +348,19 @@ class HealthChecks:
 
     def _power_deviation(self, c: ControlHealth) -> str | None:
         """Why *c* counts as not following its setpoint (None: it follows)."""
-        if c.setpoint_w is None or c.measured_w is None or c.behaviour not in _FORCED:
+        if c.setpoint_w is None or c.measured_w is None or c.forced_charge:
             return None
         sp, measured = c.setpoint_w, c.measured_w
         tolerance = max(self.settings.deviation_w, 0.3 * abs(sp))
         told = f"Nornwatt sends {sp:+.0f} W, the device measures {measured:+.0f} W."
+        if c.behaviour not in _FORCED:
+            # Following the load on its own, a battery may store PV surplus;
+            # charging while the house buys from the grid is not that.
+            if (c.category == "battery" and c.behaviour == "self_consumption" and sp < 0
+                    and measured > tolerance
+                    and c.grid_power_w is not None and c.grid_power_w > tolerance):
+                return f"It charges from the grid although it was told to cover the load. {told}"
+            return None
         if c.category == "charger":
             # A car takes what it wants up to the setpoint (full, cold, its
             # own limit): only charging against a stop is a deviation.

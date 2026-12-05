@@ -17,6 +17,9 @@ What differs from the live accounting (which books every control tick):
 * What a regulating battery leaves at its meter (``core/regulation``) counts
   with its net only: import and export at the same time are netted in the
   real house's means, so the uncontrolled house is not charged for them.
+* Whether a battery charged on its own (it calibrated its state of charge)
+  is known per recorded slot, not per bucket: what the battery charged in
+  any bucket of such a slot is mirrored onto the uncontrolled battery.
 * Threshold devices are not simulated again: what each house's device did
   is taken from the recorded slots (energy spread evenly over the slot's
   buckets, ``HistoryBucket.devices``) and booked on the recomputed flows, so
@@ -63,6 +66,9 @@ class HistoryBucket:
     devices: Mapping[str, tuple[DeviceLive, DeviceLive]] = field(default_factory=dict)
     """Per threshold device ``(real, uncontrolled)``: mean power and the value
     at the end of the bucket, as recorded."""
+    forced_charge: frozenset[str] = frozenset()
+    """Batteries that charged on their own in the bucket's slot, as recorded
+    (``SavingsSlot.forced_kwh``)."""
 
 
 @dataclass(frozen=True)
@@ -154,6 +160,7 @@ def rebuild_slots(
             cost_basis=dict(b.cost_basis), pv_kw=b.pv_kw,
             devices={d: real for d, (real, _unc) in b.devices.items()},
             uncontrolled_devices={d: unc for d, (_real, unc) in b.devices.items()},
+            forced_charge=b.forced_charge,
         )
 
     for b in buckets:

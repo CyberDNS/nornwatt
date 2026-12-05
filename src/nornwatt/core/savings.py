@@ -80,6 +80,11 @@ Device behaviour both houses share
 * Battery power within ``StorageConstraints.standby_w`` is household load.
 * A real battery recharging itself below its minimum SoC (inverter
   protection) is mirrored onto the uncontrolled battery.
+* So is a battery charging on its own whatever it is sent, because its
+  firmware calibrates the state of charge (``DeviceState.forced_charge_w``):
+  it would do the same without Nornwatt, so the uncontrolled battery charges
+  the same energy in the same intervals (as far as it has room), and what
+  that charge costs is no loss against the uncontrolled house.
 * Both houses run on the same battery efficiency: the learned one once it is
   in use (``efficiency: learned`` and a confident estimate), else the
   configured one.  The real house's losses are what the SoC readings show,
@@ -181,6 +186,7 @@ of them again.  Car sessions start and end with the real plug state.
 
 from __future__ import annotations
 
+from collections.abc import Set as AbstractSet
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping, Sequence
@@ -516,6 +522,10 @@ class LiveSample:
     draws 11 kW) is measurement skew, not free energy."""
     devices: Mapping[str, DeviceLive] = field(default_factory=dict)
     """Threshold devices (see ``SavingsTracker`` *devices*)."""
+    forced_charge: AbstractSet[str] = frozenset()
+    """Batteries charging on their own in this interval, whatever they are
+    sent (``DeviceState.forced_charge_w``): the uncontrolled battery charges
+    the same."""
     uncontrolled_devices: Mapping[str, DeviceLive] | None = None
     """Replay only (``core/savings_rebuild``): what the uncontrolled
     thermostat of each threshold device did, as recorded.  Given, the
@@ -558,6 +568,9 @@ class SavingsSlot:
     devices: dict[str, dict[str, float | None]] = field(default_factory=dict)
     """Per threshold device: ``real_kwh`` / ``unc_kwh`` used and the measured
     (``real_value``) and simulated (``unc_value``) value at slot end."""
+    forced_kwh: dict[str, float] = field(default_factory=dict)
+    """Per battery: energy it charged on its own in the slot (AC kWh, see
+    ``LiveSample.forced_charge``), mirrored onto the uncontrolled battery."""
 
     @property
     def saving(self) -> float:
@@ -892,7 +905,10 @@ class SavingsTracker:
             if kwh > 0:
                 charge[device_id] = kwh
                 stored = sample.stored_kwh.get(device_id)
-                if stored is not None and stored < sc.capacity_kwh * sc.min_soc_pct / 100.0 - 1e-6:
+                if device_id in sample.forced_charge:
+                    forced[device_id] = kwh
+                    slot.forced_kwh[device_id] = slot.forced_kwh.get(device_id, 0.0) + kwh
+                elif stored is not None and stored < sc.capacity_kwh * sc.min_soc_pct / 100.0 - 1e-6:
                     forced[device_id] = kwh
             else:
                 discharge[device_id] = -kwh
@@ -1194,7 +1210,8 @@ class SavingsTracker:
             soc = led[device_id].stored_kwh / sc.capacity_kwh * 100.0 if sc.capacity_kwh > 0 else None
             return max(0.0, sc.charge_limit_kw(soc) * hours - charge.get(device_id, 0.0))
 
-        # Forced recharge below min SoC happens in both houses.
+        # A recharge below min SoC and a charge the device does on its own
+        # (calibration) happen in both houses.
         for device_id, kwh in forced.items():
             if device_id in led:
                 take = min(kwh, room(device_id))

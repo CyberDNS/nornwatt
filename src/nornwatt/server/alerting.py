@@ -214,6 +214,7 @@ class AlertService:
         app = self._app
         loop = app._control_loop
         limits = {sc.device_id: sc for sc in app._storage_constraints}
+        grid = app._registry.latest_state(app._grid_meter_id) if app._grid_meter_id else None
         out = []
         for did, setpoint_w in loop.last_setpoints.items():
             device = app._registry.get(did)
@@ -233,6 +234,8 @@ class AlertService:
                 min_soc_pct=sc.min_soc_pct if sc is not None else 0.0,
                 max_soc_pct=sc.max_soc_pct if sc is not None else 100.0,
                 controls_charge=bool(getattr(device, "controls_charge", True)),
+                forced_charge=state is not None and state.forced_charge_w is not None,
+                grid_power_w=grid.power_w if grid is not None and grid.available else None,
             ))
         return out
 

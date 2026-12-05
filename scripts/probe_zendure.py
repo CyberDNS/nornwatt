@@ -38,7 +38,7 @@ def _cloud_key_from_config(path: Path, device_id: str) -> tuple[str | None, dict
     from nornwatt.config.yaml import _make_loader
     from nornwatt.secrets import SecretsManager
 
-    loader = _make_loader(SecretsManager(path.parent / "secrets.yaml"))
+    loader = _make_loader(SecretsManager(path.parent / "secrets.yaml"), [])
     with path.open() as f:
         cfg = yaml.load(f, Loader=loader) or {}  # noqa: S506
     for entry in cfg.get("devices") or []:

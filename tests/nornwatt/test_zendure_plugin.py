@@ -288,3 +288,24 @@ def test_build_local_mode() -> None:
     no_mqtt = BuildContext(backends=BackendsConfig())
     assert zendure_plugin._build("z", {"connection": "local", "product_key": PK,
                                        "device_key": DK}, no_mqtt) is None
+
+
+async def test_calibration_charge_is_reported_as_forced(fake: FakeBridge) -> None:
+    # The report of 2026-12-05: discharge commanded and accepted, charging anyway.
+    dev = _device(fake)
+    _report(fake, electricLevel=78, outputPackPower=1199, gridInputPower=1199, acMode=2,
+            autoModel=0, outputLimit=800, inputLimit=0, chargeLimit=1200, socStatus=1)
+    state = await dev.get_state()
+    assert state.power_w == 1199
+    assert state.forced_charge_w == 1200
+    assert state.extra["calibrating"] is True
+
+    _report(fake, socStatus=0)
+    state = await dev.get_state()
+    assert state.forced_charge_w is None and state.extra["calibrating"] is False
+
+
+async def test_calibrating_without_charging_is_not_a_forced_charge(fake: FakeBridge) -> None:
+    dev = _device(fake)
+    _report(fake, electricLevel=100, outputPackPower=0, socStatus=1)
+    assert (await dev.get_state()).forced_charge_w is None

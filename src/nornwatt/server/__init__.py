@@ -3155,6 +3155,11 @@ class Application:
             cost_basis=self._ledger.all_cost_bases(),
             pv_kw=abs(pv) if self._pv_device_id and (pv := power_kw(self._pv_device_id)) is not None
             else None,
+            forced_charge=frozenset(
+                sc.device_id for sc in self._storage_constraints
+                if (st := device_states.get(sc.device_id)) is not None
+                and st.forced_charge_w is not None
+            ),
             devices={
                 tc.device_id: DeviceLive(
                     power_kw=power_kw(tc.device_id),
@@ -3379,9 +3384,12 @@ class Application:
         battery_ids = {sc.device_id for sc in self._storage_constraints}
         power: dict[datetime, dict[str, float]] = defaultdict(dict)
         value: dict[str, float] = {}
+        forced: dict[datetime, set[str]] = defaultdict(set)
         for intent in plan.intents:
             if intent.device_id in battery_ids:
                 power[intent.timestep][intent.device_id] = intent.power_kw
+                if intent.device_forced:
+                    forced[intent.timestep].add(intent.device_id)
                 if intent.energy_value_eur_per_kwh is not None:
                     value[intent.device_id] = intent.energy_value_eur_per_kwh  # the last one stays
         plugged: dict[str, bool | None] = {}
@@ -3405,6 +3413,7 @@ class Application:
                 import_price=f.import_price,
                 export_price=f.export_price or 0.0,
                 pv_kw=f.pv_kw,
+                forced_charge=frozenset(forced.get(f.timestep, ())),
             ))
         stored_at_start = self._savings.stored()
         slots = self._savings.forecast(flows[0].timestep, steps)
@@ -3527,6 +3536,10 @@ class Application:
                     else None,
                     cost_basis=basis,
                     devices=devices,
+                    forced_charge=frozenset(
+                        b for b, kwh in ((old.get("detail") or {}).get("forced") or {}).items()
+                        if kwh and kwh > 0
+                    ),
                 ))
             if not buckets:
                 return
@@ -4379,6 +4392,9 @@ class Application:
                         "category": spec.category.value if spec is not None else None,
                         "power_w": s.power_w,
                         "soc_pct": s.soc_pct,
+                        # A battery charging on its own whatever it is sent
+                        # (it calibrates its state of charge): with this power.
+                        "forced_charge_w": s.forced_charge_w,
                         "available": s.available,
                         "timestamp": s.timestamp.isoformat(),
                         "is_virtual": spec is not None and spec.type == "generic_consumer",
@@ -4570,6 +4586,9 @@ class Application:
                         "planned_kw": i.power_kw,
                         "grid_allowed": i.grid_allowed,
                         "export_allowed": i.export_allowed,
+                        # The device does this on its own (a battery
+                        # calibrating its state of charge), whatever it is sent.
+                        "device_forced": i.device_forced,
                         "reserved_kwh": i.reserved_kwh,
                         "stored_energy_kwh": i.stored_energy_kwh,
                         # Why (plugins/milp_highs/explain.py): a sentence,
