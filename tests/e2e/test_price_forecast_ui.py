@@ -2,9 +2,10 @@
 
 Serves the real frontend with mocked API answers:
 
-* the Learning page has a panel for the price forecast with its estimates
-  and how far off it was per day after the published ones, measured against
-  the prices published later and next to repeating the last day;
+* the Learning page lists the price forecast like every other model, with
+  its accuracy and status, and the row opens its page: the estimates and how
+  far off it was per day after the published ones, measured against the
+  prices published later and next to repeating the last day;
 * the plan's price chart says how the dotted prices were estimated and draws
   the range most errors stayed in.
 
@@ -163,10 +164,20 @@ def server():
 def test_learning_shows_the_price_forecast_and_how_far_off_it_was(server, page) -> None:  # noqa: F811
     expect = sync_api.expect
     page.goto(f"{server}/#/learning")
-    panel = page.get_by_test_id("learned-price")
+    group = page.get_by_test_id("learned-price")
+    expect(group.locator("h2")).to_have_text("Electricity prices")
+    # A row like every other model: what, how good, whether it is in use. No charts here.
+    row = group.locator(".link-row")
+    expect(row).to_have_count(1)
+    expect(row).to_contain_text("DE-LU")
+    expect(row).to_contain_text("Spot price forecast")
+    expect(row).to_contain_text("±2.3 ct/kWh one day ahead, measured")
+    expect(row.locator(".pill")).to_have_text("Model active")
+    expect(group.locator(".js-plotly-plot")).to_have_count(0)
+    row.click()
+    page.wait_for_url("**/#/learning/prices/spot_price_forecast")
+    panel = page.get_by_test_id("price-learning")
     expect(panel).to_be_visible()
-    expect(panel.locator("h2")).to_contain_text("Electricity prices")
-    expect(panel.locator("h2")).to_contain_text("±2.3 ct/kWh one day ahead, measured")
     expect(panel.locator(".pill").first).to_have_text("Model active")
     expect(panel.get_by_test_id("price-forecast-chart").locator(".js-plotly-plot")).to_be_visible()
     legend = panel.get_by_test_id("price-forecast-chart").locator(".legendtext")
@@ -185,6 +196,9 @@ def test_learning_shows_the_price_forecast_and_how_far_off_it_was(server, page) 
     panel.get_by_role("button", name="Refit now").click()
     expect(panel.get_by_role("button", name="Refit now")).to_be_enabled()
     assert STATE["refits"] == 1
+    # And back to the overview.
+    page.get_by_role("link", name="Learning", exact=True).last.click()
+    page.wait_for_url("**/#/learning")
     assert page.errors == []
 
 
@@ -192,14 +206,16 @@ def test_until_days_are_scored_it_shows_the_training_error_and_the_weekly_mean(s
     expect = sync_api.expect
     STATE["learned"] = learned(scored_days=0)
     page.goto(f"{server}/#/learning")
-    panel = page.get_by_test_id("learned-price")
-    expect(panel.locator("h2")).to_contain_text("±2.1 ct/kWh one day ahead")
+    expect(page.get_by_test_id("learned-price").locator(".link-row")).to_contain_text(
+        "±2.1 ct/kWh one day ahead")
+    page.goto(f"{server}/#/learning/prices/spot_price_forecast")
+    panel = page.get_by_test_id("price-learning")
     expect(panel.get_by_test_id("price-forecast-accuracy").locator("tbody tr").first).to_contain_text("not yet")
     expect(panel).not_to_contain_text("The last days: published")
 
     STATE["learned"] = learned(status="learning", scored_days=0)
     page.reload()
-    panel = page.get_by_test_id("learned-price")
+    panel = page.get_by_test_id("price-learning")
     expect(panel.locator(".pill").first).to_have_text("Learning, history is being fetched")
     expect(panel).to_contain_text("Until the model is fitted")
     assert page.errors == []
