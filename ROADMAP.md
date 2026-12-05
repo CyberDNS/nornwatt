@@ -69,6 +69,7 @@ and what comes later. Open items link to their GitHub issue.
 - [x] Power-dependent charges: power threshold (Luxembourg) and monthly peak (Flanders), in planning and savings (#105, #148)
 - [x] A later month in the plan starts from this month's peak (#192)
 - [x] ENTSO-E day-ahead tariff for every EU price zone, with fees, taxes and markup (#103, #150); unknown prices estimated from the latest local day
+- [x] ENTSO-E reads only the SDAC day-ahead series (#207)
 - [x] Past data imported from Home Assistant into the hourly history, one entity per direction (#161)
 - [x] ioBroker-based plugins removed; a config using one fails at startup and names the replacement (#112)
 
@@ -84,6 +85,10 @@ and what comes later. Open items link to their GitHub issue.
 - [x] Learned thermal model for threshold devices, optional ambient temperature (#88)
 - [x] Battery round-trip efficiency learned from measurements (#58)
 - [x] `learned_pv`: PV forecast learned from measured production and Open-Meteo (#143, #144)
+- [x] Driving habits learned per car (daily energy with P50/P80/P95, departure/arrival, plug-in probability); with `use_learned_habits` the plan charges ahead for the next days and expects the car back (#111, #201)
+- [x] Power curve (taper by SoC) learned for house batteries and cars (#203, #204)
+- [x] Learned spot price forecast for the days after the published prices (weather → load, wind and solar → price, with an 80 % band); own row on the Learning page and its own page (#205, #209, #210, #211)
+- [x] Weather archive for `learned_pv` kept on disk, only new days fetched (#212)
 - [x] Car SoC estimate rebuilt from the charger's history after a restart (#168)
 - [x] Household baseline as a built-in device with its own live value, history and learning (#186, #187)
 
@@ -104,6 +109,8 @@ and what comes later. Open items link to their GitHub issue.
 - [x] User documentation on [nornwatt.com](https://nornwatt.com) (own repository, stable / edge / main sites with a version picker): installation, first steps, configuration, a page per device type and preset, tariffs, forecasts, control and safety, savings, learning, HA integration, API/MCP
 - [x] Documentation kept in step with the code: the configuration schema is exported to the docs on every push, releases move the docs to edge (#162); labels and hints written for UI and docs (#164)
 - [x] Release v0.2.0 published on edge and stable (#163)
+- [x] Release v0.3.0 on edge (2026-12-01) with alerts, support page, replay and the beta documentation (#200)
+- [x] Obsolete notebooks, scripts, example data and duplicated docs removed (#208)
 - [x] Data and privacy page, website privacy policy and legal notice, linked from every page (nornwatt.com #7); the site sets no cookies for visitors (only Cloudflare Access while private)
 - [x] Domains: `nornwatt.org` and `nornwatt.eu` (incl. `www` and `edge`) redirect to `nornwatt.com` / `edge.nornwatt.com`; mail for `nornwatt.com` forwarded via Cloudflare Email Routing (`info@nornwatt.com`); SPF / DMARC / DKIM / null MX against spoofing on all three domains
 
@@ -126,6 +133,7 @@ and what comes later. Open items link to their GitHub issue.
 - [x] One baseline for the uncontrolled house, every device on its own logic with a baseline profile per device; planned saving shown next to the realized one; recorded slots recomputed (#170, #171, #178)
 - [x] Uncontrolled battery: leaves at the meter what the real one leaves while regulating (#184); resync only at a shared SoC limit and with the real ledger's cost (#181, #188)
 - [x] Resync at a battery limit no longer refills the uncontrolled battery (#195); a recompute books threshold devices again (#198)
+- [x] Realized, planned and day-ahead savings per device (#202)
 
 ### UI, integration and operations
 - [x] Built-in web UI: live state, plan, savings charts, per-vehicle plan views (embeddable)
@@ -150,19 +158,19 @@ observe mode, zero-config start, alerts, support page, issue forms, tariffs incl
 plan explanations, user guide with troubleshooting and a beta-tester page (#136), license, compatibility and rollback
 rules in `RELEASE.md` (#137). Left:
 
-- [ ] Release **v0.3.0 on edge** (v0.2.0 predates alerts, the support page and replay), with a "What you need to do" section
+- [x] Release v0.3.0 on edge (2026-12-01)
 - [ ] Invite the first 3–5 testers (tester overview kept privately)
 
 ## Next: vehicles
 
 - [ ] Per-car minimum SoC and force charge as a forced load in planner and savings simulation (#99)
 - [ ] Use the car's own plug sensor for chargers that cannot report a plug state; tune when a car charges right after plug-in
-- [ ] Learn driving habits per car: daily energy use, departure/arrival, plug-in probability (#111)
 
 ## Next: plan quality
 
 - [ ] Baseline shape scaled by day length / season (left out of #65)
 - [x] Multi-day price forecasts (#205) and an outlook on the days after the plan: the same MILP in hourly steps on estimated prices, for deadlines and expensive days after the horizon (#110)
+- [ ] What-if for the uncontrolled house: try other baseline settings by replaying the history, and keep the inputs for it (#176)
 - [ ] Cars over several days: every target of the week and the driving in between in one plan (follows #110, #111)
 - [ ] Outlook: choose the caution with estimated prices by replay over several weeks of recorded outlooks (#110)
 - [ ] MILP scalability: instrumentation, fewer binaries, warm start, coarser far horizon (#72); not urgent since `precision: 0.1`
@@ -171,6 +179,7 @@ rules in `RELEASE.md` (#137). Left:
 
 - [ ] Phase-aware EV charging: fuse limit, 1/3-phase switching; first check the openWB interface (#69)
 - [ ] Time-variable grid fees (§14a EnWG Modul 3), later §14a dimming (#71); the fees can already be a `time_of_use` tariff on top of the energy price (`base:`, #104), still open: operator examples, fee shown separately in the UI
+- [ ] Combine tariffs: bill on one, take fallback and estimated prices from another (#206)
 - [ ] Heat pump as controllable load via SG-Ready (#66); climate / water heater control via HA already possible with `homeassistant_thermostat` (#130)
 
 ## Community readiness
