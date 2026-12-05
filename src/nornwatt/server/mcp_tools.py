@@ -111,6 +111,8 @@ def build_mcp_server(api: FastAPI) -> MCPServer:
         control intents, each with the reason for it ('reason'), the
         constraints limiting it ('binding_constraints') and, for batteries,
         the value of one more kWh stored ('energy_value_eur_per_kwh').
+        'device_forced': the battery does this on its own whatever it is
+        sent (it calibrates its state of charge); the plan only counts on it.
         'outlook': the flows of the days after the plan in coarse steps
         (each with its 'hours'), on estimated prices; the plan counts on
         them (a deadline or an expensive day after its horizon) but only the

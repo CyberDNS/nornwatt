@@ -295,7 +295,8 @@ _SAVINGS_SLOTS_ADDED_COLUMNS = {
     "import_price": "REAL",
     "stored_detail": "TEXT",
     # Saving per component ({"batteries": €, "<car>": €, "<device>": €}) and
-    # per-car / per-device detail ({"evs": {...}, "devices": {...}}).
+    # per-car / per-device detail ({"evs": {...}, "devices": {...}}, and
+    # "forced": kWh a battery charged on its own, when it did).
     "components": "TEXT",
     "detail": "TEXT",
 }
@@ -1250,7 +1251,8 @@ class SqliteStorageBackend:
                     "uncontrolled_value": slot.uncontrolled_stored_value,
                 }),
                 json.dumps(slot.components),
-                json.dumps({"evs": slot.evs, "devices": slot.devices}),
+                json.dumps({"evs": slot.evs, "devices": slot.devices,
+                            **({"forced": slot.forced_kwh} if slot.forced_kwh else {})}),
             ),
         )
         await self._db.commit()

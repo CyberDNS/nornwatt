@@ -497,9 +497,13 @@ class StorageControlContributor:
         * idle or no plan → ``ABSORB_SURPLUS`` (never discharge)
         * curtailed by the grid limit → forced: ``CHARGE`` at the lower
           power, or ``HOLD``
+        * the battery charges on its own (``DeviceState.forced_charge_w``)
+          → ``HOLD``
         """
         if setpoint_w is None:
             return None
+        if _forced_charge(live, self.device_id):
+            return Behaviour.HOLD
         if curtailed:
             if setpoint_w > 0.5:
                 return Behaviour.CHARGE
@@ -545,6 +549,12 @@ class StorageControlContributor:
         same price that applies to any other load on the site at this moment.
         """
         return live.market_price_eur_per_kwh
+
+
+def _forced_charge(live: LiveSituation, device_id: str) -> bool:
+    """Whether the battery charges on its own right now, whatever it is sent."""
+    state = live.device_states.get(device_id)
+    return state is not None and state.forced_charge_w is not None
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -886,6 +896,24 @@ class ControlLoop:
             c.device_id: self._find_intent(c.device_id, live.timestamp)
             for c in self._contributors
         }
+        # A battery charging on its own (it calibrates its state of charge,
+        # ``DeviceState.forced_charge_w``) follows nothing it is sent: it is
+        # held at 0 W, so that it does nothing unplanned the moment it is
+        # done, and the other batteries are planned without it.  A plan that
+        # counted on that charge is not carried out by Nornwatt once the
+        # device has stopped: the battery is idle until the next plan.
+        forced_ids: set[str] = set()
+        for c in self._contributors:
+            if not isinstance(c, StorageControlContributor):
+                continue
+            intent = intents[c.device_id]
+            if _forced_charge(live, c.device_id):
+                forced_ids.add(c.device_id)
+            elif intent is not None and intent.device_forced:
+                intents[c.device_id] = intent.model_copy(update={
+                    "power_kw": 0.0, "grid_allowed": False, "reserved_kwh": 0.0,
+                    "device_forced": False,
+                })
         # Which EV chargers hold a PV-sourced charging slot right now —
         # lets unplanned EV contributors yield the surplus (see LiveSituation).
         live.ev_pv_planned_ids = {
@@ -946,6 +974,8 @@ class ControlLoop:
         storage_inputs: list[StorageSliceInput] = []
         for contributor in self._contributors:
             if not isinstance(contributor, StorageControlContributor):
+                continue
+            if contributor.device_id in forced_ids:
                 continue
             intent = intents[contributor.device_id]
             planned_w = (intent.power_kw * 1000.0) if intent is not None else 0.0
@@ -1036,6 +1066,11 @@ class ControlLoop:
                 and isinstance(contributor._constraints, ThresholdConstraints)
             )
             mode = "no_plan" if intent is None else intent_display_mode(intent, is_threshold=is_threshold)
+
+            if contributor.device_id in forced_ids:
+                self._last_storage_setpoints_w[contributor.device_id] = 0.0
+                result.append((contributor.device_id, 0.0, mode, intent))
+                continue
 
             if (
                 optimized_storage is not None

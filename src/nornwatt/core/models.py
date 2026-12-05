@@ -47,6 +47,13 @@ class DeviceState(BaseModel):
     available: bool = True
     """False when the device is unreachable or returned an error."""
 
+    forced_charge_w: float | None = None
+    """A battery that charges on its own right now, whatever it is sent (its
+    firmware calibrates the state of charge, …): the power it charges with
+    (W), until it is full.  None: it does what it is sent.  The plan counts
+    on that charge, the control loop holds the battery until it is over, and
+    the savings book it in both houses (``core/savings``)."""
+
     extra: dict[str, Any] = Field(default_factory=dict)
     """Plugin-specific extras (e.g. ``import_w``, ``export_w`` for bidirectional meters)."""
 
@@ -389,6 +396,11 @@ class ControlIntent(BaseModel):
     Populated by the MILP optimizer from the e[b,t] variable. Used by the
     UI to display the SoC trajectory chart.
     """
+
+    device_forced: bool = False
+    """The device does this on its own, whatever it is sent (a battery
+    calibrating its state of charge, ``DeviceState.forced_charge_w``): the
+    plan counts on it and nothing is commanded for it."""
 
     # ── Explanation (MILP optimizer, see plugins/milp_highs/explain.py) ──
     reason: str | None = None

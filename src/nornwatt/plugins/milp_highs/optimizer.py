@@ -466,6 +466,11 @@ class MilpHigsOptimizer:
             ),
             power_charges=context.power_charges,
             tail_from=n_fine if n_steps > n_fine else None,
+            forced_charge_w={
+                sc.device_id: st.forced_charge_w for sc in batteries
+                if (st := context.device_states.get(sc.device_id)) is not None
+                and st.forced_charge_w is not None and st.forced_charge_w > 0
+            },
         )
         t0 = time.monotonic()
         # Solve in a worker thread: prob.solve() blocks for up to the full
@@ -670,6 +675,18 @@ class MilpHigsOptimizer:
             ),
         )
 
+        # Charging the device does on its own: said so, whatever the prices.
+        forced = {(b, timestamps[t]) for b, t in variables["forced_steps"]}
+        for intent in intents:
+            if (intent.device_id, intent.timestep) in forced and intent.power_kw > 0:
+                intent.device_forced = True
+                intent.grid_allowed = True
+                intent.reason = (
+                    f"The battery charges on its own with {intent.power_kw:.1f} kW until it is "
+                    "full, whatever Nornwatt sends: it calibrates its state of charge."
+                )
+                intent.binding_constraints = []
+
         # Only the horizon is the plan; the outlook's flows go with it for display.
         return EnergyPlan(
             # A replayed plan is made at the recorded moment.
@@ -745,6 +762,7 @@ class MilpHigsOptimizer:
         max_import_w: float | None = None,
         power_charges: PowerChargeContext | None = None,
         tail_from: int | None = None,
+        forced_charge_w: dict[str, float] | None = None,
     ) -> tuple[pulp.LpProblem, dict]:
         """Construct the PuLP problem and return (problem, variables dict).
 
@@ -1315,6 +1333,7 @@ class MilpHigsOptimizer:
                 prob += g_imp[t] <= big_m[t] * z, f"zone_import__{t}"
                 prob += x[t] <= x_max[t] * (1 - z), f"zone_surplus__{t}"
 
+        forced_steps: set[tuple[str, int]] = set()
         for sc in batteries:
             b = sc.device_id
             eta_c = sc.charge_efficiency
@@ -1325,6 +1344,14 @@ class MilpHigsOptimizer:
             discharge_curve = sc.discharge_curve() if sc.discharge_limits and cap_wh > 0 else None
             charge_lines: dict[float, list[tuple[float, float]]] = {}
             discharge_lines: dict[float, list[tuple[float, float]]] = {}
+            # A battery that charges on its own, whatever it is sent (it
+            # calibrates its state of charge): the plan has it charge with
+            # that power from the first step on until it is full, then it is
+            # free again.  The steps are worked out here, on the same limits
+            # as the model, and asked for with a small margin so that the
+            # model stays feasible.
+            forced_w = min((forced_charge_w or {}).get(b) or 0.0, bat_max_charge_w[b])
+            e_forced_wh = e_init_wh
 
             for t in T:
                 # Charge only when u=1; discharge only when u=0
@@ -1332,13 +1359,32 @@ class MilpHigsOptimizer:
                 d_max_wh = bat_max_discharge_w[b] * dur[t]
                 prob += c[(b, t)] <= c_max_wh * u[(b, t)], f"c_max__{b}__{t}"
                 prob += d[(b, t)] <= d_max_wh * (1 - u[(b, t)]), f"d_max__{b}__{t}"
+                if forced_w > 0 and t < n_plan:
+                    share = eta_c * conv.get((b, t), (1.0, 1.0))[0]
+                    gain_wh = bat_e_max_wh[b] - e_forced_wh
+                    if charge_curve is not None:
+                        key_h = round(dur[t], 6)
+                        if key_h not in charge_lines:
+                            charge_lines[key_h] = charge_curve.step_lines(
+                                dur[t], sc.capacity_kwh, eta_c, CHARGE)
+                        soc_forced = e_forced_wh * (100.0 / cap_wh)
+                        gain_wh = min([gain_wh] + [
+                            cap_wh / 100.0 * (a_pct + s_pct * soc_forced)
+                            for a_pct, s_pct in charge_lines[key_h]])
+                    forced_wh = min(forced_w * dur[t], gain_wh / share) if share > 0 else 0.0
+                    if forced_wh > 1.0:
+                        prob += c[(b, t)] >= 0.98 * forced_wh, f"forced_charge__{b}__{t}"
+                        forced_steps.add((b, t))
+                        e_forced_wh += share * forced_wh
+                    else:
+                        forced_w = 0.0   # full: the device is done
                 # PV-only charging: when this battery is charging (u=1), grid import must
                 # be zero.  Via the energy balance this automatically caps total battery
                 # charging to the available PV surplus and correctly accounts for all other
                 # batteries competing for that surplus — unlike a static cap on c[b,t].
                 # At night (u=0 because no economic incentive) the constraint is inactive,
                 # so other batteries may still charge from the grid freely.
-                if sc.no_grid_charge:
+                if sc.no_grid_charge and (b, t) not in forced_steps:
                     prob += site_imp[t] <= big_m[t] * (1 - u[(b, t)]), f"no_grid_charge__{b}__{t}"
 
                 # SoC dynamics (all in Wh; efficiency η is dimensionless — unchanged),
@@ -1476,6 +1522,7 @@ class MilpHigsOptimizer:
 
         variables = {"c": c, "d": d, "u": u, "e": e, "g_imp": g_imp, "g_exp": g_exp, "s_imp": s_imp, "x": x, "ev": ev, "ev_on": ev_on, "ev_grid": ev_grid, "ev_ahead": ev_ahead, "run": run, "val": val,
                      "hold_steps": hold_steps,
+                     "forced_steps": forced_steps,
                      "conversion": conv}
         return prob, variables
 

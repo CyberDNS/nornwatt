@@ -16,6 +16,15 @@ Read:
 ``inputLimit`` / ``outputLimit``  active AC charge / discharge limits (W)
 ``minSoc`` / ``socSet``  discharge / charge SoC limits in ‰ (value × 10)
 ``inverseMaxPower``  inverter output cap (W)
+``socStatus``        1 = the device calibrates its state of charge
+``chargeLimit``      power it charges with on its own (W)
+
+SoC calibration: from time to time (seen after the packs had rested at their
+lowest SoC for most of a day) the firmware charges the packs to 100 % from
+the grid, at ``chargeLimit``.  It reports ``socStatus=1`` meanwhile, accepts
+every limit it is sent and follows none of them.  ``get_state`` reports that
+as ``DeviceState.forced_charge_w``, so the plan counts on the charge instead
+of a discharge that cannot happen.
 
 Write (``set_power_w``), same sequence as the ioBroker adapter:
 charge     → ``autoModel=0``, ``acMode=1``, ``inputLimit=W``, ``outputLimit=0``
@@ -101,6 +110,7 @@ class ZendureDevice:
         self._smart_mode_sent = False
         self._stale_after_s = stale_after_s
         self._log_gate = ChangeGate()
+        self._forced_charge = False
         self._release_auto_model = release_auto_model
         self._state_path = state_path
         self._own_auto_model = self._load_own_auto_model()
@@ -174,6 +184,18 @@ class ZendureDevice:
         disch_w = self._prop("packInputPower", now) or 0.0
         min_soc = self._prop("minSoc", now)
         max_soc = self._prop("socSet", now)
+        # Calibrating its SoC, the device charges whatever it is sent.
+        calibrating = self._prop("socStatus", now) == 1
+        forced_w = None
+        if calibrating and charge_w > _MIN_INPUT_LIMIT_W:
+            forced_w = max(charge_w, self._prop("chargeLimit", now) or 0.0)
+        if (forced_w is not None) != self._forced_charge:
+            self._forced_charge = forced_w is not None
+            if forced_w is not None:
+                _log.info("ZendureDevice %r: calibrates its state of charge — it charges with "
+                          "%.0f W until it is full, whatever it is sent", self._device_id, forced_w)
+            else:
+                _log.info("ZendureDevice %r: calibration charge over", self._device_id)
 
         return DeviceState(
             device_id=self._device_id,
@@ -181,7 +203,9 @@ class ZendureDevice:
             power_w=charge_w - disch_w,
             soc_pct=self._prop("electricLevel", now),
             available=True,
+            forced_charge_w=forced_w,
             extra={
+                "calibrating": calibrating,
                 "charge_w": charge_w,
                 "discharge_w": disch_w,
                 "home_w": self._prop("outputHomePower", now),
