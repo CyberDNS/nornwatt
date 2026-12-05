@@ -168,6 +168,7 @@ class FakeWeather:
     def __init__(self, series: WeatherSeries) -> None:
         self.series = series
         self.forecast_calls = 0
+        self.archive_calls: list[tuple] = []
 
     def _cut(self, lo: datetime, hi: datetime) -> WeatherSeries:
         idx = [i for i, s in enumerate(self.series.start) if lo <= s < hi]
@@ -176,6 +177,7 @@ class FakeWeather:
                              pick(self.series.dhi), pick(self.series.temp), pick(self.series.snow_depth))
 
     async def archive(self, start, end) -> WeatherSeries:
+        self.archive_calls.append((start, end))
         return self._cut(datetime.combine(start, datetime.min.time(), TZ),
                          datetime.combine(end + timedelta(days=1), datetime.min.time(), TZ))
 
@@ -257,6 +259,42 @@ class TestLearnedPvForecast:
         ha.pv = {}  # no history: only the stored model can serve
         points = await second.get_forecast(timedelta(hours=6))
         assert max(p.value for p in points) > 1.0
+
+    async def test_the_weather_archive_is_kept_and_only_new_days_are_fetched(self, tmp_path: Path) -> None:
+        provider, weather, _ = _setup(tmp_path)
+        first = await provider.refit()
+        assert first is not None
+        (start, end), = weather.archive_calls
+        assert (end - start).days > 180                       # the whole history, once
+        again = await provider.refit()
+        assert again is not None and again.to_dict() == {**first.to_dict(), "fitted_at": again.fitted_at}
+        start2, end2 = weather.archive_calls[1]
+        assert end2 == end and (end2 - start2).days == 2      # only the last days again
+
+        # After a restart the copy on disk is used.
+        restarted, weather2, _ = _setup(tmp_path)
+        model = await restarted.refit()
+        assert model is not None and model.n_days == first.n_days
+        (start3, end3), = weather2.archive_calls
+        assert (end3 - start3).days == 2
+
+        # A longer history than the copy covers: all of it is fetched.
+        longer, weather3, _ = _setup(tmp_path, history_days=400)
+        weather3.series = _weather(400, every=1, start=(NOW - timedelta(days=390)).replace(minute=0))
+        longer._ha.pv = {s: v for s, v in zip(weather3.series.start, _truth(weather3.series, noise=0.0))
+                         if s < NOW.replace(minute=0)}
+        await longer.refit()
+        (start4, end4), = weather3.archive_calls
+        assert (end4 - start4).days > 380
+
+    async def test_the_archive_of_another_location_is_not_used(self, tmp_path: Path) -> None:
+        provider, _, _ = _setup(tmp_path)
+        await provider.refit()
+        moved, weather, _ = _setup(tmp_path)
+        moved._lat += 1.0
+        await moved.refit()
+        (start, end), = weather.archive_calls
+        assert (end - start).days > 180
 
     async def test_fallback_until_a_model_exists(self, tmp_path: Path) -> None:
         class Fallback:

@@ -5,6 +5,10 @@ statistics of the PV power sensor against Open-Meteo's archived forecasts for
 the same hours, refitted every ``refit_interval_h`` and persisted next to the
 database.  The forecast applies it to Open-Meteo's current forecast.
 
+The archived forecasts are kept on disk next to the model: a refit only
+fetches the days since the last one (and the two days before, which the
+archive may still correct) instead of the whole history again.
+
 Intraday correction
 -------------------
 A weather forecast misses fog, early sun and passing fronts.  The deviation
@@ -17,6 +21,7 @@ morning on.
 from __future__ import annotations
 
 import asyncio
+import gzip
 import json
 import logging
 import math
@@ -38,6 +43,8 @@ _INTRADAY_TAU_H = 1.5
 _INTRADAY_WINDOW = timedelta(hours=1)
 # Diagnostics show this many recent days of measured vs. model.
 _DIAG_DAYS = 400
+# Days of the weather archive fetched again at a refit: it may still be corrected.
+_ARCHIVE_OVERLAP = timedelta(days=2)
 
 
 def _hour(ts: datetime) -> datetime:
@@ -97,6 +104,10 @@ class LearnedPvForecast:
         # Training data of the latest fit (diagnostics): weather, measured kW.
         self._snapshot: tuple[WeatherSeries, list[float]] | None = None
         self._intraday_state: dict[str, Any] | None = None
+        # The weather archive by hour: (ghi, dni, dhi, temperature, snow depth).
+        self._archive_path = (model_path.with_name(f"{model_path.stem}_weather.json.gz")
+                              if model_path is not None else None)
+        self._archive: dict[datetime, tuple[float, float, float, float | None, float | None]] | None = None
 
     # ------------------------------------------------------------------ API
 
@@ -136,7 +147,7 @@ class LearnedPvForecast:
             _log.warning("%s: no history for %s", self._id, self._history_entity)
             return None
         first = min(pv)
-        weather = await self._weather.archive(
+        weather = await self._archived_weather(
             first.astimezone(tz).date(), (now - timedelta(days=1)).astimezone(tz).date()
         )
         keep = [i for i, s in enumerate(weather.start) if s in pv and s < _hour(now)]
@@ -302,6 +313,64 @@ class LearnedPvForecast:
             self._forecast = (now, weather, cloud)
             self._next_forecast = now + _FORECAST_TTL
             return weather
+
+    async def _archived_weather(self, first: date, last: date) -> WeatherSeries:
+        """Past forecasts for the local days *first* … *last*, from the copy on
+        disk plus what is new since it was written."""
+        if self._archive is None:
+            self._archive = self._load_archive()
+        cached = self._archive
+        fetch_from = first
+        if cached:
+            oldest = min(cached).date()
+            newest = max(cached).date()
+            # The copy must reach back to the start of the history (a day of slack
+            # for time zones); else the history got longer: fetch all of it.
+            if oldest <= first + timedelta(days=1):
+                fetch_from = max(first, newest - _ARCHIVE_OVERLAP)
+        if fetch_from <= last:
+            fresh = await self._weather.archive(fetch_from, last)
+            temp = fresh.temp or [None] * len(fresh)
+            snow = fresh.snow_depth or [None] * len(fresh)
+            for i, start in enumerate(fresh.start):
+                cached[start] = (fresh.ghi[i], fresh.dni[i], fresh.dhi[i], temp[i], snow[i])
+        # A day before the first local day: hours of it in UTC.
+        keep_from = datetime.combine(first - timedelta(days=1), datetime.min.time(), UTC)
+        for start in [s for s in cached if s < keep_from]:
+            del cached[start]
+        await asyncio.to_thread(self._save_archive, dict(cached))
+        hours = sorted(cached)
+        rows = [cached[h] for h in hours]
+        return WeatherSeries(hours, [r[0] for r in rows], [r[1] for r in rows],
+                             [r[2] for r in rows], [r[3] for r in rows], [r[4] for r in rows])
+
+    def _load_archive(self) -> dict[datetime, tuple[float, float, float, float | None, float | None]]:
+        if self._archive_path is None or not self._archive_path.exists():
+            return {}
+        try:
+            data = json.loads(gzip.decompress(self._archive_path.read_bytes()))
+            if (data["latitude"], data["longitude"]) != (self._lat, self._lon):
+                return {}
+            return {datetime.fromisoformat(row[0]): tuple(row[1:]) for row in data["hours"]}  # type: ignore[misc]
+        except Exception as exc:  # noqa: BLE001 — it is fetched again
+            _log.warning("%s: could not read the saved weather archive: %s", self._id, exc)
+            return {}
+
+    def _save_archive(
+        self, archive: dict[datetime, tuple[float, float, float, float | None, float | None]],
+    ) -> None:
+        if self._archive_path is None:
+            return
+        try:
+            self._archive_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self._archive_path.with_name(self._archive_path.name + ".tmp")
+            tmp.write_bytes(gzip.compress(json.dumps({
+                "latitude": self._lat, "longitude": self._lon,
+                "hours": [[h.isoformat(), *archive[h]] for h in sorted(archive)],
+            }, separators=(",", ":")).encode()))
+            tmp.replace(self._archive_path)
+        except OSError as exc:
+            _log.warning("%s: could not save the weather archive: %s", self._id, exc)
 
     async def _pv_history(self, start: datetime, end: datetime) -> dict[datetime, float]:
         """Hourly mean PV power (kW, production positive) by hour start."""
