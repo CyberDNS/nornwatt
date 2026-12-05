@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { fetchLearned, refitLearned } from '../api.js'
 import { series, withAlpha } from '../lib/chartTheme'
+import { learnedDeviceId } from '../lib/deviceLinks'
 import { fmt, fmtDateTime } from '../lib/format'
 import { learnedStatus } from '../lib/learned'
 import { plotTime } from '../lib/plotTime'
@@ -20,7 +21,8 @@ const busy = ref(false)
 
 async function load() {
   try {
-    const rows = await fetchLearned({ deviceId: props.id })
+    // /api/learned files a forecast under its id without "_forecast".
+    const rows = await fetchLearned({ deviceId: learnedDeviceId({ id: props.id }) })
     item.value = rows.find((r: any) => r.id === props.id) ?? null
     error.value = ''
   } catch (e) {
@@ -146,8 +148,14 @@ const usesAuction = computed(() => (item.value?.forecast?.estimates ?? []).some(
               The first estimated days are the prices of an earlier auction that ENTSO-E already lists for
               them; the days after come from the model.
             </template>
-            <template v-if="item.status === 'weekly_mean'">
-              Estimated with the mean of the last week per time of day{{ item.has_weather_model ? ' until the model is fitted' : ': the model with weather forecasts is not available for this zone' }}.
+            <template v-if="item.status === 'learning'">
+              The history is still being fetched (two years, in steps; this can take up to half an hour after
+              the first start). Until the model is fitted, days without an earlier auction are estimated with
+              the mean of the last week per time of day.
+            </template>
+            <template v-else-if="item.status === 'weekly_mean'">
+              Estimated with the mean of the last week per time of day: the model with weather forecasts is
+              not available for this zone.
             </template>
           </div>
         </div>
