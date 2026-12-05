@@ -351,7 +351,7 @@ def _forecast(tmp_path: Path, services: _Services, **kwargs) -> LearnedPriceFore
     http = httpx.AsyncClient(transport=httpx.MockTransport(services))
     return LearnedPriceForecast(
         "spot_price", zone="DE-LU", eic="10Y1001A1001A82H", token="tok", spec=SPEC,
-        weather=ZoneWeather(SPEC, http=http), history_days=100, max_lead=2, min_days=40,
+        weather=ZoneWeather(SPEC, http=http, pause_s=0), history_days=100, max_lead=2, min_days=40,
         data_dir=tmp_path, http=http, clock=lambda: NOW, **kwargs,
     )
 
@@ -427,15 +427,55 @@ class TestLearnedPriceForecast:
         await forecast.refresh()
         curve = await forecast.spot_curve()
         assert curve is not None and curve.source == "weekly_mean"
+        assert (await forecast.diagnostics(detail=False))["status"] == "weekly_mean"
         assert curve.estimates[0].low is None and forecast.model is None
         assert set(services.requests) == {"A44", "A65", "A69"}
+
+    async def test_a_request_refused_for_the_limit_per_minute_is_made_again(self, tmp_path: Path) -> None:
+        services = _Services(PUBLISHED_UNTIL)
+        refused: list[str] = []
+        waits: list[float] = []
+
+        def limited(request: httpx.Request) -> httpx.Response:
+            if "previous-runs" in str(request.url) and len(refused) < 2:
+                refused.append(str(request.url))
+                return httpx.Response(429, json={"error": True, "reason": "Minutely API request "
+                                                 "limit exceeded. Please try again in one minute."})
+            return services(request)
+
+        async def sleep(seconds: float) -> None:
+            waits.append(seconds)
+
+        http = httpx.AsyncClient(transport=httpx.MockTransport(limited))
+        forecast = LearnedPriceForecast(
+            "spot_price", zone="DE-LU", eic="10Y1001A1001A82H", token="tok", spec=SPEC,
+            weather=ZoneWeather(SPEC, http=http, pause_s=6, sleep=sleep), history_days=100,
+            max_lead=2, min_days=40, data_dir=tmp_path, http=http, clock=lambda: NOW)
+        await forecast.refresh()
+        assert forecast.model is not None and forecast.last_error is None
+        assert waits.count(65.0) == 2                       # waited a minute, twice
+        assert waits.count(6) >= 4                          # and spaced the large requests out
 
     async def test_nothing_until_the_first_prices_are_in(self, tmp_path: Path) -> None:
         forecast = _forecast(tmp_path, _Services(PUBLISHED_UNTIL))
         assert await forecast.spot_curve() is None          # the refresh runs in the background
         assert await forecast.get_forecast(timedelta(hours=48)) == []
+        assert (await forecast.diagnostics(detail=False))["status"] == "no_data"
         await forecast._task
         assert await forecast.spot_curve() is not None
+
+    async def test_until_the_model_is_fitted_the_status_is_learning(self, tmp_path: Path) -> None:
+        """With the earlier auction as the estimate, but too little history for a model."""
+        services = _Services(PUBLISHED_UNTIL, early_until=PUBLISHED_UNTIL + timedelta(days=1))
+        http = httpx.AsyncClient(transport=httpx.MockTransport(services))
+        forecast = LearnedPriceForecast(
+            "spot_price", zone="DE-LU", eic="10Y1001A1001A82H", token="tok", spec=SPEC,
+            weather=ZoneWeather(SPEC, http=http, pause_s=0), history_days=30, max_lead=2,
+            min_days=60, data_dir=tmp_path, http=http, clock=lambda: NOW)
+        await forecast.refresh()
+        diag = await forecast.diagnostics()
+        assert forecast.model is None and diag["status"] == "learning"
+        assert diag["forecast"]["estimates"][0]["source"] == "auction"
 
 
 class TestAccuracy:
@@ -445,7 +485,7 @@ class TestAccuracy:
         http = httpx.AsyncClient(transport=httpx.MockTransport(services))
         forecast = LearnedPriceForecast(
             "spot_price", zone="DE-LU", eic="10Y1001A1001A82H", token="tok", spec=SPEC,
-            weather=ZoneWeather(SPEC, http=http), history_days=100, max_lead=2, min_days=40,
+            weather=ZoneWeather(SPEC, http=http, pause_s=0), history_days=100, max_lead=2, min_days=40,
             data_dir=tmp_path, http=http, clock=lambda: clock[0])
         await forecast.refresh()
         diag = await forecast.diagnostics()

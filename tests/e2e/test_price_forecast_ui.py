@@ -58,7 +58,7 @@ def learned(status: str = "fitted", scored_days: int = 12) -> dict:
         for d in (3, 2, 1)
     ]
     return {
-        "id": "spot_price", "kind": "price", "category": "price", "label": "Spot price forecast",
+        "id": "spot_price_forecast", "kind": "price", "category": "price", "label": "Spot price forecast",
         "device_id": None, "zone": "DE-LU", "status": status, "has_weather_model": True,
         "refitting": False, "refit_interval_h": 24.0, "last_error": None,
         "last_published_day": (MIDNIGHT + timedelta(days=1)).date().isoformat(),
@@ -94,13 +94,15 @@ def forecast() -> dict:
 STATE: dict = {"learned": learned(), "refits": 0}
 
 
-def _answer(path: str) -> object:
+def _answer(path: str, query: dict | None = None) -> object:
     if path == "/api/status":
         return {"configuration": {"state": "running", "problems": [], "devices": 0, "homeassistant": None},
                 "timestamp": NOW.isoformat(), "grid_power_w": 0.0, "control": {}, "setpoints": [],
                 "ledger": [], "devices": []}
     if path == "/api/learned":
-        return [STATE["learned"]]
+        # As the server: a forecast is filed under its id without "_forecast".
+        wanted = (query or {}).get("device_id", [None])[0]
+        return [STATE["learned"]] if wanted in (None, "spot_price") else []
     if path == "/api/forecast":
         return forecast()
     if path == "/api/plan":
@@ -130,7 +132,7 @@ def server():
             self.wfile.write(data)
 
         def do_POST(self) -> None:
-            if urlparse(self.path).path == "/api/learned/spot_price/refit":
+            if urlparse(self.path).path == "/api/learned/spot_price_forecast/refit":
                 STATE["refits"] += 1
                 self._json({"ok": True, "fitted_at": NOW.isoformat()})
                 return
@@ -143,8 +145,7 @@ def server():
                 self.end_headers()
                 return
             if url.path.startswith("/api/"):
-                parse_qs(url.query)
-                self._json(_answer(url.path))
+                self._json(_answer(url.path, parse_qs(url.query)))
                 return
             if "." not in url.path.rsplit("/", 1)[-1]:
                 self.path = "/index.html"
@@ -196,11 +197,11 @@ def test_until_days_are_scored_it_shows_the_training_error_and_the_weekly_mean(s
     expect(panel.get_by_test_id("price-forecast-accuracy").locator("tbody tr").first).to_contain_text("not yet")
     expect(panel).not_to_contain_text("The last days: published")
 
-    STATE["learned"] = learned(status="weekly_mean", scored_days=0)
+    STATE["learned"] = learned(status="learning", scored_days=0)
     page.reload()
     panel = page.get_by_test_id("learned-price")
-    expect(panel.locator(".pill").first).to_have_text("Using the mean of the last week")
-    expect(panel).to_contain_text("until the model is fitted")
+    expect(panel.locator(".pill").first).to_have_text("Learning, history is being fetched")
+    expect(panel).to_contain_text("Until the model is fitted")
     assert page.errors == []
 
 

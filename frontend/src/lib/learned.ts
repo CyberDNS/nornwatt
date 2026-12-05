@@ -54,6 +54,7 @@ export function learnedStatus(item: any): { cls: string, text: string } {
   }
   if (item?.kind === 'price') {
     if (s === 'fitted') return { cls: 'pill-ok', text: 'Model active' }
+    if (s === 'learning') return { cls: 'pill-warn', text: 'Learning, history is being fetched' }
     if (s === 'weekly_mean') return { cls: 'pill-warn', text: 'Using the mean of the last week' }
     return { cls: 'pill-off', text: 'No prices yet' }
   }

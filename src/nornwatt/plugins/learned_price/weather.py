@@ -8,6 +8,11 @@ each asked for all points at once:
   *n* days before (``<variable>_previous_day<n>``), so the model is trained
   on forecasts as old as the ones it will get.
 
+Open-Meteo limits the requests per minute, counted by their size: the two
+years of past forecasts are some 25 large requests.  They are therefore
+spaced out (``pause_s``), and a request that is refused for the limit waits a
+minute and is made again.
+
 Both return the model's features per hour (UTC): the share of rated power at
 each wind point, the irradiance at each solar point and the mean temperature
 of the temperature points.
@@ -15,7 +20,8 @@ of the temperature points.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+import asyncio
+from collections.abc import Awaitable, Callable, Iterable
 from datetime import UTC, date, datetime
 from typing import Any
 
@@ -27,6 +33,9 @@ from .zones import ZoneSpec
 
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 PREVIOUS_RUNS_URL = "https://previous-runs-api.open-meteo.com/v1/forecast"
+
+_LIMIT_RETRIES = 3
+_LIMIT_WAIT_S = 65.0
 
 _VARS = ("wind_speed_100m", "shortwave_radiation", "temperature_2m")
 
@@ -57,7 +66,10 @@ class ZoneWeather:
     def __init__(
         self, spec: ZoneSpec, *, forecast_url: str | None = None,
         previous_runs_url: str | None = None, http: httpx.AsyncClient | None = None,
+        pause_s: float = 6.0, sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
+        self._pause_s = pause_s
+        self._sleep = sleep
         self._spec = spec
         self._forecast_url = forecast_url or FORECAST_URL
         self._previous_runs_url = previous_runs_url or PREVIOUS_RUNS_URL
@@ -78,6 +90,8 @@ class ZoneWeather:
         bodies = await self._get(self._previous_runs_url, {
             "hourly": ",".join(hourly), "start_date": start.isoformat(),
             "end_date": end.isoformat()})
+        if self._pause_s > 0:
+            await self._sleep(self._pause_s)       # stay below the limit per minute
         return _first_hour(bodies), {
             n: features(self._spec, bodies, f"_previous_day{n}") for n in leads}
 
@@ -88,10 +102,14 @@ class ZoneWeather:
             "longitude": ",".join(str(p.longitude) for p in points),
             "timezone": "UTC", "wind_speed_unit": "ms", **extra,
         }
-        try:
-            resp = await self._http.get(url, params=params)
-        except httpx.HTTPError as exc:
-            raise ZoneWeatherError(f"request failed: {exc}") from exc
+        for attempt in range(_LIMIT_RETRIES + 1):
+            try:
+                resp = await self._http.get(url, params=params)
+            except httpx.HTTPError as exc:
+                raise ZoneWeatherError(f"request failed: {exc}") from exc
+            if resp.status_code != 429 or attempt == _LIMIT_RETRIES:
+                break
+            await self._sleep(_LIMIT_WAIT_S)        # "try again in one minute"
         try:
             body = resp.json()
         except ValueError:

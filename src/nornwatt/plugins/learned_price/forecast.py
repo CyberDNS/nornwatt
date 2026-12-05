@@ -252,8 +252,11 @@ class LearnedPriceForecast:
         out: dict[str, Any] = {
             "id": self._id, "kind": "price", "category": "price", "label": "Spot price forecast",
             "device_id": None, "zone": self._zone,
-            "status": ("no_data" if curve is None else "fitted" if curve.source == "model"
-                       else "weekly_mean"),
+            # fitted: the model estimates; learning: its history is still being fetched or too
+            # short (the earlier auction and the mean of the last week estimate meanwhile);
+            # weekly_mean: a zone without the model.
+            "status": ("no_data" if curve is None else "fitted" if model is not None
+                       else "learning" if self._spec is not None else "weekly_mean"),
             "has_weather_model": self._spec is not None,
             "refitting": self._task is not None and not self._task.done(),
             "refit_interval_h": self._refit_interval.total_seconds() / 3600.0,
