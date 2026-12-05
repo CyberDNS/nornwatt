@@ -33,6 +33,7 @@ from nornwatt.plugins.learned_price.forecast import (
     LearnedPriceForecast,
     SpotCurve,
     SpotEstimate,
+    _per_quarter,
 )
 from nornwatt.plugins.learned_price.weather import ZoneWeather
 from nornwatt.plugins.learned_price.zones import ZONE_SPECS, german_holidays
@@ -520,6 +521,20 @@ class TestAccuracy:
         forecast = _forecast(tmp_path, _Services(PUBLISHED_UNTIL))
         model = await forecast.refit()
         assert model is not None and model.fitted_at == NOW.isoformat()
+
+
+def test_hourly_prices_fill_their_hour() -> None:
+    """Before 2025-10-01 the prices were hourly: such days must count as complete days."""
+    start = _utc("2025-06-01T00:00")
+    hourly = {start + timedelta(hours=h): float(h) for h in range(3)}
+    hourly[start + timedelta(hours=6)] = 6.0                       # after a gap
+    out = _per_quarter(hourly)
+    assert [out[start + i * QUARTER] for i in range(12)] == [0.0] * 4 + [1.0] * 4 + [2.0] * 4
+    assert start + timedelta(hours=3) not in out                   # the gap stays a gap
+    assert out[start + timedelta(hours=6, minutes=45)] == 6.0
+    quarters = {start + i * QUARTER: float(i) for i in range(8)}
+    assert _per_quarter(quarters) == quarters
+    assert _per_quarter({}) == {}
 
 
 def test_registry_builds_learned_price(tmp_path: Path) -> None:

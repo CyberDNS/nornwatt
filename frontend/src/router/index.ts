@@ -23,6 +23,7 @@ const routes: RouteRecordRaw[] = [
   { path: '/appliances', component: () => import('../views/PurposeView.vue'), props: { purpose: 'appliance' }, meta: { title: 'Appliances', nav: 'appliances' } },
   { path: '/savings', component: () => import('../views/SavingsView.vue'), meta: { title: 'Savings', nav: 'savings' } },
   { path: '/learning', component: () => import('../views/LearningView.vue'), meta: { title: 'Learning', nav: 'learning' } },
+  { path: '/learning/prices/:id', component: () => import('../views/PriceLearningView.vue'), meta: { title: 'Electricity prices', nav: 'learning' } },
   { path: '/alerts', component: () => import('../views/AlertsView.vue'), meta: { title: 'Alerts', nav: 'alerts' } },
   { path: '/support', component: () => import('../views/SupportView.vue'), meta: { title: 'Support', nav: 'support' } },
   {

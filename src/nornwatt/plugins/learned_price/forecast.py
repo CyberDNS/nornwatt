@@ -99,6 +99,26 @@ class SpotCurve:
     built_at: datetime = field(default_factory=lambda: datetime.now(UTC))
 
 
+def _per_quarter(prices: dict[datetime, float]) -> dict[datetime, float]:
+    """Prices of a coarser market time unit repeated for each of its quarter hours.
+
+    Until 2025-10-01 the day-ahead prices were hourly (some zones half-hourly);
+    the model works on quarter hours and only learns from days that have all 96.
+    """
+    quarter = timedelta(minutes=15)
+    out = dict(prices)
+    times = sorted(prices)
+    step = quarter
+    for i, ts in enumerate(times):
+        if i + 1 < len(times):
+            gap = times[i + 1] - ts
+            if gap <= timedelta(hours=1):           # a longer gap is missing data, not a unit
+                step = gap
+        for k in range(1, int(step / quarter)):
+            out.setdefault(ts + k * quarter, prices[ts])
+    return out
+
+
 class LearnedPriceForecast:
     """``ForecastProvider`` for the spot price beyond the published days."""
 
@@ -302,8 +322,8 @@ class LearnedPriceForecast:
     async def _put_prices(self, start: datetime, end: datetime) -> None:
         prices, early = await fetch_prices(self._http, self._token, self._eic, start, end,
                                            api_url=self._api_url)
-        self._history.put("price", prices)  # type: ignore[union-attr]
-        self._history.put("early", early)  # type: ignore[union-attr]
+        self._history.put("price", _per_quarter(prices))  # type: ignore[union-attr]
+        self._history.put("early", _per_quarter(early))  # type: ignore[union-attr]
 
     async def _put_load(self, start: datetime, end: datetime) -> None:
         load = await fetch_load_forecast(self._http, self._token, self._eic, start, end,
