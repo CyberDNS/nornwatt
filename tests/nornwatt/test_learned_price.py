@@ -679,6 +679,15 @@ class TestApplicationEstimates:
         assert low[1] == pytest.approx((0.04 + 0.29) * 1.19, abs=1e-5)
         assert high[2] == pytest.approx((0.061 + 0.29) * 1.19, abs=1e-5)
 
+    async def test_a_longer_span_is_estimated_as_far_as_the_forecast_reaches(self) -> None:
+        """The plan's outlook (#110) asks further than the planning horizon."""
+        curve, tariff = self._published()
+        app = self._app(_SpotForecast(curve))
+        short, _ = await app._extend_tariff_schedule(tariff, "household")
+        points, estimated = await app._extend_tariff_schedule(tariff, "household", timedelta(hours=120))
+        assert max(estimated) == max(e.timestamp for e in curve.estimates)
+        assert points[:len(short)] == short
+
     @pytest.mark.parametrize("provider", [_SpotForecast(None), _SpotForecast(None, fail=True)])
     async def test_without_a_usable_forecast_the_last_day_is_repeated(self, provider) -> None:
         tariff = self._published()[1]

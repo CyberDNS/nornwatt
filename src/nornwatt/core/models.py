@@ -532,6 +532,10 @@ class EnergyPlan(BaseModel):
     intents: list[ControlIntent] = Field(default_factory=list)
     flows: list[PlanFlow] = Field(default_factory=list)
     """Solved per-timestep site flows (empty for plans without a solve)."""
+    outlook: list[PlanFlow] = Field(default_factory=list)
+    """Solved flows of the days after the plan, in coarse steps (each flow's
+    ``hours``): what the plan expects to do there, on estimated prices.  Not
+    followed by the control loop; the next plans decide those days."""
 
 
 class ConfigEntry(BaseModel):

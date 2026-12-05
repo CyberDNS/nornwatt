@@ -86,6 +86,14 @@ uv run nornwatt replay plans bundle-encrypted.zip -i support-identity.txt --from
   configuration (devices matched by id; no plugins are built, no secrets
   needed). **Other code**: run the command from another checkout.
   `--json FILE` writes everything.
+* **The outlook (#110)** is recorded with each plan: how far it reached, the
+  estimated prices and their upper edge, and the forecasts of those days.
+  `--outlook-hours 0` makes the plans without it (as before #110),
+  `--outlook-hours 48` with at most two days of it, and
+  `--outlook-price-margin 0.5` plans it halfway towards the upper edge of the
+  estimated prices' range. `simulate` with and without the outlook over the
+  same weeks shows what it is worth for the batteries; cars do what they did,
+  so what the outlook changes for a car is only seen in `plans`.
 
 Plans made in the container and replayed here can differ within the solver's
 tolerance (another HiGHS build, another search path). To measure a change,

@@ -215,6 +215,11 @@ tariffs:
 optimizer:
   # Upper cap; the horizon follows the available prices and forecasts.
   horizon_hours: 48
+  # Outlook: how far past the horizon the plan looks, in hourly steps on
+  # estimated prices (needs a spot price forecast, forecasts: type
+  # learned_price; reaches as far as it and the PV forecast do).  A deadline
+  # or an expensive day after the horizon is then planned for.  0 = off.
+  # outlook_hours: 120
   step_minutes: 15
   # Speed/accuracy trade-off, 0.0 (fast/coarse) … 1.0 (slow/exact): the
   # solver's MIP gap and time limit.  On timeout the best plan found is used.

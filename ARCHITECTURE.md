@@ -168,6 +168,12 @@ runtime.
 
 `EnergyPlan` is a time-indexed schedule of control actions (Pydantic model).
 
+The plan covers `context.horizon` in steps of `step_minutes`. `context.outlook`
+is the time after it that the optimizer plans along in coarse steps, on
+estimated prices and the forecasts that reach that far, so that a deadline or
+an expensive day after the horizon shapes the plan. The outlook's flows are
+returned as `EnergyPlan.outlook`; they carry no intents and are not followed.
+
 ### Constraint
 
 A hard or soft rule the optimizer must respect. Declared by device plugins

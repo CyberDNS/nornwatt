@@ -76,6 +76,11 @@ class Overrides:
     step_minutes: int | None = None
     precision: float | None = None
     horizon: timedelta | None = None
+    #: The outlook after the horizon (#110): at most this long (zero = none),
+    #: its step and how far it plans towards the upper edge of the price band.
+    outlook: timedelta | None = None
+    outlook_step_minutes: int | None = None
+    outlook_price_margin: float | None = None
     storage: dict[str, StorageConstraints] = field(default_factory=dict)
     threshold: dict[str, Any] = field(default_factory=dict)
     source: str | None = None
@@ -87,6 +92,11 @@ class Overrides:
             step_minutes=self.step_minutes or int(site.get("step_minutes") or 60),
             precision=self.precision if self.precision is not None else float(
                 site.get("precision", 0.5)),
+            outlook_step_minutes=self.outlook_step_minutes or int(
+                site.get("outlook_step_minutes") or 60),
+            outlook_price_margin=self.outlook_price_margin
+            if self.outlook_price_margin is not None
+            else float(site.get("outlook_price_margin") or 0.0),
         )
 
     def apply(self, context: OptimizationContext) -> OptimizationContext:
@@ -99,6 +109,10 @@ class Overrides:
                 self.threshold.get(tc.device_id, tc) for tc in context.threshold_constraints]
         if self.horizon is not None:
             changes["horizon"] = min(context.horizon, self.horizon)
+            if self.horizon < context.horizon:
+                changes["outlook"] = timedelta(0)   # the outlook follows the recorded horizon
+        if self.outlook is not None and "outlook" not in changes:
+            changes["outlook"] = min(context.outlook, self.outlook)
         if changes:
             context = dataclasses.replace(context, **changes)
         return self.transform(context) if self.transform is not None else context
@@ -132,6 +146,11 @@ def load_overrides(path: Path | str) -> Overrides:
         step_minutes=int(opt["step_minutes"]) if "step_minutes" in opt else None,
         precision=float(opt["precision"]) if "precision" in opt else None,
         horizon=timedelta(hours=float(opt["horizon_hours"])) if "horizon_hours" in opt else None,
+        outlook=timedelta(hours=float(opt["outlook_hours"])) if "outlook_hours" in opt else None,
+        outlook_step_minutes=(
+            int(opt["outlook_step_minutes"]) if "outlook_step_minutes" in opt else None),
+        outlook_price_margin=(
+            float(opt["outlook_price_margin"]) if "outlook_price_margin" in opt else None),
         storage={sc.device_id: sc for sc in composition.storage_constraints},
         threshold={tc.device_id: tc for tc in composition.threshold_constraints},
         source=str(path),

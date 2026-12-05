@@ -66,6 +66,8 @@ class OptimizationContext:
         Active hard and soft constraints (e.g. EV charging deadlines).
     horizon:
         Planning window.  Defaults to 24 h.
+    outlook:
+        Time after the horizon planned along in coarse steps.
     battery_cost_basis:
         Weighted-average cost basis per storage device (from BatteryCostLedger).
         Used as terminal value in the MILP — energy left at end of horizon is
@@ -86,6 +88,15 @@ class OptimizationContext:
     forecasts: dict[ForecastQuantity, list[ForecastPoint]] = field(default_factory=dict)
     constraints: list[Constraint] = field(default_factory=list)
     horizon: timedelta = field(default_factory=lambda: timedelta(hours=24))
+    outlook: timedelta = field(default_factory=timedelta)
+    """Time after ``horizon`` that is planned along in coarse steps, on
+    estimated prices and the forecasts that reach that far (#110).  Its
+    slots are not part of the plan's intents; they let the plan see a
+    deadline or a cheap day after the horizon.  Zero = none."""
+    price_high: list[ForecastPoint] = field(default_factory=list)
+    """Upper edge of the band of the estimated import prices (€/kWh), for the
+    timestamps that have one.  The outlook can plan with a price between the
+    estimate and this edge (the optimizer's ``outlook_price_margin``)."""
     battery_cost_basis: dict[str, float] = field(default_factory=dict)
     battery_refill_kwh: dict[str, float] = field(default_factory=dict)
     """Energy (kWh stored) each battery can expect to take in from PV surplus
