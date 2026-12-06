@@ -39,6 +39,10 @@ _GUEST_CAPACITY_KWH = 50.0
 # Sentinel: plug tracking unavailable — don't gate the overdue catch-up on it.
 _ALWAYS = object()
 
+#: A car plugged in on fewer of a weekday's evenings than this share (the
+#: smoothed ``weekday_plug_share``) is not expected to charge after a trip.
+RARELY_PLUGGED_BELOW = 0.3
+
 
 def vehicle_assets(devices: Mapping[str, DeviceSpec]) -> dict[str, EvChargingAsset]:
     """One ``EvChargingAsset`` per ``vehicle`` device, not at any charger yet.
@@ -371,7 +375,7 @@ def build_journey(
     charge_limit_soc_pct: float,
     reserve_soc_pct: float = 20.0,
     quantile: int = 80,
-    plug_in_threshold: float = 0.7,
+    rarely_plugged_below: float = RARELY_PLUGGED_BELOW,
 ) -> EvJourney:
     """What a car is expected to do between *start* and *end*: its trips,
     from its learned driving habits, and its targets after *after* (the
@@ -381,10 +385,13 @@ def build_journey(
     weekday's energy (the *quantile*-th percentile); a day without them, or
     whose departure has passed while the car is at home, has none.  A trip
     never starts before the target of its day is due: the target's time is
-    when the car is needed.  After a trip the car is taken to be plugged in
-    when it usually is on that weekday (*plug_in_threshold*) or a target is
-    due before it leaves again.  A target above the charge limit counts up
-    to the limit: its top-off is planned once it is the next target.
+    when the car is needed.  After a trip the car is taken to be plugged in,
+    unless it rarely is on that weekday (a share of evenings below
+    *rarely_plugged_below*) and no target is due before it leaves again:
+    counting on a cheaper night that then cannot be used costs less than
+    charging for it up front at a higher price every time.  A target above
+    the charge limit counts up to the limit: its top-off is planned once it
+    is the next target.
     """
     first_day = start.astimezone(tz).date()
     last_day = end.astimezone(tz).date()
@@ -427,7 +434,7 @@ def build_journey(
         wanted = any(arrive < t.by <= leaves_again for t in targets) or arrive < after <= leaves_again
         trips.append(EvTrip(
             depart=depart, arrive=arrive, use_kwh=round(use, 3),
-            plugged=wanted or share >= plug_in_threshold,
+            plugged=wanted or share >= rarely_plugged_below,
         ))
     return EvJourney(trips=tuple(trips), targets=targets, reserve_soc_pct=reserve_soc_pct,
                      charge_limit_soc_pct=charge_limit_soc_pct)
