@@ -65,6 +65,25 @@ export default defineComponent({
     const nextTarget = computed(() => (props.ev.next_days ?? []).find(
       d => !d.passed && d.source !== 'skip' && d.target_soc_pct != null) ?? null)
 
+    // What the plan counts on after the next target (the car's journey).
+    const journeyTitle = computed(() => {
+      const journey = props.ev.habits?.journey
+      if (!journey) {
+        return 'The learned driving habits: the plan may charge ahead for the next days when that is cheaper.'
+      }
+      const trips = journey.trips ?? []
+      const kwh = trips.reduce((sum, t) => sum + t.use_kwh, 0)
+      const targets = (journey.targets ?? []).length
+      const parts = []
+      if (trips.length) {
+        parts.push(`${trips.length} expected ${trips.length === 1 ? 'trip' : 'trips'} using ${fmt(kwh)} kWh (the learned driving habits)`)
+      }
+      if (targets) parts.push(`${targets} later ${targets === 1 ? 'target' : 'targets'}`)
+      return `The plan follows the car over the next days: ${parts.join(' and ')}. `
+        + 'It charges where that is cheapest over all of them, also ahead of the next target, '
+        + `and so that the car comes home with ${fmt(journey.reserve_soc_pct)}% left.`
+    })
+
     let narrow = false
     try { narrow = window.matchMedia('(max-width: 760px)').matches } catch { /* no matchMedia */ }
     const open = ref(!(props.collapsible && (narrow || props.startCollapsed)))
@@ -181,7 +200,7 @@ export default defineComponent({
     const onEnable  = () => withBusy(() => enableChargepoint(props.ev.vehicle_id))
 
     return {
-      busy, errMsg, socColor, socTitle, nextTarget, open, fmt, fmtDeadline, dayLabel, WEEKDAYS,
+      busy, errMsg, socColor, socTitle, nextTarget, journeyTitle, open, fmt, fmtDeadline, dayLabel, WEEKDAYS,
       editDay, editDaySoc, editDayTime, openDayEditor, onSkipDay, onSaveDay, onRevertDay,
       weeklyOpen, weeklyRows, weeklyDirty, toggleWeekly, onSaveWeekly,
       forceOpen, forceSoc, forceActive, openForce, onStartForce, onStopForce,
@@ -244,9 +263,11 @@ export default defineComponent({
       <template v-else-if="ev.goal">
         Target <strong>{{ fmt(ev.goal.target_soc_pct) }}%</strong>
         by <strong>{{ fmtDeadline(ev.goal.target_by) }}</strong>
-        <span v-if="ev.habits?.ahead" class="ev-where" data-testid="ev-ahead"
-              :title="`The learned driving habits: the next days are expected to need ${fmt(ev.habits.ahead.need_kwh)} kWh. Charged ahead only when cheaper than the ${(ev.habits.ahead.value_eur_per_kwh * 100).toFixed(1)} ct/kWh charging later is expected to cost.`">
-          · up to {{ fmt(ev.habits.ahead.soc_pct) }}% when cheap, for the next days
+        <span v-if="ev.habits?.ahead" class="ev-where" data-testid="ev-ahead" :title="journeyTitle">
+          · up to {{ fmt(ev.habits.ahead.soc_pct) }}% when cheaper than on the next days
+        </span>
+        <span v-else-if="ev.habits?.journey" class="ev-where" data-testid="ev-journey" :title="journeyTitle">
+          · the next days are planned too
         </span>
       </template>
       <template v-else>No active goal — PV-only charging</template>

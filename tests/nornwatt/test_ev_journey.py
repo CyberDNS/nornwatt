@@ -1,0 +1,365 @@
+"""A car over several days: every target of the week and the learned driving
+between them in one plan (``assets/ev.EvJourney``)."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from nornwatt.assets.ev import (
+    EvJourney,
+    EvLaterTarget,
+    EvTrip,
+    EvWeeklyTarget,
+    build_goal_from_parts,
+)
+from nornwatt.assets.loader import build_journey, journey_soc_pct
+from nornwatt.core.driving_habits import DrivingHabits, WeekdayHabit
+from nornwatt.core.models import (
+    DeviceState,
+    ForecastPoint,
+    ForecastQuantity,
+    StorageConstraints,
+)
+from nornwatt.core.optimizer import OptimizationContext
+from nornwatt.plugins.milp_highs import MilpHigsOptimizer
+from nornwatt.replay.inputs import dump_inputs, load_inputs
+
+TZ = ZoneInfo("UTC")
+# A Sunday evening; the car is plugged in.
+NOW = datetime(2026, 12, 6, 18, 0, tzinfo=UTC)
+MONDAY_6 = datetime(2026, 12, 7, 6, 0, tzinfo=UTC)
+CAPACITY = 77.0
+
+
+def _habits(kwh: float = 18.0, *, plugged_days: int = 8, weekend: bool = False) -> DrivingHabits:
+    days = {}
+    for wd in range(1, 8):
+        drives = wd <= 5 or weekend
+        days[wd] = WeekdayHabit(
+            weekday=wd, days=8, pooled=False, mean_kwh=kwh, p50_kwh=kwh, p80_kwh=kwh if drives else 0.0,
+            p95_kwh=kwh, departure="06:20" if drives else None, arrival="17:00" if drives else None,
+            observed_days=8, plugged_days=plugged_days,
+        )
+    return DrivingHabits(fitted_at=NOW.isoformat(), days=56, first_day=None, last_day=None,
+                         weekdays=days, confident=True)
+
+
+def _weekly(days: dict[int, float]) -> dict[int, EvWeeklyTarget]:
+    return {wd: EvWeeklyTarget(weekday=wd, enabled=True, target_soc_pct=soc, target_by="06:00")
+            for wd, soc in days.items()}
+
+
+def _journey(weekly, habits=None, *, end_h: float = 48.0, **kw) -> EvJourney:
+    return build_journey(
+        weekly, {}, habits or _habits(), TZ, start=NOW, after=MONDAY_6,
+        end=NOW + timedelta(hours=end_h), charge_limit_soc_pct=90.0, **kw,
+    )
+
+
+# ---------------------------------------------------------------------------
+# The journey from the weekly plan and the habits
+# ---------------------------------------------------------------------------
+
+
+def test_the_journey_has_the_trips_and_the_targets_after_the_next_one() -> None:
+    journey = _journey(_weekly({1: 50, 2: 60, 3: 50}), end_h=72)
+    assert [(t.depart.isoformat()[:16], t.arrive.isoformat()[:16], t.use_kwh) for t in journey.trips] == [
+        ("2026-12-07T06:20", "2026-12-07T17:00", 18.0),
+        ("2026-12-08T06:20", "2026-12-08T17:00", 18.0),
+        ("2026-12-09T06:20", "2026-12-09T17:00", 18.0),
+    ]
+    # Monday's own target is the goal's; Tuesday's and Wednesday's follow.
+    assert [(t.by.isoformat()[:16], t.soc_pct) for t in journey.targets] == [
+        ("2026-12-08T06:00", 60.0), ("2026-12-09T06:00", 50.0),
+    ]
+    assert journey.reserve_soc_pct == 20.0
+
+
+def test_a_trip_never_starts_before_the_target_of_its_day_is_due() -> None:
+    weekly = {1: EvWeeklyTarget(weekday=1, enabled=True, target_soc_pct=50, target_by="08:00")}
+    journey = build_journey(weekly, {}, _habits(), TZ, start=NOW, after=MONDAY_6 + timedelta(hours=2),
+                            end=NOW + timedelta(hours=24), charge_limit_soc_pct=90.0)
+    assert journey.trips[0].depart == MONDAY_6 + timedelta(hours=2)
+
+
+def test_a_departure_that_has_passed_is_no_trip() -> None:
+    # Monday 07:00, the car is still at home: no trip today.
+    journey = build_journey({}, {}, _habits(), TZ, start=MONDAY_6 + timedelta(hours=1),
+                            after=MONDAY_6 + timedelta(hours=1), end=MONDAY_6 + timedelta(hours=30),
+                            charge_limit_soc_pct=90.0)
+    assert [t.depart.day for t in journey.trips] == [8]
+
+
+def test_a_car_rarely_plugged_in_stays_away_unless_a_target_is_due() -> None:
+    rarely = _habits(plugged_days=1)   # 2 of 10 evenings (smoothed)
+    journey = _journey({}, rarely, end_h=72)
+    assert [t.plugged for t in journey.trips] == [False, False, False]
+    assert journey.away() == [(journey.trips[0].depart, None)]
+    # A target on Wednesday morning: it is plugged in on Tuesday evening.
+    journey = _journey(_weekly({3: 80}), rarely, end_h=72)
+    assert [t.plugged for t in journey.trips] == [False, True, False]
+    assert journey.away() == [
+        (journey.trips[0].depart, journey.trips[1].arrive), (journey.trips[2].depart, None),
+    ]
+
+
+def test_a_target_above_the_charge_limit_counts_up_to_the_limit() -> None:
+    assert _journey(_weekly({2: 100})).targets[0].soc_pct == 90.0
+
+
+def test_the_soc_worth_having_covers_the_trips_the_targets_and_the_reserve() -> None:
+    # Two trips of 18 kWh (23.4 % each) and the reserve of 20 %: 66.8 %.
+    journey = _journey({}, end_h=48)
+    assert journey_soc_pct(journey, MONDAY_6, CAPACITY, 90.0) == pytest.approx(66.75, abs=0.1)
+    # Tuesday's target of 80 % after Monday's trip: 103 %, cut to the limit.
+    journey = _journey(_weekly({2: 80}), end_h=48)
+    assert journey_soc_pct(journey, MONDAY_6, CAPACITY, 90.0) == 90.0
+    assert journey_soc_pct(EvJourney(), MONDAY_6, CAPACITY, 90.0) == 0.0
+
+
+def test_a_slot_knows_the_hours_at_home_and_the_energy_used() -> None:
+    journey = _journey({})
+    trip = journey.trips[0]
+    assert journey.home_hours(MONDAY_6, 1.0) == pytest.approx(20 / 60)
+    assert journey.home_hours(trip.depart, 1.0) == 0.0
+    assert journey.home_hours(trip.arrive, 1.0) == 1.0
+    total = sum(journey.use_kwh(MONDAY_6 + timedelta(hours=h), 1.0) for h in range(12))
+    assert total == pytest.approx(18.0)
+
+
+# ---------------------------------------------------------------------------
+# The plan
+# ---------------------------------------------------------------------------
+
+
+def _goal(journey: EvJourney | None, *, soc: float = 40.0, target: float = 50.0, by: datetime = MONDAY_6):
+    goal = build_goal_from_parts(
+        asset_id="ev1", device_id="cp", capacity_kwh=CAPACITY,
+        max_charge_kw=11.0, min_charge_kw=4.14, charge_limit_soc_pct=90.0,
+        target_soc_pct=target, target_by=by, charge_curve=[],
+        current_soc_pct=soc, connected=True, now=NOW,
+    )
+    return replace(goal, journey=journey)
+
+
+async def _plan(goal, prices: list[float], *, hours: int = 48, outlook: int = 0, step: int = 60):
+    ctx = OptimizationContext(
+        device_states={"cp": DeviceState(device_id="cp", soc_pct=goal.current_soc_pct, available=True),
+                       "bat": DeviceState(device_id="bat", soc_pct=10.0)},
+        # A small battery kept empty (the plan needs one).
+        storage_constraints=[StorageConstraints(device_id="bat", capacity_kwh=1.0, max_charge_kw=0.1,
+                                                max_discharge_kw=0.1, min_soc_pct=10.0, max_soc_pct=11.0)],
+        now=NOW,
+        forecasts={ForecastQuantity.PRICE: [ForecastPoint(timestamp=NOW + timedelta(hours=i), value=p)
+                                            for i, p in enumerate(prices)]},
+        horizon=timedelta(hours=hours),
+        outlook=timedelta(hours=outlook),
+        ev_charging_goals=[goal],
+    )
+    plan = await MilpHigsOptimizer(step_minutes=step, precision=0.5).optimize(ctx)
+    return plan
+
+
+def _kwh(plan, start: datetime, end: datetime) -> float:
+    flows = list(plan.flows) + list(plan.outlook)
+    return sum(f.ev_kw.get("cp", 0.0) * f.hours for f in flows if start <= f.timestep < end)
+
+
+TUESDAY_6 = MONDAY_6 + timedelta(days=1)
+MONDAY_17 = datetime(2026, 12, 7, 17, 0, tzinfo=UTC)
+END = NOW + timedelta(hours=48)
+# Sunday night cheap, Monday night expensive — and the other way round.
+CHEAP_NOW = [0.10] * 12 + [0.40] * 36
+CHEAP_LATER = [0.40] * 12 + [0.30] * 14 + [0.10] * 22
+
+
+async def test_without_a_journey_the_plan_ends_with_the_next_target() -> None:
+    plan = await _plan(_goal(None), CHEAP_NOW)
+    assert _kwh(plan, NOW, MONDAY_6) == pytest.approx(7.7, abs=0.1)
+    assert _kwh(plan, MONDAY_6, END) == 0.0
+
+
+async def test_tomorrows_target_is_charged_tonight_when_tonight_is_cheaper() -> None:
+    # 50 % on Monday, 18 kWh of driving, 50 % again on Tuesday.
+    plan = await _plan(_goal(_journey(_weekly({1: 50, 2: 50}))), CHEAP_NOW)
+    assert _kwh(plan, NOW, MONDAY_6) == pytest.approx(7.7 + 18.0, abs=0.2)
+    assert _kwh(plan, MONDAY_6, END) == pytest.approx(0.0, abs=0.05)
+    reasons = [i.reason or "" for i in plan.intents if i.device_id == "cp"]
+    assert any("18.0 kWh ahead for the next days" in r for r in reasons), reasons
+
+
+async def test_tomorrows_target_is_charged_tomorrow_when_that_is_cheaper() -> None:
+    plan = await _plan(_goal(_journey(_weekly({1: 50, 2: 50}))), CHEAP_LATER)
+    assert _kwh(plan, NOW, MONDAY_6) == pytest.approx(7.7, abs=0.1)
+    # Nothing while it is away, the rest after it is back and before the deadline.
+    assert _kwh(plan, MONDAY_6, MONDAY_17) == 0.0
+    assert _kwh(plan, MONDAY_17, TUESDAY_6) == pytest.approx(18.0, abs=0.2)
+    # The charger gets its intents for Monday night too, and they say what for.
+    later = [i.reason or "" for i in plan.intents if i.device_id == "cp" and i.timestep >= MONDAY_17]
+    assert later and all("to have 50% by" in r for r in later), later
+
+
+async def test_a_higher_target_tomorrow_is_charged_where_it_is_cheapest() -> None:
+    # 80 % on Tuesday: 30 points more than Monday's 50 %, plus the driving.
+    plan = await _plan(_goal(_journey(_weekly({1: 50, 2: 80}))), CHEAP_NOW)
+    # Tonight up to the charge limit (90 %): 38.5 kWh; the rest tomorrow.
+    assert _kwh(plan, NOW, MONDAY_6) == pytest.approx(38.5, abs=0.2)
+    assert _kwh(plan, MONDAY_17, TUESDAY_6) == pytest.approx(7.7 + 18.0 + 23.1 - 38.5, abs=0.3)
+
+
+async def test_the_car_comes_home_with_its_reserve() -> None:
+    # No target after Monday's; Monday's trip takes 30 kWh (39 %) of the 50 %.
+    journey = _journey(_weekly({1: 50}), _habits(30.0), end_h=30)
+    plan = await _plan(_goal(journey), CHEAP_LATER)
+    # 9 points more than the target before it leaves, for 20 % on arrival.
+    assert _kwh(plan, NOW, MONDAY_6) == pytest.approx(7.7 + 30.0 - 0.30 * CAPACITY, abs=0.2)
+    assert _kwh(plan, MONDAY_6, END) == pytest.approx(0.0, abs=0.05)
+
+
+async def test_a_day_without_a_target_is_charged_for_its_driving() -> None:
+    # Target on Monday only; Tuesday has a trip but no target: on Monday
+    # night the car charges what Tuesday's trip and the reserve need.
+    journey = _journey(_weekly({1: 50}), end_h=48)
+    plan = await _plan(_goal(journey), CHEAP_LATER)
+    monday_evening = 50.0 - 18.0 / CAPACITY * 100.0
+    need = (20.0 + 18.0 / CAPACITY * 100.0 - monday_evening) / 100.0 * CAPACITY
+    assert _kwh(plan, MONDAY_17, TUESDAY_6 + timedelta(minutes=20)) == pytest.approx(need, abs=0.3)
+    later = [i.reason or "" for i in plan.intents if i.device_id == "cp" and i.timestep >= MONDAY_17]
+    assert later and all("for the trip expected" in r and "come home with 20%" in r for r in later), later
+
+
+async def test_a_target_that_cannot_be_reached_leaves_a_plan() -> None:
+    # 90 % by Tuesday 06:00 from a car that is not plugged in on Monday.
+    trips = (EvTrip(MONDAY_6, MONDAY_6 + timedelta(hours=23, minutes=30), 30.0),)
+    journey = EvJourney(trips=trips, targets=(EvLaterTarget(TUESDAY_6, 90.0),), reserve_soc_pct=20.0,
+                        charge_limit_soc_pct=90.0)
+    plan = await _plan(_goal(journey), CHEAP_NOW)
+    assert plan.flows
+    # As much as it can: full to the limit before it leaves, full power after.
+    assert _kwh(plan, NOW, MONDAY_6) == pytest.approx(38.5, abs=0.2)
+    assert _kwh(plan, TUESDAY_6 - timedelta(hours=1), TUESDAY_6) == pytest.approx(5.5, abs=0.1)
+
+
+async def test_a_trip_before_the_deadline_is_charged_for_too() -> None:
+    # Saturday-like: the target is Tuesday's, Monday's trip comes first.
+    journey = build_journey(_weekly({2: 50}), {}, _habits(), TZ, start=NOW, after=TUESDAY_6,
+                            end=END, charge_limit_soc_pct=90.0)
+    plan = await _plan(_goal(journey, by=TUESDAY_6), CHEAP_NOW)
+    assert _kwh(plan, MONDAY_6 + timedelta(minutes=20), MONDAY_17) == 0.0
+    assert _kwh(plan, NOW, TUESDAY_6) == pytest.approx(7.7 + 18.0, abs=0.3)
+
+
+async def test_a_trip_that_would_make_the_next_target_unreachable_is_left_out() -> None:
+    # The car is expected away until an hour before the deadline: it needs
+    # more than that hour gives, so the habit is not believed.
+    trips = (EvTrip(NOW + timedelta(hours=1), MONDAY_6 - timedelta(hours=1), 10.0),)
+    plan = await _plan(_goal(EvJourney(trips=trips, charge_limit_soc_pct=90.0), soc=20.0), CHEAP_NOW)
+    assert _kwh(plan, NOW, MONDAY_6) == pytest.approx(0.30 * CAPACITY, abs=0.2)
+
+
+async def test_targets_in_the_outlook_are_planned_for() -> None:
+    # 24 h of plan and 48 h of outlook: Wednesday's 80 % is in the outlook.
+    journey = _journey(_weekly({1: 50, 3: 80}), end_h=72)
+    prices = [0.10] * 12 + [0.40] * 60
+    plan = await _plan(_goal(journey), prices, hours=24, outlook=48)
+    # Tonight is the only cheap time: up to the limit.
+    assert _kwh(plan, NOW, MONDAY_6) == pytest.approx(38.5, abs=0.2)
+    assert plan.outlook and all(i.timestep < NOW + timedelta(hours=24) for i in plan.intents)
+
+
+async def test_the_top_off_above_the_limit_stays_a_fixed_block() -> None:
+    # 100 % by Monday 06:00, then a trip and 50 % on Tuesday.
+    journey = _journey(_weekly({1: 100, 2: 50}))
+    plan = await _plan(_goal(journey, target=100.0), CHEAP_NOW)
+    assert _kwh(plan, NOW, MONDAY_6) == pytest.approx(0.60 * CAPACITY, abs=0.2)
+    assert _kwh(plan, MONDAY_6, END) == pytest.approx(0.0, abs=0.05)
+
+
+async def test_quarter_hour_steps_solve_in_time() -> None:
+    import time
+
+    journey = _journey(_weekly({1: 50, 2: 80, 3: 50}), end_h=72)
+    prices = [0.30, 0.25, 0.10, 0.12, 0.35, 0.28] * 12
+    began = time.monotonic()
+    plan = await _plan(_goal(journey), prices, hours=48, outlook=24, step=15)
+    assert time.monotonic() - began < 20
+    assert _kwh(plan, NOW, MONDAY_6) >= 7.6
+
+
+def test_a_journey_survives_the_recorded_plan_inputs() -> None:
+    goal = _goal(_journey(_weekly({1: 50, 2: 80})))
+    ctx = OptimizationContext(device_states={}, storage_constraints=[], forecasts={},
+                              horizon=timedelta(hours=24), ev_charging_goals=[goal], now=NOW)
+    again, _site = load_inputs(dump_inputs(ctx))
+    assert again.ev_charging_goals[0].journey == goal.journey
+
+
+# ---------------------------------------------------------------------------
+# The server gives a goal its journey
+# ---------------------------------------------------------------------------
+
+
+def _app(habits, weekly, *, in_use: bool = True, lookahead_days: int = 7):
+    from types import SimpleNamespace
+
+    async def no_slots(*_a):
+        return []
+
+    learner = SimpleNamespace(habits=habits, in_use=in_use, tz=TZ, plug_in_threshold=0.7,
+                              need_quantile=80, reserve_soc_pct=20.0, lookahead_days=lookahead_days)
+    return SimpleNamespace(
+        _habits_learners={"ev1": learner},
+        _ev_assets=[SimpleNamespace(asset_id="ev1", charge_limit_soc_pct=90.0)],
+        _ev_weekly_plans={"ev1": weekly}, _ev_day_overrides={},
+        _storage=SimpleNamespace(query_savings_slots=no_slots),
+    )
+
+
+async def _applied(app, goal, hours: float = 120.0):
+    from nornwatt.server import Application
+
+    (out,) = await Application._apply_learned_habits(app, [goal], NOW + timedelta(hours=hours), [0.1, 0.3])
+    return out
+
+
+def _future_goal(**kw):
+    """A goal for tomorrow 06:00 as seen from the real now (the server
+    builds the journey from the clock)."""
+    now = datetime.now(UTC)
+    by = (now + timedelta(days=1)).replace(hour=6, minute=0, second=0, microsecond=0)
+    goal = build_goal_from_parts(
+        asset_id="ev1", device_id="cp", capacity_kwh=CAPACITY, max_charge_kw=11.0, min_charge_kw=4.14,
+        charge_limit_soc_pct=90.0, target_soc_pct=50.0, target_by=by, charge_curve=[],
+        current_soc_pct=40.0, connected=True, now=now, **kw,
+    )
+    return goal, now
+
+
+async def test_the_server_gives_a_car_with_learned_habits_its_journey() -> None:
+    every_day = _weekly(dict.fromkeys(range(1, 8), 50))
+    goal, _now = _future_goal()
+    out = await _applied(_app(_habits(weekend=True), every_day), goal)
+    assert out.journey is not None and out.journey.charge_limit_soc_pct == 90.0
+    # Up to the end of the plan (120 h): the trips and the targets of the days in it.
+    assert 4 <= len(out.journey.trips) <= 5
+    assert 3 <= len(out.journey.targets) <= 4
+    assert all(t.by > goal.target_by for t in out.journey.targets)
+    # The charger may go beyond the target for them: up to the charge limit.
+    assert out.learned_soc_pct == 90.0 and out.stop_soc_pct == 90.0
+    assert out.learned_extra_kwh == pytest.approx(0.40 * CAPACITY)
+    assert out.learned_value_eur_per_kwh > 0
+    # Fewer days to look ahead: a shorter journey.
+    short = await _applied(_app(_habits(weekend=True), every_day, lookahead_days=0), goal)
+    assert len(short.journey.trips) == 1 and short.journey.targets == ()
+
+
+async def test_no_journey_without_learned_habits_or_for_a_pv_only_car() -> None:
+    every_day = _weekly(dict.fromkeys(range(1, 8), 50))
+    goal, _now = _future_goal()
+    assert (await _applied(_app(_habits(weekend=True), every_day, in_use=False), goal)).journey is None
+    pv_only, _now = _future_goal(pv_only=True)
+    assert (await _applied(_app(_habits(weekend=True), every_day), pv_only)).journey is None

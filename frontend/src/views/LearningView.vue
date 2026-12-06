@@ -41,7 +41,7 @@ function purpose(item: any): string {
 }
 const ABOUT: Record<string, string> = {
   generation: 'The PV system learned from its measured production against past weather forecasts: orientation, tilt, peak power, shading and snow. Feeds the solar forecast.',
-  mobility: 'How much energy each car uses per weekday, when it leaves and comes back and how often it is plugged in at night. With it the plan can charge ahead for the next days when that is cheaper. And how the charging power drops as each car fills up, so a top-off takes as long as it really does.',
+  mobility: 'How much energy each car uses per weekday, when it leaves and comes back and how often it is plugged in at night. With it the plan follows each car over the next days: every target of the week and the trips in between. And how the charging power drops as each car fills up, so a top-off takes as long as it really does.',
   storage: 'Efficiency and constant self-consumption of each battery, from the energy charged and discharged against the change of the stored energy. Tells the planner what shifting and holding energy really costs. And how much power each battery takes and gives at each SoC: most slow down when nearly full.',
   heating_cooling: 'How much heating and cooling consume per day, from the outdoor temperature and the kind of day; and for the loads Nornwatt runs, how fast their value drifts while idle and moves while running.',
   appliance: 'Daily energy per consumer from the kind of day, spread over the day with a learned hourly shape. Feeds the consumption forecast.',

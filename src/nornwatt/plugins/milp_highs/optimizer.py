@@ -99,11 +99,13 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta, timezone
+from typing import Any
 
 import pulp
 
-from ...assets.ev import EvChargingGoal
+from ...assets.ev import EvChargingGoal, compute_wall_kwh
 from ...core.models import (
     ControlIntent,
     EnergyPlan,
@@ -946,21 +948,36 @@ class MilpHigsOptimizer:
         ev:      dict[tuple[str, int], pulp.LpVariable] = {}
         ev_on:   dict[tuple[str, int], pulp.LpVariable] = {}
         ev_grid: dict[tuple[str, int], pulp.LpVariable] = {}
+        # Cars with a journey (assets/ev.EvJourney): per step the hours at
+        # home and the battery energy the trips use.  Such a car can also
+        # charge after its next deadline.
+        journeys = {
+            g.asset_id: _journey_steps(g, starts, dur, ev_max_w[g.asset_id])
+            for g in active_ev_goals if _has_journey(g) and ts_list
+        }
         for goal in active_ev_goals:
+            steps = journeys.get(goal.asset_id)
             for t in T:
                 ts = ts_list[t] if t < len(ts_list) else None
                 key = (goal.asset_id, t)
                 max_wh = ev_max_w[goal.asset_id] * dur[t]
-                if ts is not None and ts < goal.phase2_start_time:
+                free = ts is not None and (
+                    ts < goal.phase2_start_time or (steps is not None and ts >= goal.target_by)
+                )
+                if free and steps is not None and steps.home_h[t] <= 1e-6:
+                    free = False   # away
+                if free:
                     # A boundary slot that is partly inside the mandatory
                     # window already carries that forced energy in net_load;
                     # only the remaining charger capacity is free for phase 1.
                     slot_max_wh = max_wh
+                    if steps is not None:
+                        slot_max_wh = ev_max_w[goal.asset_id] * min(steps.home_h[t], dur[t])
                     if goal.available_from is not None:
                         # An expected session: only from the expected arrival on.
                         end = starts[t] + timedelta(hours=dur[t])
                         h = max(0.0, (end - max(starts[t], goal.available_from)).total_seconds() / 3600.0)
-                        slot_max_wh = ev_max_w[goal.asset_id] * min(h, dur[t])
+                        slot_max_wh = min(slot_max_wh, ev_max_w[goal.asset_id] * min(h, dur[t]))
                     if goal.phase2_required_kwh > 0.01:
                         slot_max_wh = min(slot_max_wh, max(
                             0.0,
@@ -1184,6 +1201,83 @@ class MilpHigsOptimizer:
                 prob += ev[key] >= min_wh * ev_on[key], f"ev_min__{goal.asset_id}__{t}"
                 prob += ev[key] <= max_wh * ev_on[key], f"ev_max__{goal.asset_id}__{t}"
 
+        # ── EV journey: the car's SoC over the plan ────────────────────
+        # A car with a journey has a stored energy per step (battery Wh at
+        # the END of the step): what it charged, less what its trips use.
+        #   * Every later target is a floor on it when it is due, and so is
+        #     the next one when a trip comes before it.
+        #   * It comes home from every trip with the reserve.
+        #   * It stays within the charge limit (or where it is already, or
+        #     gets to by a top-off above the limit).
+        # The floors are soft at a price no tariff reaches, so a target that
+        # cannot be met any more leaves the model feasible; each is cut to
+        # what the car can hold then.  Energy a trip needs beyond what the
+        # car has is charged elsewhere (``unmet``), at the same price.
+        ev_soc: dict[tuple[str, int], pulp.LpVariable] = {}
+        ev_miss: dict[tuple[str, str], pulp.LpVariable] = {}
+        journey_cost = []
+        for goal in active_ev_goals:
+            steps = journeys.get(goal.asset_id)
+            if steps is None:
+                continue
+            a = goal.asset_id
+            cap_wh = goal.capacity_kwh * _WH
+            limit_wh = cap_wh * goal.journey.charge_limit_soc_pct / 100.0
+            s0 = cap_wh * goal.current_soc_pct / 100.0
+            eta = _ev_efficiency(goal)
+            top_wh = max(0.0, goal.target_soc_pct
+                         - max(goal.charge_limit_soc_pct, goal.current_soc_pct)) / 100.0 * cap_wh
+            ceiling: list[float] = []
+            prev: Any = s0
+            prev_ceiling = max(limit_wh, s0)
+            for t in T:
+                fixed = 0.0
+                if goal.phase2_required_kwh > 0.01 and goal.phase2_duration_h > 1e-6:
+                    fixed = top_wh * _mandatory_overlap_h(goal, starts[t], dur[t]) / goal.phase2_duration_h
+                use = steps.use_wh[t]
+                prev_ceiling = max(limit_wh, prev_ceiling + fixed - use)
+                ceiling.append(prev_ceiling)
+                soc = pulp.LpVariable(f"ev_soc__{a}__{t}", lowBound=0, upBound=prev_ceiling + 1.0)
+                balance = prev + eta * ev[(a, t)] + fixed - use
+                if use > 0:
+                    unmet = pulp.LpVariable(f"ev_unmet__{a}__{t}", lowBound=0)
+                    ev_miss[(a, f"unmet__{t}")] = unmet
+                    journey_cost.append(_EV_TARGET_MISS_EUR_PER_KWH / _WH * unmet)
+                    balance = balance + unmet
+                prob += soc == balance, f"ev_soc_balance__{a}__{t}"
+                ev_soc[(a, t)] = soc
+                prev = soc
+
+            # (name, step, SoC wanted at its end, price of a kWh short)
+            floors: list[tuple[str, int | None, float, float]] = []
+            if steps.use_before_deadline:
+                floors.append((
+                    "target0", _step_ending_by(starts, dur, goal.phase2_start_time),
+                    min(goal.target_soc_pct, goal.charge_limit_soc_pct),
+                    _EV_TARGET_MISS_EUR_PER_KWH,
+                ))
+            floors += [
+                (f"target{k + 1}", _step_ending_by(starts, dur, target.by),
+                 target.soc_pct, _EV_TARGET_MISS_EUR_PER_KWH)
+                for k, target in enumerate(goal.journey.targets)
+            ]
+            if goal.journey.reserve_soc_pct > 0:
+                floors += [
+                    (f"reserve{k}", _step_containing(starts, dur, trip.arrive),
+                     goal.journey.reserve_soc_pct, _EV_RESERVE_MISS_EUR_PER_KWH)
+                    for k, trip in enumerate(goal.journey.trips)
+                ]
+            for name, t, soc_pct, price in floors:
+                if t is None:
+                    continue
+                want = min(cap_wh * soc_pct / 100.0, ceiling[t])
+                miss = pulp.LpVariable(f"ev_miss__{a}__{name}", lowBound=0)
+                prob += ev_soc[(a, t)] + miss >= want, f"ev_floor__{a}__{name}"
+                ev_miss[(a, name)] = miss
+                journey_cost.append(price / _WH * miss)
+        if journey_cost:
+            prob.setObjective(prob.objective + pulp.lpSum(journey_cost))
+
         # ── EV learned power curve (core/power_curve, #203) ────────────
         # A car with a learned curve gains each slot at most what it reaches
         # at its most power from the SoC it has by then: the SoC it starts
@@ -1204,7 +1298,14 @@ class MilpHigsOptimizer:
                 key_h = round(dur[t], 6)
                 if key_h not in lines_by_h:
                     lines_by_h[key_h] = curve.step_lines(dur[t], goal.capacity_kwh, eff, CHARGE)
-                soc_start = goal.current_soc_pct + pct_per_wh * charged
+                if goal.asset_id in journeys:
+                    # The SoC the car has by then, its trips included.
+                    soc_start = (
+                        ev_soc[(goal.asset_id, t - 1)] * (100.0 / (goal.capacity_kwh * _WH))
+                        if t > 0 else goal.current_soc_pct
+                    )
+                else:
+                    soc_start = goal.current_soc_pct + pct_per_wh * charged
                 for k, (a_pct, s_pct) in enumerate(lines_by_h[key_h]):
                     prob += (
                         pct_per_wh * ev[key] <= a_pct + s_pct * soc_start,
@@ -1274,7 +1375,7 @@ class MilpHigsOptimizer:
             hard_deadline = horizon_end is None or goal.phase2_start_time <= horizon_end
             ahead_wh = goal.learned_extra_kwh * _WH
             if (hard_deadline and ahead_wh > 10.0 and goal.learned_value_eur_per_kwh > 0
-                    and not goal.pv_only):
+                    and not goal.pv_only and goal.asset_id not in journeys):
                 delivered = pulp.lpSum(ev[(goal.asset_id, t)] for t in phase1_slots)
                 ahead = pulp.LpVariable(f"ev_ahead__{goal.asset_id}", lowBound=0, upBound=ahead_wh)
                 prob += delivered >= max(0.0, req_wh) + ahead, f"ev_phase1_deadline__{goal.asset_id}"
@@ -1520,7 +1621,7 @@ class MilpHigsOptimizer:
             if n_hold:
                 hold_steps[td_id] = n_hold
 
-        variables = {"c": c, "d": d, "u": u, "e": e, "g_imp": g_imp, "g_exp": g_exp, "s_imp": s_imp, "x": x, "ev": ev, "ev_on": ev_on, "ev_grid": ev_grid, "ev_ahead": ev_ahead, "run": run, "val": val,
+        variables = {"c": c, "d": d, "u": u, "e": e, "g_imp": g_imp, "g_exp": g_exp, "s_imp": s_imp, "x": x, "ev": ev, "ev_on": ev_on, "ev_grid": ev_grid, "ev_ahead": ev_ahead, "ev_soc": ev_soc, "ev_miss": ev_miss, "run": run, "val": val,
                      "hold_steps": hold_steps,
                      "forced_steps": forced_steps,
                      "conversion": conv}
@@ -1999,7 +2100,9 @@ def _extract_ev_intents(
         if not goal.connected:
             continue
         for t, ts in enumerate(timestamps):
-            if ts >= goal.phase2_start_time:
+            if goal.phase2_start_time <= ts < goal.target_by or (
+                ts >= goal.phase2_start_time and not _has_journey(goal)
+            ):
                 continue  # phase2 intents added separately
             # ev variables are in Wh — convert to kWh for ControlIntent
             key = (goal.asset_id, t)
@@ -2032,6 +2135,90 @@ def _solve_quality(prob: pulp.LpProblem) -> str:
     except Exception:  # noqa: BLE001 — diagnostics only, never fail a solve
         return ""
     return f", gap {gap * 100:.3f}%" + (", time limit reached" if hit_limit else "")
+
+
+#: What a kWh short of a later target, or a kWh a trip needs that the car
+#: does not have, costs the plan (€/kWh): above every tariff, so the plan
+#: charges for it whenever it can.
+_EV_TARGET_MISS_EUR_PER_KWH = 5.0
+#: The same for the reserve a car should come home with: below a target's.
+_EV_RESERVE_MISS_EUR_PER_KWH = 1.0
+
+
+def _has_journey(goal: EvChargingGoal) -> bool:
+    """True when the plan follows *goal*'s car over its journey."""
+    return (
+        goal.journey is not None and goal.connected and goal.capacity_kwh > 0
+        and not goal.pv_only and not goal.overdue and not goal.infeasible
+        and bool(goal.journey.trips or goal.journey.targets)
+    )
+
+
+@dataclass
+class _JourneySteps:
+    home_h: list[float]
+    """Hours of each step the car is at home."""
+    use_wh: list[float]
+    """Battery energy its trips use in each step (Wh)."""
+    use_before_deadline: bool
+    """True when a trip uses energy before the next deadline."""
+
+
+def _journey_steps(
+    goal: EvChargingGoal, starts: list[datetime], dur: list[float], max_w: float,
+) -> _JourneySteps:
+    """*goal*'s journey on the plan's steps.
+
+    A trip before the next deadline that leaves too little time at home to
+    charge what the target needs is left out (the car is taken to stay): the
+    target is a hard constraint, and a habit must not make it unreachable.
+    """
+    journey = goal.journey
+    assert journey is not None
+    home = [journey.home_hours(starts[t], dur[t]) for t in range(len(starts))]
+    use = [journey.use_kwh(starts[t], dur[t]) * _WH for t in range(len(starts))]
+    before = [t for t in range(len(starts)) if starts[t] < goal.phase2_start_time]
+    use_before = sum(use[t] for t in before)
+    if use_before > 0 or any(home[t] < dur[t] - 1e-9 for t in before):
+        can_wh = sum(max_w * min(home[t], dur[t]) for t in before)
+        need_wh = goal.phase1_required_kwh * _WH + use_before / max(_ev_efficiency(goal), 0.01)
+        if can_wh < need_wh * 1.25:
+            for t in before:
+                home[t], use[t] = dur[t], 0.0
+            use_before = 0.0
+    return _JourneySteps(home_h=home, use_wh=use, use_before_deadline=use_before > 0)
+
+
+def _ev_efficiency(goal: EvChargingGoal) -> float:
+    """Battery energy per wall energy while *goal*'s car charges up to its
+    charge limit: what the next target's energy is computed with, so the
+    car's SoC over the plan agrees with it."""
+    cap = goal.capacity_kwh
+    upto = min(goal.target_soc_pct, goal.charge_limit_soc_pct)
+    if goal.phase1_required_kwh > 0.01 and upto > goal.current_soc_pct:
+        return (upto - goal.current_soc_pct) / 100.0 * cap / goal.phase1_required_kwh
+    limit = goal.journey.charge_limit_soc_pct if goal.journey is not None else goal.charge_limit_soc_pct
+    wall = compute_wall_kwh(0.0, limit, cap, goal.charge_curve)
+    return limit / 100.0 * cap / wall if wall > 0 else 1.0
+
+
+def _step_ending_by(starts: list[datetime], dur: list[float], when: datetime) -> int | None:
+    """The last step that ends at or before *when* (None: none does)."""
+    found = None
+    for t, start in enumerate(starts):
+        if start + timedelta(hours=dur[t]) <= when + timedelta(seconds=1):
+            found = t
+        else:
+            break
+    return found
+
+
+def _step_containing(starts: list[datetime], dur: list[float], when: datetime) -> int | None:
+    """The step *when* falls in (None: outside the plan)."""
+    for t, start in enumerate(starts):
+        if start < when <= start + timedelta(hours=dur[t]):
+            return t
+    return None
 
 
 def _mandatory_overlap_h(goal: EvChargingGoal, slot_start: datetime, slot_h: float) -> float:

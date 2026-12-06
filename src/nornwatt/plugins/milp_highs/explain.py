@@ -30,7 +30,7 @@ from datetime import datetime, timedelta
 
 import pulp
 
-from ...assets.ev import EvChargingGoal
+from ...assets.ev import EvChargingGoal, EvJourney
 from ...core.models import StorageConstraints, ThresholdConstraints
 
 _log = logging.getLogger(__name__)
@@ -394,6 +394,25 @@ def _explain_battery(sc, inp: ExplainInputs, duals, marginal, imports, exports, 
         )
 
 
+def _journey_next(journey: EvJourney, start: datetime, ref: datetime) -> str:
+    """What a car charges for at *start*, after its next deadline: the first
+    target or trip of its journey that comes then."""
+    target = next((t for t in journey.targets if t.by > start), None)
+    trip = next((t for t in journey.trips if t.depart >= start), None)
+    if target is not None and (trip is None or target.by <= trip.depart):
+        return f"to have {target.soc_pct:.0f}% by {_when(target.by, ref)}"
+    if trip is not None:
+        reserve = (
+            f" and come home with {journey.reserve_soc_pct:.0f}%"
+            if journey.reserve_soc_pct > 0 else ""
+        )
+        return (
+            f"for the trip expected {_when(trip.depart, ref)} "
+            f"({trip.use_kwh:.1f} kWh, the learned driving habits){reserve}"
+        )
+    return "for the days after the plan"
+
+
 def _explain_ev(goal: EvChargingGoal, inp: ExplainInputs, duals, marginal, site_binding,
                 out: PlanExplanation) -> None:
     v = inp.variables
@@ -404,6 +423,17 @@ def _explain_ev(goal: EvChargingGoal, inp: ExplainInputs, duals, marginal, site_
     deadline_binds = abs(duals.get(f"ev_phase1_deadline__{a}", 0.0)) > _EPS_DUAL
     ahead_var = (v.get("ev_ahead") or {}).get(a)
     ahead_kwh = ((pulp.value(ahead_var) or 0.0) / _WH) if ahead_var is not None else 0.0
+    # A car followed over its journey (assets/ev.EvJourney): what it charges
+    # before the deadline beyond the target is for the days after it.
+    journey = goal.journey if (a, 0) in (v.get("ev_soc") or {}) else None
+    if journey is not None:
+        before = sum(
+            pulp.value(v["ev"][(a, t)]) or 0.0
+            for t in range(n) if inp.timestamps[t] < deadline and (a, t) in v["ev"]
+        ) / _WH
+        ahead_kwh = max(0.0, before - goal.phase1_required_kwh)
+        if ahead_kwh < 0.05:
+            ahead_kwh = 0.0
     for t in range(n):
         ref = inp.slot_starts[t]
         overlap = inp.mandatory_overlap_h.get((goal.device_id, t), 0.0)
@@ -431,7 +461,24 @@ def _explain_ev(goal: EvChargingGoal, inp: ExplainInputs, duals, marginal, site_
             f" towards {goal.charge_limit_soc_pct:.0f}% by {_when(deadline, ref)}"
             if goal.phase1_required_kwh > 0.01 else ""
         )
-        if ahead_kwh > 0.01:
+        if journey is not None and inp.timestamps[t] >= goal.target_by:
+            # After the next deadline: for what comes then.
+            what = _journey_next(journey, inp.slot_starts[t], ref)
+            source = (
+                f"from grid at {_eur(mu)}/kWh: among the cheapest slots" if grid
+                else f"from PV surplus (feed-in would pay only {_eur(inp.export_prices[t])}/kWh)"
+            )
+            out.reasons[(goal.device_id, t)] = SlotReason(
+                reason=f"Charging {source} {what}.", binding=binding + site_binding(t),
+            )
+            continue
+        if journey is not None and ahead_kwh > 0.01:
+            target += (
+                f", and {ahead_kwh:.1f} kWh ahead for the next days: its later targets and "
+                "the trips expected before it can charge as cheaply again (the learned "
+                "driving habits)"
+            )
+        elif ahead_kwh > 0.01:
             target += (
                 f", and {ahead_kwh:.1f} kWh ahead for the next days (the learned driving "
                 f"habits; charging later is expected to cost "
@@ -451,6 +498,12 @@ def _explain_ev(goal: EvChargingGoal, inp: ExplainInputs, duals, marginal, site_
                 text = (
                     f"Charging from grid at {_eur(mu)}/kWh: among the cheapest slots to charge "
                     f"{goal.phase1_required_kwh:.1f} kWh{target}."
+                )
+            elif journey is not None:
+                text = (
+                    f"Charging from grid at {_eur(mu)}/kWh: {ahead_kwh:.1f} kWh ahead for the "
+                    "next days, for its later targets and the trips expected before it can "
+                    "charge as cheaply again (the learned driving habits)."
                 )
             else:
                 text = (

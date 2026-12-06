@@ -686,12 +686,13 @@ _VEHICLE_PARAMS = {
         description="Nornwatt sends the car's SoC, measured or estimated, to the charger. "
                     "Needs the ID in the charger system"),
     "use_learned_habits": ParamSpec(
-        bool, default=False, label="Plan with the learned driving habits",
+        bool, default=True, label="Plan with the learned driving habits",
         description="Nornwatt learns how much energy the car uses per day and when it leaves "
-                    "and comes back. With this on, the plan charges energy for the next days "
-                    "ahead of a charging target when charging now is cheaper than what "
-                    "charging later is expected to cost. The targets themselves stay as you "
-                    "set them"),
+                    "and comes back. With this on, and once enough days are learned, the plan "
+                    "follows the car over the next days: every target of the week, the trips "
+                    "expected in between and the energy they use. It charges where that is "
+                    "cheapest over all of them, also ahead of a target or for a day without "
+                    "one. The targets themselves stay as you set them"),
     "habits_learning": ParamSpec(
         dict, advanced=True, label="Driving habits",
         description="How the car's driving habits are learned and used by the plan",
@@ -702,21 +703,26 @@ _VEHICLE_PARAMS = {
             "min_days": ParamSpec(int, minimum=1, default=14, label="Days needed",
                                   description="Days with a known energy use needed before the "
                                               "plan uses the habits"),
-            "lookahead_days": ParamSpec(int, minimum=0, maximum=7, default=2,
-                                        label="Days to charge ahead",
-                                        description="Days after the target's day whose expected "
-                                                    "use may be charged before its deadline"),
+            "lookahead_days": ParamSpec(int, minimum=0, maximum=7, default=7,
+                                        label="Days to look ahead",
+                                        description="Days after the next target's day whose "
+                                                    "targets and expected trips the plan looks "
+                                                    "at, as far as the plan and its outlook "
+                                                    "reach"),
             "reserve_soc_pct": ParamSpec(float, minimum=0, maximum=100, default=20,
                                          label="Reserve (%)",
-                                         description="SoC the car should still have after the "
-                                                     "days charged ahead"),
+                                         description="SoC the car should still have when it "
+                                                     "comes home from an expected trip. The "
+                                                     "plan charges for it before the trip, "
+                                                     "also beyond the target"),
             "need_quantile": ParamSpec(int, choices=(50, 80, 95), default=80,
                                        label="Expected use",
                                        choice_labels={"50": "Typical day (P50)",
                                                       "80": "A busier day (P80)",
                                                       "95": "Almost every day (P95)"},
-                                       description="Which day's use the plan charges ahead "
-                                                   "for: higher is safer and charges more"),
+                                       description="Which day's use the plan takes for an "
+                                                   "expected trip: higher is safer and charges "
+                                                   "more"),
             "plug_in_threshold_pct": ParamSpec(
                 float, minimum=0, maximum=100, default=70, label="Expect a plug-in from (%)",
                 description="While the car is away, the plan counts on it being plugged in at "
