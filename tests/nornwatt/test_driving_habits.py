@@ -17,7 +17,6 @@ from nornwatt.core.driving_habits import (
     fit_habits,
     intervals_from_states,
     later_charging_price,
-    learned_extra_kwh,
     merge_intervals,
     presence_days,
     quantile,
@@ -188,7 +187,7 @@ def test_energy_per_km_fills_days_without_soc() -> None:
 
 
 def test_departure_and_plug_in_share_per_weekday() -> None:
-    records = _records({i: 10.0 for i in range(14)})
+    records = _records({i: 10.0 for i in range(28)})
     for r in records.values():
         if r.weekday <= 5:
             r.departure_min, r.arrival_min, r.plugged_evening = 7 * 60, 18 * 60, True
@@ -199,6 +198,25 @@ def test_departure_and_plug_in_share_per_weekday() -> None:
     assert habits.weekdays[2].departure == "07:00" and habits.weekdays[2].arrival == "18:00"
     assert habits.weekdays[2].plug_in_share == 1.0 and habits.weekdays[2].drives_share == 1.0
     assert habits.weekdays[7].departure is None and habits.weekdays[7].plug_in_share == 0.0
+
+
+def test_a_weekday_with_few_observed_days_takes_the_times_of_its_kind() -> None:
+    # Two weeks: two days per weekday.  Monday was never seen coming back,
+    # Tuesday never leaving; the other weekdays give both their times.
+    records = _records({i: 10.0 for i in range(14)})
+    for r in records.values():
+        if r.weekday <= 5:
+            r.departure_min = None if r.weekday == 2 else 7 * 60
+            r.arrival_min = None if r.weekday == 1 else 18 * 60
+            r.plugged_evening = True
+        else:
+            r.plugged_evening = False
+    habits = fit_habits(records, TZ, NOW)
+    assert habits is not None
+    for wd in (1, 2, 3):
+        assert (habits.weekdays[wd].departure, habits.weekdays[wd].arrival) == ("07:00", "18:00")
+        assert habits.weekdays[wd].observed_days == 10 and habits.weekdays[wd].drives_share == 0.8
+    assert habits.weekdays[6].departure is None and habits.weekdays[6].plug_in_share == 0.0
 
 
 def test_the_model_survives_a_round_trip_through_json() -> None:
@@ -217,17 +235,6 @@ def _habits(kwh: float = 10.0):
     habits = fit_habits(_records({i: kwh for i in range(14)}), TZ, NOW)
     assert habits is not None
     return habits
-
-
-def test_learned_extra_covers_the_next_days_and_a_reserve() -> None:
-    # Target 50 % of 77 kWh = 38.5 kWh; 3 days × 10 kWh + 20 % reserve = 45.4 kWh.
-    need = learned_extra_kwh(_habits(), date(2026, 12, 2), 50.0, 90.0, 77.0)
-    assert need.need_kwh == 30.0 and len(need.days) == 3
-    assert need.extra_kwh == pytest.approx(6.9)
-    # Never above the charge limit.
-    assert learned_extra_kwh(_habits(30.0), date(2026, 12, 2), 50.0, 90.0, 77.0).extra_kwh == pytest.approx(30.8)
-    # A target that already covers it: nothing extra.
-    assert learned_extra_kwh(_habits(), date(2026, 12, 2), 80.0, 90.0, 77.0).extra_kwh == 0.0
 
 
 def test_later_charging_price_is_the_cheapest_hours_of_past_days() -> None:
@@ -478,7 +485,7 @@ def _fake_app(habits, *, threshold: float = 0.7, weekly=None, status=None):
     charger = DeviceSpec(id="cp", category=DeviceCategory.CHARGER, type="openwb_mqtt",
                          params={"max_power_kw": 11.0, "min_power_kw": 4.14, "default_vehicle": "ev1"})
     learner = SimpleNamespace(habits=habits, in_use=True, tz=TZ, plug_in_threshold=threshold,
-                              need_quantile=80, reserve_soc_pct=20.0)
+                              need_quantile=80, reserve_soc_pct=20.0, lookahead_days=7)
     sessions = SimpleNamespace(status=lambda vid: status or {"charger_id": "cp", "state": "default"})
     app = SimpleNamespace(
         _habits_learners={"ev1": learner}, _ev_left_soc={},

@@ -10,11 +10,12 @@ from __future__ import annotations
 import logging
 from collections.abc import Mapping
 from dataclasses import replace
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ..core.device_model import DeviceCategory, DeviceSpec
+from ..core.driving_habits import DrivingHabits, weekday_plug_share
 from ..core.models import DeviceState
 from .ev import (
     _FEASIBILITY_MARGIN,
@@ -22,6 +23,9 @@ from .ev import (
     EvChargingAsset,
     EvChargingGoal,
     EvDayOverride,
+    EvJourney,
+    EvLaterTarget,
+    EvTrip,
     EvWeeklyTarget,
     build_goal_from_parts,
 )
@@ -353,6 +357,106 @@ def _resolve_target(
         return soc, deadline_local.astimezone(timezone.utc), False
 
     return None
+
+
+def build_journey(
+    weekly: dict[int, EvWeeklyTarget],
+    overrides: dict[date, EvDayOverride],
+    habits: DrivingHabits,
+    tz: ZoneInfo,
+    *,
+    start: datetime,
+    after: datetime,
+    end: datetime,
+    charge_limit_soc_pct: float,
+    reserve_soc_pct: float = 20.0,
+    quantile: int = 80,
+    plug_in_threshold: float = 0.7,
+) -> EvJourney:
+    """What a car is expected to do between *start* and *end*: its trips,
+    from its learned driving habits, and its targets after *after* (the
+    deadline of its next target).
+
+    A weekday with a learned departure and arrival is a trip that uses the
+    weekday's energy (the *quantile*-th percentile); a day without them, or
+    whose departure has passed while the car is at home, has none.  A trip
+    never starts before the target of its day is due: the target's time is
+    when the car is needed.  After a trip the car is taken to be plugged in
+    when it usually is on that weekday (*plug_in_threshold*) or a target is
+    due before it leaves again.  A target above the charge limit counts up
+    to the limit: its top-off is planned once it is the next target.
+    """
+    first_day = start.astimezone(tz).date()
+    last_day = end.astimezone(tz).date()
+    deadlines: dict[date, tuple[datetime, float]] = {}
+    day = first_day
+    while day <= last_day:
+        found = effective_day_target(weekly, overrides, day)
+        if found is not None:
+            soc, hhmm, _source = found
+            h, m = _parse_hhmm(hhmm)
+            by = datetime(day.year, day.month, day.day, h, m, tzinfo=tz).astimezone(UTC)
+            deadlines[day] = (by, soc)
+        day += timedelta(days=1)
+
+    raw: list[tuple[datetime, datetime, float, float]] = []
+    day = first_day
+    while day <= last_day:
+        habit = habits.weekdays.get(day.isoweekday())
+        day += timedelta(days=1)
+        if habit is None or not habit.departure or not habit.arrival:
+            continue
+        this = day - timedelta(days=1)
+        dh, dm = _parse_hhmm(habit.departure)
+        ah, am = _parse_hhmm(habit.arrival)
+        depart = datetime(this.year, this.month, this.day, dh, dm, tzinfo=tz).astimezone(UTC)
+        arrive = datetime(this.year, this.month, this.day, ah, am, tzinfo=tz).astimezone(UTC)
+        if this in deadlines:
+            depart = max(depart, deadlines[this][0])
+        if depart <= start or arrive <= depart or depart >= end:
+            continue
+        raw.append((depart, arrive, max(0.0, habit.need_kwh(quantile)), weekday_plug_share(habit)))
+
+    targets = tuple(
+        EvLaterTarget(by=by, soc_pct=min(soc, charge_limit_soc_pct))
+        for by, soc in sorted(deadlines.values()) if after < by <= end
+    )
+    trips: list[EvTrip] = []
+    for k, (depart, arrive, use, share) in enumerate(raw):
+        leaves_again = raw[k + 1][0] if k + 1 < len(raw) else end
+        wanted = any(arrive < t.by <= leaves_again for t in targets) or arrive < after <= leaves_again
+        trips.append(EvTrip(
+            depart=depart, arrive=arrive, use_kwh=round(use, 3),
+            plugged=wanted or share >= plug_in_threshold,
+        ))
+    return EvJourney(trips=tuple(trips), targets=targets, reserve_soc_pct=reserve_soc_pct,
+                     charge_limit_soc_pct=charge_limit_soc_pct)
+
+
+def journey_soc_pct(
+    journey: EvJourney, after: datetime, capacity_kwh: float, charge_limit_soc_pct: float,
+) -> float:
+    """The most SoC worth having at *after* (the deadline of the next
+    target) for what the journey holds: enough to reach every later target
+    and to come home from every trip with the reserve, without charging in
+    between.  At most the charge limit; 0 when the journey asks for nothing."""
+    if capacity_kwh <= 0:
+        return 0.0
+    used = 0.0
+    events: list[tuple[datetime, float, float]] = []   # (when, SoC wanted then, use until then)
+    for trip in journey.trips:
+        if trip.arrive <= after:
+            continue
+        used += trip.use_kwh
+        events.append((trip.arrive, journey.reserve_soc_pct, used))
+    need = 0.0
+    for target in journey.targets:
+        before = max((u for when, _soc, u in events if when <= target.by), default=0.0)
+        need = max(need, target.soc_pct + before / capacity_kwh * 100.0)
+    for _when, soc, u in events:
+        if u > 0:
+            need = max(need, soc + u / capacity_kwh * 100.0)
+    return min(charge_limit_soc_pct, need)
 
 
 def upcoming_days(

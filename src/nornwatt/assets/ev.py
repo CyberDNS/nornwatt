@@ -147,6 +147,86 @@ def default_weekly_target(
     )
 
 
+@dataclass(frozen=True)
+class EvTrip:
+    """One expected trip of a car (its learned driving habits): away from
+    *depart* to *arrive*, using *use_kwh* of its battery."""
+
+    depart: datetime   # UTC
+    arrive: datetime   # UTC
+    use_kwh: float     # battery energy
+    # False: not expected to be plugged in when it is back, so it cannot
+    # charge until the trip after it.
+    plugged: bool = True
+
+
+@dataclass(frozen=True)
+class EvLaterTarget:
+    """A charging target after the goal's own (a later day of the weekly
+    plan or an override)."""
+
+    by: datetime       # UTC
+    soc_pct: float
+
+
+@dataclass(frozen=True)
+class EvJourney:
+    """What a car is expected to do after its next target, as far as the
+    plan looks: its trips (learned driving habits) and its later targets.
+
+    With a journey the optimizer follows the car's SoC over the whole plan:
+    it is away and uses energy on every trip, can charge whenever it is at
+    home, has to reach every later target, and should come home from every
+    trip with *reserve_soc_pct* left.
+    """
+
+    trips: tuple[EvTrip, ...] = ()
+    targets: tuple[EvLaterTarget, ...] = ()
+    reserve_soc_pct: float = 0.0
+    # The car's own charge limit (a goal carries the lower of it and its target).
+    charge_limit_soc_pct: float = 100.0
+
+    def away(self) -> list[tuple[datetime, datetime | None]]:
+        """The intervals the car cannot charge in: each trip, and from a trip
+        after which it is not plugged in until the next arrival it is (None:
+        for the rest of the plan)."""
+        out: list[tuple[datetime, datetime | None]] = []
+        open_from: datetime | None = None
+        for trip in self.trips:
+            start = open_from if open_from is not None else trip.depart
+            if trip.plugged:
+                out.append((start, trip.arrive))
+                open_from = None
+            else:
+                open_from = start
+        if open_from is not None:
+            out.append((open_from, None))
+        return out
+
+    def home_hours(self, start: datetime, hours: float) -> float:
+        """Hours of the slot ``[start, start + hours)`` the car can charge in."""
+        end = start + timedelta(hours=hours)
+        away_h = 0.0
+        for lo, hi in self.away():
+            a, b = max(lo, start), end if hi is None else min(hi, end)
+            away_h += max(0.0, (b - a).total_seconds() / 3600.0)
+        return max(0.0, hours - away_h)
+
+    def use_kwh(self, start: datetime, hours: float) -> float:
+        """Battery energy the trips use in the slot ``[start, start + hours)``
+        (a trip uses its energy evenly from departure to arrival)."""
+        end = start + timedelta(hours=hours)
+        total = 0.0
+        for trip in self.trips:
+            length = (trip.arrive - trip.depart).total_seconds()
+            if length <= 0:
+                continue
+            overlap = (min(trip.arrive, end) - max(trip.depart, start)).total_seconds()
+            if overlap > 0:
+                total += trip.use_kwh * overlap / length
+        return total
+
+
 @dataclass
 class EvChargingGoal:
     """Active charging target for one EV — computed by the asset loader.
@@ -185,7 +265,10 @@ class EvChargingGoal:
     # plans with them: wall energy beyond the target the plan may charge
     # before target_by, and what each kWh of it is worth (what charging it
     # later is expected to cost).  ``learned_soc_pct`` is the SoC it reaches;
-    # ``learned_need_kwh`` the expected use it covers (battery kWh).
+    # ``learned_need_kwh`` the expected use it covers (battery kWh).  With a
+    # ``journey`` the plan decides how much of it to charge from the trips,
+    # targets and prices it sees; the value is then only what the planned
+    # saving counts that energy at.
     learned_extra_kwh: float = 0.0
     learned_value_eur_per_kwh: float = 0.0
     learned_soc_pct: float | None = None
@@ -200,6 +283,9 @@ class EvChargingGoal:
     plug_in_probability: float | None = None
     # The car's learned charge power by SoC (#203), or None.
     power_curve: PowerCurve | None = None
+    # The trips and targets after this one (a car that plans with its
+    # learned driving habits), or None: the plan ends with this target.
+    journey: EvJourney | None = None
 
     @property
     def phase2_power_kw(self) -> float:

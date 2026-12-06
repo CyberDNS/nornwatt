@@ -27,10 +27,10 @@ Pure computation on plain Python data (no backend), in three steps:
    full is plugged in less often.  The slope is regularised towards zero, so
    a few evenings cannot make it extreme.
 
-``learned_extra_kwh`` turns the model into what the planner uses: the
-energy beyond a charging target that the next days are expected to need.
-``expected_arrival`` says when a car that is away is expected back, with
-which SoC and how likely it is plugged in then.
+The planner uses the model through ``assets/loader.build_journey``: the
+trips a car is expected to make over the next days, between the targets of
+its week.  ``expected_arrival`` says when a car that is away is expected
+back, with which SoC and how likely it is plugged in then.
 """
 
 from __future__ import annotations
@@ -443,7 +443,9 @@ def fit_habits(
         rows, pooled = pool(wd)
         kwh = [r.kwh for r in rows if r.kwh is not None]
         seen = [r for r in observed if r.weekday == wd]
-        if len(seen) < 2:
+        if len(seen) < MIN_DAYS_PER_WEEKDAY:
+            # Too few days of its own for a typical departure and arrival
+            # (the plan makes a trip of them): the days of its kind.
             seen = [r for r in observed if day_kind(r.weekday) == day_kind(wd)]
         deps = [r.departure_min for r in seen if r.departure_min is not None]
         arrs = [r.arrival_min for r in seen if r.arrival_min is not None]
@@ -623,45 +625,6 @@ def next_departure(habits: DrivingHabits, after: datetime, tz: tzinfo) -> dateti
 # ---------------------------------------------------------------------------
 # Planning
 # ---------------------------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class LearnedNeed:
-    """The energy beyond a charging target the next days are expected to need."""
-
-    extra_kwh: float
-    """Battery kWh worth charging before the deadline beyond the target."""
-    need_kwh: float
-    """Expected use from the deadline over the days looked ahead (battery kWh)."""
-    days: tuple[str, ...]
-    """The local days whose use it covers (ISO dates)."""
-
-
-def learned_extra_kwh(
-    habits: DrivingHabits,
-    deadline_day: date,
-    from_soc_pct: float,
-    charge_limit_soc_pct: float,
-    capacity_kwh: float,
-    *,
-    lookahead_days: int = 2,
-    reserve_soc_pct: float = 20.0,
-    q: int = 80,
-) -> LearnedNeed:
-    """How much energy (battery kWh) beyond *from_soc_pct* the car is
-    expected to need, so that it can drive the deadline's day and the
-    *lookahead_days* after it without charging, and still have
-    *reserve_soc_pct* left.  At most up to the charge limit."""
-    days = [deadline_day + timedelta(days=k) for k in range(lookahead_days + 1)]
-    need = sum(habits.need_kwh(d, q) for d in days)
-    wanted = reserve_soc_pct / 100.0 * capacity_kwh + need
-    have = from_soc_pct / 100.0 * capacity_kwh
-    room = max(0.0, (charge_limit_soc_pct - from_soc_pct) / 100.0 * capacity_kwh)
-    extra = min(room, max(0.0, wanted - have))
-    return LearnedNeed(
-        extra_kwh=round(extra, 3), need_kwh=round(need, 2),
-        days=tuple(d.isoformat() for d in days),
-    )
 
 
 def later_charging_price(

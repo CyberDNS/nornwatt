@@ -1,8 +1,8 @@
 """HabitsLearner: learns a car's driving habits (``core/driving_habits``).
 
 Every car is learned, so the Learning tab shows what was found before the
-plan uses it.  The plan uses it only for a car with
-``use_learned_habits: true``::
+plan uses it.  The plan uses it once enough days are learned, unless the car
+has ``use_learned_habits: false``::
 
     - id: banzert
       category: vehicle
@@ -14,11 +14,11 @@ plan uses it.  The plan uses it only for a car with
         location_home: { entity: device_tracker.car }
       params:
         capacity_kwh: 77
-        use_learned_habits: true     # default false
+        use_learned_habits: true     # the default
         habits_learning:             # all optional
           history_days: 56
           min_days: 14
-          lookahead_days: 2
+          lookahead_days: 7
           reserve_soc_pct: 20
           need_quantile: 80
           exclude:
@@ -109,10 +109,10 @@ class HabitsLearner:
         odometer_binding: Mapping[str, Any] | None = None,
         plugged_binding: Mapping[str, Any] | None = None,
         location_binding: Mapping[str, Any] | None = None,
-        use_in_plan: bool = False,
+        use_in_plan: bool = True,
         history_days: float = 56.0,
         min_days: int = 14,
-        lookahead_days: int = 2,
+        lookahead_days: int = 7,
         reserve_soc_pct: float = 20.0,
         need_quantile: int = 80,
         plug_in_threshold_pct: float = 70.0,
@@ -475,10 +475,10 @@ def build_habits_learners(
             odometer_binding=_binding(spec, Capability.ODOMETER_KM),
             plugged_binding=_binding(spec, Capability.PLUGGED),
             location_binding=_binding(spec, Capability.LOCATION_HOME),
-            use_in_plan=bool(params.get("use_learned_habits", False)),
+            use_in_plan=bool(params.get("use_learned_habits", True)),
             history_days=float(opts.get("history_days", 56)),
             min_days=int(opts.get("min_days", 14)),
-            lookahead_days=int(opts.get("lookahead_days", 2)),
+            lookahead_days=int(opts.get("lookahead_days", 7)),
             reserve_soc_pct=float(opts.get("reserve_soc_pct", 20)),
             need_quantile=int(opts.get("need_quantile", 80)),
             plug_in_threshold_pct=float(opts.get("plug_in_threshold_pct", 70)),

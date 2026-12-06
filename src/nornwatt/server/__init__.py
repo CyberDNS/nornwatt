@@ -78,7 +78,9 @@ from ..assets.fleet import VehicleFleet
 from ..assets.loader import (
     asset_zoneinfo,
     at_charger,
+    build_journey,
     effective_day_target,
+    journey_soc_pct,
     resolve_active_goals,
     upcoming_days,
 )
@@ -2433,7 +2435,7 @@ class Application:
             {g.device_id for g in ev_goals}, horizon_end,
         )
         ev_goals = await self._apply_learned_habits(
-            ev_goals, horizon_end,
+            ev_goals, horizon_end + outlook,
             [p.value for p in forecasts.get(ForecastQuantity.PRICE) or []],
         )
         self._last_ev_goals = ev_goals
@@ -3815,20 +3817,20 @@ class Application:
         return soc, dep.astimezone(UTC)
 
     async def _apply_learned_habits(
-        self, goals: list[EvChargingGoal], horizon_end: datetime, horizon_prices: list[float],
+        self, goals: list[EvChargingGoal], plan_end: datetime, horizon_prices: list[float],
     ) -> list[EvChargingGoal]:
         """Give each goal of a car that plans with its learned driving habits
-        the energy beyond its target the next days are expected to need, and
-        what charging it later is expected to cost (``core/driving_habits``).
+        its journey up to *plan_end* (``assets/loader.build_journey``): the
+        trips it is expected to make and the targets after its next one, so
+        the plan follows the car over all of them.
 
-        Only goals with a deadline inside the horizon that the car can still
-        reach normally: a PV-only, overdue or unreachable goal, or a target
-        above the charge limit, stays as it is."""
-        from ..core.driving_habits import (
-            later_charging_price,
-            learned_extra_kwh,
-            quantile,
-        )
+        With it go the SoC worth charging to before the next deadline for
+        what the journey holds (the charger may go that far beyond the
+        target) and what a kWh of that is worth to the planned saving: what
+        charging it later is expected to cost (``core/driving_habits``).
+
+        Not for a PV-only, overdue or unreachable goal: it stays as it is."""
+        from ..core.driving_habits import later_charging_price, quantile
 
         learners = getattr(self, "_habits_learners", {})
         out: list[EvChargingGoal] = []
@@ -3839,22 +3841,40 @@ class Application:
             habits = learner.habits if learner is not None else None
             if (learner is None or habits is None or not learner.in_use or not goal.connected
                     or goal.pv_only or goal.overdue or goal.infeasible
-                    or goal.phase2_required_kwh > 0.01 or goal.target_by > horizon_end
                     or goal.capacity_kwh <= 0):
                 out.append(goal)
                 continue
-            from_soc = max(goal.target_soc_pct, goal.current_soc_pct)
             asset = next((a for a in self._ev_assets if a.asset_id == goal.asset_id), None)
-            limit = asset.charge_limit_soc_pct if asset is not None else goal.charge_limit_soc_pct
-            need = learned_extra_kwh(
-                habits, goal.target_by.astimezone(learner.tz).date(), from_soc, float(limit),
-                goal.capacity_kwh, lookahead_days=learner.lookahead_days,
-                reserve_soc_pct=learner.reserve_soc_pct, q=learner.need_quantile,
+            limit = float(asset.charge_limit_soc_pct if asset is not None
+                          else goal.charge_limit_soc_pct)
+            # As far as the plan looks, at most the days to look ahead after
+            # the day of the next target.
+            last_day = goal.target_by.astimezone(learner.tz).date() + timedelta(
+                days=learner.lookahead_days + 1)
+            end = min(plan_end, datetime.combine(last_day, datetime.min.time(), learner.tz))
+            journey = build_journey(
+                self._ev_weekly_plans.get(goal.asset_id, {}),
+                self._ev_day_overrides.get(goal.asset_id, {}),
+                habits, learner.tz,
+                start=goal.available_from or now, after=goal.target_by, end=end,
+                charge_limit_soc_pct=limit, reserve_soc_pct=learner.reserve_soc_pct,
+                quantile=learner.need_quantile, plug_in_threshold=learner.plug_in_threshold,
             )
-            if need.extra_kwh <= 0.01:
+            if not journey.trips and not journey.targets:
                 out.append(goal)
                 continue
-            soc = min(float(limit), from_soc + need.extra_kwh / goal.capacity_kwh * 100.0)
+            goal = dataclasses.replace(goal, journey=journey)
+            need_kwh = sum(t.use_kwh for t in journey.trips)
+            from_soc = max(goal.target_soc_pct, goal.current_soc_pct)
+            soc = journey_soc_pct(journey, goal.target_by, goal.capacity_kwh, limit)
+            _log.info(
+                "Journey %s: %d trips (%.1f kWh), %d later targets, up to %.0f%% before %s",
+                goal.asset_id, len(journey.trips), need_kwh, len(journey.targets),
+                max(soc, from_soc), goal.target_by.isoformat(timespec="minutes"),
+            )
+            if soc <= from_soc + 0.05:
+                out.append(goal)
+                continue
             wall = compute_wall_kwh(from_soc, soc, goal.capacity_kwh, goal.charge_curve)
             # What charging later costs: the cheapest hours of the past days
             # for a day's use; without them, the lower quarter of the plan's prices.
@@ -3864,23 +3884,17 @@ class Application:
                 except Exception as exc:  # noqa: BLE001
                     _log.debug("Learned habits: no past prices: %s", exc)
                     slots = []
-            day_kwh = need.need_kwh / max(1, len(need.days))
-            hours = day_kwh / max(goal.max_charge_kw, 0.1)
+            day_kwh = need_kwh / max(1, len(journey.trips))
+            hours = max(day_kwh, 1.0) / max(goal.max_charge_kw, 0.1)
             value = later_charging_price(
                 ((r["slot_start"], r["hours"], r["import_price"]) for r in slots), learner.tz, hours,
             )
             if value is None and horizon_prices:
                 value = quantile(horizon_prices, 25)
-            if not value or value <= 0:
-                out.append(goal)
-                continue
-            _log.info(
-                "Learned habits %s: %.1f kWh ahead (to %.0f%%) for %s, worth %.3f €/kWh",
-                goal.asset_id, wall, soc, ", ".join(need.days), value,
-            )
             out.append(dataclasses.replace(
-                goal, learned_extra_kwh=round(wall, 3), learned_value_eur_per_kwh=round(value, 4),
-                learned_soc_pct=round(soc, 1), learned_need_kwh=need.need_kwh,
+                goal, learned_extra_kwh=round(wall, 3),
+                learned_value_eur_per_kwh=round(max(value or 0.0, 0.0), 4),
+                learned_soc_pct=round(soc, 1), learned_need_kwh=round(need_kwh, 2),
             ))
         return out
 
@@ -3898,6 +3912,18 @@ class Application:
                 "soc_pct": goal.learned_soc_pct,
                 "value_eur_per_kwh": goal.learned_value_eur_per_kwh,
                 "need_kwh": goal.learned_need_kwh,
+            }
+        if goal is not None and goal.journey is not None:
+            out["journey"] = {
+                "reserve_soc_pct": goal.journey.reserve_soc_pct,
+                "trips": [
+                    {"depart": t.depart.isoformat(), "arrive": t.arrive.isoformat(),
+                     "use_kwh": t.use_kwh, "plugged": t.plugged}
+                    for t in goal.journey.trips
+                ],
+                "targets": [
+                    {"by": t.by.isoformat(), "soc_pct": t.soc_pct} for t in goal.journey.targets
+                ],
             }
         return out
 

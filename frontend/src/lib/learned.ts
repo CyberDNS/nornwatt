@@ -18,7 +18,7 @@ export const LEARNED_KINDS: LearnedKind[] = [
   { id: 'storage', title: 'Battery efficiency',
     about: 'Efficiency and constant self-consumption from the energy balance: the charged and discharged energy against the change of the stored energy over long windows. Tells the planner what shifting and holding energy really costs.' },
   { id: 'habits', title: 'Driving habits',
-    about: 'How much energy each car uses per weekday, when it leaves and comes back and how often it is plugged in at night, from its SoC, odometer and charging sessions. Lets the planner charge ahead for the next days when that is cheaper.' },
+    about: 'How much energy each car uses per weekday, when it leaves and comes back and how often it is plugged in at night, from its SoC, odometer and charging sessions. Lets the planner follow the car over the next days: every target of the week and the trips in between.' },
   { id: 'power', title: 'Charging and discharging power',
     about: 'How much power each battery and car takes and gives at each SoC: most slow down when nearly full, many batteries also when nearly empty. Learned from the minutes they gave clearly less than Nornwatt asked for. Tells the planner how long a top-off really takes.' },
   { id: 'price', title: 'Electricity prices',

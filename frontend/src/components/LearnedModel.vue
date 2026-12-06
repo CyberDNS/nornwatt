@@ -744,18 +744,20 @@ export default defineComponent({
 
       <p class="section-note" data-testid="habits-plan-note">
         <template v-if="item.use_in_plan">
-          <b>In the plan:</b> before a charging target's deadline, the plan may charge what the
-          {{ item.settings.lookahead_days }} days after it are expected to need — for {{ quantileText }}, keeping
-          {{ fmt(item.settings.reserve_soc_pct, 0) }} % in reserve — when charging now is cheaper than charging later
-          is expected to cost. The targets stay as you set them. While the car is away, the plan counts on it
-          being plugged in at its usual arrival when that is at least {{ fmt(item.settings.plug_in_threshold_pct, 0) }} %
-          likely, from the charge level it is expected to come home with.
+          <b>In the plan:</b> the plan follows the car over the next days, as far as it looks (at most
+          {{ item.settings.lookahead_days }} days after the next target's day): every target of the week, and on
+          each weekday with a usual departure and arrival a trip that uses the energy of {{ quantileText }}.
+          The car charges where that is cheapest over all of them, also ahead of a target or for a day without
+          one, and so that it comes home with {{ fmt(item.settings.reserve_soc_pct, 0) }} % left. The targets
+          stay as you set them. While the car is away, the plan counts on it being plugged in at its usual
+          arrival when that is at least {{ fmt(item.settings.plug_in_threshold_pct, 0) }} % likely, from the
+          charge level it is expected to come home with.
           <template v-if="!model?.confident">It starts once {{ item.min_days }} days are learned.</template>
         </template>
         <template v-else>
           <b>Not used by the plan.</b> Turn on <i>Plan with the learned driving habits</i> in the
           <RouterLink class="section-link" :to="{ path: '/settings/devices', query: { device: item.device_id } }">car's settings ›</RouterLink>
-          to charge ahead for the next days when that is cheaper.
+          to plan every target of the week and the trips in between together.
         </template>
       </p>
     </template></template>
