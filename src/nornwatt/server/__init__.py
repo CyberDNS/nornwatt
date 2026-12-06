@@ -3858,7 +3858,7 @@ class Application:
                 habits, learner.tz,
                 start=goal.available_from or now, after=goal.target_by, end=end,
                 charge_limit_soc_pct=limit, reserve_soc_pct=learner.reserve_soc_pct,
-                quantile=learner.need_quantile, plug_in_threshold=learner.plug_in_threshold,
+                quantile=learner.need_quantile,
             )
             if not journey.trips and not journey.targets:
                 out.append(goal)

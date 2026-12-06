@@ -107,6 +107,15 @@ def test_a_car_rarely_plugged_in_stays_away_unless_a_target_is_due() -> None:
     ]
 
 
+def test_a_car_plugged_in_on_some_evenings_is_counted_on() -> None:
+    # 4 of 8 evenings (5 of 10 smoothed): the cheaper night after the trip
+    # is planned with, not charged for up front.
+    sometimes = _journey({}, _habits(plugged_days=4), end_h=72)
+    assert [t.plugged for t in sometimes.trips] == [True, True, True]
+    # 2 of 8 evenings (3 of 10 smoothed) is the limit.
+    assert all(t.plugged for t in _journey({}, _habits(plugged_days=2), end_h=72).trips)
+
+
 def test_a_target_above_the_charge_limit_counts_up_to_the_limit() -> None:
     assert _journey(_weekly({2: 100})).targets[0].soc_pct == 90.0
 
