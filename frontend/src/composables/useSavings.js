@@ -225,10 +225,9 @@ export function useSavings(initial = RANGES[0]) {
   const panels = computed(() => groups.value.map(g => {
     const short = slots.value != null
     let traces = [], layout_ = null, note = ''
-    if (!short || g.kind === 'wear') {
+    if (!short) {
       traces = groupBarTraces(g)
       layout_ = layout({ showlegend: false })
-      if (g.kind === 'wear') note = 'Wear the real batteries avoided (+) or added (−) against the uncontrolled ones: each kWh stored costs purchase price ÷ (cycle life × capacity).'
     } else if (g.kind === 'batteries') {
       traces = batteryTraces.value
       layout_ = slotLayout('kWh stored')
@@ -259,7 +258,11 @@ export function useSavings(initial = RANGES[0]) {
         ? 'Measured value vs. a plain thermostat between the thresholds (dotted). Bars: when each ran — real above, thermostat below.'
         : 'No readings in this window.'
     }
-    return { ...g, saving: groupSaving(g.id), traces, layout: layout_, note,
+    // The batteries' saving is net of their wear; `wear` is that part of it
+    // (+ = the real batteries were cycled less than the uncontrolled ones).
+    const wear = g.kind === 'batteries' && g.wear && totals.value
+      ? (totals.value.uncontrolled_wear ?? 0) - (totals.value.real_wear ?? 0) : null
+    return { ...g, saving: groupSaving(g.id), wear, traces, layout: layout_, note,
              height: short ? (g.kind === 'car' ? '240px' : '280px') : '220px' }
   }))
 

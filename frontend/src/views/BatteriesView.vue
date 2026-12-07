@@ -98,7 +98,6 @@ const loading = computed(() => status.value == null)
 
     <TimeSection when="past" hint="what the batteries saved and what their energy cost">
     <DeviceSavings group="batteries" />
-    <DeviceSavings group="battery_wear" title="Battery wear" anchor="wear" />
 
     <div id="ledger" class="full panel">
       <h3>Stored energy and its cost</h3>

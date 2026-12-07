@@ -65,7 +65,6 @@ describe('links from the savings', () => {
   })
 
   it('opens the section that shows the row', () => {
-    expect(savingsLink({ id: 'battery_wear', kind: 'wear' })).toBe('/batteries#wear')
     expect(savingsLink({ id: 'batteries', kind: 'batteries' })).toBe('/batteries#saved')
     expect(savingsLink({ id: 'cooler', kind: 'device' })).toBe('/devices/cooler#saved')
   })

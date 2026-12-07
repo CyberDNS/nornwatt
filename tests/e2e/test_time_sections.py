@@ -9,7 +9,7 @@ a plug, a heat pump that is only measured, and a car at a charger:
 * every device page reads now, future, past, and a section a device has
   nothing for says why;
 * a row of the savings opens the page that shows it (a car's savings are kept
-  per charger and shown with the car; battery wear on the batteries page).
+  per charger and shown with the car; battery wear as part of the batteries' saving).
 
 Needs the built frontend and Playwright with Chromium (see test_savings_ranges).
 """
@@ -63,8 +63,7 @@ VEHICLES = [{"vehicle_id": "car", "label": "Family car", "charger_id": None, "co
 CHARGERS = [{"charger_id": "cp", "label": "Wallbox", "plugged": False, "power_w": 0.0,
              "default_vehicle": "car", "session": None, "vehicles": [{"vehicle_id": "car", "label": "Family car"}]}]
 GROUPS = [
-    {"id": "batteries", "kind": "batteries", "label": "Batteries"},
-    {"id": "battery_wear", "kind": "wear", "label": "Battery wear"},
+    {"id": "batteries", "kind": "batteries", "label": "Batteries", "wear": True},
     # Kept per charger, shown with its default car.
     {"id": "cp", "kind": "car", "label": "Family car", "vehicle_id": "car", "charger_id": "cp"},
     {"id": "aq", "kind": "device", "label": "Aquarium", "unit": "°C",
@@ -82,8 +81,8 @@ def _answer(path: str, query: dict) -> object:
     if path == "/api/savings":
         data = _savings(float(query.get("hours", ["24"])[0]), 96)
         data["groups"] = GROUPS
-        for holder in [data["totals"], data["all_time"], *data["buckets"]]:
-            holder["components"]["battery_wear"] = -0.02
+        for holder in [data["totals"], data["all_time"]]:
+            holder["real_wear"], holder["uncontrolled_wear"] = 0.05, 0.03
         return data
     if path == "/api/savings/slots":
         return {"totals": None, "slots": []}
@@ -203,9 +202,13 @@ def test_savings_rows_open_the_page_that_shows_them(server, page) -> None:  # no
     expect(page.get_by_test_id("device-savings")).to_be_visible()
 
     page.goto(f"{server}/#/savings")
-    page.get_by_test_id("savings-breakdown").locator(".link-row", has_text="Battery wear").click()
-    page.wait_for_url("**/#/batteries#wear")
-    expect(page.locator("#wear")).to_contain_text("Battery wear")
+    # Battery wear is part of what the batteries saved, named on their row and their page.
+    row = page.get_by_test_id("savings-breakdown").locator(".link-row", has_text="Batteries")
+    expect(row.get_by_test_id("savings-breakdown-wear")).to_contain_text("of which wear")
+    expect(row.get_by_test_id("savings-breakdown-wear")).to_contain_text("0.02")
+    row.click()
+    page.wait_for_url("**/#/batteries#saved")
+    expect(page.get_by_test_id("device-savings-wear")).to_contain_text("Of which battery wear")
     assert page.errors == []
 
 

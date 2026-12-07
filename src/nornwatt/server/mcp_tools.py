@@ -61,8 +61,9 @@ day ('day_ahead': what the plan made as the day began expected of it;
 planned saving is a forecast of hours the next plan forecasts again: never
 add it to a total. Battery wear is a cost in both houses:
 each kWh stored costs purchase price / (cycle life x capacity), booked when
-charged; component 'battery_wear' is uncontrolled minus real wear, and the
-totals carry 'real_wear' / 'uncontrolled_wear'. With power charges on the
+charged; it is part of component 'batteries' (their saving is net of wear),
+and the totals carry 'real_wear' / 'uncontrolled_wear' (their difference is
+the wear part). With power charges on the
 default tariff (15-minute import above a threshold, the month's peak), both
 houses pay them when an interval ends; component 'power_charges'.
 get_status 'power_charges': running interval, month peak, allowed import.

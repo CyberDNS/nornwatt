@@ -127,7 +127,8 @@ const dayLabel = iso => new Date(`${iso}T12:00:00`).toLocaleDateString(undefined
             <span class="link-row-chevron" />
           </div>
           <RouterLink v-for="p in panels" :key="p.id" :to="savingsLink(p)" class="link-row">
-            <span class="link-row-main">{{ p.label }}</span>
+            <span class="link-row-main">{{ p.label }}<span
+              v-if="p.wear != null" class="savings-sub block" data-testid="savings-breakdown-wear">of which wear {{ eur(p.wear, true) }}</span></span>
             <span class="link-row-value" :class="gainClass(p.saving)">{{ eur(p.saving, true) }}</span>
             <span class="link-row-value savings-planned" :class="gainClass(plannedBy[p.id] ?? 0)"
                   data-testid="savings-breakdown-planned">{{ planned ? eur(plannedBy[p.id] ?? 0, true) : '—' }}</span>
@@ -198,7 +199,7 @@ const dayLabel = iso => new Date(`${iso}T12:00:00`).toLocaleDateString(undefined
     </template>
 
       <div v-if="loaded && baseline.length" class="panel full" data-testid="savings-baseline">
-        <h2>Compared with: your devices without Nornwatt <InfoHint>The same house, load, PV and prices, with every device on its own. What each one does there is a setting of the device: a row opens it. Battery wear counts in both houses: each kWh stored costs the battery's purchase price ÷ (cycle life × capacity). Stored energy is costed when it is used, at what it cost to store it; charging saves nothing by itself, the saving is realized when the energy replaces grid power. Until then it shows as a planned saving of the day the plan uses it.</InfoHint></h2>
+        <h2>Compared with: your devices without Nornwatt <InfoHint>The same house, load, PV and prices, with every device on its own. What each one does there is a setting of the device: a row opens it. Battery wear counts in both houses and is part of what the batteries saved: each kWh stored costs the battery's purchase price ÷ (cycle life × capacity). Stored energy is costed when it is used, at what it cost to store it; charging saves nothing by itself, the saving is realized when the energy replaces grid power. Until then it shows as a planned saving of the day the plan uses it.</InfoHint></h2>
         <div class="link-list">
           <RouterLink v-for="b in baseline" :key="b.device_id" class="link-row"
                       :to="{ path: '/settings/devices', query: { device: b.device_id } }">

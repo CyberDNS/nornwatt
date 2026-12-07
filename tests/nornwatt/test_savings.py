@@ -95,6 +95,27 @@ class TestLedger:
         led.resize(2.0)  # housekeeping keeps the average cost
         assert led.value_eur == pytest.approx(0.48)
 
+    def test_follow_keeps_the_value_within_the_band(self) -> None:
+        led = Ledger(5.0, 1.00)
+        assert led.follow(4.9, band_kwh=0.2) == 0.0      # a reading step
+        assert led.follow(5.1, band_kwh=0.2) == 0.0
+        assert (led.stored_kwh, led.value_eur) == (5.1, 1.00)
+        assert led.drift_kwh == pytest.approx(0.1)
+
+    def test_follow_drops_what_the_model_does_not_explain_at_the_average_cost(self) -> None:
+        led = Ledger(5.0, 1.00)                           # 0.20 €/kWh
+        assert led.follow(4.0, band_kwh=0.2) == pytest.approx(-0.20)
+        assert led.cost_per_kwh == pytest.approx(0.20)
+        assert led.drift_kwh == 0.0
+        assert led.follow(4.5, band_kwh=0.2) == pytest.approx(0.10)   # a SoC jump up
+        assert led.cost_per_kwh == pytest.approx(0.20)
+
+    def test_state_saved_before_the_drift_was_tracked_is_read(self) -> None:
+        state = SavingsState(real={"bat": Ledger(2.0, 0.5)})
+        data = json.loads(json.dumps(state.to_dict()))
+        del data["real"]["bat"]["drift_kwh"]
+        assert SavingsState.from_dict(data).real["bat"] == Ledger(2.0, 0.5)
+
 
 class TestBatteries:
     def test_idle_house_saves_nothing(self) -> None:
@@ -235,6 +256,73 @@ class TestBatteries:
         (slot,) = _run(tracker, samples)[:1]
         assert slot.saving == pytest.approx(0.0, abs=1e-9)
         assert tracker.state.unc["bat"].stored_kwh == pytest.approx(1.0, abs=1e-6)
+
+
+class TestLossesBeyondTheModel:
+    """What the SoC readings show beyond the modelled flows is in neither
+    house (live case: the Zendure of 2026-12-05 to 12-07, the SMA at 10 %)."""
+
+    def test_a_battery_storing_less_than_modelled_keeps_its_purchase_cost(self) -> None:
+        """4 kWh charged at 0.20, of which the SoC shows 3: the kWh that are
+        there cost 0.20 each, not 0.25 (up to the band's 0.2 kWh stay uncorrected)."""
+        tracker = SavingsTracker([BAT], step_minutes=60)
+        _run(tracker, [
+            _sample(m, 5.0, storage_kw=4.0, stored=MIN + 3.0 * m / 60, price=0.20, basis=0.20)
+            for m in range(61)
+        ])
+        assert tracker.state.real["bat"].stored_kwh == pytest.approx(MIN + 3.0)
+        assert tracker.state.real["bat"].cost_per_kwh == pytest.approx(0.20, abs=0.012)
+
+    def test_readings_in_steps_of_one_percent_do_not_lose_the_purchase_cost(self) -> None:
+        """Charging 4 kWh at 0.40 into 1 kWh at 0.20 with a SoC in 1 % steps:
+        the average is the one of the energies, (0.2 + 1.6) / 5."""
+        tracker = SavingsTracker([BAT], step_minutes=60)
+        _run(tracker, [
+            _sample(m, 5.0, storage_kw=4.0, stored=round(MIN + 4.0 * m / 60, 1), price=0.40)
+            for m in range(61)
+        ])
+        assert tracker.state.real["bat"].cost_per_kwh == pytest.approx(0.36, abs=0.005)
+
+    def test_self_consumption_at_the_minimum_does_not_pile_up_in_the_ledger(self) -> None:
+        """A day at the minimum SoC, the inverter topping up what the battery's
+        50 W take: both houses pay the top-ups as they happen and the ledger
+        still says what a kWh cost."""
+        drained = BAT.model_copy(update={"self_consumption_w": 50.0, "standby_w": 0.0})
+        tracker = SavingsTracker([drained], step_minutes=60)
+        below = MIN - 0.01   # the inverter recharges below the minimum (mirrored)
+        slots = _run(tracker, [
+            _sample(m, 1.05, storage_kw=0.05, stored=below, price=0.30, basis=0.30)
+            for m in range(24 * 60 + 2)
+        ])
+        for house in (tracker.state.real, tracker.state.unc):
+            assert house["bat"].cost_per_kwh == pytest.approx(0.30, abs=0.01)
+        assert sum(s.saving for s in slots) == pytest.approx(0.0, abs=1e-6)
+        # 1 kWh load + 0.05 kWh top-up per hour, paid in the hour.
+        assert slots[5].real_cost == pytest.approx(1.05 * 0.30, abs=0.002)
+
+    def test_top_of_a_calibration_charge_costs_both_houses_the_same(self) -> None:
+        """Both batteries full; the real one draws 1.2 kW for an hour on its
+        own and stores nothing.  The uncontrolled battery would do the same."""
+        full = 10.0
+        tracker = SavingsTracker([BAT], step_minutes=60)
+        tracker.tick(_sample(0, 1.0, stored=full))
+        samples = [
+            LiveSample(
+                timestamp=T0 + timedelta(minutes=m), site_net_kw=2.2, storage_kw={"bat": 1.2},
+                stored_kwh={"bat": full}, ev={}, secondary=[], import_price=0.50,
+                export_price=0.08, cost_basis={"bat": 0.20}, forced_charge=frozenset({"bat"}),
+            )
+            for m in range(1, 62)
+        ]
+        (slot,) = _run(tracker, samples)[:1]
+        assert slot.uncontrolled_bill == pytest.approx(slot.real_bill)
+        assert slot.real_bill == pytest.approx(2.2 * 0.50, abs=0.02)
+        assert slot.saving == pytest.approx(0.0, abs=1e-6)
+        real, unc = tracker.state.real["bat"], tracker.state.unc["bat"]
+        assert real.stored_kwh == unc.stored_kwh == pytest.approx(full)
+        # The lost energy left both ledgers at their average cost.
+        assert real.cost_per_kwh == pytest.approx(unc.cost_per_kwh, abs=0.005)
+        assert real.cost_per_kwh < 0.25
 
 
 class TestCars:
@@ -744,7 +832,7 @@ class TestServerWiring:
             today = [d for d in day["days"] if d["realized"] is not None][-1]
             assert today["planned"] is None and today["day_ahead"] is None
             assert day["groups"] == [{
-                "id": "batteries", "kind": "batteries", "label": "Batteries",
+                "id": "batteries", "kind": "batteries", "label": "Batteries", "wear": False,
                 "baseline": [{
                     "device_id": "bat", "label": "Bat",
                     "text": "stores the PV surplus and covers the load at the meter it sits behind",
@@ -780,9 +868,11 @@ class TestServerWiring:
             t = day["totals"]
             assert t["real_wear"] == pytest.approx(0.60)
             assert t["uncontrolled_wear"] == pytest.approx(1.20)
-            assert t["components"]["battery_wear"] == pytest.approx(0.60)
+            # Part of what the batteries saved, not a component of its own.
+            assert t["components"] == {"batteries": pytest.approx(0.60)}
             assert t["real"] == pytest.approx(0.60)
-            assert {"id": "battery_wear", "kind": "wear", "label": "Battery wear"} in day["groups"]
+            assert [g["id"] for g in day["groups"]] == ["batteries"]
+            assert day["groups"][0]["wear"] is True
             (row,) = slots["slots"]
             assert row["saving"] == pytest.approx(0.60) and row["real_cost"] == pytest.approx(0.90)
         finally:
@@ -798,6 +888,16 @@ def test_kpi_sensor_is_a_monetary_total() -> None:
     assert [c["unique_id"] for c in planned] == [
         "nw_savings_planned_today", "nw_savings_planned_tomorrow"]
     assert all("state_class" not in c for c in planned)
+
+
+def test_a_wear_component_of_its_own_is_folded_into_the_batteries() -> None:
+    """Day-ahead plans stored before wear became part of the batteries' saving."""
+    from nornwatt.server import _fold_wear
+
+    assert _fold_wear({"batteries": 0.50, "battery_wear": -0.20, "cp": 0.1}) == {
+        "batteries": pytest.approx(0.30), "cp": 0.1}
+    assert _fold_wear({"battery_wear": -0.20}) == {"batteries": -0.20}
+    assert _fold_wear({"cp": 0.1}) == {"cp": 0.1} and _fold_wear(None) is None
 
 
 class TestBatteryWear:
@@ -824,7 +924,7 @@ class TestBatteryWear:
         sma, zen = self.SMA.degradation_cost_per_kwh, self.ZEN.degradation_cost_per_kwh
         assert out[1]["real_wear_eur"] == pytest.approx(0.9 * sma)
         assert out[1]["uncontrolled_wear_eur"] == pytest.approx(0.45 * sma + 0.45 * zen)
-        assert out[1]["components"]["battery_wear"] == pytest.approx(0.45 * (zen - sma))
+        assert out[1]["components"] == {"batteries": pytest.approx(0.45 * (zen - sma))}
         assert out[0]["real_wear_eur"] == 0.0 and "battery_wear" not in out[0]["components"]
         assert rows[1]["real_cost"] == 0.0  # input rows untouched
 
