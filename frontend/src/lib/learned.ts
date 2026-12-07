@@ -125,8 +125,12 @@ export function learnedHeadline(item: any): string {
     return trained ? `±${(trained.mae / 10).toFixed(1)} ct/kWh one day ahead` : 'no model yet'
   }
   if (item.kind === 'thermal') {
+    // What a prediction is off by, not the error of one 15-minute rate
+    // (that one is mostly the sensor's resolution).
+    const ahead = num(item.model?.horizon_error, 2)
+    if (ahead != null) return `±${ahead} ${item.unit ?? ''} ${num(item.model?.horizon_h, 0)} h ahead`
     const rmse = num(item.model?.rmse, 3)
-    return rmse == null ? 'no model yet' : `±${rmse} ${item.unit ?? ''}/h`
+    return rmse == null ? 'no model yet' : `±${rmse} ${item.unit ?? ''}/h per step`
   }
   const mae = num(item.model?.mae_kwh)
   if (mae == null) return 'no model yet'

@@ -255,3 +255,37 @@ async def test_threshold_reasons() -> None:
     assert all(reasons)
     assert any(r.startswith("Running at €") and "within 24–28°C" in r for r in reasons)
     assert any(r.startswith("Off: predicted") for r in reasons)
+
+
+async def test_pv_surplus_stored_while_a_separately_billed_load_imports_is_not_grid_charging() -> None:
+    """Live plan of 2026-12-08: PV 0.8 kW, household 0.57 kW, the heat pump
+    importing on its own tariff.  The battery takes exactly the surplus
+    (mode charge_from_pv) and the reason said "Charging from grid at €0.42/kWh",
+    a price nobody pays: the dual between the heat pump's and the household's."""
+    from nornwatt.core.optimizer import SecondaryTariffLoad
+
+    now = _now()
+    n = 24
+    pv = [0.0] * 9 + [0.8] * 4 + [0.0] * 11
+    prices = [0.58] * 15 + [0.60] * 5 + [0.58] * 4      # worth keeping PV for, not buying for
+    ctx = _ctx(
+        now, prices=prices,
+        device_states={"bat": DeviceState(device_id="bat", soc_pct=10.0)},
+        tariffs={"grid": FlatRateTariff("grid", import_price_eur_per_kwh=0.58,
+                                        export_price_eur_per_kwh=0.08)},
+        forecasts={
+            ForecastQuantity.PRICE: _series(now, prices),
+            ForecastQuantity.CONSUMPTION: _series(now, [0.57 + 2.0] * n),
+            ForecastQuantity.PV_GENERATION: _series(now, pv),
+        },
+        secondary_loads=[SecondaryTariffLoad(
+            tariff_id="heatpump", load=_series(now, [2.0] * n), prices=_series(now, [0.178] * n))],
+    )
+    plan = await MilpHigsOptimizer(step_minutes=60).optimize(ctx)
+    pv_charge = [i for i in _by_slot(plan, "bat") if i.power_kw > 0.01]
+    assert pv_charge and not any(i.grid_allowed for i in pv_charge)
+    for intent in pv_charge:
+        assert intent.power_kw == pytest.approx(0.8 - 0.57, abs=0.01)
+        assert intent.reason.startswith(
+            "Storing PV surplus that would otherwise replace cheaper energy of a separately billed load")
+        assert "from grid" not in intent.reason

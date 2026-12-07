@@ -40,6 +40,10 @@ WINDOW = timedelta(minutes=15)
 # A mode needs this many (partly) running windows, and the device this many
 # fully idle windows, before a fit is trusted.
 MIN_ON_WINDOWS = 8
+# How far ahead the shown prediction error looks (``ThermalModel.horizon_error``):
+# long enough that the sensor's steps average out, short against a plan.
+ERROR_HORIZON_H = 2.0
+MIN_HORIZON_RUNS = 8
 MIN_OFF_WINDOWS = 16
 # The ambient form is only considered when the ambient actually varies …
 MIN_AMBIENT_SPREAD = 0.5
@@ -74,7 +78,14 @@ class ThermalModel:
     off_windows: int = 0
     on_windows: dict[str, int] = field(default_factory=dict)
     rmse: float | None = None
-    """Root-mean-square error of the fitted rate (value units per hour)."""
+    """Root-mean-square error of the fitted rate (value units per hour), per
+    window.  Mostly the sensor's resolution: one 0.0625 °C step within a
+    15-minute window is 0.25 °C/h.  It says how well the fit went, not how
+    far a prediction is off (``horizon_error``)."""
+    horizon_error: float | None = None
+    """Root-mean-square error of the value predicted ``ERROR_HORIZON_H`` hours
+    ahead from a measured value, with the modes as they ran (value units)."""
+    horizon_h: float | None = None
     ambient_mean: float | None = None
     """Mean ambient during the fit — the reference for the displayed rates."""
     outliers: int = 0
@@ -270,6 +281,30 @@ def _fit_form(
     return coef, rmse, outliers
 
 
+def prediction_error(
+    model: ThermalModel, windows: Sequence[Window], horizon_h: float,
+) -> float | None:
+    """RMSE of *model*'s value *horizon_h* hours after a measured one, over
+    every stretch of gapless *windows* that long (modes and ambient as they
+    were); ``None`` with fewer than ``MIN_HORIZON_RUNS`` such stretches."""
+    errors: list[float] = []
+    ws = sorted(windows, key=lambda w: w.start)
+    for i, first in enumerate(ws):
+        value, covered = first.v0, 0.0
+        for j in range(i, len(ws)):
+            w = ws[j]
+            if j > i and abs((w.start - ws[j - 1].start).total_seconds() / 3600.0 - ws[j - 1].hours) > 1e-6:
+                break   # a gap
+            value += model.rate(value, w.ambient, w.on) * w.hours
+            covered += w.hours
+            if covered >= horizon_h - 1e-9:
+                errors.append(w.v1 - value)
+                break
+    if len(errors) < MIN_HORIZON_RUNS:
+        return None
+    return math.sqrt(sum(e * e for e in errors) / len(errors))
+
+
 def fit(
     windows: Sequence[Window],
     modes: Sequence[str],
@@ -310,6 +345,8 @@ def fit(
         rmse=rmse, outliers=outliers,
         ambient_mean=statistics.fmean(ambients) if ambients else None,
     )
+    model.horizon_error = prediction_error(model, windows, ERROR_HORIZON_H)
+    model.horizon_h = ERROR_HORIZON_H if model.horizon_error is not None else None
     # Physical sanity: a cooling mode must cool, a heating mode must heat.
     ref = statistics.fmean(w.v_mid for w in windows)
     for m in modes:

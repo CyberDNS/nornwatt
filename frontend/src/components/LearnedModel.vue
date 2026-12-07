@@ -649,8 +649,14 @@ export default defineComponent({
         </div>
         <div class="card">
           <div class="k">Typical error</div>
-          <div class="v">{{ model.rmse == null ? '—' : fmt(model.rmse, 3) + ' ' + tUnit + '/h' }}</div>
-          <div class="savings-sub">per 15-min step</div>
+          <template v-if="model.horizon_error != null">
+            <div class="v" data-testid="thermal-error">± {{ fmt(model.horizon_error, 2) }} {{ tUnit }}</div>
+            <div class="savings-sub">predicting {{ fmt(model.horizon_h, 0) }} h ahead</div>
+          </template>
+          <template v-else>
+            <div class="v">{{ model.rmse == null ? '—' : fmt(model.rmse, 3) + ' ' + tUnit + '/h' }}</div>
+            <div class="savings-sub">of the rate in one 15-min step (mostly the sensor's resolution)</div>
+          </template>
         </div>
       </div>
 

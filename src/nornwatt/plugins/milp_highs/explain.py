@@ -194,6 +194,10 @@ def explain(duals: dict[str, float], inp: ExplainInputs) -> PlanExplanation:
 
     imports = [val(v["g_imp"][t]) + sum(val(s) for (_, tt), s in v["s_imp"].items() if tt == t)
                for t in range(n)]
+    # Bought on the default tariff, the one a battery charging from the grid
+    # pays.  A separately billed load (heat pump) importing on its own tariff
+    # while the household runs on PV is not the battery charging from the grid.
+    zone_imports = [val(v["g_imp"][t]) for t in range(n)]
     exports = [val(v["g_exp"][t]) for t in range(n)]
 
     def site_binding(t: int) -> list[str]:
@@ -209,7 +213,7 @@ def explain(duals: dict[str, float], inp: ExplainInputs) -> PlanExplanation:
         return out
 
     for sc in inp.batteries:
-        _explain_battery(sc, inp, duals, marginal, imports, exports, site_binding, out)
+        _explain_battery(sc, inp, duals, marginal, imports, zone_imports, exports, site_binding, out)
     for goal in inp.ev_goals:
         if goal.connected:
             _explain_ev(goal, inp, duals, marginal, site_binding, out)
@@ -218,8 +222,8 @@ def explain(duals: dict[str, float], inp: ExplainInputs) -> PlanExplanation:
     return out
 
 
-def _explain_battery(sc, inp: ExplainInputs, duals, marginal, imports, exports, site_binding,
-                     out: PlanExplanation) -> None:
+def _explain_battery(sc, inp: ExplainInputs, duals, marginal, imports, zone_imports, exports,
+                     site_binding, out: PlanExplanation) -> None:
     b = sc.device_id
     v = inp.variables
     n = len(inp.timestamps)
@@ -304,7 +308,7 @@ def _explain_battery(sc, inp: ExplainInputs, duals, marginal, imports, exports, 
                 details["no_grid_charge"] = "PV surplus only (no grid charging)"
             binding += site_binding(t)
             where, later = next_use(t)
-            if not sc.no_grid_charge and imports[t] > _EPS_WH:
+            if not sc.no_grid_charge and zone_imports[t] > _EPS_WH:
                 # One AC kWh now: costs μ plus wear on η_c kWh stored, and
                 # returns η_c·η_d kWh when used.
                 gain = eta_c * f_c * (eta_d * later - wear) - mu
@@ -314,6 +318,13 @@ def _explain_battery(sc, inp: ExplainInputs, duals, marginal, imports, exports, 
                 text = (
                     f"Storing PV surplus instead of feeding it in at "
                     f"{_eur(inp.export_prices[t])}/kWh, for use {where}."
+                )
+            elif imports[t] > _EPS_WH:
+                # Nothing is bought for it: the surplus would otherwise have
+                # covered part of a load on its own tariff.
+                text = (
+                    "Storing PV surplus that would otherwise replace cheaper energy of a "
+                    f"separately billed load, for use {where}."
                 )
             else:
                 text = f"Storing PV surplus for use {where}."

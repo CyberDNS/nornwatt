@@ -39,6 +39,8 @@ export interface LedgerEntry {
   stored_energy_kwh: number
   capacity_kwh: number
   cost_basis_eur_per_kwh: number
+  /** What the energy in the battery cost to store (the savings' ledger). */
+  paid_eur_per_kwh?: number | null
 }
 
 export interface FailSafeEvent {
