@@ -7,6 +7,11 @@
 #                     (e.g. :0.2.1-dev.20261129153012, see scripts/dev_version.sh;
 #                     the nornwatt-dev add-on installs exactly that tag)
 #   tag push (v*)   → build + publish :edge + :<tag>
+#   run by hand     → as a push of the branch or tag it is run on ("Run
+#                     workflow", on main: the dev image).  For a run GitHub
+#                     lost: on 2026-12-07 an Actions outage left the runs of
+#                     a merge queued for good, and they could neither be
+#                     cancelled nor run again.
 #
 # :latest is intentionally NOT set here — it only moves when a version is
 # promoted to prod (see hassio-addons-repository's "Promote to prod"
@@ -25,6 +30,7 @@ on:
       - main
     tags:
       - "v*"
+  workflow_dispatch:
 
 env:
   REGISTRY: ghcr.io

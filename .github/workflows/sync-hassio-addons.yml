@@ -3,6 +3,9 @@
 # Trigger behaviour:
 #   push to main       → open/update PR for nornwatt-dev  (dev channel)
 #   release published  → open/update PR for nornwatt-edge (edge channel)
+#   run by hand        → as a push to main, for a run GitHub lost (run it on
+#                        main, after "Publish Docker image" has built the
+#                        image of that commit)
 #
 # There is no direct path to the prod channel here. Promoting an already
 # published (and validated) edge version to prod is a separate, manual step —
@@ -41,6 +44,7 @@ on:
   release:
     types:
       - published
+  workflow_dispatch:
 
 jobs:
   sync-addon:

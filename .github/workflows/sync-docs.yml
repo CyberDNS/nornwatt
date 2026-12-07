@@ -27,6 +27,8 @@ on:
   release:
     types:
       - published
+  # By hand, as a push to main: for a run GitHub lost.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -41,7 +43,7 @@ env:
 jobs:
   schema:
     name: Send the schema to the documentation
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
