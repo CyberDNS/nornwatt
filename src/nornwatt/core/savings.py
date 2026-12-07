@@ -83,8 +83,8 @@ Device behaviour both houses share
 * So is a battery charging on its own whatever it is sent, because its
   firmware calibrates the state of charge (``DeviceState.forced_charge_w``):
   it would do the same without Nornwatt, so the uncontrolled battery charges
-  the same energy in the same intervals (as far as it has room), and what
-  that charge costs is no loss against the uncontrolled house.
+  the same energy in the same intervals, and what that charge costs is no
+  loss against the uncontrolled house.
 * Both houses run on the same battery efficiency: the learned one once it is
   in use (``efficiency: learned`` and a confident estimate), else the
   configured one.  The real house's losses are what the SoC readings show,
@@ -94,13 +94,24 @@ Device behaviour both houses share
   houses for every interval the battery charges or discharges: the
   uncontrolled battery covering a small load all night loses more than the
   real one discharging the same energy at higher power.
-* Real self-discharge and SoC jumps change the real ledger's kWh but not its
-  value, so later uses of that battery's energy cost more.
 * A battery's constant self-consumption (``self_consumption_w``, configured
-  or learned) drains both houses: in the real one it shows in the SoC
-  readings, the uncontrolled battery loses it in the simulation, the same
-  way (kWh go, value stays).  Without it the uncontrolled house would run on
-  a battery without that loss.
+  or learned) drains both houses, and both pay for it as it happens: the
+  kWh leave the ledger at its average cost, booked as cost of that interval.
+  (Kept in the ledger instead, the cost would pile up on a battery resting at
+  its minimum, whose energy is never used, and fall on whichever house uses
+  its battery next: €1.40/kWh on a battery that had bought at €0.40.)
+* What the real battery's SoC readings show beyond that model (``Ledger.
+  drift_kwh``: losses above the modelled efficiency, a SoC the device
+  corrects, the top of a calibration charge that stores nothing) is in
+  neither house: once it exceeds ``DRIFT_BAND_PCT`` of the capacity, the
+  real ledger is set back to its average cost before the drift.  The
+  uncontrolled battery is simulated on the model and cannot drift, so
+  keeping the cost in the real ledger charged the real house alone for how
+  far the model is off, whatever Nornwatt did.  Within the band (a SoC
+  reading has steps of 1 %) nothing is corrected.
+* A charge the device does on its own costs the uncontrolled house the same
+  grid energy even where its battery is full: what does not fit is paid for
+  and stored nowhere, as in the real one.
 
 * No battery holds its meter at exactly 0 W.  What the real control loop
   leaves there while a battery regulates is measured (``core/regulation``:
@@ -197,7 +208,7 @@ from .thermal_model import ThermalModel, device_mode
 
 STATE_VERSION = 2
 
-BASELINE_VERSION = 5
+BASELINE_VERSION = 6
 """Version of what the uncontrolled house does.  Slots recorded with an older
 one are recomputed from the history where it reaches (``savings_rebuild``):
 1 = every device on its own logic, baseline per device (#170);
@@ -207,7 +218,10 @@ one are recomputed from the history where it reaches (``savings_rebuild``):
     its minimum (at the full limit: no longer lowers it below its maximum);
 5 = a recompute also books the threshold devices again: their recorded energy
     is priced on the recomputed flows of each house instead of keeping the
-    saving booked against the old baseline."""
+    saving booked against the old baseline;
+6 = self-consumption is paid as it happens in both houses, what the real SoC
+    readings show beyond the model is in neither, and a charge the device
+    does on its own is paid for in full by the uncontrolled house too."""
 
 # Live samples further apart than this are not bridged: the time in between
 # is left out of both houses instead of being priced with a stale reading.
@@ -219,6 +233,11 @@ reality (nothing is booked for the gap)."""
 
 BATTERIES = "batteries"
 """Component key of the battery part of the saving."""
+
+DRIFT_BAND_PCT = 2.0
+"""Unexplained difference between the SoC readings and the modelled flows (%
+of capacity) from which the real ledger is corrected (``Ledger.drift_kwh``).
+Above the 1 % steps of a SoC reading, so those never trigger it."""
 
 LIMIT_BAND_PCT = 2.0
 """Two batteries within this many % of capacity of the same SoC limit count
@@ -276,6 +295,10 @@ class Ledger:
 
     stored_kwh: float = 0.0
     value_eur: float = 0.0
+    drift_kwh: float = 0.0
+    """Real ledgers: kWh by which the SoC readings moved the stored energy
+    apart from the modelled flows since the last correction (+ = more than
+    modelled).  They are in ``stored_kwh`` at no value of their own."""
 
     @property
     def cost_per_kwh(self) -> float:
@@ -296,6 +319,28 @@ class Ledger:
         self.stored_kwh = max(0.0, self.stored_kwh - stored_kwh)
         return cost
 
+    def follow(self, stored_kwh: float, band_kwh: float) -> float:
+        """Set the stored energy to a reading; return the value (€) taken out
+        of (−) or put into (+) the ledger for what the model does not explain.
+
+        The value is kept while the unexplained kWh stay within *band_kwh*
+        (reading steps); beyond it the ledger gets back the average cost it
+        had before they came or went, so they cost nothing and are worth
+        nothing.
+        """
+        stored_kwh = max(0.0, stored_kwh)
+        self.drift_kwh += stored_kwh - self.stored_kwh
+        self.stored_kwh = stored_kwh
+        if abs(self.drift_kwh) <= band_kwh:
+            return 0.0
+        modelled = stored_kwh - self.drift_kwh
+        self.drift_kwh = 0.0
+        if modelled <= 1e-9 or self.value_eur <= 0.0:
+            return 0.0   # nothing modelled to take the average cost from
+        value = self.value_eur * stored_kwh / modelled
+        change, self.value_eur = value - self.value_eur, value
+        return change
+
     def resize(self, stored_kwh: float) -> None:
         """Set the stored energy, keeping the average cost."""
         avg = self.cost_per_kwh
@@ -308,6 +353,7 @@ class Ledger:
         *stored_kwh*: hold this much instead of *other*'s energy, at
         *other*'s average cost.
         """
+        self.drift_kwh = 0.0
         if stored_kwh is None:
             self.stored_kwh = max(0.0, other.stored_kwh)
             self.value_eur = max(0.0, other.value_eur) if self.stored_kwh > 0 else 0.0
@@ -942,8 +988,15 @@ class SavingsTracker:
             u_charge, u_discharge, {**u_ev, **{_dev(d): e for d, e in u_dev.items()}},
             hours, churn_kwh=u_churn,
         )
+        real.cost += self._self_consume(self.state.real, hours)
+        unc.cost += self._self_consume(self.state.unc, hours)
+        for device_id in sample.forced_charge:
+            # What a charge of the device's own did not fit into the
+            # uncontrolled battery is paid for and stored nowhere.
+            sc, u_led = self._batteries.get(device_id), self.state.unc.get(device_id)
+            if sc is not None and u_led is not None:
+                u_led.resize(min(u_led.stored_kwh, sc.capacity_kwh * sc.max_soc_pct / 100.0))
         slot.add_component(BATTERIES, unc.cost - real.cost)
-        self._self_consume(hours)
 
         # ── Power charges: each house's 15-minute import and month peak ──
         if self._power:
@@ -1060,21 +1113,28 @@ class SavingsTracker:
                 self.state.last_resync[device_id] = sample.timestamp.isoformat()
 
     def _sync_real(self, sample: LiveSample) -> None:
-        """The real ledgers' kWh follow the SoC readings (value is kept)."""
+        """The real ledgers' kWh follow the SoC readings.  The value is kept
+        for what the modelled flows explain; beyond ``DRIFT_BAND_PCT`` the
+        rest leaves or enters at the average cost (``Ledger.follow``)."""
         for device_id, led in self.state.real.items():
             stored = sample.stored_kwh.get(device_id)
-            if stored is not None:
-                led.stored_kwh = max(0.0, stored)
+            if stored is None:
+                continue
+            sc = self._batteries.get(device_id)
+            band = sc.capacity_kwh * DRIFT_BAND_PCT / 100.0 if sc is not None else float("inf")
+            led.follow(stored, band)
 
-    def _self_consume(self, hours: float) -> None:
-        """The uncontrolled batteries lose their constant self-consumption,
-        as the real ones do (there it shows in the SoC readings).  Like the
-        real ledger, the kWh go and the value stays: the lost energy's cost
-        is booked when the rest is used."""
-        for device_id, led in self.state.unc.items():
+    def _self_consume(self, ledgers: Mapping[str, Ledger], hours: float) -> float:
+        """Take the batteries' constant self-consumption out of *ledgers*;
+        return what those kWh cost (average cost), a cost of this interval.
+        In the real house the SoC readings show the same loss, so the ledger
+        is ahead of the reading by it and ``_sync_real`` finds no drift."""
+        cost = 0.0
+        for device_id, led in ledgers.items():
             sc = self._batteries.get(device_id)
             if sc is not None and sc.self_consumption_w > 0:
-                led.stored_kwh = max(0.0, led.stored_kwh - sc.self_consumption_w / 1000.0 * hours)
+                cost += led.take(min(led.stored_kwh, sc.self_consumption_w / 1000.0 * hours))
+        return cost
 
     def _update_sessions(self, sample: LiveSample, previous: datetime) -> None:
         """Open a session at plug-in; close it at unplug."""
@@ -1214,7 +1274,9 @@ class SavingsTracker:
         # (calibration) happen in both houses.
         for device_id, kwh in forced.items():
             if device_id in led:
-                take = min(kwh, room(device_id))
+                # The device's own charge draws the same from the grid with a
+                # full battery (``tick`` drops what does not fit).
+                take = kwh if device_id in sample.forced_charge else min(kwh, room(device_id))
                 charge[device_id] = charge.get(device_id, 0.0) + take
 
         surplus = max(0.0, -(household + extra_load))
@@ -1510,14 +1572,15 @@ def planned_saving(
     stores.  Returns::
 
         {"start", "end",                  # ISO, of the slots
-         "days": [{"date", "planned", "hours", "components"}],   # local days
+         "days": [{"date", "planned", "hours", "components", "wear"}],   # local days
          "stored_at_end": €,              # energy the real house still holds
                                           # beyond the uncontrolled one then
          "total": €}                      # the days and stored_at_end
 
     Battery wear (each kWh stored costs ``degradation_cost_per_kwh``) is a
-    cost in both houses, as in the realized saving: component
-    ``battery_wear``.  ``stored_at_end`` counts usable energy (above the
+    cost in both houses, as in the realized saving: part of the
+    ``batteries`` component, and ``wear`` says how much of it (uncontrolled
+    minus real).  ``stored_at_end`` counts usable energy (above the
     minimum SoC) at its value minus what it cost to store (its ledger share),
     real minus uncontrolled.  A car with a value in *ev_values* (€/kWh at the
     wall: what charging later is expected to cost, ``core/driving_habits``)
@@ -1534,7 +1597,7 @@ def planned_saving(
     for slot in slots:
         day = days.setdefault(
             slot.start.astimezone().date().isoformat(),
-            {"planned": 0.0, "hours": 0.0, "components": {}},
+            {"planned": 0.0, "hours": 0.0, "components": {}, "wear": 0.0},
         )
         components = dict(slot.components)
         wear = 0.0
@@ -1549,7 +1612,8 @@ def planned_saving(
                         wear += sign * rise * sc.degradation_cost_per_kwh
             previous[house] = dict(stored)
         if wear:
-            components["battery_wear"] = components.get("battery_wear", 0.0) + wear
+            components[BATTERIES] = components.get(BATTERIES, 0.0) + wear
+            day["wear"] += wear
         day["planned"] += slot.saving + wear
         day["hours"] += slot.hours
         for key, value in components.items():

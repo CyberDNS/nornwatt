@@ -50,6 +50,7 @@ import logging
 import os
 import time
 from collections import defaultdict
+from collections.abc import Mapping
 from datetime import UTC, date, datetime, timedelta, timezone, tzinfo
 from itertools import pairwise
 from pathlib import Path
@@ -162,6 +163,7 @@ from ..core.projection import ObservedProjection
 from ..core.registry import DeviceRegistry
 from ..core.savings import (
     BASELINE_VERSION,
+    BATTERIES,
     ChargerBaseline,
     DeviceLive,
     EvLive,
@@ -300,8 +302,19 @@ def _savings_totals(rows: list[dict]) -> dict[str, Any]:
     }
 
 
-#: Component key of the battery wear in savings slots and totals.
+#: Component key the battery wear had of its own in savings slots and totals,
+#: before it became part of the batteries' saving.  Still in stored day-ahead
+#: plans and in slots recorded then (``_fold_wear``).
 WEAR_COMPONENT = "battery_wear"
+
+
+def _fold_wear(components: Mapping[str, float] | None) -> dict[str, float] | None:
+    """*components* with a wear component of its own added to the batteries'."""
+    if components is None or WEAR_COMPONENT not in components:
+        return dict(components) if components is not None else None
+    out = {k: v for k, v in components.items() if k != WEAR_COMPONENT}
+    out[BATTERIES] = out.get(BATTERIES, 0.0) + components[WEAR_COMPONENT]
+    return out
 
 
 def _with_battery_wear(rows: list[dict], batteries: list[StorageConstraints]) -> list[dict]:
@@ -313,8 +326,10 @@ def _with_battery_wear(rows: list[dict], batteries: list[StorageConstraints]) ->
     battery energy; it is split over the batteries whose stored energy rose
     in the slot (else by charge power) and stored with each battery's charge
     efficiency.  The wear is added to each house's cost; the difference is
-    the ``battery_wear`` component of the saving.  Rows are returned as new
-    dicts; slots are unchanged when no battery has a wear cost."""
+    part of the ``batteries`` component of the saving (what the batteries
+    saved, net of what cycling them cost), and each row says how much of it
+    (``real_wear_eur`` / ``uncontrolled_wear_eur``).  Rows are returned as
+    new dicts; slots are unchanged when no battery has a wear cost."""
     wear_of = {sc.device_id: sc for sc in batteries if sc.degradation_cost_per_kwh > 0}
     if not wear_of:
         return rows
@@ -345,8 +360,9 @@ def _with_battery_wear(rows: list[dict], batteries: list[StorageConstraints]) ->
             new["uncontrolled_cost"] = row["uncontrolled_cost"] + wear["uncontrolled"]
             if "saving" in row:
                 new["saving"] = row["saving"] + wear["uncontrolled"] - wear["real"]
-            new["components"] = {**(row.get("components") or {}),
-                                 WEAR_COMPONENT: wear["uncontrolled"] - wear["real"]}
+            components = dict(row.get("components") or {})
+            components[BATTERIES] = components.get(BATTERIES, 0.0) + wear["uncontrolled"] - wear["real"]
+            new["components"] = components
         new["real_wear_eur"] = wear["real"]
         new["uncontrolled_wear_eur"] = wear["uncontrolled"]
         out.append(new)
@@ -3340,7 +3356,7 @@ class Application:
                 continue  # nothing was recorded that day
             got = realized_by.get(key, {}) if day <= today else None
             plan = (plan_days.get(key) or {}).get("components") if day >= today else None
-            ahead = (day_ahead.get(key) or {}).get("components")
+            ahead = _fold_wear((day_ahead.get(key) or {}).get("components"))
             ids = sorted({*(got or {}), *(plan or {}), *(ahead or {})})
             out.append({
                 "date": key,
@@ -3455,6 +3471,7 @@ class Application:
         from ..core.savings_rebuild import (
             HistoryBucket,
             RebuildSession,
+            charged_on_its_own,
             rebuild_slots,
             session_goals,
         )
@@ -3490,6 +3507,14 @@ class Application:
             ]
             basis = self._ledger.all_cost_bases()
             threshold_ids = {tc.device_id for tc in self._threshold_constraints}
+            # Charges a battery did on its own before they were recorded as such.
+            own_charge = charged_on_its_own(
+                [{**row, "slot_start": _as_utc(datetime.fromisoformat(row["slot_start"]))}
+                 for row in await self._storage.query_execution(
+                     begin, end, [sc.device_id for sc in batteries])],
+                {sc.device_id: sc.max_charge_kw for sc in batteries},
+                timedelta(minutes=step),
+            )
 
             buckets: list[HistoryBucket] = []
             energy: dict[str, list[tuple[datetime, float]]] = {cid: [] for cid in chargers}
@@ -3541,7 +3566,7 @@ class Application:
                     forced_charge=frozenset(
                         b for b, kwh in ((old.get("detail") or {}).get("forced") or {}).items()
                         if kwh and kwh > 0
-                    ),
+                    ) | own_charge.get(slot_start(start, step), frozenset()),
                 ))
             if not buckets:
                 return
@@ -4103,6 +4128,8 @@ class Application:
             specs = self._cfg.devices
             groups.append({
                 "id": "batteries", "kind": "batteries", "label": "Batteries",
+                # Their saving is net of wear; the totals say how much that is.
+                "wear": any(sc.degradation_cost_per_kwh > 0 for sc in self._storage_constraints),
                 "baseline": [
                     {"device_id": sc.device_id,
                      "label": specs[sc.device_id].display_name if sc.device_id in specs else sc.device_id,
@@ -4111,8 +4138,6 @@ class Application:
                     for sc in self._storage_constraints
                 ],
             })
-        if any(sc.degradation_cost_per_kwh > 0 for sc in self._storage_constraints):
-            groups.append({"id": WEAR_COMPONENT, "kind": "wear", "label": "Battery wear"})
         if self._power_charges:
             groups.append({"id": POWER_COMPONENT, "kind": "power", "label": "Power charges"})
         # Savings are kept per charger (whichever car charged there), named

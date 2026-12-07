@@ -257,3 +257,30 @@ async def test_a_threshold_device_is_booked_again_from_its_recorded_energy(tmp_p
         assert sim.real_kwh == pytest.approx(1.0) and sim.unc_kwh == pytest.approx(1.0)
     finally:
         await db.stop()
+
+
+def test_a_charge_against_the_setpoint_is_found_in_the_execution_log() -> None:
+    """The Zendure on 2026-12-05 (1.2 kW charger): sent -800 W and 0 W, it
+    charged 1199 W for hours.  Regulation noise, a charge it was sent, an
+    observed device and a slot logged for a minute do not count."""
+    from nornwatt.core.savings_rebuild import charged_on_its_own
+
+    def row(minute: int, device: str, setpoint: float | None, measured: float, **kw) -> dict:
+        return {"slot_start": T0 + timedelta(minutes=minute), "device_id": device, "seconds": 900.0,
+                "setpoint_w": setpoint, "measured_w": measured, "observed": False, **kw}
+
+    found = charged_on_its_own(
+        [
+            row(0, "zen", -800.0, 1199.0),
+            row(15, "zen", 0.0, 1199.0),
+            row(15, "sma", 253.0, -139.0),
+            row(30, "zen", 1200.0, 1199.0),              # as sent
+            row(45, "zen", -800.0, 300.0),               # not at its power
+            row(60, "zen", -800.0, 1199.0, observed=True),
+            row(75, "zen", -800.0, 1199.0, seconds=60.0),
+            row(90, "zen", None, 1199.0),
+            row(105, "car", 0.0, 9000.0),                # not a battery
+        ],
+        {"zen": 1.2, "sma": 3.0}, timedelta(minutes=15),
+    )
+    assert found == {T0: frozenset({"zen"}), T0 + timedelta(minutes=15): frozenset({"zen"})}

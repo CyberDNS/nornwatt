@@ -19,7 +19,10 @@ What differs from the live accounting (which books every control tick):
   real house's means, so the uncontrolled house is not charged for them.
 * Whether a battery charged on its own (it calibrated its state of charge)
   is known per recorded slot, not per bucket: what the battery charged in
-  any bucket of such a slot is mirrored onto the uncontrolled battery.
+  any bucket of such a slot is mirrored onto the uncontrolled battery.  A
+  slot recorded before such charges were recognised has no such record;
+  ``charged_on_its_own`` finds them in the control execution log: the
+  battery charged at a good part of its power against what it was sent.
 * Threshold devices are not simulated again: what each house's device did
   is taken from the recorded slots (energy spread evenly over the slot's
   buckets, ``HistoryBucket.devices``) and booked on the recomputed flows, so
@@ -32,6 +35,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from typing import Any
 
 from .savings import (
     _MAX_GAP_S,
@@ -42,7 +46,14 @@ from .savings import (
     SavingsTracker,
 )
 
-__all__ = ["HistoryBucket", "RebuildSession", "rebuild_slots", "session_goals"]
+__all__ = [
+    "HistoryBucket", "RebuildSession", "charged_on_its_own", "rebuild_slots", "session_goals",
+]
+
+OWN_CHARGE_POWER_SHARE = 0.5
+"""A battery told not to charge that charges with at least this share of its
+charging power for most of a slot does so on its own."""
+OWN_CHARGE_TIME_SHARE = 0.6
 
 
 @dataclass(frozen=True)
@@ -115,6 +126,34 @@ def session_goals(
             need_kwh=need if need > 0.05 else None, deadline=deadline if need > 0.05 else None,
         ))
     return out
+
+
+def charged_on_its_own(
+    execution: Sequence[Mapping[str, Any]],
+    max_charge_kw: Mapping[str, float],
+    step: timedelta,
+) -> dict[datetime, frozenset[str]]:
+    """Per slot start: the batteries that charged whatever they were sent.
+
+    *execution*: rows of the control execution log (``slot_start`` as a
+    datetime, ``device_id``, ``seconds``, ``setpoint_w``, ``measured_w``,
+    ``observed``).  A battery counts when it was controlled, was sent no
+    charge (a setpoint ≤ 0) and still charged with at least
+    ``OWN_CHARGE_POWER_SHARE`` of its charging power, in a slot logged for
+    at least ``OWN_CHARGE_TIME_SHARE`` of its length: a firmware calibration
+    charge, as the Zendure's on 2026-12-05, before it was recognised live.
+    """
+    out: dict[datetime, set[str]] = {}
+    for row in execution:
+        limit_kw = max_charge_kw.get(row["device_id"])
+        setpoint, measured = row.get("setpoint_w"), row.get("measured_w")
+        if (not limit_kw or row.get("observed") or setpoint is None or measured is None
+                or setpoint > 0
+                or measured < OWN_CHARGE_POWER_SHARE * limit_kw * 1000.0
+                or (row.get("seconds") or 0.0) < OWN_CHARGE_TIME_SHARE * step.total_seconds()):
+            continue
+        out.setdefault(row["slot_start"], set()).add(row["device_id"])
+    return {start: frozenset(devices) for start, devices in out.items()}
 
 
 def rebuild_slots(

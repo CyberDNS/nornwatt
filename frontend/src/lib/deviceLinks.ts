@@ -33,15 +33,16 @@ export function deviceNav(device: { category?: string | null, purpose?: string |
 export interface SavingsGroup {
   id: string
   kind: string
+  /** The batteries: their saving is net of battery wear (a battery has a wear cost). */
+  wear?: boolean
   /** A car group: the car whose page shows it (savings are kept per charger). */
   vehicle_id?: string | null
 }
 
 /** The page behind a savings group, at the section that shows it: the
- *  batteries together, their wear, the power charges, a car, a device. */
+ *  batteries together, the power charges, a car, a device. */
 export function savingsLink(group: SavingsGroup): string {
   if (group.kind === 'batteries') return '/batteries#saved'
-  if (group.kind === 'wear') return '/batteries#wear'
   if (group.kind === 'power') return '/#power-charges'
   if (group.kind === 'car' && group.vehicle_id) return `/cars/${encodeURIComponent(group.vehicle_id)}#saved`
   return `/devices/${encodeURIComponent(group.id)}#saved`

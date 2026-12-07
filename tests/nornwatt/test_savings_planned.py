@@ -107,7 +107,9 @@ def test_days_are_local_days_and_wear_counts_in_both_houses() -> None:
     result = planned_saving(tracker.forecast(T0, steps), [worn], {"bat": 0.0}, start)
     today, tomorrow = result["days"]
     assert date.fromisoformat(tomorrow["date"]) == date.fromisoformat(today["date"]) + timedelta(days=1)
-    assert today["components"]["battery_wear"] == pytest.approx(-0.20)     # 2 kWh stored, real house only
+    # 2 kWh stored, real house only: part of the batteries' saving.
+    assert today["components"] == {"batteries": pytest.approx(-0.20)}
+    assert today["wear"] == pytest.approx(-0.20) and tomorrow["wear"] == 0.0
     assert today["planned"] == pytest.approx(-0.20)
     assert tomorrow["planned"] == pytest.approx(2.0 * (0.50 - 0.20))
     assert result["total"] == pytest.approx(0.40)

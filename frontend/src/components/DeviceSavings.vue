@@ -6,15 +6,15 @@ import RangeButtons from './RangeButtons.vue'
 import { useSavings } from '../composables/useSavings.js'
 import { gainClass } from '../lib/format'
 
-// What one savings group saved: the batteries together, their wear, a car
+// What one savings group saved: the batteries together (net of their wear), a car
 // (kept per charger), or a controlled device.  On short ranges the chart
 // compares the real device with the uncontrolled one.  A device Nornwatt does
 // not control has nothing to show here; the section then says so (`reason`).
 const props = defineProps({
-  // The group id of /api/savings: "batteries", "battery_wear", a charger id or a device id.
+  // The group id of /api/savings: "batteries", a charger id or a device id.
   group: { type: String, default: null },
   title: { type: String, default: 'What it saved' },
-  // The id of the section, for links from the Savings page (#saved, #wear).
+  // The id of the section, for links from the Savings page (#saved).
   anchor: { type: String, default: 'saved' },
   // Why there is nothing to show, for a device without a savings group.
   reason: { type: String, default: null },
@@ -44,7 +44,14 @@ watch([loaded, panel], async () => {
     <p v-if="!buckets.length" class="panel-hint">Nothing booked in this range yet.</p>
     <p v-else-if="panel.note" class="panel-hint">{{ panel.note }}</p>
     <PlotlyChart v-if="panel.traces.length && buckets.length" :traces="panel.traces" :layout="panel.layout" :height="panel.height" />
-    <p v-if="group === 'batteries'" class="footnote">All batteries together: the saving is accounted for the storage as a whole.</p>
+    <p v-if="group === 'batteries'" class="footnote">
+      All batteries together: the saving is accounted for the storage as a whole.
+      <span v-if="panel.wear != null" data-testid="device-savings-wear">
+        Of which battery wear: <b :class="gainClass(panel.wear)">{{ eur(panel.wear, true) }}</b>
+        (each kWh stored costs purchase price ÷ (cycle life × capacity), in both houses;
+        − = the real batteries were cycled more than the uncontrolled ones).
+      </span>
+    </p>
   </div>
   <p v-else-if="loaded && reason" :id="anchor" class="section-note" data-testid="device-savings-none">
     <b>{{ title }}:</b> {{ reason }}
