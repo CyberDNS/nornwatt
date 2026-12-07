@@ -150,11 +150,23 @@ def register(registry: PluginRegistry) -> None:
 
 def device_history_source(storage: Any, device_id: str) -> Any:
     """The hourly history of *device_id* in Nornwatt's storage (measured and
-    imported hours) as the training target of a learned forecast."""
+    imported hours) as the training target of a learned forecast.
+
+    Hours at 0 W before the device's first reading above zero are left out:
+    a device is recorded from the first start on, at 0 W until it has
+    something to read (the household baseline until it is computed).  Kept,
+    they are days of no consumption to learn from: the live baseline learned
+    2.3 kWh a day from fourteen such days and seven real ones at 7–13 kWh.
+    A device that never read anything keeps its zeros (it is always off).
+    """
 
     async def source(start: Any, end: Any) -> dict[Any, float]:
         rows = await storage.query_history(device_id, start, end, hourly=True)
-        return {r.timestamp: r.power_w for r in rows if r.power_w is not None and start <= r.timestamp < end}
+        hours = {r.timestamp: r.power_w for r in rows if r.power_w is not None and start <= r.timestamp < end}
+        first = min((ts for ts, watts in hours.items() if watts > 0), default=None)
+        if first is None:
+            return hours
+        return {ts: watts for ts, watts in hours.items() if ts >= first}
 
     return source
 

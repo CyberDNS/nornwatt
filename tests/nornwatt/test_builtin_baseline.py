@@ -211,6 +211,54 @@ async def test_the_forecast_is_learned_from_the_devices_own_history(storage) -> 
     assert (await provider.diagnostics(detail=False))["own_history"] is True
 
 
+async def test_hours_at_zero_before_the_first_reading_are_not_days_without_consumption(storage) -> None:
+    """Live, 2026-12-07: the baseline was recorded at 0 W for two weeks before
+    it was computed, then at 300–500 W.  The model learned 2.3 kWh a day."""
+    first = NOW.replace(minute=0) - timedelta(days=20, hours=6)    # a partial first day in any time zone
+    await _measure(storage, "baseline", _hours(19, 0.0))
+    await _measure(storage, "baseline", {first + timedelta(hours=h): 300.0 for h in range(20 * 24 + 6)})
+    source = device_history_source(storage, "baseline")
+    hours = await source(T0, NOW)
+    assert min(hours) == first and set(hours.values()) == {300.0}
+    provider = LearnedConsumptionForecast("baseline_forecast", None, history_source=source, clock=lambda: NOW)
+    points = await provider.get_forecast(timedelta(hours=3))
+    # Whole local days only, none of the 19 at zero (19 or 20 by the time zone).
+    assert provider.model is not None and provider.model.n_days in (19, 20)
+    assert points[0].value == pytest.approx(0.30, abs=0.005)
+    # A device that never read anything is always off, not without history.
+    await _measure(storage, "off", _hours(40, 0.0))
+    assert len(await device_history_source(storage, "off")(T0, NOW)) == 40 * 24
+
+
+async def test_a_model_fitted_on_days_that_no_longer_count_is_dropped(storage, tmp_path: Path) -> None:
+    """The live baseline had a model from 14 days at 0 W and 7 real ones.  With
+    the zeros gone there are 7 days, too few to fit: the old model must not
+    stay for another week."""
+    first = NOW.replace(minute=0) - timedelta(days=7, hours=11)
+    await _measure(storage, "baseline", _hours(30, 0.0))
+    await _measure(storage, "baseline", {first + timedelta(hours=h): 300.0 for h in range(7 * 24 + 11)})
+
+    async def with_zeros(start, end):
+        rows = await storage.query_history("baseline", start, end, hourly=True)
+        return {r.timestamp: r.power_w for r in rows}
+
+    path = tmp_path / "baseline_forecast.json"
+    old = LearnedConsumptionForecast(
+        "baseline_forecast", None, history_source=with_zeros, clock=lambda: NOW, model_path=path)
+    assert (await old.refit()).n_days > 14 and path.exists()
+
+    provider = LearnedConsumptionForecast(
+        "baseline_forecast", None, history_source=device_history_source(storage, "baseline"),
+        clock=lambda: NOW, model_path=path)
+    await provider._ensure_model()
+    assert provider.model is not None           # loaded, not yet due for a refit
+    assert await provider.refit() is None
+    assert provider.model is None and not path.exists()
+    points = await provider.get_forecast(timedelta(hours=3))
+    assert points[0].value == pytest.approx(0.30, abs=0.005)     # what was measured so far
+    assert (await provider.diagnostics(detail=False))["status"] == "provisional"
+
+
 async def test_before_enough_days_the_forecast_is_what_was_measured_so_far(storage) -> None:
     start = NOW.replace(minute=0) - timedelta(hours=30)
     await _measure(storage, "baseline", {start + timedelta(hours=h): 200.0 + 10 * ((start.hour + h) % 24)

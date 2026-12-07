@@ -423,12 +423,27 @@ class LearnedConsumptionForecast:
         """Fetch history, fit, and (on success) replace and persist the model.
 
         Raises on backend errors; returns ``None`` when there is not enough
-        usable history (the previous model is kept).
+        usable history.  The previous model is then kept, unless it was
+        fitted on more days than the device's own history has now: those were
+        days that do not count any more (hours at 0 W before its first
+        reading), and the model is dropped for what was measured so far.
         """
         days, excluded_days = await self._fetch_history()
         self._snapshot = (days, excluded_days)
         model = fit(days, min_days=self._min_days)
         if model is None:
+            previous = self._model
+            if self._history_source is not None and previous is not None and previous.n_days > len(days):
+                _log.warning(
+                    "%s: only %d usable days of history (need %d); the model fitted on %d days "
+                    "is dropped, they included days that do not count",
+                    self._id, len(days), self._min_days, previous.n_days,
+                )
+                self._model = None
+                self._temp_cache = None
+                if self._model_path is not None:
+                    self._model_path.unlink(missing_ok=True)
+                return None
             _log.warning(
                 "%s: only %d usable days of history (need %d) — model not updated",
                 self._id, len(days), self._min_days,

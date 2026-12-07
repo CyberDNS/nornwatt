@@ -215,8 +215,22 @@ def test_a_weekday_with_few_observed_days_takes_the_times_of_its_kind() -> None:
     assert habits is not None
     for wd in (1, 2, 3):
         assert (habits.weekdays[wd].departure, habits.weekdays[wd].arrival) == ("07:00", "18:00")
-        assert habits.weekdays[wd].observed_days == 10 and habits.weekdays[wd].drives_share == 0.8
+        # Seen leaving on 8 of 10 days, but it used 10 kWh on each: it drove.
+        assert habits.weekdays[wd].observed_days == 10 and habits.weekdays[wd].drives_share == 1.0
     assert habits.weekdays[6].departure is None and habits.weekdays[6].plug_in_share == 0.0
+
+
+def test_a_day_it_was_not_seen_leaving_but_used_energy_counts_as_driven() -> None:
+    """Live, the Banzert: at home is only known from its plug, so it was seen
+    leaving on half the weekdays while it used 14–21 kWh on every one."""
+    records = _records({i: (15.0 if i % 7 < 5 else 0.0) for i in range(28)})
+    for i, r in enumerate(records.values()):
+        r.plugged_evening = i % 2 == 0
+        r.departure_min = 6 * 60 + 20 if (r.weekday <= 5 and i % 2 == 0) else None
+    habits = fit_habits(records, TZ, NOW)
+    assert habits is not None
+    assert habits.weekdays[3].drives_share == 1.0
+    assert habits.weekdays[6].drives_share == 0.0       # no energy, not seen leaving
 
 
 def test_the_model_survives_a_round_trip_through_json() -> None:

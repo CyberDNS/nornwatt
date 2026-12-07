@@ -51,6 +51,10 @@ MIN_HOURS_PER_DAY = 20
 #: A weekday needs this many days to stand on its own; with fewer it takes
 #: all days of its kind.
 MIN_DAYS_PER_WEEKDAY = 3
+DROVE_MIN_KWH = 1.0
+"""A day the car used at least this much, it drove, whether or not it was
+seen leaving (a car whose presence is only known from its plug is seen
+leaving only when it was plugged in before)."""
 #: Days far above the rest are long trips: above Q3 + this × IQR …
 OUTLIER_IQR = 3.0
 #: … where the IQR is at least this (kWh), so a very regular car does not
@@ -326,7 +330,8 @@ class WeekdayHabit:
     """Typical (median) departure, ``HH:MM`` local; None when it rarely leaves."""
     arrival: str | None = None
     drives_share: float | None = None
-    """Share of the observed days the car left home."""
+    """Share of the observed days the car drove: it was seen leaving home, or
+    it used energy (``DROVE_MIN_KWH``)."""
     plug_in_share: float | None = None
     """Share of the observed evenings it was plugged in."""
     observed_days: int = 0
@@ -460,7 +465,10 @@ def fit_habits(
             # A typical departure only when it leaves on most of these days.
             departure=_hhmm(statistics.median(deps)) if seen and len(deps) * 2 >= len(seen) else None,
             arrival=_hhmm(statistics.median(arrs)) if seen and len(arrs) * 2 >= len(seen) else None,
-            drives_share=round(len(deps) / len(seen), 2) if seen else None,
+            drives_share=round(sum(
+                1 for r in seen
+                if r.departure_min is not None or (r.kwh or 0.0) >= DROVE_MIN_KWH
+            ) / len(seen), 2) if seen else None,
             plug_in_share=round(sum(1 for r in seen if r.plugged_evening) / len(seen), 2)
             if seen else None,
             observed_days=len(seen),
