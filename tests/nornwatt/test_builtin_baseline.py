@@ -214,15 +214,16 @@ async def test_the_forecast_is_learned_from_the_devices_own_history(storage) -> 
 async def test_hours_at_zero_before_the_first_reading_are_not_days_without_consumption(storage) -> None:
     """Live, 2026-12-07: the baseline was recorded at 0 W for two weeks before
     it was computed, then at 300–500 W.  The model learned 2.3 kWh a day."""
-    first = NOW.replace(minute=0) - timedelta(days=20, hours=11)   # a partial first day
+    first = NOW.replace(minute=0) - timedelta(days=20, hours=6)    # a partial first day in any time zone
     await _measure(storage, "baseline", _hours(19, 0.0))
-    await _measure(storage, "baseline", {first + timedelta(hours=h): 300.0 for h in range(20 * 24 + 11)})
+    await _measure(storage, "baseline", {first + timedelta(hours=h): 300.0 for h in range(20 * 24 + 6)})
     source = device_history_source(storage, "baseline")
     hours = await source(T0, NOW)
     assert min(hours) == first and set(hours.values()) == {300.0}
     provider = LearnedConsumptionForecast("baseline_forecast", None, history_source=source, clock=lambda: NOW)
     points = await provider.get_forecast(timedelta(hours=3))
-    assert provider.model is not None and provider.model.n_days == 19     # whole days only
+    # Whole local days only, none of the 19 at zero (19 or 20 by the time zone).
+    assert provider.model is not None and provider.model.n_days in (19, 20)
     assert points[0].value == pytest.approx(0.30, abs=0.005)
     # A device that never read anything is always off, not without history.
     await _measure(storage, "off", _hours(40, 0.0))
