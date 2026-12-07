@@ -125,6 +125,32 @@ class TestFit:
         assert model.gains[COOL] == pytest.approx(-1.0, abs=0.05)
         assert model.gains[HEAT] == pytest.approx(0.9, abs=0.05)
 
+    def test_error_of_a_prediction_is_far_below_the_sensor_steps_of_one_window(self) -> None:
+        """A thermometer in 0.0625 °C steps (the aquarium's): one step in a
+        15-minute window is 0.25 °C/h, as much as the drift, so the error of
+        the rate looks bad.  Two hours ahead the model is right within a step."""
+        true = ThermalModel(offset=0.157, gains={COOL: -0.52})
+        values, switch, _ = _synthetic(true, hours=96)
+        values = [(t, round(v / 0.0625) * 0.0625) for t, v in values]
+        windows = build_windows(
+            StepSeries(values), {COOL: StepSeries(switch[COOL])}, T0, values[-1][0], None)
+        model, why = fit(windows, [COOL])
+        assert why == "ok"
+        assert model.rmse > 0.1                                   # per window, in °C/h
+        assert model.horizon_h == 2.0 and model.horizon_error < 0.07   # in °C
+
+    def test_prediction_error_needs_gapless_stretches(self) -> None:
+        from nornwatt.core.thermal_model import prediction_error
+
+        model = ThermalModel(offset=0.2, gains={})
+        step = timedelta(minutes=15)
+        gapless = [Window(T0 + i * step, 0.25, 19.0 + 0.05 * i, 19.05 + 0.05 * i, {}) for i in range(16)]
+        assert prediction_error(model, gapless, 2.0) == pytest.approx(0.0, abs=1e-9)
+        # Every second window missing: no stretch of two hours.
+        assert prediction_error(model, gapless[::2], 2.0) is None
+        # The model 0.1 °C/h too slow: 0.2 °C after two hours.
+        assert prediction_error(ThermalModel(offset=0.1, gains={}), gapless, 2.0) == pytest.approx(0.2)
+
     def test_too_little_history_gives_no_model(self) -> None:
         true = ThermalModel(offset=0.185, gains={COOL: -0.6})
         model, why = fit(_windows(true, hours=3), [COOL])

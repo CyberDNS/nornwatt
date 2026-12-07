@@ -4118,6 +4118,24 @@ class Application:
             )
         return out
 
+    def _ledger_rows(self) -> list[dict[str, Any]]:
+        """Per battery: stored energy, the planner's value of a stored kWh and
+        what the energy in it cost to store (see ``/api/ledger``)."""
+        paid = self._savings.state.real
+        return [
+            {
+                "device_id": sc.device_id,
+                "cost_basis_eur_per_kwh": self._ledger.cost_basis(sc.device_id),
+                "paid_eur_per_kwh": (
+                    paid[sc.device_id].cost_per_kwh
+                    if sc.device_id in paid and paid[sc.device_id].stored_kwh > 1e-9 else None
+                ),
+                "stored_energy_kwh": self._ledger.stored_energy(sc.device_id),
+                "capacity_kwh": sc.capacity_kwh,
+            }
+            for sc in self._storage_constraints
+        ]
+
     def _savings_groups(self) -> list[dict[str, Any]]:
         """Controlled device groups the Savings tab shows one panel each for:
         the batteries together, each car, each threshold device.  ``id`` is
@@ -4515,15 +4533,7 @@ class Application:
                     }
                     for did, sp, mode, intent in setpoint_rows
                 ],
-                "ledger": [
-                    {
-                        "device_id": sc.device_id,
-                        "cost_basis_eur_per_kwh": self._ledger.cost_basis(sc.device_id),
-                        "stored_energy_kwh": self._ledger.stored_energy(sc.device_id),
-                        "capacity_kwh": sc.capacity_kwh,
-                    }
-                    for sc in self._storage_constraints
-                ],
+                "ledger": self._ledger_rows(),
                 "market_prices": {
                     tid: float(parts.get("price_eur_per_kwh", 0.0))
                     for tid, parts in market_breakdown.items()
@@ -4822,17 +4832,14 @@ class Application:
 
         @api.get("/api/ledger")
         async def get_ledger() -> list:
-            """Battery cost basis and stored energy from the live ledger."""
+            """Stored energy per battery and its two prices: the planner's
+            value of a stored kWh (``cost_basis_eur_per_kwh``: starts from
+            what was paid and follows the cheapest price the battery could be
+            refilled at, ``core/ledger``) and what the energy in it really
+            cost to store (``paid_eur_per_kwh``: the savings accounting's
+            ledger, which is what a used kWh is charged with there)."""
             self._sync_ledger_stored_energy_from_soc()
-            return [
-                {
-                    "device_id": sc.device_id,
-                    "cost_basis_eur_per_kwh": self._ledger.cost_basis(sc.device_id),
-                    "stored_energy_kwh": self._ledger.stored_energy(sc.device_id),
-                    "capacity_kwh": sc.capacity_kwh,
-                }
-                for sc in self._storage_constraints
-            ]
+            return self._ledger_rows()
 
         @api.post("/api/ledger/set_basis")
         async def set_ledger_basis(

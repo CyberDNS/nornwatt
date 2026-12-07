@@ -771,6 +771,27 @@ class TestServerWiring:
         await app._storage.start()
         return app
 
+    async def test_ledger_api_gives_what_was_paid_next_to_the_planning_value(
+        self, tmp_path: Path
+    ) -> None:
+        """The planner's value of a stored kWh follows the price the battery
+        could be refilled at; the savings charge what the energy cost."""
+        import httpx
+
+        app = await self._app(tmp_path)
+        try:
+            app._sync_ledger_stored_energy_from_soc = lambda: None
+            transport = httpx.ASGITransport(app=app._build_api(), client=("127.0.0.1", 1))
+            async with httpx.AsyncClient(transport=transport, base_url="http://ea") as c:
+                (before,) = (await c.get("/api/ledger")).json()
+                app._savings.state.real["bat"] = Ledger(4.0, 2.32)     # bought at 0.58
+                (row,) = (await c.get("/api/ledger")).json()
+            assert before["paid_eur_per_kwh"] is None                  # nothing booked yet
+            assert row["cost_basis_eur_per_kwh"] == pytest.approx(0.20)
+            assert row["paid_eur_per_kwh"] == pytest.approx(0.58)
+        finally:
+            await app._storage.stop()
+
     async def test_ticks_become_slot_rows_and_missing_readings_are_skipped(
         self, tmp_path: Path
     ) -> None:

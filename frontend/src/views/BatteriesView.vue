@@ -102,14 +102,17 @@ const loading = computed(() => status.value == null)
     <div id="ledger" class="full panel">
       <h3>Stored energy and its cost</h3>
       <p class="panel-hint">
-        The ledger tracks what the energy in each battery cost to store (grid price when charged from the grid,
-        the export price given up when charged from PV). The planner only discharges when that pays off.
+        Two prices per battery. <b>Paid</b> is what the energy in it cost to store (the grid price when charged
+        from the grid, the feed-in price given up when charged from PV): the savings count it when the energy
+        is used. <b>Value for planning</b> is what the planner holds a stored kWh to be worth: it starts from
+        what was paid and follows the cheapest price the battery could be refilled at, and the plan only
+        discharges when that pays off. The two differ whenever prices have moved since the battery charged.
       </p>
       <div v-if="error" class="ev-error" role="alert">{{ error }}</div>
       <div class="table-scroll">
         <table>
           <thead>
-            <tr><th>Battery</th><th>Stored</th><th class="num">SoC</th><th class="num">Cost basis ct/kWh</th></tr>
+            <tr><th>Battery</th><th>Stored</th><th class="num">SoC</th><th class="num">Paid ct/kWh</th><th class="num">Value for planning ct/kWh</th></tr>
           </thead>
           <tbody>
             <tr v-for="l in ledger" :key="l.device_id">
@@ -121,11 +124,12 @@ const loading = computed(() => status.value == null)
                 </div>
               </td>
               <td class="num">{{ l.capacity_kwh ? fmt(pct(l), 0) + '%' : '—' }}</td>
+              <td class="num" data-testid="ledger-paid">{{ l.paid_eur_per_kwh == null ? '—' : fmt(l.paid_eur_per_kwh * 100, 2) }}</td>
               <td class="num">
                 <div v-if="editing[l.device_id] !== undefined" class="basis-edit">
                   <input
                     v-model="editing[l.device_id]" type="number" inputmode="decimal" step="0.1" min="0"
-                    :aria-label="'Cost basis of ' + labelOf(l.device_id)"
+                    :aria-label="'Value for planning of ' + labelOf(l.device_id)"
                   >
                   <button class="btn btn-primary" :disabled="busy[l.device_id]" @click="save(l.device_id)">Save</button>
                   <button class="btn btn-neutral" aria-label="Cancel" @click="cancelEdit(l.device_id)">×</button>
@@ -133,8 +137,8 @@ const loading = computed(() => status.value == null)
                 <template v-else>
                   <span class="basis-value">{{ fmt(l.cost_basis_eur_per_kwh * 100, 2) }}</span>
                   <button
-                    class="btn btn-neutral btn-edit" title="Edit cost basis"
-                    :aria-label="'Edit cost basis of ' + labelOf(l.device_id)"
+                    class="btn btn-neutral btn-edit" title="Edit the value for planning"
+                    :aria-label="'Edit the value for planning of ' + labelOf(l.device_id)"
                     @click="startEdit(l.device_id, l.cost_basis_eur_per_kwh)"
                   >
                     ✎
@@ -143,7 +147,7 @@ const loading = computed(() => status.value == null)
               </td>
             </tr>
             <tr v-if="!ledger.length">
-              <td colspan="4" class="text-muted-foreground">{{ loading ? 'Loading…' : 'No battery in the ledger.' }}</td>
+              <td colspan="5" class="text-muted-foreground">{{ loading ? 'Loading…' : 'No battery in the ledger.' }}</td>
             </tr>
           </tbody>
         </table>

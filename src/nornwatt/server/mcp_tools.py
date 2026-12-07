@@ -195,8 +195,12 @@ def build_mcp_server(api: FastAPI) -> MCPServer:
 
     @mcp.tool(annotations=_READ_ONLY)
     async def get_ledger() -> dict[str, Any]:
-        """Battery ledger per storage device: stored energy and its cost basis
-        (€/kWh) as used for the savings inventory valuation."""
+        """Per battery: stored energy, the planner's value of a stored kWh
+        ('cost_basis_eur_per_kwh': starts from what was paid and follows the
+        cheapest price the battery could be refilled at; the plan discharges
+        only above it) and what the energy in it really cost to store
+        ('paid_eur_per_kwh': what get_savings charges a used kWh with).  The
+        two differ; compare savings with 'paid', plans with 'cost_basis'."""
         return await get("/api/ledger")
 
     @mcp.tool(annotations=_READ_ONLY)
