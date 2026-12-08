@@ -157,22 +157,24 @@ export default defineComponent({
     device: { type: Object, required: true },
     // Route of the device's page; makes the name a link.
     to: { type: String, default: null },
+    // The plan's chart; off where the device's timeline shows the plan.
+    chart: { type: Boolean, default: true },
   },
 
   setup(props) {
-    const chart = computed(() => buildPowerTraces(props.device))
+    const plot = computed(() => buildPowerTraces(props.device))
 
     const chartLayout = computed(() => ({
       yaxis: { title: 'kW' },
       bargap: 0.05,
-      ...(chart.value.hasSoc ? {
+      ...(plot.value.hasSoc ? {
         margin: { t: 4, r: 36, b: 36, l: 50 },
         yaxis2: {
           overlaying: 'y', side: 'right', range: [0, 100], fixedrange: true,
           showgrid: false, ticksuffix: ' %', tickvals: [0, 50, 100],
           tickfont: { color: SOC_COLOR },
         },
-      } : chart.value.hasValue ? {
+      } : plot.value.hasValue ? {
         margin: { t: 4, r: 44, b: 36, l: 50 },
         yaxis2: {
           overlaying: 'y', side: 'right', fixedrange: true, showgrid: false,
@@ -246,7 +248,7 @@ export default defineComponent({
         + 'Nothing is charged until the car is really there.'
     })
 
-    return { chart, chartLayout, nothingPlanned, nothingText, modePillClass, modeLabel, liveValue, nextChange, currentReason, expectedText }
+    return { plot, chartLayout, nothingPlanned, nothingText, modePillClass, modeLabel, liveValue, nextChange, currentReason, expectedText }
   },
 })
 </script>
@@ -273,6 +275,6 @@ export default defineComponent({
     </div>
     <p v-if="expectedText" class="link-row-sub" style="white-space:normal;padding:2px 0 4px" data-testid="expected-session">{{ expectedText }}</p>
     <p v-if="nothingPlanned" class="link-row-sub" style="white-space:normal;padding:2px 0 8px" data-testid="nothing-planned">{{ nothingText }}</p>
-    <MiniChart v-else :traces="chart.traces" :layout="chartLayout" />
+    <MiniChart v-else-if="chart" :traces="plot.traces" :layout="chartLayout" />
   </div>
 </template>

@@ -103,11 +103,51 @@ def _answer(path: str, query: dict) -> object:
                 "step_minutes": 15,
                 "consumption_by_device": [{"device_id": "hp", "label": "Heat pump",
                                            "purpose": "heating_cooling", "kw": [1.0] * 8}]}
+    if path.startswith("/api/devices/") and path.endswith("/timeline"):
+        return _timeline(path.split("/")[3], query.get("view", ["short"])[0])
     if path in ("/api/learned", "/api/ledger"):
         return []
     if path == "/api/controllable":
         return {"devices": []}
     return {}
+
+
+def _timeline(device_id: str, view: str) -> dict:
+    """A device's timeline: an hour measured, two hours planned and, in the
+    mid view, three outlook hours after them."""
+    now = datetime.now().astimezone().replace(second=0, microsecond=0)
+    plan_start = now.replace(minute=now.minute - now.minute % 15)
+    plan_end = plan_start + timedelta(hours=2)
+    iso = lambda t: t.isoformat()
+    if view == "long":
+        days = [now.replace(hour=0, minute=0) - timedelta(days=d) for d in range(3)][::-1]
+        return {"device_id": device_id, "view": view, "now": iso(now), "start": iso(days[0]),
+                "end": iso(days[-1] + timedelta(days=1)), "step_minutes": 1440, "plan_step_minutes": 15,
+                "derived": False, "measured": [{"t": iso(d), "in_kwh": 2.0, "out_kwh": 1.0} for d in days],
+                "plan": [], "outlook": [], "intended": [],
+                "price": {"tariff_id": "spot", "tariff_label": "Spot", "variable": True,
+                          "measured": [], "day_ahead": [], "outlook": []},
+                "value": None, "pv_forecast": None}
+    mid = view == "mid"
+    return {
+        "device_id": device_id, "view": view, "now": iso(now),
+        "start": iso(now - (timedelta(days=7) if mid else timedelta(hours=12))),
+        "end": iso(plan_end + (timedelta(hours=3) if mid else timedelta(0))),
+        "step_minutes": 60 if mid else 5, "plan_step_minutes": 15, "derived": False,
+        "measured": [{"t": iso(now - timedelta(minutes=5 * i)), "kw": 0.5, "soc_pct": 50.0} for i in range(12)][::-1],
+        "plan": [{"t": iso(plan_start + timedelta(minutes=15 * i)), "kw": 1.0, "soc_pct": 55.0, "value": None,
+                  "reason": "Cheap hour", "mode": "charge"} for i in range(8)],
+        "outlook": [{"t": iso(plan_end + timedelta(hours=h)), "hours": 1.0, "kw": -0.8, "soc_pct": 40.0}
+                    for h in range(3)] if mid else [],
+        "intended": [],
+        "price": {"tariff_id": "spot", "tariff_label": "Spot", "variable": True,
+                  "measured": [{"t": iso(now - timedelta(minutes=15 * i)), "price": 0.2} for i in range(4)][::-1],
+                  "day_ahead": [{"t": iso(plan_start + timedelta(minutes=15 * i)), "price": 0.25, "estimated": i > 4}
+                                for i in range(8)],
+                  "outlook": [{"t": iso(plan_end + timedelta(hours=h)), "hours": 1.0, "price": 0.3}
+                              for h in range(3)] if mid else []},
+        "value": None, "pv_forecast": None,
+    }
 
 
 @pytest.fixture
@@ -187,7 +227,53 @@ def test_a_device_page_reads_now_future_past_and_says_why_a_part_is_empty(server
     expect(page.get_by_test_id("device-future-none")).to_be_visible()
     expect(page.get_by_test_id("device-savings-none")).to_contain_text("only measures this device")
     expect(page.get_by_test_id("device-learned-none")).to_be_visible()
-    expect(page.get_by_test_id("device-history")).to_be_visible()
+    # One timeline instead of a separate history chart, between now and future.
+    expect(page.get_by_test_id("device-timeline")).to_be_visible()
+    expect(page.get_by_test_id("device-history")).to_have_count(0)
+    order = page.evaluate(
+        "[...document.querySelectorAll('[data-testid^=\"section-\"], [data-testid=device-timeline]')]"
+        ".map(e => e.dataset.testid)"
+    )
+    assert order == ["section-now", "device-timeline", "section-future", "section-past"]
+    assert page.errors == []
+
+
+def test_the_timeline_remembers_its_view_and_the_plan_panel_has_no_chart(server, page) -> None:  # noqa: F811
+    expect = sync_api.expect
+    start = datetime.now().astimezone().replace(second=0, microsecond=0)
+    battery = {"device_id": "bat", "label": "Battery", "category": "battery", "capacity_kwh": 10.0,
+               "soc_pct": 50.0, "power_w": 500.0, "plan": {
+                   "current_mode": "charge", "current_reason": "Cheap hour", "next_change": None,
+                   "steps": [{"ts": (start + timedelta(minutes=15 * i)).isoformat(), "mode": "charge",
+                              "planned_kw": 1.0, "soc_pct": 55.0, "reason": "Cheap hour"} for i in range(8)]}}
+    page.route("**/api/controllable", lambda route: route.fulfill(json={"devices": [battery], "step_minutes": 15}))
+    page.goto(f"{server}/#/devices/bat")
+    timeline = page.get_by_test_id("device-timeline")
+    expect(timeline).to_have_attribute("data-view", "short")
+    # The Future section says what the plan does and why, without a chart of its own.
+    plan = page.get_by_test_id("device-plan")
+    expect(plan).to_contain_text("charge")
+    expect(plan.locator(".js-plotly-plot")).to_have_count(0)
+    # SoC and price are on, plan vs. measured is not offered without data.
+    expect(timeline.get_by_test_id("timeline-chip-soc")).to_have_attribute("aria-pressed", "true")
+    expect(timeline.get_by_test_id("timeline-chip-price")).to_have_attribute("aria-pressed", "true")
+
+    timeline.get_by_role("button", name="Mid", exact=True).click()
+    expect(timeline).to_have_attribute("data-view", "mid")
+    page.reload()
+    timeline = page.get_by_test_id("device-timeline")
+    expect(timeline).to_have_attribute("data-view", "mid")
+    expect(timeline.get_by_role("button", name="Mid", exact=True)).to_have_attribute("aria-pressed", "true")
+    # The now line and the parts of time named on the chart.
+    for text in ("now", "measured", "plan", "outlook"):
+        expect(timeline.locator(".annotation-text", has_text=text)).to_have_count(1)
+    expect(timeline.locator(".barlayer .point").first).to_be_attached()
+    # Mid: power as bars per hour (12 measured, 2 planned, 3 outlook hours).
+    assert timeline.locator(".barlayer .point").count() >= 3
+
+    # The choice holds on another device's page too.
+    page.goto(f"{server}/#/devices/hp")
+    expect(page.get_by_test_id("device-timeline")).to_have_attribute("data-view", "mid")
     assert page.errors == []
 
 

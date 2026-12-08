@@ -512,6 +512,12 @@ class PlanFlow(BaseModel):
     """Stored energy per battery at the END of this slot."""
     ev_kw: dict[str, float] = Field(default_factory=dict)
     """Charging power per chargepoint device, mandatory top-off included."""
+    device_kw: dict[str, float] = Field(default_factory=dict)
+    """Planned power per controlled device (kW, + = charge/consume, − =
+    discharge): each battery's net power, each chargepoint's charging power
+    and each threshold device's power (in an outlook step its rated power
+    times the share of the step it runs).  Empty in plans made before it
+    existed."""
     secondary_kw: list[float] = Field(default_factory=list)
     """Separately billed loads (e.g. heat pump), one entry per load."""
     secondary_prices: list[float] = Field(default_factory=list)

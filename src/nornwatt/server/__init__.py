@@ -207,6 +207,7 @@ from .mcp_tools import mount_mcp_server
 from .remote_access import DEFAULT_TRUSTED_HOSTS, MCP_PATH, ApiAccessMiddleware
 from .shutdown import ShutdownMiddleware
 from .support_api import mount_support_api
+from .timeline import UnknownDevice, build_timeline, plan_steps
 
 _log = logging.getLogger(__name__)
 
@@ -5130,6 +5131,29 @@ class Application:
                 **await self._storage.history_bounds(),
             }
 
+        @api.get("/api/devices/{device_id}/timeline")
+        async def get_device_timeline(device_id: str, view: str = "short") -> dict:
+            """One device on one time axis: what was measured, what the plan
+            does next and, in the ``mid`` view, what its outlook expects, each
+            with the import price of its time: of the device's own tariff when
+            it is billed separately (a heat pump on its own tariff), else of
+            the default tariff (``price.tariff_id``).
+
+            ``view``: ``short`` (the last 12 hours in 5-minute steps and the
+            plan in its own steps), ``mid`` (the last 7 days, the plan and the
+            outlook, per hour) or ``long`` (the last 12 months, kWh per local
+            day, no plan).  Power in kW, + = consumes/charges; prices in
+            €/kWh.  ``intended``: what the plan wanted in the past (execution
+            log); ``value``: a threshold device's value (temperature) and band;
+            ``pv_forecast``: the solar forecast, on a PV system's timeline
+            when it is the only one."""
+            try:
+                return await build_timeline(self, device_id, view, datetime.now(UTC))
+            except UnknownDevice:
+                raise HTTPException(status_code=404, detail=f"Unknown device: {device_id!r}") from None
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from None
+
         @api.get("/api/devices/energy")
         async def get_device_energy(
             hours: float | None = None,
@@ -5433,21 +5457,7 @@ class Application:
                 soc_pct = state.soc_pct if state is not None else None
                 power_w = state.power_w if state is not None else None
 
-                all_intents = _sorted_intents(sc.device_id)
-
-                steps = [
-                    {
-                        "ts": i.timestep.isoformat(),
-                        "mode": intent_display_mode(i),
-                        "planned_kw": i.power_kw,
-                        "soc_pct": (
-                            round(i.stored_energy_kwh / sc.capacity_kwh * 100, 1)
-                            if i.stored_energy_kwh is not None else None
-                        ),
-                        "reason": i.reason,
-                    }
-                    for i in all_intents
-                ]
+                steps = plan_steps(_sorted_intents(sc.device_id), capacity_kwh=sc.capacity_kwh)
                 active, from_active = _split_active(steps)
                 current_mode = (
                     active["mode"] if active
@@ -5482,18 +5492,7 @@ class Application:
                     current_value = float(raw) if raw is not None else None
                     power_w = state.power_w
 
-                all_intents = _sorted_intents(tc.device_id)
-
-                steps = [
-                    {
-                        "ts": i.timestep.isoformat(),
-                        "mode": intent_display_mode(i, is_threshold=True),
-                        "planned_kw": i.power_kw,
-                        "predicted_value": i.stored_energy_kwh,
-                        "reason": i.reason,
-                    }
-                    for i in all_intents
-                ]
+                steps = plan_steps(_sorted_intents(tc.device_id), threshold=True)
                 active, from_active = _split_active(steps)
                 current_mode = (
                     active["mode"] if active

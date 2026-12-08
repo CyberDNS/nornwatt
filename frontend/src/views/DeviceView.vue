@@ -7,8 +7,8 @@ import { fetchControllable, fetchLearned } from '../api.js'
 import ControllableDeviceCard from '../components/ControllableDeviceCard.vue'
 import DeviceCard from '../components/DeviceCard.vue'
 import DeviceControls from '../components/DeviceControls.vue'
-import DeviceHistory from '../components/DeviceHistory.vue'
 import DeviceSavings from '../components/DeviceSavings.vue'
+import DeviceTimeline from '../components/DeviceTimeline.vue'
 import LearnedModel from '../components/LearnedModel.vue'
 import TimeSection from '../components/TimeSection.vue'
 import { useDeviceEnergy } from '../composables/useDeviceEnergy'
@@ -24,9 +24,10 @@ import { navItem } from '../nav'
 import { chargerOccupant, chargers, vehicles } from '../stores/inventory'
 
 // One device.  Every kind of device has the same page, in the order of time:
-// now (state and control), future (plan and forecast), past (what was
-// measured, what it saved, what was learned from it).  A section the device
-// has nothing for says why, instead of being left out.
+// now (state and control), its timeline (measured, plan and outlook on one
+// axis), future (what the plan does now and why, the forecast), past (what
+// it saved, what was learned from it).  A section the device has nothing for
+// says why, instead of being left out.
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const route = useRoute()
 const router = useRouter()
@@ -94,10 +95,6 @@ const charger = computed(() => chargers.value.find(c => c.charger_id === id.valu
 const defaultCar = computed(() => vehicles.value.find(v => v.vehicle_id === charger.value?.default_vehicle) ?? null)
 const resting = computed(() => category.value === 'charger' && charger.value != null && !charger.value.plugged)
 
-// ── a load kept between two thresholds: its value and band ──
-const band = computed(() => (planned.value?.bottom_threshold != null
-  ? { unit: planned.value.unit, bottom: planned.value.bottom_threshold, top: planned.value.top_threshold }
-  : null))
 const note = computed(() => {
   if (category.value === 'charger') return chargerOccupant(id.value) || null
   if (expected.value) return expected.value
@@ -192,11 +189,13 @@ const noLearned = computed(() => {
       <DeviceControls :device-id="id" @changed="refresh(); loadPlan()" />
     </TimeSection>
 
+    <DeviceTimeline :device-id="id" :category="category" />
+
     <TimeSection when="future" hint="what is planned and expected">
       <div v-if="planned" class="full panel" data-testid="device-plan">
         <h3>Plan</h3>
         <div class="ctrl-list">
-          <ControllableDeviceCard :device="planned" />
+          <ControllableDeviceCard :device="planned" :chart="false" />
         </div>
       </div>
       <div v-for="item in forecasts" :key="item.id" class="full panel" data-testid="device-forecast">
@@ -210,9 +209,7 @@ const noLearned = computed(() => {
       </p>
     </TimeSection>
 
-    <TimeSection when="past" hint="what happened and what was learned from it">
-      <DeviceHistory :device-id="id" :category="category" :value="band" />
-
+    <TimeSection when="past" hint="what it saved and what was learned from it">
       <p v-if="category === 'battery'" id="saved" class="section-note" data-testid="device-savings-link">
         <b>What it saved:</b> the batteries are accounted for together, as one storage: which battery took or gave a
         kilowatt-hour does not change what the house paid.

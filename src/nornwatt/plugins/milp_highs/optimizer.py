@@ -612,15 +612,31 @@ class MilpHigsOptimizer:
                     out[goal.device_id] = round(kw, 4)
             return out
 
-        def _threshold_kw(t: int) -> float:
+        def _threshold_kw_by_device(t: int) -> dict[str, float]:
             # An outlook step runs a device for a share of the step.
-            runs = [
-                (tc, pulp.value(variables["run"].get((tc.device_id, t))) or 0.0)
-                for tc in threshold_devices
-            ]
-            if t >= n_fine:
-                return sum(tc.rated_power_kw * share for tc, share in runs)
-            return sum(tc.rated_power_kw for tc, share in runs if share > 0.5)
+            out: dict[str, float] = {}
+            for tc in threshold_devices:
+                share = pulp.value(variables["run"].get((tc.device_id, t))) or 0.0
+                if t >= n_fine:
+                    out[tc.device_id] = tc.rated_power_kw * share
+                else:
+                    out[tc.device_id] = tc.rated_power_kw if share > 0.5 else 0.0
+            return out
+
+        def _threshold_kw(t: int) -> float:
+            return sum(_threshold_kw_by_device(t).values())
+
+        def _battery_kw(sc: StorageConstraints, t: int) -> float:
+            return _kw(variables["c"][(sc.device_id, t)], t) - _kw(variables["d"][(sc.device_id, t)], t)
+
+        def _device_kw(t: int) -> dict[str, float]:
+            # What each controlled device is planned to do in the step: the
+            # device's own line in the outlook, where there are no intents.
+            out = {sc.device_id: round(_battery_kw(sc, t), 4) for sc in batteries}
+            out.update(_ev_kw(t))
+            for device_id, kw in _threshold_kw_by_device(t).items():
+                out[device_id] = round(out.get(device_id, 0.0) + kw, 4)
+            return out
 
         flows = [
             PlanFlow(
@@ -630,14 +646,7 @@ class MilpHigsOptimizer:
                 grid_export_kw=round((pulp.value(g_exp_v[t]) or 0.0) / _WH / dur_h[t], 4),
                 hours=dur_h[t],
                 load_kw=round(consumption_kw[t] + _threshold_kw(t), 4),
-                storage_kw=round(
-                    sum(
-                        _kw(variables["c"][(sc.device_id, t)], t)
-                        - _kw(variables["d"][(sc.device_id, t)], t)
-                        for sc in batteries
-                    ),
-                    4,
-                ),
+                storage_kw=round(sum(_battery_kw(sc, t) for sc in batteries), 4),
                 stored_kwh={
                     sc.device_id: round(
                         (pulp.value(variables["e"][(sc.device_id, t)]) or 0.0) / _WH, 4
@@ -645,6 +654,7 @@ class MilpHigsOptimizer:
                     for sc in batteries
                 },
                 ev_kw=_ev_kw(t),
+                device_kw=_device_kw(t),
                 secondary_kw=[round(kw[t], 4) for kw in secondary_kw],
                 secondary_prices=[pr[t] for pr in secondary_prices],
                 import_price=prices[t],

@@ -201,6 +201,32 @@ async def test_threshold_device_runs_a_share_of_an_outlook_step() -> None:
     assert 0.03 < mean_load < 0.15
 
 
+async def test_every_flow_carries_the_power_of_each_device() -> None:
+    """``device_kw``: each battery's net power adds up to ``storage_kw``,
+    each charger's to ``ev_kw`` and each threshold device's to its share."""
+    goal = _goal(NOW + timedelta(hours=62))
+    cooler = ThresholdConstraints(
+        device_id="cooler", unit="°C", direction="reduces", rated_power_kw=0.15,
+        bottom_threshold=18.0, top_threshold=20.5, active_rate_per_h=4.0,
+        drift_rate_per_h=2.0, min_runtime_h=0.5, min_offtime_h=0.5)
+    ctx = _ctx([0.30] * 24 + [0.10] * 12 + [0.60] * 36, goal=goal, load_kw=1.0)
+    ctx = dataclasses.replace(
+        ctx, threshold_constraints=[cooler],
+        device_states={**ctx.device_states,
+                       "cooler": DeviceState(device_id="cooler", extra={"measured_value": 19.5})})
+    plan = await MilpHigsOptimizer(step_minutes=15).optimize(ctx)
+    flows = plan.flows + plan.outlook
+    assert any(abs(f.device_kw["bat"]) > 0.5 for f in plan.outlook)   # the battery has a line there
+    for f in flows:
+        assert abs(f.device_kw["bat"] - f.storage_kw) < 1e-3
+        assert f.device_kw.get("cp", 0.0) == f.ev_kw.get("cp", 0.0)
+        assert 0.0 <= f.device_kw["cooler"] <= 0.15 + 1e-9
+    assert _ev_kwh(plan.outlook) > 1.0
+    # In the plan's steps the cooler is on or off, in the outlook it runs a share.
+    assert {f.device_kw["cooler"] for f in plan.flows} <= {0.0, 0.15}
+    assert any(0.0 < f.device_kw["cooler"] < 0.15 for f in plan.outlook)
+
+
 # ── server: how far the outlook reaches ──────────────────────────────────────
 
 def test_outlook_reaches_to_the_shorter_of_price_and_pv() -> None:

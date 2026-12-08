@@ -33,6 +33,10 @@ export const fetchLedger   = ()           => call('/api/ledger')
 export const fetchAlerts   = (hours = 168) => call(`/api/alerts?hours=${hours}`)
 export const fetchVehicles     = ()           => call('/api/vehicles')
 export const fetchControllable = ()           => call('/api/controllable')
+// One device on one time axis: measured, plan and outlook with their prices.
+/** @param {string} id @param {'short' | 'mid' | 'long'} view */
+export const fetchTimeline = (id, view) =>
+  call(`/api/devices/${encodeURIComponent(id)}/timeline?view=${encodeURIComponent(view)}`)
 export const fetchConfig   = ()           => call('/api/config')
 // { summary: true }: status and model parameters only (no chart data);
 // { deviceId }: only that device's models.
