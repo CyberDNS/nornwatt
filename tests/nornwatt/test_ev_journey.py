@@ -331,7 +331,9 @@ def _app(habits, weekly, *, in_use: bool = True, lookahead_days: int = 7):
 async def _applied(app, goal, hours: float = 120.0):
     from nornwatt.server import Application
 
-    (out,) = await Application._apply_learned_habits(app, [goal], NOW + timedelta(hours=hours), [0.1, 0.3])
+    (out,) = await Application._apply_learned_habits(
+        app, [goal], datetime.now(UTC) + timedelta(hours=hours), [0.1, 0.3]
+    )
     return out
 
 
