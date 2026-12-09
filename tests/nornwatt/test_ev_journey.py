@@ -328,52 +328,49 @@ def _app(habits, weekly, *, in_use: bool = True, lookahead_days: int = 7):
     )
 
 
-# The server builds the journey from its clock: pinned, so the trips of the
-# day do not depend on when the tests run (the habits leave at 06:20 UTC).
-NOON = datetime(2026, 12, 9, 12, 0, tzinfo=UTC)
+# The server builds the journey from the clock: these tests pin it to an
+# evening, after the day's learned trip (06:20–17:00), so that trip is over.
+# (Before 06:20 it would still be ahead and count as one more trip.)
+SERVER_NOW = datetime(2026, 12, 9, 19, 0, tzinfo=UTC)
 
 
-@pytest.fixture
-def clock(monkeypatch):
-    """Pins the server's clock to *at* (``clock(at)``), at noon by default."""
+@pytest.fixture(autouse=True)
+def _server_clock(monkeypatch):
     from nornwatt import server
 
-    def pin(at: datetime = NOON) -> datetime:
-        class Pinned(datetime):
-            @classmethod
-            def now(cls, tz=None):
-                return at if tz is None else at.astimezone(tz)
+    class _Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return SERVER_NOW if tz is None else SERVER_NOW.astimezone(tz)
 
-        monkeypatch.setattr(server, "datetime", Pinned)
-        return at
-
-    return pin
+    monkeypatch.setattr(server, "datetime", _Clock)
 
 
-async def _applied(app, goal, now: datetime, hours: float = 120.0):
+async def _applied(app, goal, hours: float = 120.0):
     from nornwatt.server import Application
 
     (out,) = await Application._apply_learned_habits(
-        app, [goal], now + timedelta(hours=hours), [0.1, 0.3]
+        app, [goal], SERVER_NOW + timedelta(hours=hours), [0.1, 0.3]
     )
     return out
 
 
-def _future_goal(now: datetime, **kw):
-    """A goal for 06:00 the day after *now* (the server's pinned clock)."""
+def _future_goal(**kw):
+    """A goal for tomorrow 06:00 as seen from the server's (pinned) now."""
+    now = SERVER_NOW
     by = (now + timedelta(days=1)).replace(hour=6, minute=0, second=0, microsecond=0)
-    return build_goal_from_parts(
+    goal = build_goal_from_parts(
         asset_id="ev1", device_id="cp", capacity_kwh=CAPACITY, max_charge_kw=11.0, min_charge_kw=4.14,
         charge_limit_soc_pct=90.0, target_soc_pct=50.0, target_by=by, charge_curve=[],
         current_soc_pct=40.0, connected=True, now=now, **kw,
     )
+    return goal, now
 
 
-async def test_the_server_gives_a_car_with_learned_habits_its_journey(clock) -> None:
-    now = clock()
+async def test_the_server_gives_a_car_with_learned_habits_its_journey() -> None:
     every_day = _weekly(dict.fromkeys(range(1, 8), 50))
-    goal = _future_goal(now)
-    out = await _applied(_app(_habits(weekend=True), every_day), goal, now)
+    goal, _now = _future_goal()
+    out = await _applied(_app(_habits(weekend=True), every_day), goal)
     assert out.journey is not None and out.journey.charge_limit_soc_pct == 90.0
     # Up to the end of the plan (120 h): the trips and the targets of the days in it.
     assert 4 <= len(out.journey.trips) <= 5
@@ -384,14 +381,13 @@ async def test_the_server_gives_a_car_with_learned_habits_its_journey(clock) -> 
     assert out.learned_extra_kwh == pytest.approx(0.40 * CAPACITY)
     assert out.learned_value_eur_per_kwh > 0
     # Fewer days to look ahead: a shorter journey.
-    short = await _applied(_app(_habits(weekend=True), every_day, lookahead_days=0), goal, now)
+    short = await _applied(_app(_habits(weekend=True), every_day, lookahead_days=0), goal)
     assert len(short.journey.trips) == 1 and short.journey.targets == ()
 
 
-async def test_no_journey_without_learned_habits_or_for_a_pv_only_car(clock) -> None:
-    now = clock()
+async def test_no_journey_without_learned_habits_or_for_a_pv_only_car() -> None:
     every_day = _weekly(dict.fromkeys(range(1, 8), 50))
-    goal = _future_goal(now)
-    assert (await _applied(_app(_habits(weekend=True), every_day, in_use=False), goal, now)).journey is None
-    pv_only = _future_goal(now, pv_only=True)
-    assert (await _applied(_app(_habits(weekend=True), every_day), pv_only, now)).journey is None
+    goal, _now = _future_goal()
+    assert (await _applied(_app(_habits(weekend=True), every_day, in_use=False), goal)).journey is None
+    pv_only, _now = _future_goal(pv_only=True)
+    assert (await _applied(_app(_habits(weekend=True), every_day), pv_only)).journey is None

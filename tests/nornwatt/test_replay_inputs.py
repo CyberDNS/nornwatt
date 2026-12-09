@@ -73,7 +73,9 @@ async def test_recorded_inputs_make_the_same_plan_again() -> None:
     assert context.threshold_state_since == {"cooler": (True, NOW - timedelta(minutes=10))}
     assert context.forecasts[ForecastQuantity.PRICE][0].value == 0.10
 
-    again = await optimizer.optimize(context)
+    # A fresh optimizer: a second solve of the same one starts from the first
+    # plan (warm start) and may pick another of equally good plans.
+    again = await MilpHigsOptimizer(step_minutes=60, precision=0.5).optimize(context)
     assert again.created_at == original.created_at
     key = lambda i: (i.device_id, i.timestep)
     assert [(i.device_id, i.timestep, round(i.power_kw, 4)) for i in sorted(again.intents, key=key)] == [

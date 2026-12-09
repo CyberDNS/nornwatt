@@ -1236,6 +1236,7 @@ class Application:
         self._fast_optimizer = MilpHigsOptimizer(
             step_minutes=int(opt.get("step_minutes", 60)),
             precision=0.0,
+            warm_start=False,
             **outlook_settings,
         )
 
@@ -2580,7 +2581,7 @@ class Application:
             _log.error("Optimizer failed: %s", exc)
             self._alerts.plan_failed(exc)
             return
-        self._alerts.plan_made(hit_time_limit=self._optimizer.last_hit_time_limit)
+        self._alerts.plan_made(hit_time_limit=plan.solve is not None and plan.solve.hit_time_limit)
 
         _log.info("New plan: %d intents  horizon=%s  (cap=%s)  outlook=%s (%d steps)",
                   len(plan.intents), effective_horizon, self._horizon, outlook, len(plan.outlook))
@@ -4619,6 +4620,9 @@ class Application:
             return {
                 "created_at": plan.created_at.isoformat(),
                 "step_minutes": plan.step_minutes,
+                # How the plan was solved (build / solve / polish time, model
+                # size, gap, time limit, warm start); None for older plans.
+                "solve": plan.solve.model_dump(mode="json") if plan.solve is not None else None,
                 # The days after the plan in coarse steps (each with its
                 # ``hours``), on estimated prices: what the plan expects to do
                 # there.  Not followed; the next plans decide those days.

@@ -90,37 +90,52 @@ class PlanExplanation:
 # ──────────────────────────────────────────────────────────────────────────
 
 
-def solve_duals(prob: pulp.LpProblem) -> dict[str, float] | None:
+def solve_duals(
+    prob: pulp.LpProblem,
+    keep_values: bool = False,
+    fix: dict[pulp.LpVariable, float] | None = None,
+) -> dict[str, float] | None:
     """Duals of *prob* (already solved as a MILP) with its integers fixed.
 
     Returns ``{constraint name: dual}`` (objective units per unit of
-    right-hand side), or None when HiGHS is missing or the LP fails.  Every
-    variable keeps its MILP value; categories and bounds are restored.
+    right-hand side), or None when HiGHS is missing or the LP fails.
+    Categories and bounds are restored.  *fix*: further variables to fix
+    (at the given values), e.g. on/off decisions modelled as continuous.
+
+    *keep_values*: keep the LP's values (the optimizer's polish: the plan
+    with its on/off decisions as solved, everything else optimal).  Without
+    it, or when the LP fails, every variable keeps its MILP value.
     """
     if "HiGHS" not in pulp.listSolvers(onlyAvailable=True):
         return None
     variables = prob.variables()
     values = {v.name: v.varValue for v in variables}
     fixed = [(v, v.cat, v.lowBound, v.upBound) for v in variables if v.cat == pulp.LpInteger]
+    extra = [(v, v.cat, v.lowBound, v.upBound) for v in (fix or {}) if v.cat != pulp.LpInteger]
+    keep = False
     try:
         for v, _, _, _ in fixed:
             val = float(round(v.varValue or 0.0))
             v.cat = pulp.LpContinuous
             v.lowBound = val
             v.upBound = val
+        for v, _, _, _ in extra:
+            v.lowBound = v.upBound = float((fix or {})[v])
         status = prob.solve(pulp.HiGHS(msg=False, timeLimit=_LP_TIME_LIMIT_S))
         if pulp.LpStatus[status] != "Optimal":
             _log.debug("explain: LP re-solve returned %s", pulp.LpStatus[status])
             return None
+        keep = keep_values
         return {name: (c.pi or 0.0) for name, c in prob.constraints.items()}
     except Exception:  # noqa: BLE001 — explanations are optional, never fail a plan
         _log.warning("explain: LP re-solve for the plan reasons failed", exc_info=True)
         return None
     finally:
-        for v, cat, lo, hi in fixed:
+        for v, cat, lo, hi in (*fixed, *extra):
             v.cat, v.lowBound, v.upBound = cat, lo, hi
-        for v in variables:
-            v.varValue = values[v.name]
+        if not keep:
+            for v in variables:
+                v.varValue = values[v.name]
 
 
 # ──────────────────────────────────────────────────────────────────────────

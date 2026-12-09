@@ -8,7 +8,9 @@ each time step *t* the model introduces four groups of decision variables:
 
     c[b,t]  — AC energy charged into the battery   (Wh, ≥ 0)
     d[b,t]  — AC energy discharged from the battery (Wh, ≥ 0)
-    u[b,t]  — binary: 1 = charging, 0 = discharging/idle
+    u[b,t]  — direction: 1 = charging, 0 = discharging/idle; binary only
+              where charging and discharging at once could pay (prices
+              ≤ 0, no_grid_charge), continuous elsewhere (relax_direction)
     e[b,t]  — stored energy at END of step *t*       (Wh)
 
 All LP variables use Wh (not kWh) for better numerical conditioning: whole-watt
@@ -109,15 +111,21 @@ from ...assets.ev import EvChargingGoal, compute_wall_kwh
 from ...core.models import (
     ControlIntent,
     EnergyPlan,
-    PlanFlow,
     ForecastPoint,
     ForecastQuantity,
+    PlanFlow,
+    SolveStats,
     StorageConstraints,
     TariffPoint,
     ThresholdConstraints,
 )
 from ...core.optimizer import OptimizationContext
-from ...core.power_charge import INTERVAL_H, PowerChargeContext, interval_start, month_key
+from ...core.power_charge import (
+    INTERVAL_H,
+    PowerChargeContext,
+    interval_start,
+    month_key,
+)
 from ...core.power_curve import CHARGE, DISCHARGE
 from ...core.thermal_model import ThermalModel, device_mode
 from .explain import ExplainInputs, explain, solve_duals
@@ -145,6 +153,63 @@ _SELF_GRID_PREMIUM = 0.25 / _WH
 _GRID_LIMIT_PENALTY_EUR_PER_KWH = 10.0
 
 
+# The solver's absolute gap floor (€): it stops once the plan is provably
+# within this much of the best one, however small the relative gap that
+# ``precision`` asks for (except at precision 1.0).  Forecast errors are
+# far larger; proving the last cents took most of the solve time (#72).
+_GAP_ABS_EUR = 0.01
+
+# Rounds of re-solving where a relaxed battery direction charged and
+# discharged in the same step (see _build_model, relax_direction).
+_MAX_REPAIR_ROUNDS = 2
+
+# Energy (Wh) below which a battery step counts as not charging / not
+# discharging when checking the relaxed direction.
+_DIRECTION_EPS_WH = 0.5
+
+
+class _WarmHiGHS(pulp.HiGHS):
+    """HiGHS with a (sparse) start: values of integer variables by name.
+
+    pulp's HiGHS API class has no warm start; ``setSolution`` with the
+    integers alone lets HiGHS complete the rest with an LP.  ``start_used``
+    tells afterwards whether the solver took it: True when its first
+    improving solution is the start, False when it rejected it, None when
+    there was none to offer.
+    """
+
+    def __init__(self, *args: Any, start: dict[str, float] | None = None, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.start = start or {}
+        self.start_used: bool | None = None
+
+    def callSolver(self, lp: pulp.LpProblem) -> None:
+        model = lp.solverModel
+        index: list[int] = []
+        value: list[float] = []
+        if self.start:
+            for v in lp.variables():
+                x = self.start.get(v.name)
+                if x is not None and v.cat == pulp.LpInteger:
+                    index.append(v.index)
+                    value.append(float(x))
+        if index:
+            model.setSolution(len(index), index, value)
+            self.start_used = False
+            seen = False
+
+            def first_solution(event: Any) -> None:
+                nonlocal seen
+                if seen:
+                    return
+                seen = True
+                sol = event.data_out.mip_solution
+                self.start_used = all(abs(sol[i] - x) < 0.5 for i, x in zip(index, value, strict=True))
+
+            model.cbMipImprovingSolution.subscribe(first_solution)
+        model.run()
+
+
 class MilpHigsOptimizer:
     """Cost-minimising MILP optimizer backed by the HiGHS solver (via PuLP).
 
@@ -157,17 +222,33 @@ class MilpHigsOptimizer:
         Speed/accuracy trade-off in [0, 1], controlling two solver knobs:
 
         * MIP gap tolerance, log-linear: 0.0 → 1e-2 (may leave ~a cent on
-          the table), 0.5 → ~3e-6, 1.0 → 1e-9 (nano-euro exact).
+          the table), 0.5 → ~3e-6, 1.0 → 1e-9 (nano-euro exact).  Below
+          1.0 the solver also stops once the plan is provably within
+          ``gap_abs_eur`` (default 1 cent) of the best one, however small
+          the relative gap: proving the last cents took most of the solve
+          time (#72), and forecasts are far less certain than that.
         * Solve time limit: 5 s at 0.0 rising linearly to 60 s at ~1.0;
           exactly 1.0 disables the limit. When the limit is reached HiGHS
           returns the best plan found so far (still typically within a few
           cents of optimal — good incumbents are found in the first
-          seconds; the long tail is spent *proving* optimality against
-          the tiny battery tie-break terms).
+          seconds; the long tail is spent *proving* optimality).
 
-        Below ~0.45 the gap exceeds the ~1e-4 € tie-break terms, so
-        battery dispatch *ordering* may become arbitrary among cost-equal
-        plans; plan economics are unaffected beyond the gap itself.
+        The ~1e-4 € tie-break terms (battery priority, PV first) are below
+        either gap; the polish (below) makes them count again.
+    gap_abs_eur:
+        Absolute gap floor (€), see ``precision``.
+    polish:
+        Solve the plan once more as an LP with its on/off decisions fixed,
+        to optimality: what the solver left within its gap among the
+        continuous decisions (which battery, how much, when within the same
+        on/off pattern) is decided exactly.
+    relax_direction:
+        Model a battery's charge/discharge direction as continuous where
+        doing both at once cannot pay (see ``_build_model``), and repair the
+        steps where the solution still does both.
+    warm_start:
+        Start each solve from the previous plan's on/off decisions (matched
+        by device and slot time).
     outlook_step_minutes:
         Step length of the outlook (``context.outlook``), rounded to a
         multiple of ``step_minutes``.
@@ -184,14 +265,23 @@ class MilpHigsOptimizer:
         precision: float = 0.5,
         outlook_step_minutes: int = 60,
         outlook_price_margin: float = 0.0,
+        gap_abs_eur: float = _GAP_ABS_EUR,
+        polish: bool = True,
+        relax_direction: bool = True,
+        warm_start: bool = True,
     ) -> None:
         self._step_min = step_minutes
+        self._gap_abs_eur = gap_abs_eur
+        self._polish = polish
+        self._relax_direction = relax_direction
+        self._warm_start = warm_start
         self._precision = min(max(float(precision), 0.0), 1.0)
         # An outlook step is a whole number of plan steps (it takes their mean).
         self._outlook_step_min = max(1, round(outlook_step_minutes / step_minutes)) * step_minutes
         self._outlook_margin = min(max(float(outlook_price_margin), 0.0), 1.0)
-        self.last_hit_time_limit = False
-        """The last solve stopped at its time limit (health checks)."""
+        # The last plan's on/off decisions (warm start of the next solve):
+        # the devices it was made for and the value per (kind, device, slot).
+        self._last_binaries: tuple[tuple, dict[tuple[str, str, datetime], float]] | None = None
 
     # ------------------------------------------------------------------
     # Public interface — Optimizer protocol
@@ -451,6 +541,7 @@ class MilpHigsOptimizer:
         }
 
         # ── Build and solve the MILP model ─────────────────────────────
+        t_build = time.monotonic()
         prob, variables = self._build_model(
             n_steps, step_h, batteries, net_load, prices, export_prices,
             initial_energy, context.battery_cost_basis, terminal_value_basis,
@@ -473,26 +564,64 @@ class MilpHigsOptimizer:
                 if (st := context.device_states.get(sc.device_id)) is not None
                 and st.forced_charge_w is not None and st.forced_charge_w > 0
             },
+            relax_direction=self._relax_direction,
         )
-        t0 = time.monotonic()
-        # Solve in a worker thread: prob.solve() blocks for up to the full
-        # time limit, and running it on the event loop would freeze every
-        # API endpoint (and the control loop) for the duration.
+        stats = _model_stats(prob)
+        stats.steps = n_steps
+        stats.build_s = round(time.monotonic() - t_build, 3)
         # The gap is relative to the cost of the whole span: with an outlook
         # the same share would leave more of the horizon's cost undecided.
         gap_scale = sum(dur_h[:n_fine]) / sum(dur_h)
-        status = await asyncio.to_thread(prob.solve, self._get_solver(gap_scale))
-        quality = _solve_quality(prob)
-        # For the health checks: a plan that keeps stopping at the time limit.
-        self.last_hit_time_limit = "time limit reached" in quality
+        binaries = _binary_vars(variables, timestamps)
+        devices = _device_key(batteries, ev_goals, threshold_devices)
+        start = self._warm_values(binaries, devices) if self._warm_start else {}
+        relaxed: set[tuple[str, int]] = variables["u_relaxed"]
+        status = pulp.LpStatusNotSolved
+        t0 = time.monotonic()
+        # A battery charging and discharging in the same step (only possible
+        # where its direction is relaxed, see _build_model) is repaired by
+        # making those steps binary again and solving once more; the second
+        # repair makes every step binary (the exact model).
+        for repair in range(_MAX_REPAIR_ROUNDS + 1):
+            solver = self._get_solver(gap_scale, start=start)
+            stats.time_limit_s = solver.timeLimit
+            # Solve in a worker thread: prob.solve() blocks for up to the full
+            # time limit, and running it on the event loop would freeze every
+            # API endpoint (and the control loop) for the duration.
+            status = await asyncio.to_thread(prob.solve, solver)
+            if repair == 0 and start:
+                stats.warm_start = getattr(solver, "start_used", None)
+            _solve_info(prob, stats)
+            if pulp.LpStatus[status] not in ("Optimal", "Feasible") or not relaxed:
+                break
+            both = _charging_and_discharging(variables, relaxed)
+            if not both or repair == _MAX_REPAIR_ROUNDS:
+                break
+            stats.repair_rounds = repair + 1
+            to_fix = both if repair == 0 else set(relaxed)
+            _log.info("MilpHigsOptimizer: %d battery steps charge and discharge at once — "
+                      "solving again with them binary", len(both))
+            for key in to_fix:
+                variables["u"][key].cat = pulp.LpInteger
+            relaxed -= to_fix
+            # The plan just found, with the repaired steps one way or the
+            # other, is the next round's start.
+            start = _solution_start(variables, relaxed)
+        stats.solve_s = round(time.monotonic() - t0, 3)
+        stats.binaries = sum(1 for v in prob.variables() if v.cat == pulp.LpInteger)
         _log.info(
-            "MilpHigsOptimizer: solved in %.2fs — %d steps, %d batteries, %d EVs, status=%s%s",
-            time.monotonic() - t0,
+            "MilpHigsOptimizer: solved in %.2fs — %d steps, %d batteries, %d EVs, status=%s%s "
+            "(build %.2fs, %d variables, %d binaries, %d constraints%s%s)",
+            stats.solve_s,
             n_steps,
             len(batteries),
             len([g for g in (ev_goals or []) if g.connected]),
             pulp.LpStatus[status],
-            quality,
+            _quality_suffix(stats),
+            stats.build_s, stats.variables, stats.binaries, stats.constraints,
+            "" if stats.warm_start is None else
+            ", warm start used" if stats.warm_start else ", warm start rejected",
+            f", {stats.repair_rounds} repair rounds" if stats.repair_rounds else "",
         )
 
         if pulp.LpStatus[status] not in ("Optimal", "Feasible"):
@@ -508,6 +637,23 @@ class MilpHigsOptimizer:
                 f"batteries={len(batteries)}, "
                 f"evs={len([g for g in (ev_goals or []) if g.connected])})"
             )
+
+        # The next plan starts from this one's decisions.
+        self._last_binaries = (devices, _solution_values(binaries, variables))
+
+        # ── Polish: the on/off decisions as solved, everything else optimal ──
+        # The solver stops once the plan is provably within its gap; the
+        # tiny tie-break terms (battery priority, PV first) are below it.
+        # Solving the LP with every on/off decision fixed makes them count
+        # again, and gives the duals the plan's reasons come from.
+        t_polish = time.monotonic()
+        duals = await asyncio.to_thread(
+            solve_duals, prob, self._polish, _direction_fixings(variables, relaxed))
+        if self._polish and _charging_and_discharging(variables, relaxed):
+            # An idle step left free took both directions (a tie): fix all.
+            duals = await asyncio.to_thread(
+                solve_duals, prob, True, _direction_fixings(variables, relaxed, idle=0.0))
+        stats.polish_s = round(time.monotonic() - t_polish, 3)
 
         # ── Extract schedule → EnergyPlan ─────────────────────────────
         intents = _extract_intents(batteries, variables, timestamps, dur_h)
@@ -692,8 +838,8 @@ class MilpHigsOptimizer:
         ]
 
         all_intents = intents + ev_intents + threshold_intents
-        await self._explain(
-            prob, all_intents, flows,
+        self._explain(
+            duals, all_intents, flows,
             ExplainInputs(
                 variables=variables,
                 batteries=batteries,
@@ -736,20 +882,20 @@ class MilpHigsOptimizer:
             intents=[i for i in all_intents if i.timestep < fine_end],
             flows=flows[:n_fine],
             outlook=flows[n_fine:],
+            solve=stats,
         )
 
-    async def _explain(
+    def _explain(
         self,
-        prob: pulp.LpProblem,
+        duals: dict[str, float] | None,
         intents: list[ControlIntent],
         flows: list[PlanFlow],
         inputs: ExplainInputs,
     ) -> None:
         """Fill in the reasons, binding constraints and shadow prices of the
-        plan (``explain.py``).  Leaves them empty when the duals are
-        unavailable; never fails the plan."""
+        plan (``explain.py``) from the *duals* of the polish.  Leaves them
+        empty when the duals are unavailable; never fails the plan."""
         t0 = time.monotonic()
-        duals = await asyncio.to_thread(solve_duals, prob)
         if duals is None:
             return
         try:
@@ -803,6 +949,7 @@ class MilpHigsOptimizer:
         power_charges: PowerChargeContext | None = None,
         tail_from: int | None = None,
         forced_charge_w: dict[str, float] | None = None,
+        relax_direction: bool = False,
     ) -> tuple[pulp.LpProblem, dict]:
         """Construct the PuLP problem and return (problem, variables dict).
 
@@ -836,6 +983,10 @@ class MilpHigsOptimizer:
         power_charges:
             Power-dependent charges on the site import (``core/power_charge``),
             see ``_power_charge_cost``.
+        relax_direction:
+            Model a battery's direction ``u`` as continuous where charging
+            and discharging at once cannot pay (see below); the caller
+            repairs the steps where the solution still does both.
         tail_from:
             First step of the outlook (None = none).  From there on the steps
             are coarse: a car's charger minimum and a threshold device's
@@ -957,12 +1108,25 @@ class MilpHigsOptimizer:
                     1.0 + sc.discharge_loss_w / max(p_d, 1.0),
                 )
 
+        # The direction u[b,t] only has to be binary where charging and
+        # discharging in the same step could pay: with efficiencies below 1
+        # doing both only burns energy, which is worth something when
+        # importing is paid for (import price ≤ 0) or exporting costs money
+        # (export price < 0).  A battery that may not charge from the grid
+        # needs it for its big-M (no_grid_charge below).  Everywhere else
+        # u is continuous in [0, 1] (c/c_max + d/d_max ≤ 1); the caller
+        # checks the solution and makes a step binary where it does both.
+        u_relaxed: set[tuple[str, int]] = set()
         for sc in batteries:
             b = sc.device_id
             for t in T:
                 c[(b, t)] = pulp.LpVariable(f"c__{b}__{t}", lowBound=0)
                 d[(b, t)] = pulp.LpVariable(f"d__{b}__{t}", lowBound=0)
-                u[(b, t)] = pulp.LpVariable(f"u__{b}__{t}", cat="Binary")
+                if relax_direction and not _direction_needs_binary(sc, prices[t], export_prices[t]):
+                    u[(b, t)] = pulp.LpVariable(f"u__{b}__{t}", lowBound=0, upBound=1)
+                    u_relaxed.add((b, t))
+                else:
+                    u[(b, t)] = pulp.LpVariable(f"u__{b}__{t}", cat="Binary")
                 e[(b, t)] = pulp.LpVariable(f"e__{b}__{t}", lowBound=bat_e_min_wh[b], upBound=bat_e_max_wh[b])
                 if (b, t) in self_wh:
                     sg[(b, t)] = pulp.LpVariable(f"self_grid__{b}__{t}", lowBound=0,
@@ -1459,6 +1623,7 @@ class MilpHigsOptimizer:
         # heat pump tariff) it would otherwise "buy" primary energy for the
         # secondary load — a path that does not exist — so those steps get a
         # binary that picks one direction.
+        zone_dir: dict[int, pulp.LpVariable] = {}
         if sec_wh:
             x_max = [
                 max(0.0, -net_load_wh[t])
@@ -1468,7 +1633,7 @@ class MilpHigsOptimizer:
             for t in T:
                 if p_imp[t] >= max(sec_p[k][t] for k in K):
                     continue
-                z = pulp.LpVariable(f"zone_dir__{t}", cat="Binary")
+                z = zone_dir[t] = pulp.LpVariable(f"zone_dir__{t}", cat="Binary")
                 prob += g_imp[t] <= big_m[t] * z, f"zone_import__{t}"
                 prob += x[t] <= x_max[t] * (1 - z), f"zone_surplus__{t}"
 
@@ -1660,6 +1825,7 @@ class MilpHigsOptimizer:
                 hold_steps[td_id] = n_hold
 
         variables = {"c": c, "d": d, "u": u, "e": e, "g_imp": g_imp, "g_exp": g_exp, "s_imp": s_imp, "x": x, "ev": ev, "ev_on": ev_on, "ev_grid": ev_grid, "ev_ahead": ev_ahead, "ev_soc": ev_soc, "ev_miss": ev_miss, "run": run, "val": val,
+                     "zone_dir": zone_dir, "u_relaxed": u_relaxed,
                      "hold_steps": hold_steps,
                      "forced_steps": forced_steps,
                      "conversion": conv}
@@ -1875,7 +2041,23 @@ class MilpHigsOptimizer:
     def _step_td(self) -> timedelta:
         return timedelta(minutes=self._step_min)
 
-    def _get_solver(self, gap_scale: float = 1.0) -> pulp.LpSolver:
+    def _warm_values(
+        self,
+        binaries: list[tuple[tuple[str, str, datetime], pulp.LpVariable, pulp.LpVariable | None]],
+        devices: tuple,
+    ) -> dict[str, float]:
+        """The last plan's decisions as a start for *binaries* (by variable
+        name), matched by device and slot time; none when the devices
+        changed since."""
+        if self._last_binaries is None or self._last_binaries[0] != devices:
+            return {}
+        last = self._last_binaries[1]
+        return {
+            var.name: last[key] for key, var, _ in binaries
+            if var.cat == pulp.LpInteger and key in last
+        }
+
+    def _get_solver(self, gap_scale: float = 1.0, start: dict[str, float] | None = None) -> pulp.LpSolver:
         """Return the HiGHS solver; fall back to CBC if unavailable.
 
         Both the MIP gap and the time limit follow ``precision`` (see class
@@ -1883,12 +2065,18 @@ class MilpHigsOptimizer:
         time-limit stop to LpStatusOptimal with the best incumbent, so the
         plan degrades to "best found in N seconds" instead of going empty.
         The limit is only omitted at precision 1.0 (legacy exact mode).
+        Below 1.0 the absolute gap is at least ``gap_abs_eur`` (default
+        ``_GAP_ABS_EUR``).  *start*: values of integer variables by name
+        (warm start, ``_WarmHiGHS``).
         """
         p = self._precision
         gap = 10.0 ** -(2.0 + 7.0 * p) * gap_scale
         time_limit = None if p >= 1.0 else 5.0 + 55.0 * p
+        gap_abs = gap
+        if p < 1.0:
+            gap_abs = max(gap, self._gap_abs_eur)
         if "HiGHS" in pulp.listSolvers(onlyAvailable=True):
-            return pulp.HiGHS(msg=False, gapAbs=gap, gapRel=gap, timeLimit=time_limit)
+            return _WarmHiGHS(msg=False, gapAbs=gap_abs, gapRel=gap, timeLimit=time_limit, start=start)
         _log.warning("MilpHigsOptimizer: HiGHS not available — falling back to CBC")
         # No timeLimit for CBC: pulp maps its time-limit stop to "Not Solved",
         # which the caller would turn into an empty plan.
@@ -2158,21 +2346,139 @@ def _extract_ev_intents(
     return intents
 
 
-def _solve_quality(prob: pulp.LpProblem) -> str:
-    """", gap 0.012%, time limit" suffix for the solve log (HiGHS only).
+def _direction_needs_binary(sc: StorageConstraints, import_price: float, export_price: float) -> bool:
+    """A battery's direction stays binary in a step where charging and
+    discharging at once could pay (see ``_build_model``, relax_direction)."""
+    return sc.no_grid_charge or import_price <= 0.0 or export_price < 0.0
 
-    pulp reports a HiGHS time-limit stop as Optimal, so without this the log
-    can't tell a proven optimum from "best plan found before the limit".
-    """
+
+def _binary_vars(
+    variables: dict, timestamps: list[datetime],
+) -> list[tuple[tuple[str, str, datetime], pulp.LpVariable, pulp.LpVariable | None]]:
+    """The model's on/off decisions as ``((kind, device, slot time), variable,
+    charge variable)``; the charge variable only for a battery direction
+    (it tells a relaxed direction's value)."""
+    out: list[tuple[tuple[str, str, datetime], pulp.LpVariable, pulp.LpVariable | None]] = []
+    for (b, t), v in variables["u"].items():
+        out.append((("u", b, timestamps[t]), v, variables["c"][(b, t)]))
+    for kind in ("ev_on", "ev_grid", "run"):
+        for (dev, t), v in variables[kind].items():
+            if v.cat == pulp.LpInteger:
+                out.append(((kind, dev, timestamps[t]), v, None))
+    for t, v in variables["zone_dir"].items():
+        out.append((("zone_dir", "", timestamps[t]), v, None))
+    return out
+
+
+def _device_key(
+    batteries: list[StorageConstraints],
+    ev_goals: list[EvChargingGoal] | None,
+    threshold_devices: list[ThresholdConstraints] | None,
+) -> tuple:
+    """What a warm start belongs to: the devices with on/off decisions."""
+    return (
+        tuple(sorted(sc.device_id for sc in batteries)),
+        tuple(sorted(g.asset_id for g in (ev_goals or []) if g.connected)),
+        tuple(sorted(tc.device_id for tc in (threshold_devices or []))),
+    )
+
+
+def _solution_values(
+    binaries: list[tuple[tuple[str, str, datetime], pulp.LpVariable, pulp.LpVariable | None]],
+    variables: dict,
+) -> dict[tuple[str, str, datetime], float]:
+    """The solved on/off decisions (a relaxed direction: charging or not)."""
+    out: dict[tuple[str, str, datetime], float] = {}
+    for key, var, charge in binaries:
+        if charge is not None and var.cat != pulp.LpInteger:
+            out[key] = 1.0 if (charge.varValue or 0.0) > _DIRECTION_EPS_WH else 0.0
+        elif var.varValue is not None:
+            out[key] = float(round(var.varValue))
+    return out
+
+
+def _charging_and_discharging(variables: dict, relaxed: set[tuple[str, int]]) -> set[tuple[str, int]]:
+    """Battery steps with a relaxed direction that charge and discharge."""
+    c, d = variables["c"], variables["d"]
+    return {
+        key for key in relaxed
+        if (c[key].varValue or 0.0) > _DIRECTION_EPS_WH and (d[key].varValue or 0.0) > _DIRECTION_EPS_WH
+    }
+
+
+def _solution_start(variables: dict, relaxed: set[tuple[str, int]]) -> dict[str, float]:
+    """The solution just found as the start of a repair round: every integer
+    variable as solved, a battery direction made binary by the larger of
+    charging and discharging."""
+    start: dict[str, float] = {}
+    c, d = variables["c"], variables["d"]
+    for key, v in variables["u"].items():
+        if key not in relaxed:
+            start[v.name] = 1.0 if (c[key].varValue or 0.0) > (d[key].varValue or 0.0) else 0.0
+    for kind in ("ev_on", "ev_grid", "run"):
+        for v in variables[kind].values():
+            if v.cat == pulp.LpInteger and v.varValue is not None:
+                start[v.name] = float(round(v.varValue))
+    for v in variables["zone_dir"].values():
+        if v.varValue is not None:
+            start[v.name] = float(round(v.varValue))
+    return start
+
+
+def _direction_fixings(
+    variables: dict, relaxed: set[tuple[str, int]], idle: float | None = None,
+) -> dict[pulp.LpVariable, float]:
+    """Relaxed battery directions as solved, to fix for the polish: charging
+    (1) or discharging (0), the larger one where it does both.  An idle step
+    is fixed at *idle*, or left free (None): its direction is the solver's
+    arbitrary choice, and the plan's reasons should not depend on it."""
+    c, d = variables["c"], variables["d"]
+    out: dict[pulp.LpVariable, float] = {}
+    for key in relaxed:
+        cv, dv = c[key].varValue or 0.0, d[key].varValue or 0.0
+        if max(cv, dv) > _DIRECTION_EPS_WH:
+            out[variables["u"][key]] = 1.0 if cv > dv else 0.0
+        elif idle is not None:
+            out[variables["u"][key]] = idle
+    return out
+
+
+def _model_stats(prob: pulp.LpProblem) -> SolveStats:
+    """The size of *prob*: variables, binaries and constraints."""
+    variables = prob.variables()
+    return SolveStats(
+        variables=len(variables),
+        binaries=sum(1 for v in variables if v.cat == pulp.LpInteger),
+        constraints=len(prob.constraints),
+    )
+
+
+def _solve_info(prob: pulp.LpProblem, stats: SolveStats) -> None:
+    """The gap HiGHS reached and whether it stopped at its time limit, into
+    *stats* (HiGHS only; pulp reports a time-limit stop as Optimal, so
+    without this a proven optimum and "best plan found before the limit"
+    look the same)."""
     model = getattr(prob, "solverModel", None)
     if model is None or not hasattr(model, "getInfo"):
-        return ""
+        return
     try:
-        gap = model.getInfo().mip_gap
-        hit_limit = "TimeLimit" in str(model.getModelStatus())
+        info = model.getInfo()
+        stats.hit_time_limit = stats.hit_time_limit or "TimeLimit" in str(model.getModelStatus())
+        if stats.binaries:
+            stats.gap = round(float(info.mip_gap), 8)
+            gap_eur = abs(float(info.objective_function_value) - float(info.mip_dual_bound))
+            stats.gap_eur = round(gap_eur, 6) if gap_eur < float("inf") else None
+        else:
+            stats.gap, stats.gap_eur = 0.0, 0.0
     except Exception:  # noqa: BLE001 — diagnostics only, never fail a solve
+        return
+
+
+def _quality_suffix(stats: SolveStats) -> str:
+    """", gap 0.012%, time limit reached" for the solve log."""
+    if stats.gap is None:
         return ""
-    return f", gap {gap * 100:.3f}%" + (", time limit reached" if hit_limit else "")
+    return f", gap {stats.gap * 100:.3f}%" + (", time limit reached" if stats.hit_time_limit else "")
 
 
 #: What a kWh short of a later target, or a kWh a trip needs that the car
