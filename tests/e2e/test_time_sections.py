@@ -119,35 +119,34 @@ def _timeline(device_id: str, view: str) -> dict:
     plan_start = now.replace(minute=now.minute - now.minute % 15)
     plan_end = plan_start + timedelta(hours=2)
     iso = lambda t: t.isoformat()
+    head = {"device_id": device_id, "view": view, "now": iso(now), "derived": False,
+            "tariff": {"id": "spot", "label": "Spot", "variable": True}, "band": None, "car_target": None}
     if view == "long":
         days = [now.replace(hour=0, minute=0) - timedelta(days=d) for d in range(3)][::-1]
-        return {"device_id": device_id, "view": view, "now": iso(now), "start": iso(days[0]),
-                "end": iso(days[-1] + timedelta(days=1)), "step_minutes": 1440, "plan_step_minutes": 15,
-                "derived": False, "measured": [{"t": iso(d), "in_kwh": 2.0, "out_kwh": 1.0} for d in days],
-                "plan": [], "outlook": [], "intended": [],
-                "price": {"tariff_id": "spot", "tariff_label": "Spot", "variable": True,
-                          "measured": [], "day_ahead": [], "outlook": []},
-                "value": None, "pv_forecast": None}
+        return {**head, "start": iso(days[0]), "end": iso(days[-1] + timedelta(days=1)),
+                "plan_end": None, "outlook_end": None, "columns": ["in_kwh", "out_kwh"],
+                "segments": [{"kind": "past", "start": iso(days[0]), "end": iso(now), "step_minutes": 1440,
+                              "rows": [{"t": iso(d), "in_kwh": 2.0, "out_kwh": 1.0} for d in days]}]}
     mid = view == "mid"
-    return {
-        "device_id": device_id, "view": view, "now": iso(now),
-        "start": iso(now - (timedelta(days=7) if mid else timedelta(hours=12))),
-        "end": iso(plan_end + (timedelta(hours=3) if mid else timedelta(0))),
-        "step_minutes": 60 if mid else 5, "plan_step_minutes": 15, "derived": False,
-        "measured": [{"t": iso(now - timedelta(minutes=5 * i)), "kw": 0.5, "soc_pct": 50.0} for i in range(12)][::-1],
-        "plan": [{"t": iso(plan_start + timedelta(minutes=15 * i)), "kw": 1.0, "soc_pct": 55.0, "value": None,
-                  "reason": "Cheap hour", "mode": "charge"} for i in range(8)],
-        "outlook": [{"t": iso(plan_end + timedelta(hours=h)), "hours": 1.0, "kw": -0.8, "soc_pct": 40.0}
-                    for h in range(3)] if mid else [],
-        "intended": [],
-        "price": {"tariff_id": "spot", "tariff_label": "Spot", "variable": True,
-                  "measured": [{"t": iso(now - timedelta(minutes=15 * i)), "price": 0.2} for i in range(4)][::-1],
-                  "day_ahead": [{"t": iso(plan_start + timedelta(minutes=15 * i)), "price": 0.25, "estimated": i > 4}
-                                for i in range(8)],
-                  "outlook": [{"t": iso(plan_end + timedelta(hours=h)), "hours": 1.0, "price": 0.3}
-                              for h in range(3)] if mid else []},
-        "value": None, "pv_forecast": None,
-    }
+    step = timedelta(hours=1) if mid else timedelta(minutes=5)
+    start = now - (timedelta(days=7) if mid else timedelta(hours=12))
+    past = [{"t": iso(now - step * i), "kw": 0.5, "soc_pct": 50.0, "price": 0.2, "price_source": "actual"}
+            for i in range(12)][::-1]
+    plan = [{"t": iso(plan_start + timedelta(minutes=15 * i)), "kw": 1.0, "soc_pct": 55.0, "reason": "Cheap hour",
+             "mode": "charge", "price": 0.25, "price_source": "estimated" if i > 4 else "day_ahead"}
+            for i in range(8)]
+    segments = [
+        {"kind": "past", "start": iso(start), "end": iso(now), "step_minutes": 60 if mid else 5, "rows": past},
+        {"kind": "plan", "start": iso(plan_start), "end": iso(plan_end), "step_minutes": 15, "rows": plan},
+    ]
+    if mid:
+        segments.append({"kind": "outlook", "start": iso(plan_end), "end": iso(plan_end + timedelta(hours=3)),
+                         "step_minutes": None, "rows": [
+                             {"t": iso(plan_end + timedelta(hours=h)), "hours": 1.0, "kw": -0.8, "soc_pct": 40.0,
+                              "price": 0.3, "price_source": "estimated"} for h in range(3)]})
+    return {**head, "start": iso(start), "end": iso(plan_end + (timedelta(hours=3) if mid else timedelta(0))),
+            "plan_end": iso(plan_end), "outlook_end": iso(plan_end + timedelta(hours=3)) if mid else None,
+            "columns": ["kw", "soc_pct", "price"], "segments": segments}
 
 
 @pytest.fixture
@@ -270,6 +269,14 @@ def test_the_timeline_remembers_its_view_and_the_plan_panel_has_no_chart(server,
     expect(timeline.locator(".barlayer .point").first).to_be_attached()
     # Mid: power as bars per hour (12 measured, 2 planned, 3 outlook hours).
     assert timeline.locator(".barlayer .point").count() >= 3
+
+    # Long: energy per day, without the parts of time.
+    timeline.get_by_role("button", name="Long", exact=True).click()
+    expect(timeline).to_have_attribute("data-view", "long")
+    expect(timeline.locator(".annotation-text", has_text="now")).to_have_count(0)
+    expect(timeline.locator(".barlayer .point").first).to_be_attached()
+    timeline.get_by_role("button", name="Mid", exact=True).click()
+    expect(timeline).to_have_attribute("data-view", "mid")
 
     # The choice holds on another device's page too.
     page.goto(f"{server}/#/devices/hp")

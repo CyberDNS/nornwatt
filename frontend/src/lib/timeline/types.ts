@@ -1,29 +1,63 @@
 // The timeline of one device (/api/devices/{id}/timeline): what was measured,
-// what the plan does next and what its outlook expects, on one time axis.
+// what the plan does next and what its outlook expects, in segments whose
+// rows carry every value on the segment's own time steps.
 
 export type TimelineView = 'short' | 'mid' | 'long'
 
-/** Which part of time a series shows; each has its own look. */
-export type Segment = 'measured' | 'intended' | 'plan' | 'outlook'
+/** A part of time in the data. */
+export type SegmentKind = 'past' | 'plan' | 'outlook'
+
+/** How a series looks: by the part of time it shows. */
+export type Look = 'measured' | 'intended' | 'plan' | 'outlook'
+
+/** Where a price comes from: paid, published day-ahead, or estimated. */
+export type PriceSource = 'actual' | 'day_ahead' | 'estimated'
 
 /** The vertical axis a series is drawn on. */
 export type Axis = 'kw' | 'pct' | 'value' | 'price'
 
-export interface MeasuredPoint { t: string, kw: number | null, soc_pct: number | null }
-export interface DayEnergy { t: string, in_kwh: number, out_kwh: number }
-export interface PlanPoint {
+/** The values a row can carry (``columns`` names those that have data). */
+export type Column = 'kw' | 'in_kwh' | 'out_kwh' | 'soc_pct' | 'car_soc_pct' | 'value' | 'intended_kw'
+  | 'pv_forecast_kw' | 'forecast_kw' | 'price'
+
+/** One time step. A column the answer does not name is left out. */
+export interface Row {
   t: string
-  kw: number
-  soc_pct: number | null
-  value: number | null
-  reason: string | null
-  mode: string | null
+  /** Length of an outlook step (its own coarse steps). */
+  hours?: number
+  /** Power (kW, + = consumes/charges). */
+  kw?: number | null
+  /** Energy per day (long view). */
+  in_kwh?: number | null
+  out_kwh?: number | null
+  /** A battery's state of charge (at the end of a planned step). */
+  soc_pct?: number | null
+  /** The car's state of charge: at a charger, or the car itself. */
+  car_soc_pct?: number | null
+  /** A threshold device's value (temperature). */
+  value?: number | null
+  /** What the plan wanted in the past (execution log). */
+  intended_kw?: number | null
+  /** The solar forecast: of the day before (past), the plan's, the outlook's. */
+  pv_forecast_kw?: number | null
+  /** A consumer's learned consumption forecast. */
+  forecast_kw?: number | null
+  /** Import price (€/kWh). */
+  price?: number | null
+  price_source?: PriceSource | null
+  /** The plan's reason and mode for the step. */
+  reason?: string | null
+  mode?: string | null
 }
-export interface OutlookPoint { t: string, hours: number, kw: number, soc_pct: number | null }
-export interface KwPoint { t: string, kw: number | null }
-export interface PricePoint { t: string, price: number | null, estimated?: boolean }
-export interface OutlookPrice { t: string, hours: number, price: number }
-export interface ValuePoint { t: string, v: number }
+
+export interface Segment {
+  kind: SegmentKind
+  start: string
+  end: string
+  /** Step of the rows; null in the outlook (each row has its ``hours``). */
+  step_minutes: number | null
+  rows: Row[]
+}
 
 export interface TimelineData {
   device_id: string
@@ -31,38 +65,20 @@ export interface TimelineData {
   now: string
   start: string
   end: string
-  /** Step of the measured rows (5, 60 or 1440 minutes). */
-  step_minutes: number
-  plan_step_minutes: number | null
-  /** The measured rows are derived (a consumer without a meter), hourly. */
+  plan_end: string | null
+  outlook_end: string | null
+  /** The past is derived (a consumer without a meter), hourly. */
   derived: boolean
-  /** Per 5 minutes or per hour (short, mid); per local day in kWh (long). */
-  measured: (MeasuredPoint | DayEnergy)[]
-  plan: PlanPoint[]
-  outlook: OutlookPoint[]
-  /** What the plan wanted in the past (execution log). */
-  intended: KwPoint[]
-  price: {
-    /** The tariff the prices are of: the device's own when it is billed
-     *  separately (a heat pump on its own tariff), else the default one. */
-    tariff_id: string | null
-    tariff_label: string | null
-    /** The import price changes with time (a variable tariff). */
-    variable: boolean
-    measured: PricePoint[]
-    day_ahead: PricePoint[]
-    outlook: OutlookPrice[]
-  }
-  /** A device kept between two thresholds: its value (temperature) and band. */
-  value: {
-    unit: string | null
-    bottom: number | null
-    top: number | null
-    measured: ValuePoint[]
-    planned: ValuePoint[]
-  } | null
-  /** The solar forecast (a PV system's timeline, with a single PV system). */
-  pv_forecast: { past: KwPoint[], plan: KwPoint[], outlook: { t: string, hours: number, kw: number }[] } | null
+  /** The tariff the prices are of: the device's own when it is billed
+   *  separately (a heat pump on its own tariff), else the default one;
+   *  ``variable``: its price changes with time. */
+  tariff: { id: string | null, label: string | null, variable: boolean }
+  /** A device kept between two thresholds: the band of its value. */
+  band: { unit: string | null, bottom: number | null, top: number | null } | null
+  /** The next charge target of the car (at the charger). */
+  car_target: { soc_pct: number, by: string } | null
+  columns: Column[]
+  segments: Segment[]
 }
 
 /* eslint-disable @typescript-eslint/no-explicit-any */

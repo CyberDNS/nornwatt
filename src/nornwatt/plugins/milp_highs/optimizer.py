@@ -784,6 +784,33 @@ class MilpHigsOptimizer:
                 out[device_id] = round(out.get(device_id, 0.0) + kw, 4)
             return out
 
+        # The car's SoC at the end of each step, per chargepoint: the
+        # journey's SoC where the model follows it, else what the car started
+        # with plus what the plan charges (the top-off included).
+        ev_soc_v = variables["ev_soc"]
+        ev_soc_pct: dict[str, list[float]] = {}
+        for goal in ev_goals:
+            if not goal.connected or goal.capacity_kwh <= 0:
+                continue
+            cap_wh = goal.capacity_kwh * _WH
+            eta = _ev_efficiency(goal)
+            top_wh = max(0.0, goal.target_soc_pct
+                         - max(goal.charge_limit_soc_pct, goal.current_soc_pct)) / 100.0 * cap_wh
+            stored = cap_wh * goal.current_soc_pct / 100.0
+            series: list[float] = []
+            for t in range(len(timestamps)):
+                var = ev_soc_v.get((goal.asset_id, t))
+                if var is not None:
+                    stored = pulp.value(var) or 0.0
+                else:
+                    stored += eta * (pulp.value(variables["ev"].get((goal.asset_id, t))) or 0.0)
+                    if goal.phase2_required_kwh > 0.01 and goal.phase2_duration_h > 1e-6:
+                        stored += top_wh * _mandatory_overlap_h(goal, slot_starts[t], dur_h[t]) \
+                            / goal.phase2_duration_h
+                    stored = min(stored, cap_wh)
+                series.append(round(stored / cap_wh * 100.0, 1))
+            ev_soc_pct[goal.device_id] = series
+
         flows = [
             PlanFlow(
                 timestep=ts,
@@ -801,6 +828,7 @@ class MilpHigsOptimizer:
                 },
                 ev_kw=_ev_kw(t),
                 device_kw=_device_kw(t),
+                ev_soc_pct={cid: soc[t] for cid, soc in ev_soc_pct.items()},
                 secondary_kw=[round(kw[t], 4) for kw in secondary_kw],
                 secondary_prices=[pr[t] for pr in secondary_prices],
                 import_price=prices[t],

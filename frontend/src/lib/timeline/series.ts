@@ -1,13 +1,14 @@
 // The series of a device's timeline, per category, and the look of each
-// segment of time.  One colour per thing, always solid; how certain it is
+// part of time.  One colour per thing, always solid; how certain it is
 // shows as how strong the colour is:
-//   measured  full colour
-//   plan      a lighter tint
-//   outlook   the lightest tint (estimated prices, less certain)
+//   measured  full colour (a price: paid)
+//   plan      a lighter tint (a price: day-ahead)
+//   outlook   the lightest tint (a price: estimated)
 // Power is a line in the short view (5- and 15-minute steps) and bars in the
 // mid view (per hour, the outlook's bars as wide as its steps) and in the
-// long view (per day).
-import type { DayEnergy, MeasuredPoint, Segment, SeriesContext, SeriesDescriptor, TimelineData, Trace } from './types'
+// long view (per day).  Every value comes on its segment's steps
+// (server/timeline.py); a series only picks its column.
+import type { Column, Look, PriceSource, Row, Segment, SegmentKind, SeriesContext, SeriesDescriptor, TimelineData, Trace } from './types'
 import { withAlpha } from '../chartTheme'
 import { ENERGY_WORDS } from '../energy'
 import { wrapLines } from '../format'
@@ -16,8 +17,11 @@ import { plotTime } from '../plotTime'
 const MIN = 60_000
 const HOUR = 60 * MIN
 
-/** How strong a segment's colour is. */
-export const TINT: Record<Segment, number> = { measured: 1, intended: 1, plan: 0.5, outlook: 0.25 }
+/** How strong a look's colour is. */
+export const TINT: Record<Look, number> = { measured: 1, intended: 1, plan: 0.5, outlook: 0.25 }
+
+/** The look of each price source. */
+export const PRICE_LOOK: Record<PriceSource, Look> = { actual: 'measured', day_ahead: 'plan', estimated: 'outlook' }
 
 /** The colour of a device's power, by what it is. */
 export function powerColor(ctx: SeriesContext): string {
@@ -34,23 +38,23 @@ export function powerColor(ctx: SeriesContext): string {
  *  timeline shows what it produced, upwards. */
 const sign = (ctx: SeriesContext) => (ctx.category === 'pv' ? -1 : 1)
 
-/** A solid line in the tint of *segment*. */
-export function lineStyle(segment: Segment, color: string, width = 1.8): Trace {
-  return { line: { color: withAlpha(color, TINT[segment]), width, shape: 'hv' } }
+/** A solid line in the tint of *look*. */
+export function lineStyle(look: Look, color: string, width = 1.8): Trace {
+  return { line: { color: withAlpha(color, TINT[look]), width, shape: 'hv' } }
 }
 
-/** Bars in the tint of *segment*. */
-export function barStyle(segment: Segment, color: string): Trace {
-  return { type: 'bar', marker: { color: withAlpha(color, TINT[segment] * 0.85), line: { width: 0 } } }
+/** Bars in the tint of *look*. */
+export function barStyle(look: Look, color: string): Trace {
+  return { type: 'bar', marker: { color: withAlpha(color, TINT[look] * 0.85), line: { width: 0 } } }
 }
 
-/** Steps as a line: each value holds until the next, the last one for *stepMs*. */
-export function steps(points: { t: string, y: number | null }[], stepMs: number): { x: string[], y: (number | null)[] } {
+/** Steps as a line: each value holds until the next, the last one for its own step. */
+export function steps(points: { t: string, ms: number, y: number | null }[]): { x: string[], y: (number | null)[] } {
   const x = points.map(p => plotTime(p.t))
   const y = points.map(p => p.y)
   const last = points.at(-1)
   if (last) {
-    x.push(plotTime(new Date(new Date(last.t).getTime() + stepMs).toISOString()))
+    x.push(plotTime(new Date(new Date(last.t).getTime() + last.ms).toISOString()))
     y.push(last.y)
   }
   return { x, y }
@@ -65,21 +69,34 @@ export function stepBars(points: { t: string, ms: number, y: number | null }[]):
   }
 }
 
-const stepMs = (d: TimelineData) => d.step_minutes * MIN
-const planStepMs = (d: TimelineData) => (d.view === 'short' ? (d.plan_step_minutes ?? 15) : 60) * MIN
+/** The segment of *kind*, if the data has one. */
+export function seg(d: TimelineData, kind: SegmentKind): Segment | undefined {
+  return d.segments.find(s => s.kind === kind)
+}
+const rowsOf = (d: TimelineData, kind: SegmentKind): Row[] => seg(d, kind)?.rows ?? []
+/** How long a row's step is: its own (outlook) or its segment's. */
+const rowMs = (s: Segment, r: Row) => (r.hours != null ? r.hours * HOUR : (s.step_minutes ?? 60) * MIN)
+const has = (d: TimelineData, col: Column) => d.columns.includes(col)
+/** The rows of *kind* with a value in *col*, each with its step. */
+function points(d: TimelineData, kind: SegmentKind, col: Column, f = 1): { t: string, ms: number, y: number }[] {
+  const s = seg(d, kind)
+  if (!s) return []
+  return s.rows.filter(r => r[col] != null).map(r => ({ t: r.t, ms: rowMs(s, r), y: f * (r[col] as number) }))
+}
+const atEnd = (p: { t: string, ms: number }) => plotTime(new Date(new Date(p.t).getTime() + p.ms).toISOString())
+
 const isLong = (d: TimelineData) => d.view === 'long'
 const isMid = (d: TimelineData) => d.view === 'mid'
-const rows = (d: TimelineData) => d.measured as MeasuredPoint[]
 const when = (d: TimelineData) => (d.view === 'short' ? '%H:%M' : '%a %d.%m. %H:%M')
-const reasons = (texts: (string | null)[]) => texts.map(r => (r ? '<br>' + wrapLines(r).join('<br>') : ''))
+const reasons = (texts: (string | null | undefined)[]) => texts.map(r => (r ? '<br>' + wrapLines(r).join('<br>') : ''))
 
-/** One segment of power: a line (short view) or bars per step (mid view). */
-function powerTrace(d: TimelineData, segment: Segment, color: string,
-  points: { t: string, y: number | null }[], ms: number): Trace {
-  if (isMid(d)) return { ...barStyle(segment, color), ...stepBars(points.map(p => ({ ...p, ms }))) }
+/** One part of power: a line (short view) or bars per step (mid view). */
+function powerTrace(d: TimelineData, look: Look, color: string,
+  pts: { t: string, ms: number, y: number | null }[]): Trace {
+  if (isMid(d)) return { ...barStyle(look, color), ...stepBars(pts) }
   return {
-    mode: 'lines', ...steps(points, ms), ...lineStyle(segment, color),
-    fill: 'tozeroy', fillcolor: withAlpha(color, TINT[segment] * 0.15),
+    mode: 'lines', ...steps(pts), ...lineStyle(look, color),
+    fill: 'tozeroy', fillcolor: withAlpha(color, TINT[look] * 0.15),
   }
 }
 
@@ -90,51 +107,52 @@ export const power: SeriesDescriptor = {
   axis: 'kw',
   always: true,
   defaultOn: () => true,
-  available: d => d.measured.length > 0 || d.plan.length > 0 || d.outlook.length > 0,
+  available: d => has(d, 'kw') || has(d, 'in_kwh') || has(d, 'out_kwh'),
   build(d, ctx) {
     const color = powerColor(ctx)
     const s = sign(ctx)
     if (isLong(d)) {
-      const days = d.measured as DayEnergy[]
+      const days = rowsOf(d, 'past').filter(r => r.in_kwh != null || r.out_kwh != null)
       const [into, out] = ENERGY_WORDS[ctx.category ?? ''] ?? ['Consumed', null]
       const bars: Trace[] = []
       const x = days.map(r => plotTime(new Date(new Date(r.t).getTime() + 12 * HOUR).toISOString()))
       if (into) {
-        bars.push({ type: 'bar', name: into, x, y: days.map(r => r.in_kwh), marker: { color },
+        bars.push({ type: 'bar', name: into, x, y: days.map(r => r.in_kwh ?? 0), marker: { color },
           hovertemplate: `%{x|%a %d.%m.%Y}  %{y:.2f} kWh<extra>${into}</extra>` })
       }
       if (out) {
         // Given back counts down, unless it is all the device does (a PV system).
         const down = into ? -1 : 1
-        bars.push({ type: 'bar', name: out, x, y: days.map(r => down * r.out_kwh),
+        bars.push({ type: 'bar', name: out, x, y: days.map(r => down * (r.out_kwh ?? 0)),
           marker: { color: into ? withAlpha(color, 0.55) : color },
-          customdata: days.map(r => r.out_kwh),
+          customdata: days.map(r => r.out_kwh ?? 0),
           hovertemplate: `%{x|%a %d.%m.%Y}  %{customdata:.2f} kWh<extra>${out}</extra>` })
       }
       return bars
     }
     const out: Trace[] = []
-    const measured = rows(d).filter(r => r.kw != null)
+    const measured = points(d, 'past', 'kw', s)
     if (measured.length) {
       out.push({
-        name: 'Measured',
-        ...powerTrace(d, 'measured', color, measured.map(r => ({ t: r.t, y: s * (r.kw as number) })), stepMs(d)),
+        name: 'Measured', ...powerTrace(d, 'measured', color, measured),
         hovertemplate: `%{x|${when(d)}}  %{y:.2f} kW<extra>Measured</extra>`,
       })
     }
-    if (d.plan.length) {
-      const points = d.plan.map(p => ({ t: p.t, y: s * p.kw }))
+    const planSeg = seg(d, 'plan')
+    const planned = planSeg ? planSeg.rows.filter(r => r.kw != null) : []
+    if (planSeg && planned.length) {
       out.push({
-        name: 'Plan', ...powerTrace(d, 'plan', color, points, planStepMs(d)),
+        name: 'Plan',
+        ...powerTrace(d, 'plan', color, planned.map(r => ({ t: r.t, ms: rowMs(planSeg, r), y: s * (r.kw as number) }))),
         // The plan's reason for the step (plugins/milp_highs/explain.py).
-        customdata: reasons([...d.plan.map(p => p.reason), null]),
+        customdata: reasons([...planned.map(r => r.reason), null]),
         hovertemplate: `%{x|${when(d)}}  %{y:.2f} kW%{customdata}<extra>Plan</extra>`,
       })
     }
-    if (d.outlook.length) {
+    const outlook = points(d, 'outlook', 'kw', s)
+    if (outlook.length) {
       out.push({
-        name: 'Outlook', ...barStyle('outlook', color),
-        ...stepBars(d.outlook.map(o => ({ t: o.t, ms: o.hours * HOUR, y: s * o.kw }))),
+        name: 'Outlook', ...barStyle('outlook', color), ...stepBars(outlook),
         hovertemplate: '%{x|%a %d.%m. %H:%M}  %{y:.2f} kW<extra>Outlook (estimated prices)</extra>',
       })
     }
@@ -148,10 +166,11 @@ export const intended: SeriesDescriptor = {
   label: 'Plan vs. measured',
   axis: 'kw',
   defaultOn: () => false,
-  available: d => !isLong(d) && d.intended.some(p => p.kw != null),
+  available: d => !isLong(d) && has(d, 'intended_kw'),
   build(d, ctx) {
-    const line = steps(d.intended.map(p => ({ t: p.t, y: p.kw == null ? null : sign(ctx) * p.kw })),
-      d.view === 'short' ? 15 * MIN : HOUR)
+    const s = seg(d, 'past')!
+    const line = steps(s.rows.map(r => ({ t: r.t, ms: rowMs(s, r),
+      y: r.intended_kw == null ? null : sign(ctx) * r.intended_kw })))
     // A thin dark line over the measured power: where they part, the device did not follow.
     return [{
       name: 'Planned then', mode: 'lines', ...line, ...lineStyle('intended', ctx.colors.neutral, 1.4),
@@ -160,44 +179,63 @@ export const intended: SeriesDescriptor = {
   },
 }
 
+/** A state of charge (%): measured, then planned (each level at the end of
+ *  its step, the line starting at the last measured one), then the outlook. */
+function socTraces(d: TimelineData, col: Column, color: string, name: string): Trace[] {
+  const out: Trace[] = []
+  const line = (look: Look) => ({ line: { color: withAlpha(color, TINT[look]), width: 2 } })
+  const measured = points(d, 'past', col)
+  if (measured.length) {
+    out.push({
+      name, mode: 'lines', x: measured.map(p => plotTime(p.t)), y: measured.map(p => p.y), ...line('measured'),
+      hovertemplate: `%{x|${when(d)}}  %{y:.0f} %<extra>${name}</extra>`,
+    })
+  }
+  const planned = points(d, 'plan', col)
+  const last = measured.at(-1)
+  if (planned.length) {
+    const x = planned.map(atEnd)
+    const y: (number | null)[] = planned.map(p => p.y)
+    if (last) { x.unshift(plotTime(planned[0].t)); y.unshift(last.y) }
+    out.push({ name: `Planned ${name.toLowerCase()}`, mode: 'lines', x, y, ...line('plan'),
+      hovertemplate: `%{x|${when(d)}}  %{y:.0f} %<extra>Planned ${name.toLowerCase()}</extra>` })
+  }
+  const ahead = points(d, 'outlook', col)
+  if (ahead.length) {
+    const x = ahead.map(atEnd)
+    const y: (number | null)[] = ahead.map(p => p.y)
+    const lastPlanned = planned.at(-1)
+    if (lastPlanned) { x.unshift(atEnd(lastPlanned)); y.unshift(lastPlanned.y) }
+    out.push({ name: `Outlook ${name.toLowerCase()}`, mode: 'lines', x, y, ...line('outlook'),
+      hovertemplate: `%{x|%a %d.%m. %H:%M}  %{y:.0f} %<extra>Outlook ${name.toLowerCase()}</extra>` })
+  }
+  return out
+}
+
 // ── battery: state of charge ──
 export const soc: SeriesDescriptor = {
   key: 'soc',
   label: 'State of charge',
   axis: 'pct',
   defaultOn: () => true,
-  available: d => !isLong(d) && (rows(d).some(r => r.soc_pct != null) || d.plan.some(p => p.soc_pct != null)),
+  available: d => !isLong(d) && has(d, 'soc_pct'),
+  build: (d, ctx) => socTraces(d, 'soc_pct', ctx.colors.home, 'State of charge'),
+}
+
+// ── a charger or a car: the car's charge level and its next target ──
+export const carSoc: SeriesDescriptor = {
+  key: 'car_soc',
+  label: 'Car charge level',
+  axis: 'pct',
+  defaultOn: () => true,
+  available: d => !isLong(d) && has(d, 'car_soc_pct'),
   build(d, ctx) {
-    const color = ctx.colors.home
-    const out: Trace[] = []
-    const line = (segment: Segment) => ({ line: { color: withAlpha(color, TINT[segment]), width: 2 } })
-    const measured = rows(d).filter(r => r.soc_pct != null)
-    if (measured.length) {
-      out.push({
-        name: 'State of charge', mode: 'lines', x: measured.map(r => plotTime(r.t)), y: measured.map(r => r.soc_pct),
-        ...line('measured'),
-        hovertemplate: `%{x|${when(d)}}  %{y:.0f} %<extra>State of charge</extra>`,
-      })
-    }
-    // A planned level is the one at the end of its step; the line starts at the last measured one.
-    const atEnd = (t: string, ms: number) => plotTime(new Date(new Date(t).getTime() + ms).toISOString())
-    const planned = d.plan.filter(p => p.soc_pct != null)
-    const last = measured.at(-1)
-    if (planned.length) {
-      const x = planned.map(p => atEnd(p.t, planStepMs(d)))
-      const y = planned.map(p => p.soc_pct)
-      if (last) { x.unshift(plotTime(d.plan[0].t)); y.unshift(last.soc_pct) }
-      out.push({ name: 'Planned state of charge', mode: 'lines', x, y, ...line('plan'),
-        hovertemplate: `%{x|${when(d)}}  %{y:.0f} %<extra>Planned state of charge</extra>` })
-    }
-    const ahead = d.outlook.filter(o => o.soc_pct != null)
-    if (ahead.length) {
-      const x = ahead.map(o => atEnd(o.t, o.hours * HOUR))
-      const y = ahead.map(o => o.soc_pct)
-      const lastPlanned = planned.at(-1)
-      if (lastPlanned) { x.unshift(atEnd(lastPlanned.t, planStepMs(d))); y.unshift(lastPlanned.soc_pct) }
-      out.push({ name: 'Outlook state of charge', mode: 'lines', x, y, ...line('outlook'),
-        hovertemplate: '%{x|%a %d.%m. %H:%M}  %{y:.0f} %<extra>Outlook state of charge</extra>' })
+    const out = socTraces(d, 'car_soc_pct', ctx.colors.home, 'Car charge level')
+    const target = d.car_target
+    if (target && new Date(target.by) <= new Date(d.end)) {
+      out.push({ name: 'Target', mode: 'markers', x: [plotTime(target.by)], y: [target.soc_pct],
+        marker: { symbol: 'line-ew-open', size: 16, color: ctx.colors.home, line: { width: 2.5, color: ctx.colors.home } },
+        hovertemplate: `%{x|%a %d.%m. %H:%M}  %{y:.0f} %<extra>Target</extra>` })
     }
     return out
   },
@@ -209,20 +247,21 @@ export const temperature: SeriesDescriptor = {
   label: 'Temperature',
   axis: 'value',
   defaultOn: () => true,
-  available: d => !isLong(d) && d.value != null && (d.value.measured.length > 0 || d.value.planned.length > 0),
+  available: d => !isLong(d) && has(d, 'value'),
   build(d, ctx) {
-    const v = d.value!
-    const unit = v.unit ?? ''
+    const unit = d.band?.unit ?? ''
     const name = unit === '°C' ? 'Temperature' : 'Value'
     const color = ctx.colors.home
     const out: Trace[] = []
-    if (v.measured.length) {
-      out.push({ name, mode: 'lines', x: v.measured.map(p => plotTime(p.t)), y: v.measured.map(p => p.v),
+    const measured = points(d, 'past', 'value')
+    if (measured.length) {
+      out.push({ name, mode: 'lines', x: measured.map(p => plotTime(p.t)), y: measured.map(p => p.y),
         line: { color, width: 2 }, hovertemplate: `%{x|${when(d)}}  %{y:.1f} ${unit}<extra>${name}</extra>` })
     }
-    if (v.planned.length) {
-      out.push({ name: `Expected ${name.toLowerCase()}`, mode: 'lines', x: v.planned.map(p => plotTime(p.t)),
-        y: v.planned.map(p => p.v), line: { color: withAlpha(color, TINT.plan), width: 2 },
+    const planned = points(d, 'plan', 'value')
+    if (planned.length) {
+      out.push({ name: `Expected ${name.toLowerCase()}`, mode: 'lines', x: planned.map(p => plotTime(p.t)),
+        y: planned.map(p => p.y), line: { color: withAlpha(color, TINT.plan), width: 2 },
         hovertemplate: `%{x|${when(d)}}  %{y:.1f} ${unit}<extra>Expected</extra>` })
     }
     return out
@@ -235,31 +274,52 @@ export const pvForecast: SeriesDescriptor = {
   label: 'Solar forecast',
   axis: 'kw',
   defaultOn: () => true,
-  available: d => !isLong(d) && d.pv_forecast != null
-    && (d.pv_forecast.past.length + d.pv_forecast.plan.length + d.pv_forecast.outlook.length) > 0,
+  available: d => !isLong(d) && has(d, 'pv_forecast_kw'),
   build(d, ctx) {
-    const f = d.pv_forecast!
     const color = ctx.colors.solar
     const out: Trace[] = []
-    const fine = d.view === 'short' ? 15 * MIN : HOUR
-    if (f.past.length) {
+    const past = seg(d, 'past')
+    if (past && past.rows.some(r => r.pv_forecast_kw != null)) {
       // Next to what was produced: a thin dark line of what the day before expected.
-      out.push({ name: 'Forecast then', mode: 'lines', ...steps(f.past.map(p => ({ t: p.t, y: p.kw })), fine),
+      out.push({ name: 'Forecast then', mode: 'lines',
+        ...steps(past.rows.map(r => ({ t: r.t, ms: rowMs(past, r), y: r.pv_forecast_kw ?? null }))),
         ...lineStyle('intended', ctx.colors.neutral, 1.4),
         hovertemplate: `%{x|${when(d)}}  %{y:.2f} kW<extra>Forecast of the day before</extra>` })
     }
-    if (f.plan.length) {
+    const plan = points(d, 'plan', 'pv_forecast_kw')
+    if (plan.length) {
       // Ahead the forecast is what the plan counts on: drawn as the plan.
-      out.push({ name: 'Solar forecast', ...powerTrace(d, 'plan', color, f.plan.map(p => ({ t: p.t, y: p.kw })), fine),
+      out.push({ name: 'Solar forecast', ...powerTrace(d, 'plan', color, plan),
         hovertemplate: `%{x|${when(d)}}  %{y:.2f} kW<extra>Solar forecast</extra>` })
     }
-    if (f.outlook.length) {
-      out.push({ name: 'Solar outlook', ...barStyle('outlook', color),
-        ...stepBars(f.outlook.map(o => ({ t: o.t, ms: o.hours * HOUR, y: o.kw }))),
+    const outlook = points(d, 'outlook', 'pv_forecast_kw')
+    if (outlook.length) {
+      out.push({ name: 'Solar outlook', ...barStyle('outlook', color), ...stepBars(outlook),
         hovertemplate: '%{x|%a %d.%m. %H:%M}  %{y:.2f} kW<extra>Solar forecast (outlook)</extra>' })
     }
     return out
   },
+}
+
+// ── a load: the consumption it is expected to have (its learned forecast) ──
+export const forecast: SeriesDescriptor = {
+  key: 'forecast',
+  label: 'Expected consumption',
+  axis: 'kw',
+  defaultOn: () => false,
+  available: d => !isLong(d) && has(d, 'forecast_kw'),
+  build(d, ctx) {
+    // A line in the plan's tint over the plan and the outlook, without fill:
+    // it is what the plan expects, not what it controls.
+    const pts = [...points(d, 'plan', 'forecast_kw'), ...points(d, 'outlook', 'forecast_kw')]
+    if (!pts.length) return []
+    return [{ name: 'Expected consumption', mode: 'lines', ...steps(pts), ...lineStyle('plan', powerColor(ctx), 1.6),
+      hovertemplate: `%{x|${when(d)}}  %{y:.2f} kW<extra>Expected consumption</extra>` }]
+  },
+}
+
+const PRICE_NAME: Record<PriceSource, string> = {
+  actual: 'Paid', day_ahead: 'Day-ahead price', estimated: 'Estimated price',
 }
 
 // ── the price: why something happens when it does ──
@@ -267,50 +327,33 @@ export const price: SeriesDescriptor = {
   key: 'price',
   label: 'Price',
   axis: 'price',
-  defaultOn: d => d.price.variable,
-  available: d => !isLong(d)
-    && (d.price.measured.length + d.price.day_ahead.length + d.price.outlook.length) > 0,
+  defaultOn: d => d.tariff.variable,
+  available: d => !isLong(d) && has(d, 'price'),
   build(d, ctx) {
     const color = ctx.colors.import
-    const ct = (v: number | null) => (v == null ? null : v * 100)
-    const tariff = d.price.tariff_label ? ` · ${d.price.tariff_label}` : ''
-    const out: Trace[] = []
-    const slot = (d.view === 'short' ? 15 : 60) * MIN
-    if (d.price.measured.length) {
-      out.push({ name: 'Paid', mode: 'lines', ...steps(d.price.measured.map(p => ({ t: p.t, y: ct(p.price) })), slot),
-        ...lineStyle('measured', color, 1.6),
-        hovertemplate: `%{x|${when(d)}}  %{y:.1f} ct/kWh<extra>Price${tariff}</extra>` })
+    const tariff = d.tariff.label ? ` · ${d.tariff.label}` : ''
+    // Each step from its start to its end, one line per source; a run of
+    // steps joins up, a gap (or another source) breaks the line.
+    const lines: Record<PriceSource, { x: string[], y: (number | null)[], end: number | null }> = {
+      actual: { x: [], y: [], end: null }, day_ahead: { x: [], y: [], end: null }, estimated: { x: [], y: [], end: null },
     }
-    // Ahead: the published price as the plan, an estimated one as the outlook.
-    // A step holds until the next one, so each run ends on the next run's first point.
-    const ahead = d.price.day_ahead
-    if (ahead.length) {
-      const all = steps(ahead.map(p => ({ t: p.t, y: ct(p.price) })), slot)
-      const lastEstimated = !!ahead.at(-1)?.estimated
-      const part = (estimated: boolean) => [
-        ...ahead.map((p, i) => (!!p.estimated === estimated || (i > 0 && !!ahead[i - 1].estimated === estimated)
-          ? ct(p.price) : null)),
-        lastEstimated === estimated ? all.y.at(-1) ?? null : null,
-      ]
-      const firm = part(false)
-      const est = part(true)
-      if (firm.some(v => v != null)) {
-        out.push({ name: 'Day-ahead price', mode: 'lines', x: all.x, y: firm, ...lineStyle('plan', color, 1.6),
-          hovertemplate: `%{x|${when(d)}}  %{y:.1f} ct/kWh<extra>Day-ahead price${tariff}</extra>` })
-      }
-      if (est.some(v => v != null)) {
-        out.push({ name: 'Estimated price', mode: 'lines', x: all.x, y: est, ...lineStyle('outlook', color, 1.6),
-          hovertemplate: `%{x|${when(d)}}  %{y:.1f} ct/kWh<extra>Estimated price${tariff}</extra>` })
+    for (const s of d.segments) {
+      for (const r of s.rows) {
+        if (r.price == null || !r.price_source) continue
+        const l = lines[r.price_source]
+        const from = new Date(r.t).getTime()
+        const to = from + rowMs(s, r)
+        if (l.end != null && l.end !== from) { l.x.push(plotTime(new Date(l.end).toISOString())); l.y.push(null) }
+        l.x.push(plotTime(r.t), plotTime(new Date(to).toISOString()))
+        l.y.push(r.price * 100, r.price * 100)
+        l.end = to
       }
     }
-    if (d.price.outlook.length) {
-      const o = d.price.outlook
-      const x = o.flatMap(p => [p.t, new Date(new Date(p.t).getTime() + p.hours * HOUR).toISOString()]).map(plotTime)
-      out.push({ name: 'Outlook price', mode: 'lines', x, y: o.flatMap(p => [ct(p.price), ct(p.price)]),
-        ...lineStyle('outlook', color, 1.6),
-        hovertemplate: `%{x|%a %d.%m. %H:%M}  %{y:.1f} ct/kWh<extra>Estimated price (outlook)${tariff}</extra>` })
-    }
-    return out
+    return (Object.keys(lines) as PriceSource[]).filter(k => lines[k].x.length).map(k => ({
+      name: PRICE_NAME[k], mode: 'lines', x: lines[k].x, y: lines[k].y,
+      line: { color: withAlpha(color, TINT[PRICE_LOOK[k]]), width: 1.6 },
+      hovertemplate: `%{x|${when(d)}}  %{y:.1f} ct/kWh<extra>${PRICE_NAME[k]}${tariff}</extra>`,
+    }))
   },
 }
 
@@ -319,8 +362,10 @@ export const price: SeriesDescriptor = {
 export function seriesFor(category: string | null | undefined): SeriesDescriptor[] {
   const list = [power, intended]
   if (category === 'battery') list.push(soc)
+  if (category === 'charger' || category === 'vehicle') list.push(carSoc)
   if (category === 'thermal_load') list.push(temperature)
   if (category === 'pv') list.push(pvForecast)
+  if (!['battery', 'pv', 'charger', 'vehicle', 'meter'].includes(category ?? '')) list.push(forecast)
   list.push(price)
   return list
 }
