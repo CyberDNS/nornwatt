@@ -298,7 +298,7 @@ def test_control_loop_curtails_to_the_power_charge_limit() -> None:
 
 def test_config_validation() -> None:
     ok = {"tariffs": {"grid": {
-        "type": "flat_rate", "import_price_eur_per_kwh": 0.3, "default": True,
+        "type": "flat_rate", "price_eur_per_kwh": 0.3,
         "power_charges": [
             {"type": "power_threshold", "threshold_kw": 7.0, "excess_eur_per_kwh": 0.11},
             {"type": "monthly_peak", "eur_per_kw_month": 4.2, "minimum_kw": 2.5},
@@ -306,10 +306,16 @@ def test_config_validation() -> None:
     }}}
     assert validate_sections(ok) == []
     bad = {"tariffs": {"grid": {
-        "type": "flat_rate", "default": True,
+        "type": "flat_rate",
         "power_charges": [{"type": "power_threshold", "threshold_kw": 7.0}],
     }}}
     assert any("excess_eur_per_kwh" in e for e in validate_sections(bad))
+    feed_in = {"tariffs": {"feed_in": {
+        "type": "flat_rate", "direction": "export",
+        "power_charges": [{"type": "monthly_peak", "eur_per_kw_month": 4.2}],
+    }}}
+    assert "tariffs: feed_in: power_charges is only for purchase tariffs" \
+        in validate_sections(feed_in)
 
 
 async def test_meter_survives_a_restart(tmp_path) -> None:

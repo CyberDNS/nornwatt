@@ -50,20 +50,24 @@ forecasts:
   #   fallback: { type: forecast_solar, latitude: 52.5, longitude: 13.4, declination: 20, azimuth: 0, kwp: 7.4 }
 
 # ---------------------------------------------------------------------------
-# Tariffs — pricing models, referenced by id from devices (tariff: <id>)
+# Tariffs — what a kWh costs (purchase tariffs, direction: import — the
+# default) or pays (feed-in tariffs, direction: export).  The meters name them
+# (import_tariff: / export_tariff:), and the devices behind a meter are billed
+# on its tariffs; devices outside the metering tree on those of the default
+# meter (default: true).
 # ---------------------------------------------------------------------------
 
 tariffs:
-  # Grid connection point: what you receive for feed-in.
-  grid:
+  # What you receive for every kWh fed in.
+  feed_in:
     type: flat_rate
-    export_price_eur_per_kwh: 0.082
-  # Tibber spot price; default: true bills every device without a tariff: here.
+    direction: export
+    price_eur_per_kwh: 0.082
+  # Tibber spot price.
   household:
     type: tibber
     token: !secret tibber_token   # https://developer.tibber.com/settings/access-token
     # home_id: !secret tibber_home_id   # default: the account's first home
-    default: true
   # Any dynamic tariff in Europe without a supplier plugin: the day-ahead spot
   # price of your bidding zone from ENTSO-E, plus fees, taxes and VAT:
   #   price = (spot + markup + grid fee + taxes) × (1 + vat)
@@ -78,16 +82,18 @@ tariffs:
   #     grid_fee_eur_per_kwh: 0.09
   #     taxes_eur_per_kwh: 0.04        # levies, electricity tax
   #     vat: 0.19                      # fraction: 0.19 = 19 %
-  #   export:
-  #     type: spot                     # none (default) | spot | fixed
-  #     factor: 1.0                    # spot: spot × factor + offset_eur_per_kwh
-  #     # type: fixed
-  #     # price_eur_per_kwh: 0.08
-  #   default: true
+  # The spot price as feed-in tariff: spot × factor + offset (no fees or VAT).
+  # feed_in:
+  #   type: entsoe
+  #   direction: export
+  #   zone: DE-LU
+  #   token: !secret entsoe_token
+  #   factor: 1.0
+  #   offset_eur_per_kwh: -0.004       # e.g. a marketing fee
   # A fixed rate, e.g. a separately metered heat pump (Messkonzept 8).
-  # heatpump:
-  #   type: flat_rate
-  #   import_price_eur_per_kwh: 0.178
+  heatpump:
+    type: flat_rate
+    price_eur_per_kwh: 0.178
   # Fixed prices by time of day, weekday and season (day/night tariff).
   # A window's times apply to each listed day: mon-fri 22:00-06:00 covers
   # 00:00-06:00 and 22:00-24:00 Monday to Friday.  Times on quarter hours.
@@ -107,9 +113,9 @@ tariffs:
   #       default: true              # everything no window covers
   #   seasons:                       # optional: other prices in a date range
   #     - { from: "11-01", to: "02-28", periods: { day: 0.34 } }
-  #   export_price_eur_per_kwh: 0.08
-  # The same with base: is added on top of another tariff, e.g. time-variable
-  # grid fees (§14a Modul 3) on the spot price; then make it the default.
+  # The same with base: is added on top of another tariff of the same
+  # direction, e.g. time-variable grid fees (§14a Modul 3) on the spot price;
+  # then name it as the meters' import_tariff.
   # household_with_fees:
   #   type: time_of_use
   #   base: household
@@ -117,7 +123,8 @@ tariffs:
   #     - { name: low, price_eur_per_kwh: -0.06, windows: [{ from: "00:00", to: "06:00" }] }
   #     - { name: high, price_eur_per_kwh: 0.04, windows: [{ days: [mon-fri], from: "17:00", to: "21:00" }] }
   #     - { name: standard, price_eur_per_kwh: 0.0, default: true }
-  # Power-dependent charges on the default tariff (power_charges:), billed on
+  # Power-dependent charges on the default meter's purchase tariff
+  # (power_charges:), billed on
   # the 15-minute average import at the grid connection.  The plan keeps
   # batteries, cars and loads below the threshold / the month's peak when
   # that is cheaper, and goes above it when waiting would cost more; the
@@ -129,7 +136,6 @@ tariffs:
   # household:
   #   type: tibber
   #   token: !secret tibber_token
-  #   default: true
   #   power_charges:
   #     - type: power_threshold
   #       threshold_kw: 7.0            # your Referenzleistung
@@ -139,8 +145,7 @@ tariffs:
   # quarter-hour average, billed at least on 2.5 kW.
   # household:
   #   type: flat_rate
-  #   import_price_eur_per_kwh: 0.30
-  #   default: true
+  #   price_eur_per_kwh: 0.30
   #   power_charges:
   #     - type: monthly_peak
   #       eur_per_kw_month: 4.20       # yearly kW price / 12, see your grid operator
@@ -159,7 +164,8 @@ tariffs:
 #   - id: main_grid_meter
 #     category: meter
 #     type: tasmota
-#     tariff: grid
+#     import_tariff: household
+#     export_tariff: feed_in
 #     host: 192.168.x.x                    # IP or hostname of the IR head
 #     profile: iskra_mt175                 # or a path to your own profile .yaml
 #     # sensor: MT631                      # only to pick one of several meters on one head
@@ -204,7 +210,7 @@ tariffs:
 #   exclude:
 #     - sensor.chargepoint_energy
 #     - "Wallbox"
-#   # tariff: household          # default: the default tariff
+#   # tariff: household          # purchase tariff (default: the default meter's)
 #   # learning:                  # options for the learned forecasts (or false)
 #   #   history_days: 365
 
@@ -301,7 +307,12 @@ server:
 #   metered_by:    the meter the device sits behind.  Builds the metering
 #                  tree; its root is the one meter without metered_by
 #                  (the grid connection).
-#   tariff:        tariff id the device is billed on (default: the default tariff)
+#   import_tariff: on a meter: the purchase tariff of the devices behind it;
+#                  on another device: its own, overriding its meter's
+#   export_tariff: the same for the feed-in tariff (the grid connection's
+#                  pays every kWh fed in)
+#   default:       true on the meter whose tariffs the devices outside the
+#                  metering tree are billed on (default: the grid connection)
 #
 # The config is checked at startup: unknown categories, params or
 # capabilities, missing required ones and broken metered_by chains stop the
@@ -314,7 +325,8 @@ devices:
   - id: main_grid_meter
     category: meter
     type: generic_homeassistant
-    tariff: export_tariff
+    import_tariff: household
+    export_tariff: feed_in
     capabilities:
       power_w: { entity: sensor.mt175_mt175_p }       # net: import +, export −
       # Or two entities for the import and export legs:
@@ -331,13 +343,24 @@ devices:
     metered_by: main_grid_meter
     host: 192.168.x.x
     password: !secret tibber_pulse_password
-    tariff: household
+    default: true                         # devices outside the tree: its tariffs
 
   # --- Heat pump leg derived from the meter difference (Messkonzept 8) ---
+  # A difference meter with the heat pump tariff; the heat pump sits behind it.
   - id: heatpump_meter
+    category: meter
+    type: differential
+    metered_by: main_grid_meter
+    import_tariff: heatpump
+    minuend: main_grid_meter
+    minuend_field: "extra.import_w"
+    subtrahend: household_meter
+    min_w: 0.0
+
+  - id: heatpump
     category: consumer
     type: differential
-    tariff: heatpump
+    metered_by: heatpump_meter
     minuend: main_grid_meter
     minuend_field: "extra.import_w"
     subtrahend: household_meter

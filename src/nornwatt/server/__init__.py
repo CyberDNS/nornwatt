@@ -86,6 +86,8 @@ from ..assets.loader import (
     upcoming_days,
 )
 from ..assets.threshold import ThresholdControlContributor
+from ..config.migrate import migrate_document
+from ..config.store import BACKUP_DIR, DeviceConfigStore, revision_of
 from ..config.yaml import YamlConfigLoader, fallback_config
 from ..core.baseline import BaselineInputs, is_baseline, taken_off
 from ..core.change_gate import ChangeGate
@@ -175,7 +177,13 @@ from ..core.savings import (
     planned_saving,
     slot_start,
 )
-from ..core.tariff import TariffModel
+from ..core.tariff import TariffModel, direction_of, feed_in_price_now, feed_in_schedule
+from ..core.tariff_resolution import (
+    IMPORT,
+    TariffResolution,
+    tariff_direction,
+    tariff_ids,
+)
 from ..core.topology import TopologyNode
 from ..core.vehicles import MANUAL, ChargingSession, SessionChange
 from ..loader.baseline import ensure_baseline
@@ -459,25 +467,6 @@ def _learned_device_id(item: dict[str, Any]) -> str:
     """The device a ``/api/learned`` entry belongs to (as the UI links it):
     its ``device_id``, else a consumption forecast's id without ``_forecast``."""
     return item.get("device_id") or str(item.get("id", "")).removesuffix("_forecast")
-
-
-async def _current_export_price(tariffs: dict[str, TariffModel]) -> float:
-    """Return the current feed-in (export) price from the first tariff that has one.
-
-    Schedules may start before now (spot tariffs list the whole day), so the
-    point in force now is used, not the first one.
-    """
-    now = datetime.now(UTC)
-    for tariff in tariffs.values():
-        try:
-            sched = await tariff.export_price_schedule(timedelta(hours=1))
-            if sched and any(tp.price_eur_per_kwh > 0.001 for tp in sched):
-                pts = sorted(sched, key=lambda tp: tp.timestamp)
-                current = [tp for tp in pts if tp.timestamp <= now]
-                return (current[-1] if current else pts[0]).price_eur_per_kwh
-        except Exception:  # noqa: BLE001
-            pass
-    return 0.0
 
 
 def _infer_effective_horizon(
@@ -1083,6 +1072,9 @@ class Application:
 
         A file with problems gives the fallback configuration and puts the
         app in "configuration needed" state (``config_problems``)."""
+        if not getattr(self, "_config_migrated", False):
+            self._config_migrated = True
+            self._migrate_config_file()
         text = self._config_path.read_text() if self._config_path.exists() else ""
         self._config_text = text
         try:
@@ -1093,6 +1085,25 @@ class Application:
             return fallback_config(text)
         self._config_problems = []
         return cfg
+
+    def _migrate_config_file(self) -> None:
+        """Rewrite a config file of the old form once (``config/migrate``): the
+        loader reads the old form anyway, this makes the file say what runs.
+        A copy of the old file is kept in ``config_backups/``."""
+        store = DeviceConfigStore(self._config_path)
+        try:
+            text = store.text()
+            new_text, notes = migrate_document(text)
+            if not notes:
+                return
+            store.write(new_text, expected_revision=revision_of(text))
+        except Exception as exc:  # noqa: BLE001 — the loader migrates in memory anyway
+            _log.warning("config.yaml uses the old tariff form and could not be rewritten "
+                         "(it is read as the new form anyway): %s", exc)
+            return
+        _log.warning(
+            "config.yaml was migrated to separate purchase and feed-in tariffs (the previous "
+            "file is in %s/):\n  - %s", BACKUP_DIR, "\n  - ".join(notes))
 
     def _set_config_problems(self, problems: list[str]) -> None:
         if problems != self._config_problems:
@@ -1452,7 +1463,7 @@ class Application:
         self._default_tariff = (
             self._tariffs.get(self._cfg.default_tariff_id)
             if self._cfg.default_tariff_id
-            else (next(iter(self._tariffs.values()), None))
+            else next((t for t in self._tariffs.values() if direction_of(t) == IMPORT), None)
         )
         self._grid_meter_id = self._topology.device_id if self._topology else None
         self._pv_device_id: str | None = next(
@@ -2299,7 +2310,8 @@ class Application:
 
     async def _run_plan_inner(self) -> None:
         # Refresh cached PV opportunity price
-        self._pv_opportunity_price = await _current_export_price(self._tariffs)
+        self._pv_opportunity_price = await feed_in_price_now(
+            self._tariffs, self._cfg.feed_in_tariff_id)
 
         device_states = {
             did: state
@@ -2380,6 +2392,8 @@ class Application:
         # dict is used by /api/forecast for the UI — it needs prices too.
         if not forecasts.get(ForecastQuantity.PRICE):
             for fallback_id, tariff in self._tariffs.items():
+                if direction_of(tariff) != IMPORT:
+                    continue
                 try:
                     sched = await tariff.price_schedule(self._horizon)
                     if sched and any(tp.price_eur_per_kwh > 0.001 for tp in sched):
@@ -2540,6 +2554,7 @@ class Application:
                 if (since := c.state_since()) is not None
             },
             tariffs=self._tariffs,
+            feed_in_tariff_id=self._cfg.feed_in_tariff_id,
             forecasts=forecasts,
             horizon=effective_horizon,
             outlook=outlook,
@@ -2731,8 +2746,8 @@ class Application:
     # ------------------------------------------------------------------
 
     def _parse_power_charges(self, cfg: AppConfig) -> PowerCharges:
-        """Power charges of the default tariff (the first one without a default)."""
-        tariff_id = cfg.default_tariff_id or next(iter(cfg.tariffs or {}), None)
+        """Power charges of the site's purchase tariff (the default meter's)."""
+        tariff_id = cfg.default_tariff_id or next(iter(tariff_ids(cfg.tariffs, IMPORT)), None)
         raw = (cfg.tariffs or {}).get(tariff_id) or {} if tariff_id else {}
         charges, errors = parse_power_charges(raw.get("power_charges"))
         for err in errors:
@@ -3084,12 +3099,13 @@ class Application:
         """Measured consumers billed on a tariff other than the default one,
         keyed by tariff id (e.g. the heat pump on its own tariff)."""
         primary_id = self._cfg.default_tariff_id
+        resolution = self._cfg.tariff_resolution()
         out: dict[str, list[str]] = defaultdict(list)
-        for device_id, spec in self._cfg.devices.items():
+        for device_id in self._cfg.devices:
             device = self._registry.get(device_id)
             if device is None or device.category is not DeviceCategory.CONSUMER:
                 continue
-            tariff_id = spec.tariff or primary_id
+            tariff_id = resolution.import_tariff_of(device_id)
             if tariff_id != primary_id and tariff_id in self._tariffs:
                 out[tariff_id].append(device_id)
         return out
@@ -4050,6 +4066,7 @@ class Application:
         loads = taken_off(
             self._cfg.devices, getattr(self, "_device_forecast_providers", {}),
             default_tariff or None, whole_site=whole_site,
+            tariff_of=self._cfg.tariff_resolution().import_tariff_of,
         )
         return BaselineInputs(
             meter_ids=tuple(meters), producer_ids=tuple(producers), storage_ids=tuple(storages),
@@ -5986,18 +6003,22 @@ class Application:
 
         The topology is the authoritative source for zone meters: only
         ``meter`` devices that appear as *non-root* topology nodes become
-        zone meters.  Their subtrees define which ``pv`` and ``battery``
-        devices belong to that zone.
+        zone meters, keyed by their purchase tariff.  Their subtrees define
+        which ``pv`` and ``battery`` devices belong to that zone.  A
+        difference meter (``type: differential``, e.g. a heat pump circuit =
+        grid meter − household meter) makes a differential zone: it knows
+        its minuend and subtrahend, so ``_compute_zone_market_prices`` can
+        blend its tariff's price with the household's surplus flowing in.
 
         Any ``pv`` or ``battery`` device that does not appear in the topology
-        falls back to its ``tariff`` config key (or the site-wide default
-        tariff) so that devices wired outside the explicitly modelled tree
-        are still attributed correctly.
+        falls back to the purchase tariff it resolves to
+        (``core/tariff_resolution``), so that devices wired outside the
+        explicitly modelled tree are still attributed correctly.
 
         The topology root (Z1) is excluded from zone building — it is the
         site-level measurement point, not a price zone.
         """
-        default_tariff = self._cfg.default_tariff_id or ""
+        resolution = self._cfg.tariff_resolution()
         zones: dict[str, _TariffZone] = {}
         claimed: set[str] = set()
 
@@ -6005,13 +6026,13 @@ class Application:
             # Exclude root from zone building (Z1 = site meter, not a price zone)
             claimed.add(self._topology.device_id)
             for child_node in self._topology.children:
-                self._collect_zone_from_node(child_node, zones, claimed, default_tariff)
+                self._collect_zone_from_node(child_node, zones, claimed, resolution)
 
         # Fallback: pv / battery devices not captured by topology subtrees
         for device in self._registry.all():
             if device.device_id in claimed:
                 continue
-            tariff_id = self._device_tariff(device.device_id) or default_tariff
+            tariff_id = resolution.import_tariff_of(device.device_id)
             if not tariff_id:
                 continue
             zone = zones.setdefault(tariff_id, _TariffZone(tariff_id))
@@ -6020,65 +6041,49 @@ class Application:
             elif device.category is DeviceCategory.BATTERY:
                 zone.storage_ids.append(device.device_id)
 
-        # Differential consumers: heatpump = Z1 − Z2.
-        # Build a zone that knows its minuend (Z1) and subtrahend (Z2) so
-        # _compute_zone_market_prices can blend the flat grid rate with any
-        # Z2 feedback (household PV/battery surplus flowing into heatpump).
-        for device in self._registry.by_category(DeviceCategory.CONSUMER):
-            spec = self._cfg.devices.get(device.device_id)
-            if spec is None or spec.type != "differential":
-                continue
-            tariff_id = spec.tariff or default_tariff
-            if not tariff_id:
-                continue
-            minuend_id = spec.settings.get("minuend")
-            subtrahend_id = spec.settings.get("subtrahend")
-            if not minuend_id or not subtrahend_id:
-                continue
-            zone = zones.setdefault(tariff_id, _TariffZone(tariff_id))
-            zone.diff_minuend_id = minuend_id
-            zone.diff_subtrahend_id = subtrahend_id
-
         return zones
-
-    def _device_tariff(self, device_id: str) -> str | None:
-        """The ``tariff:`` configured on a device, if any."""
-        spec = self._cfg.devices.get(device_id)
-        return spec.tariff if spec is not None else None
 
     def _collect_zone_from_node(
         self,
         node: TopologyNode,
         zones: dict[str, _TariffZone],
         claimed: set[str],
-        default_tariff: str,
+        resolution: TariffResolution,
     ) -> None:
         """Recursively walk a topology sub-tree and assign devices to zones.
 
         A ``meter`` node defines the zone: it becomes that zone's grid
-        reference and owns all PRODUCER/STORAGE devices in its subtree.
-        A non-METER node (e.g. a derived consumer) is skipped but its
-        children are still traversed so nested sub-circuits are found.
+        reference (or, for a difference meter, its minuend and subtrahend)
+        and owns all PRODUCER/STORAGE devices in its subtree.  A non-METER
+        node (e.g. a derived consumer) is skipped but its children are still
+        traversed so nested sub-circuits are found.
         """
         device = self._registry.get(node.device_id)
         if device is None:
             for child in node.children:
-                self._collect_zone_from_node(child, zones, claimed, default_tariff)
+                self._collect_zone_from_node(child, zones, claimed, resolution)
             return
 
         claimed.add(node.device_id)
 
         if device.category is DeviceCategory.METER:
-            tariff_id = self._device_tariff(device.device_id) or default_tariff
+            tariff_id = resolution.import_tariff_of(device.device_id)
             if tariff_id:
                 zone = zones.setdefault(tariff_id, _TariffZone(tariff_id))
-                zone.meter_ids.append(device.device_id)
+                spec = self._cfg.devices.get(device.device_id)
+                minuend = spec.settings.get("minuend") if spec is not None else None
+                subtrahend = spec.settings.get("subtrahend") if spec is not None else None
+                if spec is not None and spec.type == "differential" and minuend and subtrahend:
+                    zone.diff_minuend_id = minuend
+                    zone.diff_subtrahend_id = subtrahend
+                else:
+                    zone.meter_ids.append(device.device_id)
                 for child in node.children:
                     self._collect_subtree_for_zone(child, zone, claimed)
         else:
             # Non-meter node (consumer, etc.) — recurse for nested sub-zones
             for child in node.children:
-                self._collect_zone_from_node(child, zones, claimed, default_tariff)
+                self._collect_zone_from_node(child, zones, claimed, resolution)
 
     def _collect_subtree_for_zone(
         self,
@@ -6403,7 +6408,10 @@ class Application:
         """Where the energy in ``[start, end)`` came from and where it went
         (``core/energy_flows``): consumption by purpose per bucket, grid energy
         and cost per tariff, and the flows between sources and sinks."""
-        default_tariff = self._cfg.default_tariff_id or next(iter(self._tariffs), "") or "default"
+        default_tariff = (
+            self._cfg.default_tariff_id
+            or next((t for t, c in self._cfg.tariffs.items() if tariff_direction(c) == IMPORT), "")
+            or "default")
         now = datetime.now(UTC)
         hourly = end - start > timedelta(days=3) or start < now - HISTORY_5M_RETENTION
         bucket_h = 1.0 if hourly else 5.0 / 60.0
@@ -6656,21 +6664,13 @@ class Application:
             key=lambda p: p.timestamp,
         )
 
-        # Also fetch export prices from tariff (flat scalar is inaccurate when
-        # the export tariff itself has a schedule, e.g. Tibber spot export).
-        ep_pts: list[ForecastPoint] = []
-        for tariff in self._tariffs.values():
-            try:
-                sched: list[TariffPoint] = await tariff.export_price_schedule(self._horizon)
-                if sched and any(tp.price_eur_per_kwh > 0.001 for tp in sched):
-                    ep_pts = sorted(
-                        [ForecastPoint(timestamp=tp.timestamp, value=tp.price_eur_per_kwh)
-                         for tp in sched],
-                        key=lambda p: p.timestamp,
-                    )
-                    break
-            except Exception:  # noqa: BLE001
-                pass
+        # The feed-in prices of the site's feed-in tariff (a flat scalar is
+        # inaccurate when they follow the spot price).
+        ep_pts = [
+            ForecastPoint(timestamp=tp.timestamp, value=tp.price_eur_per_kwh)
+            for tp in await feed_in_schedule(
+                self._tariffs, self._cfg.feed_in_tariff_id, self._horizon)
+        ]
 
         def ep_value(ts: datetime) -> float:
             if ep_pts:
@@ -6744,11 +6744,10 @@ class Application:
         }
 
     async def _fetch_tariff_prices(self, now: datetime) -> dict[str, float]:
-        """Return current import price for every tariff that has one (> 0 €/kWh).
+        """Return the current price of every purchase tariff that has one (> 0 €/kWh).
 
-        Export-only tariffs (e.g. the ``grid`` feed-in tariff whose import
-        price is 0.0) are skipped so the market-price cards only show
-        metering zones where the import price is meaningful.
+        Feed-in tariffs are left out, so the market-price cards only show
+        metering zones with a purchase price.
 
         Cached for 30 s: prices change hourly, but this is called for every
         /api/status request AND every ~3 s per SSE stream client, and each
@@ -6760,6 +6759,8 @@ class Application:
 
         prices: dict[str, float] = {}
         for tariff_id, tariff in self._tariffs.items():
+            if direction_of(tariff) != IMPORT:
+                continue
             try:
                 p = await tariff.price_at(now)
                 if p > 0.0:
@@ -6884,14 +6885,15 @@ class Application:
         # Forecast load of consumers billed on any other tariff, per tariff.
         load_by_tariff: dict[str, dict[datetime, float]] = defaultdict(dict)
         forecast_cfgs = effective_forecast_configs(self._cfg)
-        for device_id, spec in self._cfg.devices.items():
+        resolution = self._cfg.tariff_resolution()
+        for device_id in self._cfg.devices:
             device = self._registry.get(device_id)
             if device is None or device.category is not DeviceCategory.CONSUMER:
                 continue
             fc_cfg = forecast_cfgs.get(device_id)
             if fc_cfg is None:
                 continue
-            tariff_id = spec.tariff or primary_id
+            tariff_id = resolution.import_tariff_of(device_id)
             if tariff_id == primary_id or tariff_id not in self._tariffs:
                 continue
 
@@ -6950,7 +6952,7 @@ class Application:
         """
 
         def is_variable(tariff_cfg: dict[str, Any] | None) -> bool:
-            if not isinstance(tariff_cfg, dict):
+            if not isinstance(tariff_cfg, dict) or tariff_direction(tariff_cfg) != IMPORT:
                 return False
             return str(tariff_cfg.get("type") or "").strip().lower() != "flat_rate"
 

@@ -23,7 +23,8 @@ Example config::
       - id: main_grid_meter
         category: meter
         type: tasmota
-        tariff: grid
+        import_tariff: household
+        export_tariff: feed_in
         host: 192.168.1.20               # IP or hostname
         profile: iskra_mt175             # bundled name, or path to a .yaml file
         # password: !secret tasmota_password   # web password, if set (user: admin)

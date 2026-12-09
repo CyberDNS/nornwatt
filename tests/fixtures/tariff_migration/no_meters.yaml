@@ -1,0 +1,19 @@
+# No meters: the default tariff is not the first one.
+tariffs:
+  heatpump:
+    type: flat_rate
+    import_price_eur_per_kwh: 0.18
+  household:
+    type: flat_rate
+    import_price_eur_per_kwh: 0.31
+    export_price_eur_per_kwh: 0.06
+    default: true
+
+devices:
+  - id: house
+    category: consumer
+    type: generic_consumer
+  - id: heat
+    category: consumer
+    type: generic_consumer
+    tariff: heatpump

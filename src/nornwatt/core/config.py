@@ -29,6 +29,7 @@ from typing import Any, Protocol
 
 from .device_model import DeviceSpec
 from .models import ConfigEntry
+from .tariff_resolution import TariffResolution
 
 # ---------------------------------------------------------------------------
 # Protocol
@@ -112,8 +113,17 @@ class AppConfig:
     """Import of the Home Assistant Energy dashboard's consumers
     (``loader/energy_dashboard.py``)."""
     default_tariff_id: str | None = None
-    """Tariff used for devices/loads that have no explicit ``tariff:`` key.
+    """The site's purchase tariff: that of the default meter
+    (``core/tariff_resolution``).  What the planner, the status and the price
+    chart price with, and every device that is not billed on another one."""
+    feed_in_tariff_id: str | None = None
+    """The grid connection's feed-in tariff: what every kWh fed in pays."""
 
-    Typically the main spot-price tariff (e.g. ``household`` / Tibber).
-    Set by marking a tariff with ``default: true`` in config.yaml.
-    """
+    def tariff_resolution(self) -> TariffResolution:
+        """Which tariffs each device is billed on (``core/tariff_resolution``)."""
+        return TariffResolution(self.devices, self.tariffs, site_import=self.default_tariff_id,
+                                feed_in=self.feed_in_tariff_id)
+
+    def import_tariff_of(self, device_id: str | None) -> str | None:
+        """The purchase tariff *device_id* is billed on."""
+        return self.tariff_resolution().import_tariff_of(device_id)

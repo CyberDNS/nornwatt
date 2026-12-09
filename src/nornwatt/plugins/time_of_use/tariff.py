@@ -10,8 +10,8 @@ Schedules are on a 15-minute grid (window times are on quarter hours).  A
 composed schedule covers the base schedule's time span — so it ends where the
 base's known prices end and the server's usual handling of missing future
 prices still applies — on the base's own points plus every quarter hour.
-A base without any import price (all zero: prices unavailable) is passed on
-unchanged, so the server still sees that there are no prices.
+A purchase base without any price (all zero: prices unavailable) is passed
+on unchanged, so the server still sees that there are no prices.
 """
 
 from __future__ import annotations
@@ -46,13 +46,13 @@ class TimeOfUseTariff:
         self,
         tariff_id: str,
         schedule: TouSchedule,
-        export_price_eur_per_kwh: float = 0.0,
         base: Any = None,
+        direction: str = "import",
     ) -> None:
         self._tariff_id = tariff_id
         self._schedule = schedule
-        self._export_price = export_price_eur_per_kwh
         self._base = base
+        self.direction = direction
 
     @property
     def tariff_id(self) -> str:
@@ -76,28 +76,13 @@ class TimeOfUseTariff:
             return own
         return await self._base.price_at(dt) + own
 
-    async def export_price_at(self, dt: datetime) -> float:
-        if self._base is None:
-            return self._export_price
-        base_fn = getattr(self._base, "export_price_at", None)
-        base = await base_fn(dt) if base_fn is not None else 0.0
-        return base + self._export_price
-
     async def price_schedule(self, horizon: timedelta) -> list[TariffPoint]:
         if self._base is None:
             return self._own_schedule(horizon, self._schedule.price_at)
         base = await self._base.price_schedule(horizon)
-        if not any(abs(p.price_eur_per_kwh) > 0.001 for p in base):
+        if self.direction != "export" and not any(abs(p.price_eur_per_kwh) > 0.001 for p in base):
             return list(base)
         return _compose(base, self._schedule.price_at)
-
-    async def export_price_schedule(self, horizon: timedelta) -> list[TariffPoint]:
-        if self._base is None:
-            return self._own_schedule(horizon, lambda _dt: self._export_price)
-        base = await self._base.export_price_schedule(horizon)
-        if not self._export_price:
-            return list(base)
-        return _compose(base, lambda _dt: self._export_price)
 
     @staticmethod
     def _own_schedule(horizon: timedelta, price: Any) -> list[TariffPoint]:

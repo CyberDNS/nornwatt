@@ -41,6 +41,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .device_model import DeviceCategory, DeviceSpec, controlled_devices
+from .tariff_resolution import TariffResolution
 
 BASELINE_TYPE = "baseline"
 """Plugin type of the built-in device."""
@@ -73,19 +74,23 @@ def taken_off(
     default_tariff: str | None,
     *,
     whole_site: bool,
+    tariff_of: Callable[[str], str | None] | None = None,
 ) -> list[str]:
     """The loads the baseline does not contain, in config order.
 
     *forecast_ids*: the devices with a consumption forecast of their own.
     *whole_site*: the meter is the grid connection, so loads on a tariff of
-    their own are behind it too.
+    their own are behind it too.  *tariff_of*: the purchase tariff of a
+    device (default: as the meters give it, ``core/tariff_resolution``).
     """
+    if tariff_of is None:
+        tariff_of = TariffResolution(specs, {}, site_import=default_tariff).import_tariff_of
     forecast = set(forecast_ids)
     out: list[str] = []
     for spec in specs.values():
         if is_baseline(spec) or spec.included_in:
             continue
-        if not whole_site and (spec.tariff or default_tariff) != default_tariff:
+        if not whole_site and tariff_of(spec.id) != default_tariff:
             continue
         category = spec.category
         if category is DeviceCategory.CHARGER or category is DeviceCategory.THERMAL_LOAD:

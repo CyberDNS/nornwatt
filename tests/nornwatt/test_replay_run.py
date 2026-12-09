@@ -34,7 +34,9 @@ def _context(now: datetime, soc: float = 20.0, efficiency: float = 0.95) -> Opti
             device_id="bat", capacity_kwh=10.0, max_charge_kw=3.0, max_discharge_kw=3.0,
             min_soc_pct=10.0, max_soc_pct=95.0, charge_efficiency=efficiency,
             discharge_efficiency=efficiency)],
-        tariffs={"grid": FlatRateTariff("grid", 0.30, export_price_eur_per_kwh=0.05)},
+        tariffs={"grid": FlatRateTariff("grid", 0.30),
+                 "feed_in": FlatRateTariff("feed_in", 0.05, direction="export")},
+        feed_in_tariff_id="feed_in",
         forecasts={
             ForecastQuantity.PRICE: [ForecastPoint(timestamp=start + timedelta(hours=h), value=p)
                                      for h, p in enumerate(PRICES)],

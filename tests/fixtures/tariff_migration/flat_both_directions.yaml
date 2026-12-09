@@ -1,0 +1,29 @@
+# One flat tariff with a purchase and a feed-in price; a consumer on a tariff
+# of its own outside the metering tree.
+tariffs:
+  grid:
+    type: flat_rate
+    import_price_eur_per_kwh: 0.30
+    export_price_eur_per_kwh: 0.08
+    default: true
+    power_charges:
+      - {type: monthly_peak, eur_per_kw_month: 4.2}
+  night:
+    type: flat_rate
+    import_price_eur_per_kwh: 0.21
+
+devices:
+  - id: grid_meter
+    category: meter
+    type: tasmota
+    host: 127.0.0.1:9
+    profile: iskra_mt175
+    tariff: grid
+  - id: house
+    category: consumer
+    type: generic_consumer
+    metered_by: grid_meter
+  - id: storage_heater
+    category: consumer
+    type: generic_consumer
+    tariff: night

@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from nornwatt.core.config import AppConfig
 from nornwatt.core.device_model import DeviceCategory, DeviceSpec
 from nornwatt.core.ledger import BatteryCostLedger
 from nornwatt.core.models import DeviceState
@@ -31,7 +32,7 @@ def _app_with_zones(
     app._tariff_zones = zones
     app._pv_opportunity_price = pv_opportunity_price
     app._ledger = BatteryCostLedger()
-    app._cfg = SimpleNamespace(default_tariff_id="household", devices=devices or {})
+    app._cfg = AppConfig(default_tariff_id="household", devices=devices or {})
     app._registry = _Registry(categories or {})
     app._tariffs = {tid: object() for tid in ("household", "heatpump")}
     app._grid_meter_id = "main_grid_meter"
@@ -143,9 +144,9 @@ def _mk8_app() -> Application:
         pv_opportunity_price=0.082,
         devices={
             "heatpump": DeviceSpec(id="heatpump", category=DeviceCategory.CONSUMER,
-                                   type="differential", tariff="heatpump"),
+                                   type="differential", import_tariff="heatpump"),
             "household_meter": DeviceSpec(id="household_meter", category=DeviceCategory.METER,
-                                          type="tibber_local", tariff="household"),
+                                          type="tibber_local", import_tariff="household"),
         },
         categories={"heatpump": DeviceCategory.CONSUMER, "household_meter": DeviceCategory.METER},
     )

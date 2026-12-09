@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 
 import pytest
+from helpers.tariffs import site_tariffs
 
 from nornwatt.assets.ev import build_goal_from_parts
 from nornwatt.core.models import (
@@ -17,7 +18,6 @@ from nornwatt.core.models import (
     ThresholdConstraints,
 )
 from nornwatt.core.optimizer import OptimizationContext
-from nornwatt.plugins.flat_rate.tariff import FlatRateTariff
 from nornwatt.plugins.milp_highs import MilpHigsOptimizer
 from nornwatt.plugins.milp_highs.optimizer import _interpolate_kw, _outlook_slots
 from nornwatt.replay.inputs import PlanRecorder, compress, decompress, load_inputs
@@ -54,8 +54,7 @@ def _ctx(prices: list[float], *, outlook: timedelta = OUTLOOK, goal=None,
         device_states={"bat": DeviceState(device_id="bat", soc_pct=50.0),
                        "cp": DeviceState(device_id="cp", soc_pct=50.0, available=True)},
         storage_constraints=[_battery()],
-        tariffs={"grid": FlatRateTariff("grid", import_price_eur_per_kwh=0.30,
-                                        export_price_eur_per_kwh=0.08)},
+        **site_tariffs(0.30, 0.08),
         forecasts={ForecastQuantity.PRICE: _hourly(prices),
                    ForecastQuantity.CONSUMPTION: _hourly([load_kw] * len(prices))},
         horizon=HORIZON, outlook=outlook, now=NOW,

@@ -52,11 +52,13 @@ export function provideConfig() {
   const devices = computed(() => [...(file.value?.devices ?? []), ...(file.value?.imported ?? [])]
     .map(d => ({ id: d.id, label: d.label || d.id, category: d.category })))
   const tariffs = computed(() => (file.value?.tariffs ?? []).map(t => t.id))
-  // The tariff of everything that names none: the one marked default, else the first.
-  const defaultTariff = computed(() => {
-    const list = file.value?.tariffs ?? []
-    return (list.find(t => t.settings?.default) ?? list[0])?.id ?? null
-  })
+  // Each tariff with its direction: 'import' (purchase) or 'export' (feed-in).
+  const tariffEntries = computed(() => (file.value?.tariffs ?? [])
+    .map(t => ({ id: t.id, direction: tariffDirection(t.settings) })))
+  const tariffsOf = (direction) => tariffEntries.value.filter(t => t.direction === direction).map(t => t.id)
+  // Which tariff a device is billed on (mirrors core/tariff_resolution.py).
+  const tariffOf = (deviceId, direction) => resolveTariff(file.value?.devices ?? [], tariffEntries.value,
+    deviceId, direction)
   const pluginTitle = (kind, type) => plugins(kind).find(p => p.type === type)?.title ?? type
   const categoryTitle = (category) => schema.value?.categories.find(c => c.category === category)?.title ?? category
   const capabilityTitle = (cap) => schema.value?.capabilities.find(c => c.capability === cap)?.title ?? cap
@@ -68,10 +70,34 @@ export function provideConfig() {
     return scope ? list.filter(p => !p.scopes?.length || p.scopes.includes(scope)) : list
   }
 
-  const ctx = { schema, file, entities, error, devices, tariffs, defaultTariff, secrets, plugins,
+  const ctx = { schema, file, entities, error, devices, tariffs, tariffEntries, tariffsOf, tariffOf, secrets, plugins,
                 pluginTitle, categoryTitle, capabilityTitle, load, loadEntities }
   provide(KEY, ctx)
   return ctx
+}
+
+export const tariffDirection = (settings) => (settings?.direction === 'export' ? 'export' : 'import')
+
+// The tariff of *direction* a device is billed on: its own (an override),
+// else the nearest meter's up its `metered_by` chain, else the default
+// meter's (`default: true`, else the grid connection) and its chain, else the
+// first tariff of that direction.  `deviceId` null: the site's.  Mirrors
+// core/tariff_resolution.py.
+export function resolveTariff(devices, tariffs, deviceId, direction) {
+  const key = direction === 'export' ? 'export_tariff' : 'import_tariff'
+  const byId = Object.fromEntries(devices.map(d => [d.id, d]))
+  const meters = devices.filter(d => d.category === 'meter')
+  const grid = meters.find(d => !d.metered_by)?.id ?? null
+  const defaultMeter = meters.find(d => d.default)?.id ?? grid
+  const chain = (id) => {
+    const out = []
+    for (let cur = id; cur && byId[cur] && !out.includes(cur); cur = byId[cur].metered_by) out.push(cur)
+    return out
+  }
+  for (const id of [...chain(deviceId ?? defaultMeter), ...chain(defaultMeter)]) {
+    if (byId[id][key]) return byId[id][key]
+  }
+  return tariffs.find(t => t.direction === direction)?.id ?? null
 }
 
 export function useConfig() {

@@ -47,7 +47,9 @@ from ..core.config import (
     MqttConfig,
 )
 from ..core.device_model import DeviceConfigError, parse_devices
+from ..core.tariff_resolution import TariffResolution
 from ..secrets import SecretNotFoundError, SecretsManager
+from .migrate import migrate
 
 #: ``17:00`` and the like.  YAML 1.1 (PyYAML) reads them as base-60 numbers
 #: (17:00 → 1020); YAML 1.2 — and ruamel, which writes the file from the
@@ -118,6 +120,8 @@ class YamlConfigLoader:
             secrets = SecretsManager(self._path.parent / "secrets.yaml")
         self._missing: list[str] = []
         self._loader = _make_loader(secrets, self._missing)
+        self.migration_notes: list[str] = []
+        """What ``migrate`` changed in the last text read (in memory only)."""
 
     def load(self) -> AppConfig:
         """Parse the YAML file and return a fully-structured ``AppConfig``.
@@ -170,6 +174,9 @@ class YamlConfigLoader:
 
         if not isinstance(raw, dict):
             raise DeviceConfigError(["the config file must be a mapping of sections"])
+        # Purchase and feed-in tariffs were one tariff before: read the old
+        # form as the new one (the server rewrites the file once, server/migration).
+        raw, self.migration_notes = migrate(raw)
         errors = validate_sections(raw)
         devices = {}
         try:
@@ -180,7 +187,7 @@ class YamlConfigLoader:
             raise DeviceConfigError(errors)
         backends = with_supervisor_default(_parse_backends(raw.get("backends") or {}))
         raw_tariffs: dict[str, Any] = raw.get("tariffs") or {}
-        default_tariff_id = _find_default_tariff(raw_tariffs)
+        resolution = TariffResolution(devices, raw_tariffs)
         return AppConfig(
             backends=backends,
             tariffs=raw_tariffs,
@@ -192,7 +199,8 @@ class YamlConfigLoader:
             logging=raw.get("logging") or {},
             energy_dashboard=raw.get("energy_dashboard") or {},
             alerts=raw.get("alerts") or {},
-            default_tariff_id=default_tariff_id,
+            default_tariff_id=resolution.site_import_tariff,
+            feed_in_tariff_id=resolution.feed_in_tariff,
         )
 
 
@@ -320,14 +328,6 @@ def _assets_hint(assets: Any) -> str:
                      "'controlled_by' a 'category: switch' device with params.rated_power_w; "
                      "keep the device id so stored models and savings stay")
     return "the 'assets:' section was removed — " + "; ".join(parts)
-
-
-def _find_default_tariff(raw_tariffs: dict[str, Any]) -> str | None:
-    """Return the tariff_id marked with ``default: true``, or ``None``."""
-    for tariff_id, cfg in raw_tariffs.items():
-        if isinstance(cfg, dict) and cfg.get("default"):
-            return tariff_id
-    return None
 
 
 def _normalize_forecasts(raw: Any) -> dict[str, dict[str, Any]]:

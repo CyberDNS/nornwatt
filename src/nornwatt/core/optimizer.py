@@ -60,6 +60,9 @@ class OptimizationContext:
         Physical limits declared by storage devices.
     tariffs:
         Active tariff models keyed by ``tariff_id``.
+    feed_in_tariff_id:
+        The site's feed-in tariff (``AppConfig.feed_in_tariff_id``): what
+        every kWh fed in pays.  ``None``: nothing is paid.
     forecasts:
         Forecast series keyed by ``ForecastQuantity``.
     constraints:
@@ -85,6 +88,7 @@ class OptimizationContext:
     The current measured value must be in ``device_states[id].extra["measured_value"]``.
     """
     tariffs: dict[str, TariffModel] = field(default_factory=dict)
+    feed_in_tariff_id: str | None = None
     forecasts: dict[ForecastQuantity, list[ForecastPoint]] = field(default_factory=dict)
     constraints: list[Constraint] = field(default_factory=list)
     horizon: timedelta = field(default_factory=lambda: timedelta(hours=24))

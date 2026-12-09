@@ -1,0 +1,51 @@
+# Messkonzept 8: the grid meter names a feed-in-only tariff, the household
+# meter the default (Tibber) tariff, a differential heat pump its own tariff.
+tariffs:
+  grid:
+    type: flat_rate
+    export_price_eur_per_kwh: 0.082   # what you receive
+  household:
+    type: tibber
+    token: t
+    default: true
+  heatpump:
+    type: flat_rate
+    import_price_eur_per_kwh: 0.178
+
+devices:
+  - id: main_grid_meter
+    category: meter
+    type: tasmota
+    tariff: grid
+    # Hichi IR head on the main meter
+    host: 127.0.0.1:9
+    profile: iskra_mt175
+  - id: household_meter
+    category: meter
+    type: tasmota
+    host: 127.0.0.1:9
+    profile: iskra_mt175
+    metered_by: main_grid_meter
+    tariff: household
+  - id: pv
+    category: pv
+    type: homeassistant_sensor
+    capabilities: {power_w: {entity: sensor.pv}}
+    metered_by: household_meter
+  - id: heatpump
+    category: consumer
+    type: differential
+    label: Heat pump
+    minuend: main_grid_meter
+    minuend_field: extra.import_w
+    subtrahend: household_meter
+    min_w: 0.0
+    tariff: heatpump
+  - id: baseline
+    category: consumer
+    type: generic_consumer
+    metered_by: household_meter
+    tariff: household
+  - id: charger_consumer
+    category: consumer
+    type: generic_consumer

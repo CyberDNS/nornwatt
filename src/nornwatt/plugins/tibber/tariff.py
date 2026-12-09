@@ -27,7 +27,9 @@ def _zero_schedule(horizon: timedelta) -> list[TariffPoint]:
 
 
 class TibberTariff:
-    """A ``TariffModel`` backed by the Tibber GraphQL API."""
+    """A ``TariffModel`` backed by the Tibber GraphQL API (a purchase tariff)."""
+
+    direction = "import"
 
     def __init__(self, tariff_id: str, api: TibberApi, home_id: str | None = None) -> None:
         self._tariff_id = tariff_id
@@ -65,7 +67,3 @@ class TibberTariff:
             _log.warning("Tariff %r: no Tibber prices available — returning zero schedule", self._tariff_id)
             return _zero_schedule(horizon)
         return list(points)
-
-    async def export_price_schedule(self, horizon: timedelta) -> list[TariffPoint]:
-        """Tibber is an import-only tariff; export price is always zero."""
-        return _zero_schedule(horizon)

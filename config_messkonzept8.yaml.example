@@ -10,7 +10,7 @@
 # The heat pump circuit gets the cheaper "Wärmepumpentarif" (a fixed off-peak
 # rate granted by the utility for separately-metered heat pumps).
 # The household circuit gets the Tibber dynamic tariff.
-# The grid connection has an export tariff for feeding PV into the grid.
+# The grid connection has a feed-in tariff for the PV energy fed into the grid.
 #
 # To use this example:
 #   1. Copy to config.yaml (already gitignored)
@@ -28,16 +28,19 @@ backends:
     token: !secret ha_token
 
 # ---------------------------------------------------------------------------
-# Tariffs — pricing models referenced by name from devices
+# Tariffs — purchase tariffs (direction: import, the default) and feed-in
+# tariffs (direction: export).  The meters name them (import_tariff: /
+# export_tariff:); the devices behind a meter are billed on its tariffs.
 # ---------------------------------------------------------------------------
 
 tariffs:
 
   # Feed-in tariff: fixed remuneration for PV energy exported to the grid.
-  # Declared on the main grid meter so the optimizer can account for revenue.
+  # The main grid meter names it, so every kWh fed in is paid with it.
   export_tariff:
     type: flat_rate
-    export_price_eur_per_kwh: 0.082        # adjust to your actual feed-in rate
+    direction: export
+    price_eur_per_kwh: 0.082               # adjust to your actual feed-in rate
 
   # Household tariff: Tibber dynamic spot pricing billed to the household
   # sub-circuit (Z2), read straight from the Tibber API.
@@ -51,7 +54,7 @@ tariffs:
   # Lower than the household tariff — that's the value of Messkonzept 8.
   heatpump_tariff:
     type: flat_rate
-    import_price_eur_per_kwh: 0.150        # adjust to your actual Wärmepumpe rate
+    price_eur_per_kwh: 0.150               # adjust to your actual Wärmepumpe rate
 
 # ---------------------------------------------------------------------------
 # Devices — every meter and load in the energy system
@@ -92,7 +95,8 @@ devices:
     # type: tasmota
     # host: 192.168.1.51
     # profile: iskra_mt175
-    tariff: export_tariff
+    import_tariff: household_tariff   # purchase tariff at the grid connection
+    export_tariff: export_tariff      # every kWh fed in is paid with this
     # Optional grid connection limit (e.g. main fuse / connection agreement).
     # The planner keeps planned import below it; the control loop enforces it
     # every tick by curtailing flexible loads (battery charging, EV instant
@@ -120,11 +124,14 @@ devices:
     # type: tibber_local
     # host: 192.168.1.52
     # password: !secret tibber_pulse_password
-    tariff: household_tariff
+    import_tariff: household_tariff
+    # The default meter: devices outside the metering tree (chargers, loads
+    # without metered_by:) are billed on its tariffs.
+    default: true
 
-  # HP — Heat pump consumption (Messkonzept 8 derived value).
+  # HP — the heat pump circuit: a difference meter with its own tariff.
   #
-  # Power is NOT directly metered.  It is derived as:
+  # Its power is NOT directly metered.  It is derived as:
   #   heatpump_power = Z1.import − Z2.import
   #
   # We use minuend_field: "extra.import_w" to access the GROSS import from
@@ -133,8 +140,8 @@ devices:
   #
   # min_w: 0.0 clamps the result to ≥ 0 to handle small transient errors
   # where Z2 reads slightly higher than Z1 due to polling time differences.
-  heatpump:
-    category: consumer
+  heatpump_meter:
+    category: meter
     type: differential
     metered_by: main_grid_meter
     minuend: main_grid_meter
@@ -142,7 +149,17 @@ devices:
     subtrahend: household_meter
     subtrahend_field: "power_w"
     min_w: 0.0
-    tariff: heatpump_tariff
+    import_tariff: heatpump_tariff
+
+  # The heat pump behind it, billed on the heat pump tariff.
+  heatpump:
+    category: consumer
+    type: differential
+    metered_by: heatpump_meter
+    minuend: main_grid_meter
+    minuend_field: "extra.import_w"
+    subtrahend: household_meter
+    min_w: 0.0
 
   # A battery behind the household meter (uncomment and adapt):
   # home_battery:

@@ -38,12 +38,19 @@ from ..core.device_model import (
     file_keys,
 )
 from ..core.plugin_registry import BuildContext
+from ..core.power_charge import validate_tariffs
 from ..core.registry import DeviceRegistry
 from ..core.tariff import TariffModel
+from ..core.tariff_resolution import EXPORT, IMPORT, TariffResolution
 from ..core.topology import TopologyNode, build_topology
 from ..plugins import registry as plugin_registry
 from ..plugins._homeassistant.client import HAClient
-from .config_validation import forecast_errors, learning_errors, tariff_build_order
+from .config_validation import (
+    forecast_errors,
+    learning_errors,
+    tariff_build_order,
+    tariff_ref_errors,
+)
 from .forecast_config import effective_forecast_configs
 
 _log = logging.getLogger(__name__)
@@ -228,9 +235,12 @@ def validate_plugins(
                                        plugin=spec.type))
         errors.extend(forecast_errors(spec))
         errors.extend(learning_errors(spec))
-        if spec.tariff is not None and tariffs is not None and spec.tariff not in tariffs:
-            errors.append(f"{where}: tariff {spec.tariff!r} is not a configured tariff "
-                          f"(one of {', '.join(tariffs) or 'none'})")
+        if tariffs is not None:
+            for direction in (IMPORT, EXPORT):
+                key = f"{direction}_tariff"
+                if (tariff_id := getattr(spec, key)) is not None:
+                    errors.extend(f"{where}: {p}" for p in
+                                  tariff_ref_errors(key, tariff_id, direction, tariffs))
         provided = info.provides | set(spec.capabilities)
         missing = CATEGORY_SCHEMAS[spec.category].required_capabilities - provided
         for cap in sorted(missing, key=lambda c: c.value):
@@ -238,6 +248,10 @@ def validate_plugins(
                     if cap in info.bindable else "")
             errors.append(f"{where}: category {spec.category.value!r} requires capability "
                           f"{cap.value!r}, which plugin {spec.type!r} does not provide{hint}")
+    if tariffs is not None:
+        # Power charges belong to the site's purchase tariff (the default meter's).
+        site = TariffResolution(devices, tariffs).site_import_tariff
+        errors.extend(validate_tariffs(tariffs, site))
     if errors:
         raise DeviceConfigError(errors)
 

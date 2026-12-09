@@ -1,6 +1,6 @@
 """EntsoeTariff — ENTSO-E day-ahead spot price plus fees, taxes and VAT.
 
-Import price per market time unit (15 or 60 minutes)::
+Purchase price (``direction: import``) per market time unit (15 or 60 minutes)::
 
     price = (spot + markup + grid_fee + taxes) × (1 + vat)
 
@@ -9,11 +9,8 @@ three surcharges are in EUR/kWh, ``vat`` is a fraction (0.19 = 19 %).  VAT
 is applied to the whole sum, so also to the spot part and also when the
 sum is negative (a negative price stays negative, by the VAT factor).
 
-Export (feed-in) price:
-
-* ``none`` — nothing is paid (0),
-* ``spot`` — ``spot × factor + offset`` (no fees, taxes or VAT),
-* ``fixed`` — a constant ``price_eur_per_kwh``.
+Feed-in price (``direction: export``): ``spot × factor + offset`` (no fees,
+taxes or VAT).
 
 The schedule covers the published prices only (today and, from about
 13:00 CET, tomorrow); the server extends it with estimated prices beyond
@@ -61,18 +58,14 @@ class Formula:
 
 
 @dataclass(frozen=True)
-class ExportRule:
-    type: str = "none"              # none | spot | fixed
+class FeedIn:
+    """The feed-in price of a feed-in tariff (``direction: export``)."""
+
     factor: float = 1.0
     offset_eur_per_kwh: float = 0.0
-    price_eur_per_kwh: float = 0.0
 
-    def export_price(self, spot: float) -> float:
-        if self.type == "spot":
-            return spot * self.factor + self.offset_eur_per_kwh
-        if self.type == "fixed":
-            return self.price_eur_per_kwh
-        return 0.0
+    def price(self, spot: float) -> float:
+        return spot * self.factor + self.offset_eur_per_kwh
 
 
 def _hourly(horizon: timedelta, price: float) -> list[TariffPoint]:
@@ -90,13 +83,16 @@ class EntsoeTariff:
         tariff_id: str,
         api: EntsoeApi,
         formula: Formula | None = None,
-        export: ExportRule | None = None,
+        feed_in: FeedIn | None = None,
         history: ZoneMarketHistory | None = None,
     ) -> None:
+        """A purchase tariff priced by *formula*, or with *feed_in* a feed-in
+        tariff priced by it."""
         self._tariff_id = tariff_id
         self._api = api
         self._formula = formula or Formula()
-        self._export = export or ExportRule()
+        self._feed_in = feed_in
+        self.direction = "export" if feed_in is not None else "import"
         self._history = history
         self._history_required = False
         self._history_next: datetime | None = None
@@ -126,35 +122,25 @@ class EntsoeTariff:
                 return cur.price_eur_per_kwh
         return None
 
-    async def price_at(self, dt: datetime) -> float:
-        """Import price of the slot containing *dt* (0.0 when unknown)."""
-        spot = await self._spot_at(dt)
-        return 0.0 if spot is None else self._formula.import_price(spot)
+    def _price(self, spot: float) -> float:
+        if self._feed_in is not None:
+            return self._feed_in.price(spot)
+        return self._formula.import_price(spot)
 
-    async def export_price_at(self, dt: datetime) -> float:
-        if self._export.type != "spot":
-            return self._export.export_price(0.0)
+    async def price_at(self, dt: datetime) -> float:
+        """Price of the slot containing *dt* (0.0 when unknown)."""
         spot = await self._spot_at(dt)
-        return 0.0 if spot is None else self._export.export_price(spot)
+        return 0.0 if spot is None else self._price(spot)
 
     async def price_schedule(self, horizon: timedelta) -> list[TariffPoint]:
         points = await self._spot()
         if not points:
-            _log.warning("Tariff %r: no ENTSO-E prices available — returning zero schedule",
-                         self._tariff_id)
+            if self._feed_in is None:
+                _log.warning("Tariff %r: no ENTSO-E prices available — returning zero schedule",
+                             self._tariff_id)
             return _hourly(horizon, 0.0)
         return [TariffPoint(timestamp=p.timestamp,
-                            price_eur_per_kwh=self._formula.import_price(p.price_eur_per_kwh))
-                for p in points]
-
-    async def export_price_schedule(self, horizon: timedelta) -> list[TariffPoint]:
-        if self._export.type != "spot":
-            return _hourly(horizon, self._export.export_price(0.0))
-        points = await self._spot()
-        if not points:
-            return _hourly(horizon, 0.0)
-        return [TariffPoint(timestamp=p.timestamp,
-                            price_eur_per_kwh=self._export.export_price(p.price_eur_per_kwh))
+                            price_eur_per_kwh=self._price(p.price_eur_per_kwh))
                 for p in points]
 
     async def market_history(

@@ -24,7 +24,7 @@ from nornwatt.plugins.entsoe.api import (
     parse_a44,
     zone_eic,
 )
-from nornwatt.plugins.entsoe.tariff import EntsoeTariff, ExportRule, Formula
+from nornwatt.plugins.entsoe.tariff import EntsoeTariff, FeedIn, Formula
 from nornwatt.plugins.time_of_use.schedule import parse_schedule
 from nornwatt.plugins.time_of_use.tariff import TimeOfUseTariff
 
@@ -187,11 +187,9 @@ def test_formula_vat_applies_to_the_whole_sum() -> None:
     assert Formula().import_price(0.1) == pytest.approx(0.1)
 
 
-def test_export_rules() -> None:
-    assert ExportRule().export_price(0.1) == 0.0
-    assert ExportRule(type="spot", factor=0.9, offset_eur_per_kwh=-0.01).export_price(0.1) == \
-        pytest.approx(0.08)
-    assert ExportRule(type="fixed", price_eur_per_kwh=0.08).export_price(0.5) == 0.08
+def test_feed_in_price() -> None:
+    assert FeedIn().price(0.1) == pytest.approx(0.1)
+    assert FeedIn(factor=0.9, offset_eur_per_kwh=-0.01).price(0.1) == pytest.approx(0.08)
 
 
 # ---------------------------------------------------------------------------
@@ -219,27 +217,30 @@ FORMULA = Formula(markup_eur_per_kwh=0.025, grid_fee_eur_per_kwh=0.09,
 
 async def test_tariff_schedule_and_lookup() -> None:
     start = _utc("2026-11-25T23:00")
-    tariff = EntsoeTariff("household", _FakeApi(_spot(start, [0.1, -0.05])), FORMULA,
-                          ExportRule(type="spot"))
+    tariff = EntsoeTariff("household", _FakeApi(_spot(start, [0.1, -0.05])), FORMULA)
     assert isinstance(tariff, TariffModel)
+    assert tariff.direction == "import"
     sched = await tariff.price_schedule(timedelta(hours=24))
     assert [p.timestamp for p in sched] == [start, start + timedelta(minutes=15)]
     assert [p.price_eur_per_kwh for p in sched] == pytest.approx([0.30345, 0.12495])
     assert await tariff.price_at(start + timedelta(minutes=20)) == pytest.approx(0.12495)
     assert await tariff.price_at(start + timedelta(minutes=30)) == 0.0   # beyond the prices
-    export = await tariff.export_price_schedule(timedelta(hours=24))
-    assert [p.price_eur_per_kwh for p in export] == pytest.approx([0.1, -0.05])
-    assert await tariff.export_price_at(start) == pytest.approx(0.1)
+
+
+async def test_feed_in_tariff_is_spot_times_factor_plus_offset() -> None:
+    start = _utc("2026-11-25T23:00")
+    tariff = EntsoeTariff("feed_in", _FakeApi(_spot(start, [0.1, -0.05])), FORMULA,
+                          feed_in=FeedIn(factor=0.9, offset_eur_per_kwh=-0.01))
+    assert tariff.direction == "export"
+    sched = await tariff.price_schedule(timedelta(hours=24))
+    assert [p.price_eur_per_kwh for p in sched] == pytest.approx([0.08, -0.055])
+    assert await tariff.price_at(start) == pytest.approx(0.08)
 
 
 async def test_tariff_without_prices_returns_a_zero_schedule() -> None:
-    tariff = EntsoeTariff("household", _FakeApi(None), FORMULA,
-                          ExportRule(type="fixed", price_eur_per_kwh=0.08))
+    tariff = EntsoeTariff("household", _FakeApi(None), FORMULA)
     sched = await tariff.price_schedule(timedelta(hours=3))
     assert sched and {p.price_eur_per_kwh for p in sched} == {0.0}
-    # The fixed feed-in price does not depend on the spot prices.
-    export = await tariff.export_price_schedule(timedelta(hours=3))
-    assert {p.price_eur_per_kwh for p in export} == {0.08}
 
 
 async def test_time_of_use_grid_fees_on_top() -> None:
@@ -361,41 +362,47 @@ def test_issue_example_loads(tmp_path) -> None:
               grid_fee_eur_per_kwh: 0.09
               taxes_eur_per_kwh: 0.04
               vat: 0.19
-            export:
-              type: spot
-              factor: 1.0
-            default: true
+          feed_in:
+            type: entsoe
+            direction: export
+            zone: DE-LU
+            token: abc
+            factor: 0.9
     """))
     cfg = YamlConfigLoader(config).load()
     _, tariffs, _ = build(cfg)
     tariff = tariffs["household"]
     assert isinstance(tariff, EntsoeTariff)
     assert tariff._formula == FORMULA
-    assert tariff._export == ExportRule(type="spot")
+    assert tariff.direction == "import"
+    assert tariffs["feed_in"]._feed_in == FeedIn(factor=0.9)
+    assert (cfg.default_tariff_id, cfg.feed_in_tariff_id) == ("household", "feed_in")
 
 
 def test_config_errors() -> None:
     errors = validate_sections({"tariffs": {
         "a": {"type": "entsoe", "zone": "XX", "token": "t"},
         "b": {"type": "entsoe", "zone": "BE", "token": "t", "formula": {"vat": 19}},
-        "c": {"type": "entsoe", "zone": "NL", "token": "t", "export": {"type": "market"}},
+        "c": {"type": "entsoe", "zone": "NL", "token": "t", "factor": 0.9},
         "d": {"type": "entsoe", "token": "t"},
+        "e": {"type": "entsoe", "zone": "NL", "token": "t", "direction": "export",
+              "formula": {"vat": 0.19}},
     }})
     text = "\n".join(errors)
     assert "tariffs: a: zone" in text
     assert "tariffs: b: formula" in text and "vat" in text
-    assert "tariffs: c: export" in text
+    assert "tariffs: c: factor is only for feed-in tariffs" in text
+    assert "tariffs: e: formula is only for purchase tariffs" in text
     assert "'zone' is required" in text
 
 
 async def test_current_feed_in_price_is_the_slot_in_force_now() -> None:
     """Spot schedules start at midnight; the PV opportunity price is now's."""
-    from nornwatt.server import _current_export_price
+    from nornwatt.core.tariff import feed_in_price_now
 
     now = datetime.now(UTC).replace(second=0, microsecond=0)
     slot = now - timedelta(minutes=now.minute % 15)
     start = slot - timedelta(hours=2)
     prices = [0.05] * 8 + [0.12] + [0.07] * 8          # index 8 = the slot now
-    tariff = EntsoeTariff("household", _FakeApi(_spot(start, prices)), FORMULA,
-                          ExportRule(type="spot"))
-    assert await _current_export_price({"household": tariff}) == pytest.approx(0.12)
+    tariff = EntsoeTariff("feed_in", _FakeApi(_spot(start, prices)), FORMULA, feed_in=FeedIn())
+    assert await feed_in_price_now({"feed_in": tariff}, "feed_in") == pytest.approx(0.12)

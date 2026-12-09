@@ -45,7 +45,9 @@ def _context() -> OptimizationContext:
             device_id="cooler", unit="°C", direction="reduces", rated_power_kw=0.15,
             bottom_threshold=18.0, top_threshold=20.5, active_rate_per_h=0.417,
             drift_rate_per_h=0.185)],
-        tariffs={"grid": FlatRateTariff("grid", 0.30, export_price_eur_per_kwh=0.08)},
+        tariffs={"grid": FlatRateTariff("grid", 0.30),
+                 "feed_in": FlatRateTariff("feed_in", 0.08, direction="export")},
+        feed_in_tariff_id="feed_in",
         forecasts={
             ForecastQuantity.PRICE: _series(PRICES),
             ForecastQuantity.CONSUMPTION: _series([0.8] * 26),
@@ -86,14 +88,38 @@ async def test_recorded_inputs_make_the_same_plan_again() -> None:
 
 async def test_recorded_tariff_serves_other_horizons_from_the_longest() -> None:
     recorder = PlanRecorder(_context())
-    tariff = recorder.context.tariffs["grid"]
-    await tariff.export_price_schedule(timedelta(hours=24))
+    tariff = recorder.context.tariffs["feed_in"]
+    await tariff.price_schedule(timedelta(hours=24))
     context, _ = load_inputs(recorder.dump())
-    recorded = context.tariffs["grid"]
-    assert len(await recorded.export_price_schedule(timedelta(hours=24))) >= 24
-    shorter = await recorded.export_price_schedule(timedelta(hours=6))
+    recorded = context.tariffs["feed_in"]
+    assert recorded.direction == "export"
+    assert context.feed_in_tariff_id == "feed_in"
+    assert len(await recorded.price_schedule(timedelta(hours=24))) >= 24
+    shorter = await recorded.price_schedule(timedelta(hours=6))
     assert 0 < len(shorter) <= 7
-    assert await recorded.price_schedule(timedelta(hours=24)) == []  # never asked: nothing recorded
+    # Never asked: nothing recorded.
+    assert await context.tariffs["grid"].price_schedule(timedelta(hours=24)) == []
+
+
+async def test_inputs_recorded_before_feed_in_tariffs_take_the_old_rule() -> None:
+    """Old recordings have an import and an export schedule per tariff; the
+    first tariff with a feed-in price paid the feed-in."""
+    pts = [{"timestamp": "2026-06-01T00:00:00Z", "price_eur_per_kwh": p} for p in (0.0,)]
+    paid = [{"timestamp": "2026-06-01T00:00:00Z", "price_eur_per_kwh": 0.082}]
+    data = recorder_dump = PlanRecorder(_context()).dump()
+    recorder_dump["context"].pop("feed_in_tariff_id")
+    recorder_dump["context"]["tariffs"] = {
+        "household": {"import": {"86400": [{**pts[0], "price_eur_per_kwh": 0.3}]},
+                      "export": {"86400": pts}},
+        "grid": {"import": {"86400": pts}, "export": {"86400": paid}},
+    }
+    context, _ = load_inputs(data)
+    assert context.feed_in_tariff_id == "grid:feed_in"
+    feed_in = context.tariffs["grid:feed_in"]
+    assert feed_in.direction == "export"
+    assert [p.price_eur_per_kwh for p in await feed_in.price_schedule(timedelta(hours=24))] == [0.082]
+    assert [p.price_eur_per_kwh for p in
+            await context.tariffs["household"].price_schedule(timedelta(hours=24))] == [0.3]
 
 
 async def test_unknown_format_is_refused() -> None:

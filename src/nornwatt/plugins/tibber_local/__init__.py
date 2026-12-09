@@ -31,7 +31,7 @@ Example config::
       - id: household_meter
         category: meter
         type: tibber_local
-        tariff: household
+        metered_by: main_grid_meter
         host: 192.168.1.21             # or tibber-bridge.lan
         password: !secret tibber_pulse_password
         node_id: 1                     # optional, default 1

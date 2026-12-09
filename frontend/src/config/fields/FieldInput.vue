@@ -1,7 +1,8 @@
 <script>
-import { defineComponent, computed } from 'vue'
+import { defineComponent, computed, inject } from 'vue'
 import { useConfig } from '../useConfig.js'
 import { hasNestedFields, itemLabelOf } from './items.js'
+import { FORM_SCOPE } from './scope.js'
 
 // Which editor a spec gets.  Everything that edits a config value goes
 // through here, so a new kind of value needs one new editor component and one
@@ -56,13 +57,18 @@ export default defineComponent({
     const deviceOptions = computed(() => cfg.devices.value
       .filter(d => d.id !== props.selfId && (props.spec.ref.includes('*') || props.spec.ref.includes(d.category)))
       .map(d => ({ value: d.id, label: `${d.label} (${d.id})` })))
-    const tariffOptions = computed(() => cfg.tariffs.value.map(t => ({ value: t, label: t })))
-    // An unset device tariff means the default tariff; an unset base tariff
-    // (a time-of-use tariff on top of another one) means none.
-    const defaultTariff = computed(() => (props.spec.widget === 'base_tariff' ? null : cfg.defaultTariff.value))
+    // Tariffs of the direction the field takes: its own (spec.tariff 'import' /
+    // 'export'), or for the base of a tariff the direction of that tariff.
+    const scope = inject(FORM_SCOPE, null)
+    const tariffDirection = computed(() => (props.spec.widget === 'base_tariff'
+      ? (scope?.lookup('direction') ?? 'import')
+      : (typeof props.spec.tariff === 'string' ? props.spec.tariff : null)))
+    const tariffOptions = computed(() => cfg.tariffEntries.value
+      .filter(t => !tariffDirection.value || t.direction === tariffDirection.value)
+      .map(t => ({ value: t.id, label: t.id })))
     const set = (v) => emit('update:modelValue', v)
     const itemLabel = computed(() => itemLabelOf(props.spec, editor.value === 'table' ? 'row' : 'item'))
-    return { cfg, editor, deviceOptions, tariffOptions, defaultTariff, set, itemLabel }
+    return { cfg, editor, deviceOptions, tariffOptions, set, itemLabel }
   },
 })
 </script>
@@ -79,7 +85,7 @@ export default defineComponent({
   <CardListEditor v-else-if="editor === 'cards'" :spec="spec" :model-value="modelValue" :self-id="selfId" @update:model-value="set" />
   <PluginEditor v-else-if="editor === 'plugin'" :kind="spec.plugin" scope="device" optional :model-value="modelValue" @update:model-value="set" />
   <OptionSelect v-else-if="editor === 'device'" :options="deviceOptions" :model-value="modelValue" :aria-label="ariaLabel" @update:model-value="set" />
-  <OptionSelect v-else-if="editor === 'tariff'" :options="tariffOptions" :default-value="defaultTariff" :model-value="modelValue" :aria-label="ariaLabel" @update:model-value="set" />
+  <OptionSelect v-else-if="editor === 'tariff'" :options="tariffOptions" :none="spec.none_label ?? '— none'" :model-value="modelValue" :aria-label="ariaLabel" @update:model-value="set" />
   <TableEditor v-else-if="editor === 'table'" :fields="spec.items.fields" :item-label="itemLabel" :model-value="modelValue" :self-id="selfId" @update:model-value="set" />
   <ListEditor v-else-if="editor === 'list'" :item="spec.items" :item-label="itemLabel" :model-value="modelValue" :self-id="selfId" @update:model-value="set" />
   <MapEditor v-else-if="editor === 'map'" :value-spec="spec.values" :key-spec="spec.keys ?? null" :item-label="itemLabel" :model-value="modelValue" @update:model-value="set" />

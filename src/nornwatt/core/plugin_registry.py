@@ -133,6 +133,8 @@ class ServicePluginInfo:
     validator: Callable[[Mapping[str, Any]], list[str]] | None = None
     """Checks of the whole entry beyond its single settings (e.g. overlapping
     time windows); returns the problems.  Only run when the settings are valid."""
+    directions: tuple[str, ...] = ()
+    """Tariffs: ``import`` (purchase) and / or ``export`` (feed-in)."""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -140,6 +142,7 @@ class ServicePluginInfo:
             "title": self.title or humanize(self.type_name),
             "description": self.description,
             "scopes": list(self.scopes),
+            "directions": list(self.directions),
             "settings": (
                 None if self.settings is None else specs_to_dict(self.settings)
             ),
@@ -302,11 +305,18 @@ class PluginRegistry:
         description: str = "",
         title: str = "",
         validator: Callable[[Mapping[str, Any]], list[str]] | None = None,
+        directions: tuple[str, ...] = ("import",),
     ) -> None:
-        """Register *factory* for tariffs with ``type: <type_name>``."""
+        """Register *factory* for tariffs with ``type: <type_name>``.
+
+        *directions*: what the type can be — ``import`` (a purchase tariff)
+        and / or ``export`` (a feed-in tariff).  Settings for one direction
+        only say so with ``when={"direction": …}``.
+        """
         self._tariff[type_name] = factory
         self._tariff_info[type_name] = ServicePluginInfo(
-            type_name, settings, description, title=title, validator=validator
+            type_name, settings, description, title=title, validator=validator,
+            directions=tuple(directions),
         )
 
     def register_forecast(

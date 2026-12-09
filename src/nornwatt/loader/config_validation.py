@@ -22,7 +22,7 @@ from ..core.config_schema import (
     THERMAL_LEARNING,
 )
 from ..core.device_model import DeviceSpec, ParamSpec, check_fields
-from ..core.power_charge import validate_tariffs
+from ..core.tariff_resolution import EXPORT, IMPORT, tariff_direction
 from ..plugins import registry as plugin_registry
 from ..plugins.learned import LEARNING_OPTIONS
 
@@ -68,6 +68,8 @@ def plugin_entry_errors(
     specs = {**info.settings, **(common or {})}
     values = {k: v for k, v in cfg.items() if k != "type"}
     errors = [f"{where}: {p}" for p in check_fields(values, specs, what="setting")]
+    if kind == "tariff":
+        errors.extend(f"{where}: {p}" for p in _direction_errors(info, values, specs))
     if not errors and info.validator is not None:
         errors.extend(f"{where}: {p}" for p in info.validator(values))
     # Nested plugin configurations (a learned forecast's fallback).
@@ -76,6 +78,25 @@ def plugin_entry_errors(
             errors.extend(plugin_entry_errors(f"{where}: {name}", values[name], spec.plugin,
                                               scope="device" if spec.plugin == "forecast" else ""))
     return errors
+
+
+_KIND = {IMPORT: "purchase", EXPORT: "feed-in"}
+
+
+def _direction_errors(info: Any, values: Mapping[str, Any], specs: Mapping[str, ParamSpec]) -> list[str]:
+    """A tariff's direction must be one its type offers, and its settings
+    must be for that direction."""
+    direction = tariff_direction(values)
+    if direction not in info.directions:
+        offered = " or ".join(f"a {_KIND[d]} tariff" for d in info.directions)
+        return [(f"type {info.type_name!r} cannot be a {_KIND[direction]} tariff "
+                 f"(only {offered})")]
+    return [
+        f"{name} is only for {_KIND[EXPORT if direction == IMPORT else IMPORT]} tariffs"
+        for name, value in values.items()
+        if value is not None and (spec := specs.get(name)) is not None
+        and spec.when and "direction" in spec.when and not spec.applies(values, specs)
+    ]
 
 
 def forecast_errors(spec: DeviceSpec) -> list[str]:
@@ -132,29 +153,43 @@ def validate_sections(raw: Mapping[str, Any]) -> list[str]:
                 scope=collection.scope, common=collection.common,
             ))
     tariffs = _entries(raw.get("tariffs")) or {}
-    defaults = [t for t, cfg in tariffs.items() if isinstance(cfg, Mapping) and cfg.get("default")]
-    if len(defaults) > 1:
-        errors.append(f"tariffs: only one tariff can be the default, found: {', '.join(defaults)}")
     errors.extend(_base_tariff_errors(tariffs))
-    # Power charges belong to the tariff at the grid connection: the default
-    # one, else the first (as the server picks it).
-    default_id = defaults[0] if defaults else next(iter(tariffs), None)
-    errors.extend(validate_tariffs(tariffs, default_id))
     dashboard_tariff = (raw.get("energy_dashboard") or {}).get("tariff") \
         if isinstance(raw.get("energy_dashboard"), Mapping) else None
-    if dashboard_tariff and dashboard_tariff not in tariffs:
-        errors.append(f"energy_dashboard: tariff {dashboard_tariff!r} is not a configured tariff")
+    if dashboard_tariff:
+        errors.extend(f"energy_dashboard: {p}" for p in
+                      tariff_ref_errors("tariff", dashboard_tariff, IMPORT, tariffs))
     return errors
 
 
+def tariff_ref_errors(key: str, tariff_id: Any, direction: str,
+                      tariffs: Mapping[str, Any]) -> list[str]:
+    """Problems of a reference *key*: *tariff_id* to a tariff of *direction*."""
+    if tariff_id not in tariffs:
+        known = ", ".join(t for t, c in tariffs.items() if tariff_direction(c) == direction)
+        return [(f"{key} {tariff_id!r} is not a configured {_KIND[direction]} tariff "
+                 f"(one of {known or 'none'})")]
+    if tariff_direction(tariffs[tariff_id]) != direction:
+        return [(f"{key} {tariff_id!r} is a {_KIND[tariff_direction(tariffs[tariff_id])]} "
+                 f"tariff, expected a {_KIND[direction]} tariff")]
+    return []
+
+
 def _base_tariff_errors(tariffs: Mapping[str, Any]) -> list[str]:
-    """A tariff's ``base`` must name another tariff, without a cycle."""
+    """A tariff's ``base`` must name another tariff of the same direction,
+    without a cycle."""
     bases = {t: cfg.get("base") for t, cfg in tariffs.items()
              if isinstance(cfg, Mapping) and cfg.get("base")}
     errors: list[str] = []
     for tariff_id, base in bases.items():
         if base not in tariffs:
             errors.append(f"tariffs: {tariff_id}: base tariff {base!r} is not a configured tariff")
+            continue
+        own, other = tariff_direction(tariffs[tariff_id]), tariff_direction(tariffs[base])
+        if own != other:
+            errors.append(f"tariffs: {tariff_id}: base tariff {base!r} is a {_KIND[other]} "
+                          f"tariff; a {_KIND[own]} tariff can only be added to a {_KIND[own]} "
+                          "tariff")
             continue
         seen = [tariff_id]
         cur = base

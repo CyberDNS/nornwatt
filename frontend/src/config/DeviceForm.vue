@@ -1,7 +1,7 @@
 <script>
 import { defineComponent, computed, reactive, ref, watch, onMounted } from 'vue'
 import FormShell from './FormShell.vue'
-import { useConfig, useConfigForm, clone } from './useConfig.js'
+import { useConfig, useConfigForm, clone, resolveTariff } from './useConfig.js'
 import { fetchHistoryImport, runHistoryImport, removeHistoryImport } from '../api.js'
 
 const CONNECTIONS = {
@@ -28,7 +28,8 @@ export default defineComponent({
     const isNew = props.device == null
     const readOnly = !!props.device?.imported
     const form = reactive(clone(props.device) ?? {
-      id: '', category: props.category ?? '', type: '', label: '', tariff: null,
+      id: '', category: props.category ?? '', type: '', label: '',
+      import_tariff: null, export_tariff: null, default: false,
       settings: {}, capabilities: {}, params: {},
       metered_by: null, controlled_by: null, included_in: null,
       forecast: null, learning: true, history: null, ha_discovery: true, control: null,
@@ -96,8 +97,65 @@ export default defineComponent({
     // Basics as specs, so they render like every other field.
     const basics = computed(() => ({
       label:  { kind: 'str', label: 'Name', description: 'Shown in the UI and in Home Assistant' },
-      tariff: { kind: 'str', tariff: true, label: 'Tariff', description: 'What this device\'s energy is billed on' },
     }))
+
+    // Tariffs (core/tariff_resolution.py): a meter names the tariffs of the
+    // devices behind it; another device may override them.
+    const isMeter = computed(() => form.category === 'meter')
+    const inherited = (direction) => {
+      // What it would be billed on without its own: its meter's, else the default meter's.
+      const devices = (cfg.file.value?.devices ?? []).filter(d => d.id !== form.id)
+      const self = { id: form.id || '\u0000new', category: form.category, metered_by: form.metered_by,
+                     default: form.default }
+      return resolveTariff([...devices, self], cfg.tariffEntries.value, self.id, direction)
+    }
+    const fromLabel = (direction) => {
+      const t = inherited(direction)
+      if (!t) return '— none'
+      return isMeter.value ? `— from the meter it is behind (${t})` : `— from its meter (${t})`
+    }
+    const tariffSpecs = computed(() => isMeter.value
+      ? {
+          import_tariff: { kind: 'str', tariff: 'import', label: 'Purchase tariff', none_label: fromLabel('import'),
+            description: 'What a kWh drawn from the grid costs for the devices behind this meter. '
+              + 'Left empty: the tariff of the meter it is behind' },
+          export_tariff: { kind: 'str', tariff: 'export', label: 'Feed-in tariff', none_label: fromLabel('export'),
+            description: gridConnection.value
+              ? 'What every kWh fed into the grid pays'
+              : 'The plan and the savings use only the feed-in tariff of the grid connection for now; '
+                + 'on a sub-meter it is checked and kept for later' },
+          default: { kind: 'bool', label: 'Default meter', default: false,
+            description: 'Devices behind no meter (e.g. chargers, loads without "Behind meter") are billed '
+              + 'on the tariffs of this meter. Without a default meter: those of the grid connection' },
+        }
+      : {
+          import_tariff: { kind: 'str', tariff: 'import', advanced: true, label: 'Purchase tariff (override)',
+            none_label: fromLabel('import'),
+            description: 'Only for special cases: bill this device on another purchase tariff than its meter\'s. '
+              + 'Usually the meter it is behind sets the tariff (e.g. a difference meter for a heat pump)' },
+          export_tariff: { kind: 'str', tariff: 'export', advanced: true, label: 'Feed-in tariff (override)',
+            none_label: fromLabel('export'),
+            description: 'Only for special cases, as the purchase tariff' },
+        })
+    const tariffValues = computed(() => ({
+      import_tariff: form.import_tariff ?? undefined,
+      export_tariff: form.export_tariff ?? undefined,
+      ...(isMeter.value ? { default: form.default || undefined } : {}),
+    }))
+    function setTariffs(v) {
+      form.import_tariff = v?.import_tariff ?? null
+      form.export_tariff = v?.export_tariff ?? null
+      form.default = isMeter.value && v?.default === true
+    }
+    // "More settings" at the end: Home Assistant, and on a device that is no
+    // meter its tariff overrides.
+    const moreSpecs = computed(() => (isMeter.value ? advancedSpecs : { ...tariffSpecs.value, ...advancedSpecs }))
+    const moreValues = computed(() => ({ ...(isMeter.value ? {} : tariffValues.value),
+                                         ha_discovery: form.ha_discovery === false ? false : undefined }))
+    function setMore(v) {
+      if (!isMeter.value) setTariffs(v)
+      form.ha_discovery = v?.ha_discovery !== false
+    }
 
     const capabilities = computed(() => {
       const cs = categorySchema.value
@@ -203,7 +261,7 @@ export default defineComponent({
 
     return { presets, preset, chosenPreset, applyPreset,
              cfg, schema, isNew, readOnly, form, categorySchema, plugins, plugin, basics, capabilities,
-             allBuiltIn, gridConnection,
+             allBuiltIn, gridConnection, isMeter, tariffSpecs, tariffValues, setTariffs, moreSpecs, moreValues, setMore,
              bindingSpecs, setBinding, connectionSpecs, connectionValues, setConnections,
              controlled, controlSpec,
              isBaseline, learningKind, showForecast, showLearning, advancedSpecs, idProblem, state, save, remove,
@@ -284,7 +342,6 @@ export default defineComponent({
           <div class="cfg-hint">{{ plugin?.description || 'How Nornwatt talks to the device.' }} · <code class="cfg-key">type{{ form.type ? ': ' + form.type : '' }}</code></div>
         </div>
         <SchemaField name="label" :spec="basics.label" :model-value="form.label || undefined" @update:model-value="form.label = $event ?? ''" />
-        <SchemaField name="tariff" :spec="basics.tariff" :model-value="form.tariff || undefined" @update:model-value="form.tariff = $event ?? null" />
         <SchemaField v-if="controlled" name="control" :spec="controlSpec" :model-value="form.control || undefined" @update:model-value="form.control = $event ?? null" />
       </div>
     </section>
@@ -329,6 +386,12 @@ export default defineComponent({
     <section v-if="Object.keys(connectionSpecs).length">
       <h3>Connections</h3>
       <SchemaForm :specs="connectionSpecs" :model-value="connectionValues" :self-id="form.id" @update:model-value="setConnections" />
+    </section>
+
+    <section v-if="isMeter">
+      <h3>Tariffs</h3>
+      <p class="cfg-hint">The devices behind this meter are billed on its tariffs.</p>
+      <SchemaForm :specs="tariffSpecs" :model-value="tariffValues" :self-id="form.id" @update:model-value="setTariffs" />
     </section>
 
     <section v-if="showForecast || showLearning">
@@ -395,7 +458,7 @@ export default defineComponent({
       </div>
     </section>
 
-    <SchemaForm v-if="categorySchema" :specs="advancedSpecs" :model-value="{ ha_discovery: form.ha_discovery === false ? false : undefined }"
-                @update:model-value="form.ha_discovery = $event?.ha_discovery !== false" />
+    <SchemaForm v-if="categorySchema" :specs="moreSpecs" :model-value="moreValues" :self-id="form.id"
+                @update:model-value="setMore" />
   </FormShell>
 </template>

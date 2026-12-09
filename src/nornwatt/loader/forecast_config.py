@@ -67,7 +67,7 @@ def default_learning_cfg(spec: DeviceSpec) -> dict[str, Any] | None:
 
 def effective_forecast_configs(app_config: AppConfig) -> dict[str, dict[str, Any]]:
     """Forecast config per device id, for every device that has one."""
-    default_tariff = app_config.default_tariff_id
+    tariff = app_config.tariff_resolution().import_tariff_of
     forecasts: dict[str, dict[str, Any]] = {}
     baselines = [s for s in app_config.devices.values() if is_baseline(s)]
     for device_id, spec in app_config.devices.items():
@@ -83,20 +83,17 @@ def effective_forecast_configs(app_config: AppConfig) -> dict[str, dict[str, Any
         # so its consumption is part of what the baseline measures.  Its own
         # forecast is added to the plan, so the baseline's learning takes its
         # history off, hour by hour.
-        own_tariff = spec.tariff or default_tariff
+        own_tariff = tariff(spec.id)
         entities = [
             str(other_fc["history_entity"])
             for other_id, other_fc in forecasts.items()
             if (other := app_config.devices[other_id]).type == VIRTUAL_TYPE
             and other_fc.get("type") == "learned" and other_fc.get("history_entity")
-            and (other.tariff or default_tariff) == own_tariff
+            and tariff(other.id) == own_tariff
         ]
         if entities:
             fc["subtract"] = list(dict.fromkeys(entities))
         forecasts[spec.id] = fc
-
-    def tariff(device_id: str) -> Any:
-        return app_config.devices[device_id].tariff or default_tariff
 
     def is_residual(fc: dict[str, Any]) -> bool:
         return fc.get("type") == "learned" and AUTO in (fc.get("subtract") or [])

@@ -71,7 +71,7 @@ POWER_CHARGES_SPEC = ParamSpec(
     advanced=True,
     description="Charges on the power drawn, measured as the 15-minute average at the grid "
                 "connection, e.g. Luxembourg's power reference or Flanders' capacity tariff. "
-                "Only on the default tariff",
+                "Only on the purchase tariff of the default meter",
     items=ParamSpec(dict, summary="{type}", fields={
         "type": ParamSpec(str, required=True, label="Kind",
                           description="What the charge is for: energy drawn above a threshold, "
@@ -209,11 +209,12 @@ def parse_power_charges(raw: Any) -> tuple[PowerCharges, list[str]]:
 
 
 def validate_tariffs(tariffs: Mapping[str, Any], default_id: str | None) -> list[str]:
-    """Only the default tariff may have ``power_charges`` (their content is
-    checked against ``POWER_CHARGES_SPEC`` with the other settings)."""
+    """Only the site's purchase tariff (the default meter's) may have
+    ``power_charges`` (their content is checked against ``POWER_CHARGES_SPEC``
+    with the other settings)."""
     return [
-        f"tariffs: {tariff_id}: power_charges: only the default tariff (the one at the "
-        "grid connection) can have power charges"
+        f"tariffs: {tariff_id}: power_charges: only the purchase tariff of the default meter "
+        "can have power charges"
         for tariff_id, cfg in (tariffs or {}).items()
         if isinstance(cfg, Mapping) and cfg.get("power_charges") and tariff_id != default_id
     ]
