@@ -107,13 +107,15 @@ def _float(d: dict[str, Any], key: str, default: float) -> float:
 
 def _build_tariff(tariff_id: str, cfg: dict[str, Any], ctx: BuildContext) -> object | None:
     from .api import get_api
+    from .history import get_history
     from .tariff import EntsoeTariff, ExportRule, Formula
 
     token = str(cfg.get("token") or "").strip()
     if not token:
         _log.warning("Tariff %r (entsoe): 'token' is required — skipping", tariff_id)
         return None
-    eic = zone_eic(str(cfg.get("zone") or ""))
+    zone = str(cfg.get("zone") or "").strip().upper()
+    eic = zone_eic(zone)
     if eic is None:
         _log.warning("Tariff %r (entsoe): unknown bidding zone %r — skipping",
                      tariff_id, cfg.get("zone"))
@@ -125,9 +127,11 @@ def _build_tariff(tariff_id: str, cfg: dict[str, Any], ctx: BuildContext) -> obj
         _log.warning("Tariff %r (entsoe): unknown export type %r — no feed-in payment",
                      tariff_id, export_type)
         export_type = "none"
+    api_url = str(cfg.get("api_url") or "").strip() or None
     return EntsoeTariff(
         tariff_id=tariff_id,
-        api=get_api(token, eic, str(cfg.get("api_url") or "").strip() or None),
+        api=get_api(token, eic, api_url),
+        history=get_history(token, eic, zone, ctx.data_dir, api_url),
         formula=Formula(
             markup_eur_per_kwh=_float(f, "markup_eur_per_kwh", 0.0),
             grid_fee_eur_per_kwh=_float(f, "grid_fee_eur_per_kwh", 0.0),

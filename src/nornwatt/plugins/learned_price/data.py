@@ -1,10 +1,12 @@
-"""The history a price model is learned from, kept on disk between restarts.
+"""The history a price model is learned from.
 
 ``ZoneHistory`` holds everything on one UTC grid that starts at ``start``:
 prices (the day-ahead result and the earlier auction) and ENTSO-E's load, wind and
-solar forecasts per quarter hour, the
+solar forecasts per quarter hour, copied from the zone's shared
+``entsoe.history.ZoneMarketHistory``, and the
 weather features per hour (one array per forecast age, plus the current
-forecast, which is not saved).  ``DayIndex`` turns the grid into the day
+forecast, which is not saved).  Only the weather is kept on disk here; the
+series are the shared history's.  ``DayIndex`` turns the grid into the day
 matrices the model works on (one row per market day, 96 columns by local time
 of day).
 """
@@ -19,6 +21,7 @@ from pathlib import Path
 import numpy as np
 
 from ...core.price_model import SLOTS
+from ..entsoe.history import MarketSeries
 
 _log = logging.getLogger(__name__)
 
@@ -33,12 +36,16 @@ _MAX_GAP = 4
 
 class ZoneHistory:
     def __init__(self, start: datetime, n_features: int, leads: tuple[int, ...]) -> None:
-        self.start = start.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
+        self._series = MarketSeries(start, SERIES)
+        self.start = self._series.start
         self.n_features = n_features
         self.leads = tuple(leads)
-        self.series: dict[str, np.ndarray] = {name: np.empty(0) for name in SERIES}
         self.weather: dict[int, np.ndarray] = {n: np.empty((0, n_features)) for n in leads}
         self.live = np.empty((0, n_features))
+
+    @property
+    def series(self) -> dict[str, np.ndarray]:
+        return self._series.arrays
 
     # ------------------------------------------------------------------ grid
 
@@ -55,8 +62,7 @@ class ZoneHistory:
         hours = int((end.astimezone(UTC) - self.start) / HOUR) + 1
         if hours <= self.hours:
             return
-        for name, arr in self.series.items():
-            self.series[name] = np.concatenate([arr, np.full(hours * 4 - len(arr), np.nan)])
+        self._series.resize(end)
         pad = np.full((hours - self.hours, self.n_features), np.nan)
         for n, arr in self.weather.items():
             self.weather[n] = np.concatenate([arr, pad])
@@ -68,9 +74,8 @@ class ZoneHistory:
         if drop <= 0:
             return
         drop = min(drop, self.hours)
-        self.start += drop * HOUR
-        for name, arr in self.series.items():
-            self.series[name] = arr[drop * 4:]
+        self._series.trim(self.start + drop * HOUR)
+        self.start = self._series.start
         for n, arr in self.weather.items():
             self.weather[n] = arr[drop:]
         self.live = self.live[drop:]
@@ -78,11 +83,7 @@ class ZoneHistory:
     # ------------------------------------------------------------------ data
 
     def put(self, name: str, values: dict[datetime, float]) -> None:
-        arr = self.series[name]
-        for ts, value in values.items():
-            i = round((ts - self.start) / STEP)
-            if 0 <= i < len(arr):
-                arr[i] = value
+        self._series.put(name, values)
 
     def put_weather(self, lead: int | None, first_hour: datetime, values: np.ndarray) -> None:
         """Weather features per hour from *first_hour* on; *lead* None is the current forecast."""
@@ -98,8 +99,7 @@ class ZoneHistory:
 
     def last(self, name: str) -> datetime | None:
         """Start of the last slot that has a value."""
-        valid = np.flatnonzero(~np.isnan(self.series[name]))
-        return self.start + int(valid[-1]) * STEP if len(valid) else None
+        return self._series.last(name)
 
     def last_weather(self) -> datetime | None:
         """The last hour every forecast age has."""
@@ -121,6 +121,7 @@ class ZoneHistory:
     # ----------------------------------------------------------- persistence
 
     def save(self, path: Path) -> None:
+        """Save the weather (the series are the shared market history's)."""
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             tmp = path.with_name(path.name + ".tmp")
@@ -129,7 +130,6 @@ class ZoneHistory:
             with tmp.open("wb") as fh:
                 np.savez_compressed(
                     fh, meta=np.array(json.dumps(meta)),
-                    **{name: arr.astype(np.float32) for name, arr in self.series.items()},
                     **{f"weather_{n}": arr.astype(np.float32) for n, arr in self.weather.items()},
                 )
             tmp.replace(path)
@@ -138,7 +138,11 @@ class ZoneHistory:
 
     @classmethod
     def load(cls, path: Path, n_features: int, leads: tuple[int, ...]) -> ZoneHistory | None:
-        """The saved history, or None when there is none or it was made for other inputs."""
+        """The saved history, or None when there is none or it was made for other inputs.
+
+        Files from before the series were shared also hold them; they are read
+        too.  Otherwise the series are empty until copied from the market history.
+        """
         if not path.exists():
             return None
         try:
@@ -147,12 +151,15 @@ class ZoneHistory:
                 if meta["n_features"] != n_features or tuple(meta["leads"]) != tuple(leads):
                     return None
                 hist = cls(datetime.fromisoformat(meta["start"]), n_features, leads)
-                hist.series = {name: data[name].astype(float) for name in SERIES}
                 hist.weather = {n: data[f"weather_{n}"].astype(float) for n in leads}
+                hours = len(hist.weather[leads[0]]) if leads else 0
+                hist._series.arrays = {
+                    name: data[name].astype(float) if name in data.files
+                    else np.full(hours * 4, np.nan) for name in SERIES}
         except Exception as exc:  # noqa: BLE001 — a broken file is fetched again
             _log.warning("could not read the price history %s: %s", path, exc)
             return None
-        hist.live = np.full((len(hist.series["price"]) // 4, n_features), np.nan)
+        hist.live = np.full((hours, n_features), np.nan)
         return hist
 
 
