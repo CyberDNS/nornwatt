@@ -74,7 +74,7 @@ function toggle(key: string) {
 
 const hasPrice = computed(() => chart.value?.shown.some(d => d.axis === 'price') ?? false)
 const height = computed(() => `${chartHeight(hasPrice.value)}px`)
-const hasOutlook = computed(() => (data.value?.outlook.length ?? 0) > 0 || (data.value?.price.outlook.length ?? 0) > 0)
+const hasOutlook = computed(() => data.value?.segments.some(s => s.kind === 'outlook') ?? false)
 
 const stepHint = computed(() => {
   const d = data.value

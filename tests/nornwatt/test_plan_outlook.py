@@ -6,6 +6,8 @@ import dataclasses
 from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 
+import pytest
+
 from nornwatt.assets.ev import build_goal_from_parts
 from nornwatt.core.models import (
     DeviceState,
@@ -225,6 +227,23 @@ async def test_every_flow_carries_the_power_of_each_device() -> None:
     # In the plan's steps the cooler is on or off, in the outlook it runs a share.
     assert {f.device_kw["cooler"] for f in plan.flows} <= {0.0, 0.15}
     assert any(0.0 < f.device_kw["cooler"] < 0.15 for f in plan.outlook)
+
+
+async def test_every_flow_carries_the_cars_planned_soc() -> None:
+    """``ev_soc_pct``: the car's SoC at the end of each step rises with the
+    planned charging and reaches the target by its time."""
+    target_by = NOW + timedelta(hours=10)
+    plan = await MilpHigsOptimizer(step_minutes=15).optimize(
+        _ctx([0.30] * 4 + [0.10] * 4 + [0.40] * 64, goal=_goal(target_by)))
+    flows = plan.flows + plan.outlook
+    socs = [f.ev_soc_pct["cp"] for f in flows]
+    assert all(b >= a for a, b in pairwise(socs))
+    for f, (before, after) in zip(flows[1:], pairwise(socs), strict=True):
+        if after > before + 0.05:
+            assert f.ev_kw.get("cp", 0.0) > 0
+    assert socs[0] >= 50.0
+    by = next(f for f in flows if f.timestep + timedelta(hours=f.hours) >= target_by)
+    assert by.ev_soc_pct["cp"] == pytest.approx(90.0, abs=1.0)
 
 
 # ── server: how far the outlook reaches ──────────────────────────────────────

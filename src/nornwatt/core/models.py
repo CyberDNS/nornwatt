@@ -518,6 +518,9 @@ class PlanFlow(BaseModel):
     and each threshold device's power (in an outlook step its rated power
     times the share of the step it runs).  Empty in plans made before it
     existed."""
+    ev_soc_pct: dict[str, float] = Field(default_factory=dict)
+    """Planned state of charge (%) of the car at each chargepoint device at
+    the END of this slot.  Empty in plans made before it existed."""
     secondary_kw: list[float] = Field(default_factory=list)
     """Separately billed loads (e.g. heat pump), one entry per load."""
     secondary_prices: list[float] = Field(default_factory=list)

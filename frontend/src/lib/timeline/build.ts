@@ -5,6 +5,7 @@
 import type { Axis, SeriesContext, SeriesDescriptor, TimelineData, Trace } from './types'
 import { withAlpha } from '../chartTheme'
 import { plotTime } from '../plotTime'
+import { seg } from './series'
 
 const Y: Record<Axis, string> = { kw: 'y', pct: 'y2', value: 'y2', price: 'y3' }
 
@@ -41,14 +42,6 @@ export function chartHeight(withPrice: boolean): number {
   return withPrice ? 380 : 290
 }
 
-/** Where the outlook begins (plot time), if the data has one. */
-function outlookStart(data: TimelineData): string | null {
-  const first = [data.outlook[0]?.t, data.price.outlook[0]?.t, data.pv_forecast?.outlook[0]?.t]
-    .filter((t): t is string => t != null)
-    .sort((a, b) => new Date(a).getTime() - new Date(b).getTime())[0]
-  return first ? plotTime(first) : null
-}
-
 export function buildTimeline(
   data: TimelineData,
   descriptors: SeriesDescriptor[],
@@ -72,8 +65,9 @@ export function buildTimeline(
     // the future lightly shaded (the outlook a little more).
     const now = plotTime(data.now)
     const end = plotTime(data.end)
-    const outlookFrom = outlookStart(data)
-    const planTo = outlookFrom ?? end
+    const outlook = seg(data, 'outlook')
+    const outlookFrom = outlook ? plotTime(outlook.start) : null
+    const planTo = data.plan_end ? plotTime(data.plan_end) : end
     const shade = (x0: string, x1: string, alpha: number) => shapes.push({
       type: 'rect', xref: 'x', yref: 'paper', x0, x1, y0: 0, y1: 1, layer: 'below', line: { width: 0 },
       fillcolor: withAlpha(ctx.colors.neutral, alpha) })
@@ -81,20 +75,20 @@ export function buildTimeline(
       x, xref: 'x', y: 1, yref: 'paper', yanchor: 'top', xanchor, xshift: xanchor === 'left' ? 4 : -4,
       text, showarrow: false, font: { size: 10, color: ctx.colors.neutral } })
     if (planTo > now) shade(now, planTo, 0.07)
-    if (outlookFrom && end > outlookFrom) shade(outlookFrom, end, 0.14)
+    if (outlookFrom && outlook && plotTime(outlook.end) > outlookFrom) shade(outlookFrom, plotTime(outlook.end), 0.14)
     shapes.push({ type: 'line', xref: 'x', yref: 'paper', x0: now, x1: now, y0: 0, y1: 1,
       line: { color: ctx.colors.neutral, width: 1.5 } })
     annotations.push({ x: now, xref: 'x', y: 1, yref: 'paper', yanchor: 'bottom', text: 'now', showarrow: false,
       font: { size: 10, color: ctx.colors.neutral } })
     if (plotTime(data.start) < now) label(now, 'measured', 'right')
-    // A device without a plan (only measured) has the time ahead, not a plan.
-    const planned = data.plan.length > 0 || (data.pv_forecast?.plan.length ?? 0) > 0
+    // A device without a plan of its own (only measured) has the time ahead, not a plan.
+    const planned = (seg(data, 'plan')?.rows ?? []).some(r => r.kw != null || r.pv_forecast_kw != null)
     if (planTo > now) label(now, planned ? 'plan' : 'ahead', 'left')
-    if (outlookFrom && end > outlookFrom) label(outlookFrom, 'outlook', 'left')
+    if (outlookFrom && outlook && plotTime(outlook.end) > outlookFrom) label(outlookFrom, 'outlook', 'left')
   }
   // The band a value is kept in.
-  if (second?.axis === 'value' && data.value) {
-    for (const y of [data.value.bottom, data.value.top]) {
+  if (second?.axis === 'value' && data.band) {
+    for (const y of [data.band.bottom, data.band.top]) {
       if (y == null) continue
       shapes.push({ type: 'line', xref: 'paper', x0: 0, x1: 1, yref: 'y2', y0: y, y1: y,
         line: { color: ctx.colors.home, width: 1, dash: 'dot' } })
@@ -121,14 +115,14 @@ export function buildTimeline(
   if (second) {
     layout.yaxis2 = second.axis === 'pct'
       ? { title: '%', overlaying: 'y', side: 'right', showgrid: false, range: [0, 105], tickvals: [0, 50, 100] }
-      : { title: data.value?.unit || 'value', overlaying: 'y', side: 'right', showgrid: false, nticks: 4 }
+      : { title: data.band?.unit || 'value', overlaying: 'y', side: 'right', showgrid: false, nticks: 4 }
   }
   if (hasPrice) {
     layout.yaxis3 = { title: 'ct/kWh', domain: PRICE_DOMAIN, anchor: 'x', nticks: 3, zeroline: false }
     // Which tariff's price (a heat pump on its own tariff shows its own).
-    if (data.price.tariff_label) {
+    if (data.tariff.label) {
       annotations.push({ x: 0, xref: 'paper', xanchor: 'left', xshift: 4, y: PRICE_DOMAIN[1], yref: 'paper', yanchor: 'top',
-        text: `Price · ${data.price.tariff_label}`, showarrow: false, font: { size: 10, color: ctx.colors.neutral } })
+        text: `Price · ${data.tariff.label}`, showarrow: false, font: { size: 10, color: ctx.colors.neutral } })
     }
   }
   return { traces, layout, shown }
