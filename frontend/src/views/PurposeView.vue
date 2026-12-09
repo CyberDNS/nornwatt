@@ -7,8 +7,7 @@ import { fetchControllable } from '../api.js'
 import ControllableDeviceCard from '../components/ControllableDeviceCard.vue'
 import DeviceCard from '../components/DeviceCard.vue'
 import DeviceSavings from '../components/DeviceSavings.vue'
-import PurposeForecast from '../components/PurposeForecast.vue'
-import PurposeHistory from '../components/PurposeHistory.vue'
+import DeviceTimeline from '../components/DeviceTimeline.vue'
 import TimeSection from '../components/TimeSection.vue'
 import { useDeviceEnergy } from '../composables/useDeviceEnergy'
 import { useLiveDevices } from '../composables/useLiveDevices'
@@ -19,9 +18,10 @@ import { fmt } from '../lib/format'
 import { controlLevel, purposeOf } from '../lib/purposes'
 
 // The devices with one purpose (heating and cooling, appliances), whether
-// Nornwatt runs them or only measures them, in the order of time like every
-// device page: what each does now, what is planned and expected (future),
-// what they consumed and what running them at the right time saved (past).
+// Nornwatt runs them or only measures them: their timeline on top (together
+// and each one), then in the order of time like every device page: what each
+// does now, what is planned (future), what running them at the right time
+// saved (past).
 // A plug and the device behind it are one device.
 const props = defineProps<{ purpose: 'heating_cooling' | 'appliance' }>()
 
@@ -31,6 +31,7 @@ const status = inject('status') as Ref<Status | null>
 const all = useLiveDevices(status, { primary: true })
 const live = computed(() => all.value.filter(d => purposeOf(d) === props.purpose))
 const { today } = useDeviceEnergy()
+const timelineDevices = computed(() => live.value.map(d => ({ device_id: d.device_id, category: d.category, label: d.label })))
 /** The devices Nornwatt plans: only they can have saved something. */
 const run = computed(() => live.value.filter(d => controlLevel(d) !== 'measured'))
 
@@ -85,6 +86,8 @@ const empty = computed(() => loaded.value && status.value != null && !live.value
 <template>
   <div>
     <template v-if="live.length">
+      <DeviceTimeline :devices="timelineDevices" />
+
       <TimeSection when="now">
         <div class="dev-cards full">
           <DeviceCard
@@ -99,14 +102,16 @@ const empty = computed(() => loaded.value && status.value != null && !live.value
           <h3>Plan</h3>
           <p class="panel-hint">{{ words.plan }}</p>
           <div class="ctrl-list">
-            <ControllableDeviceCard v-for="d in planned" :key="d.device_id" :device="d" :to="deviceLink(d)" />
+            <ControllableDeviceCard v-for="d in planned" :key="d.device_id" :device="d" :to="deviceLink(d)" :chart="false" />
           </div>
         </div>
-        <PurposeForecast :devices="live" :planned="planned" />
+        <p v-else class="section-note" data-testid="purpose-plan-none">
+          Nornwatt plans none of these devices. What they are expected to consume is in the timeline above
+          (the layer "Expected consumption").
+        </p>
       </TimeSection>
 
       <TimeSection when="past" :hint="run.length ? words.past : 'what they consumed'">
-        <PurposeHistory :devices="live" />
         <DeviceSavings
           v-for="d in run" :key="d.device_id" :group="d.device_id" :anchor="'saved-' + d.device_id"
           :title="(d.label ?? d.device_id) + ': what it saved'"
@@ -115,7 +120,7 @@ const empty = computed(() => loaded.value && status.value != null && !live.value
           <b>What they saved:</b> Nornwatt only measures these devices. It decides nothing here, so there is nothing it
           could have saved.
         </p>
-        <p class="footnote">Each device's own history and what was learned about it are on its page.</p>
+        <p class="footnote">What was learned about each device is on its page.</p>
       </TimeSection>
     </template>
 

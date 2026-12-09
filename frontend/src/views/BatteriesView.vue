@@ -6,6 +6,7 @@ import { fetchControllable, fetchLedger, setLedgerBasis } from '../api.js'
 import ControllableDeviceCard from '../components/ControllableDeviceCard.vue'
 import DeviceCard from '../components/DeviceCard.vue'
 import DeviceSavings from '../components/DeviceSavings.vue'
+import DeviceTimeline from '../components/DeviceTimeline.vue'
 import TimeSection from '../components/TimeSection.vue'
 import { deviceLink } from '../lib/deviceLinks'
 import { energyLine } from '../lib/energy'
@@ -14,12 +15,14 @@ import { useLiveDevices } from '../composables/useLiveDevices'
 import { labelOf, planVersion } from '../composables/useStatus.js'
 import { fmt } from '../lib/format'
 
-// Batteries: live state, what the plan does with them next, and the ledger
-// (how much energy is stored and what it cost to put there).
+// Batteries: their timeline on top (together and each one), live state, what
+// the plan does with them next, and the ledger (how much energy is stored and
+// what it cost to put there).
 const status = inject('status') as Ref<Status | null>
 const refreshStatus = inject('refresh') as () => Promise<void>
 const batteries = useLiveDevices(status, ['battery'])
 const { today } = useDeviceEnergy()
+const timelineDevices = computed(() => batteries.value.map(d => ({ device_id: d.device_id, category: d.category, label: d.label })))
 
 // ── planned charging and discharging ──
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -77,6 +80,8 @@ const loading = computed(() => status.value == null)
 
 <template>
   <div>
+    <DeviceTimeline v-if="timelineDevices.length" :devices="timelineDevices" />
+
     <TimeSection when="now">
       <div v-if="batteries.length" class="dev-cards full">
         <DeviceCard
@@ -90,7 +95,7 @@ const loading = computed(() => status.value == null)
     <TimeSection when="future" hint="what is planned">
       <div v-if="planned.length" class="full panel">
         <div class="ctrl-list">
-          <ControllableDeviceCard v-for="d in planned" :key="d.device_id" :device="d" />
+          <ControllableDeviceCard v-for="d in planned" :key="d.device_id" :device="d" :chart="false" />
         </div>
       </div>
       <div v-else class="full panel"><p class="panel-hint" style="margin:0">No plan yet.</p></div>
@@ -153,7 +158,7 @@ const loading = computed(() => status.value == null)
         </table>
       </div>
     </div>
-    <p class="footnote">History and what was learned about its efficiency are on each battery's page.</p>
+    <p class="footnote">What was learned about its efficiency is on each battery's page.</p>
     </TimeSection>
   </div>
 </template>

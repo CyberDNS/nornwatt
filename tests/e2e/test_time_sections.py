@@ -8,6 +8,8 @@ a plug, a heat pump that is only measured, and a car at a charger:
   cooling although Nornwatt only measures it);
 * every device page reads now, future, past, and a section a device has
   nothing for says why;
+* every device and group page opens with the timeline: a group page with a
+  Combined lane, a lane per device and the price once, and no other charts;
 * a row of the savings opens the page that shows it (a car's savings are kept
   per charger and shown with the car; battery wear as part of the batteries' saving).
 
@@ -105,6 +107,8 @@ def _answer(path: str, query: dict) -> object:
                                            "purpose": "heating_cooling", "kw": [1.0] * 8}]}
     if path.startswith("/api/devices/") and path.endswith("/timeline"):
         return _timeline(path.split("/")[3], query.get("view", ["short"])[0])
+    if path == "/api/timeline/group":
+        return _group(query.get("devices", [""])[0].split(","), query.get("view", ["short"])[0])
     if path in ("/api/learned", "/api/ledger"):
         return []
     if path == "/api/controllable":
@@ -147,6 +151,39 @@ def _timeline(device_id: str, view: str) -> dict:
     return {**head, "start": iso(start), "end": iso(plan_end + (timedelta(hours=3) if mid else timedelta(0))),
             "plan_end": iso(plan_end), "outlook_end": iso(plan_end + timedelta(hours=3)) if mid else None,
             "columns": ["kw", "soc_pct", "price"], "segments": segments}
+
+
+def _group(ids: list[str], view: str) -> dict:
+    """The timelines of *ids* without price, and the group's: their sum with each part."""
+    devices = [_timeline(i, view) for i in ids]
+    group = _timeline("", view)
+    group["device_id"] = None
+    for s in group["segments"]:
+        for r in s["rows"]:
+            r["parts"] = {i: r.get("kw") or 0.0 for i in ids}
+            if r.get("kw") is not None:
+                r["kw"] *= len(ids)
+    for t in devices:
+        t["columns"] = [c for c in t["columns"] if c != "price"]
+        for s in t["segments"]:
+            for r in s["rows"]:
+                r.pop("price", None)
+                r.pop("price_source", None)
+    return {"group": group, "devices": devices}
+
+
+def _timeline_first(pg) -> None:
+    """The timeline is the first thing on the page, above Now."""
+    sync_api.expect(pg.get_by_test_id("device-timeline")).to_be_visible()
+    order = pg.evaluate(
+        "[...document.querySelectorAll('[data-testid^=\"section-\"], [data-testid=device-timeline]')]"
+        ".map(e => e.dataset.testid)"
+    )
+    assert order == ["device-timeline", "section-now", "section-future", "section-past"], order
+    # No other chart of its own: no history, no group charts, no plan charts in Future.
+    for gone in ("device-history", "purpose-history", "purpose-forecast"):
+        sync_api.expect(pg.get_by_test_id(gone)).to_have_count(0)
+    sync_api.expect(pg.get_by_test_id("section-future").locator(".js-plotly-plot")).to_have_count(0)
 
 
 @pytest.fixture
@@ -226,14 +263,9 @@ def test_a_device_page_reads_now_future_past_and_says_why_a_part_is_empty(server
     expect(page.get_by_test_id("device-future-none")).to_be_visible()
     expect(page.get_by_test_id("device-savings-none")).to_contain_text("only measures this device")
     expect(page.get_by_test_id("device-learned-none")).to_be_visible()
-    # One timeline instead of a separate history chart, between now and future.
-    expect(page.get_by_test_id("device-timeline")).to_be_visible()
-    expect(page.get_by_test_id("device-history")).to_have_count(0)
-    order = page.evaluate(
-        "[...document.querySelectorAll('[data-testid^=\"section-\"], [data-testid=device-timeline]')]"
-        ".map(e => e.dataset.testid)"
-    )
-    assert order == ["section-now", "device-timeline", "section-future", "section-past"]
+    # One timeline on top, one lane, instead of a separate history chart.
+    _timeline_first(page)
+    expect(page.get_by_test_id("device-timeline")).to_have_attribute("data-lanes", "hp")
     assert page.errors == []
 
 
@@ -350,16 +382,20 @@ def test_the_heating_page_reads_now_future_past(server, page) -> None:  # noqa: 
     # Now: what the heat pump did today.
     expect(page.get_by_test_id("section-now").get_by_test_id("device-today")).to_have_text(
         ["Today consumed 4.20 kWh · peak 1.80 kW"])
-    # Future: 8 quarter hours at 1 kW.
-    forecast = page.get_by_test_id("purpose-forecast")
-    expect(forecast).to_contain_text("next 2 h 2.00 kWh")
-    expect(forecast.get_by_test_id("forecast-row")).to_have_text(["Heat pump · forecast2.00 kWh"])
-    expect(forecast).to_contain_text("No forecast yet for Aquarium")
-    # Past: 12 five-minute rows at 100 W each for both devices, and the savings of the load Nornwatt runs.
-    history = page.get_by_test_id("purpose-history")
-    expect(history.get_by_test_id("history-row")).to_have_count(2)
-    expect(history.get_by_test_id("history-row").first).to_contain_text("50 %")
-    expect(history.get_by_test_id("history-row").first).to_contain_text("0.10 kWh")
+    # The timeline on top: the devices together, then one lane each, the price once.
+    _timeline_first(page)
+    timeline = page.get_by_test_id("device-timeline")
+    expect(timeline).to_have_attribute("data-lanes", "combined,aq,hp")
+    expect(timeline).to_have_attribute("data-price", "shown")
+    expect(timeline.locator(".annotation-text", has_text="Combined")).to_have_count(1)
+    for name in ("Aquarium ›", "Heat pump ›"):
+        expect(timeline.locator(".annotation-text", has_text=name)).to_have_count(1)
+    expect(timeline.locator(".annotation-text", has_text="Price ·")).to_have_count(1)
+    # A lane's title opens the device's page.
+    timeline.locator("g.annotation", has_text="Heat pump").click()
+    page.wait_for_url("**/#/devices/hp")
+    page.go_back()
+    # Past: the savings of the load Nornwatt runs.
     expect(page.get_by_test_id("section-past").get_by_test_id("device-savings")).to_contain_text("Aquarium: what it saved")
     assert page.errors == []
 
@@ -404,6 +440,34 @@ def test_the_cars_page_reads_now_future_past(server, page) -> None:  # noqa: F81
     )
     assert order == ["section-now", "section-future", "section-past"]
     past = page.get_by_test_id("section-past")
-    expect(past.get_by_test_id("device-history")).to_contain_text("Family car")
     expect(past.get_by_test_id("device-savings")).to_contain_text("Family car")
+    _timeline_first(page)
+    assert page.errors == []
+
+
+def test_every_device_and_group_page_opens_with_the_timeline(server, page) -> None:  # noqa: F811
+    expect = sync_api.expect
+    two = [_device("bat2", "Second battery", "battery", "storage", soc_pct=60.0), *STATUS["devices"]]
+    page.route("**/api/status", lambda route: route.fulfill(json={**STATUS, "devices": two}))
+    for path, lanes in [("/batteries", "combined,bat,bat2"), ("/cars", "car"), ("/heating", "combined,aq,hp"),
+                        ("/devices/bat", "bat"), ("/devices/cp", "cp"), ("/cars/car", "car")]:
+        page.goto(f"{server}/#{path}")
+        _timeline_first(page)
+        timeline = page.get_by_test_id("device-timeline")
+        expect(timeline).to_have_attribute("data-lanes", lanes)
+        expect(timeline.locator(".annotation-text", has_text="Price ·")).to_have_count(1)
+    assert page.errors == []
+
+
+def test_a_group_of_many_devices_opens_the_six_largest_lanes(server, page) -> None:  # noqa: F811
+    expect = sync_api.expect
+    plugs = [_device(f"p{i}", f"Plug {i}", "consumer", "appliance", power_w=10.0) for i in range(8)]
+    page.route("**/api/status", lambda route: route.fulfill(json={**STATUS, "devices": [*STATUS["devices"], *plugs]}))
+    page.goto(f"{server}/#/appliances")
+    timeline = page.get_by_test_id("device-timeline")
+    expect(timeline).to_have_attribute("data-lanes", "combined," + ",".join(f"p{i}" for i in range(6)))
+    expect(timeline.get_by_test_id("timeline-hidden-lanes")).to_contain_text("counts all 8 devices")
+    timeline.get_by_test_id("timeline-show-all").click()
+    expect(timeline).to_have_attribute("data-lanes", "combined," + ",".join(f"p{i}" for i in range(8)))
+    expect(timeline.get_by_test_id("timeline-hidden-lanes")).to_have_count(0)
     assert page.errors == []

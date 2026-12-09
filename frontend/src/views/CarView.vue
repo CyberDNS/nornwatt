@@ -4,8 +4,8 @@ import { RouterLink, useRoute } from 'vue-router'
 import { fetchLearned } from '../api.js'
 import ControllableDeviceCard from '../components/ControllableDeviceCard.vue'
 import DeviceControls from '../components/DeviceControls.vue'
-import DeviceHistory from '../components/DeviceHistory.vue'
 import DeviceSavings from '../components/DeviceSavings.vue'
+import DeviceTimeline from '../components/DeviceTimeline.vue'
 import EvCard from '../components/EvCard.vue'
 import LearnedModel from '../components/LearnedModel.vue'
 import TimeSection from '../components/TimeSection.vue'
@@ -16,7 +16,8 @@ import { chargerOf } from '../stores/inventory'
 import { learnedTitle } from '../lib/learned'
 
 // One car: #/cars/<vehicle>, matched by vehicle id or label, case-insensitively.
-// The same page as every device, in the order of time: now, future, past.
+// The same page as every device: its timeline on top (its charging, measured
+// at its charger, its charge level and target), then now, future, past.
 // Also what an iframe in a Home Assistant dashboard shows (…?embed=1): there
 // only the car and its charging plan.
 const route = useRoute()
@@ -39,6 +40,9 @@ const charger = computed(() => (car.value
 // The savings group is the charger this car is the default car of.
 const savingsGroup = computed(() =>
   chargers.value.find(c => c.default_vehicle === car.value?.vehicle_id)?.charger_id ?? null)
+const timelineDevices = computed(() => (car.value
+  ? [{ device_id: car.value.vehicle_id, category: 'vehicle', label: car.value.label }]
+  : []))
 
 // What was learned about the car: its driving habits.
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -84,6 +88,12 @@ usePageTitle(() => car.value?.label ?? (loaded.value ? 'Unknown car' : ''), [{ t
     </template>
 
     <template v-else-if="car">
+      <DeviceTimeline :devices="timelineDevices" />
+      <p v-if="charger" class="footnote" style="margin:-14px 2px 18px">
+        Charging power as measured at
+        <RouterLink class="section-link" :to="'/devices/' + encodeURIComponent(charger.charger_id)">{{ charger.label }} ›</RouterLink>
+      </p>
+
       <TimeSection when="now">
         <div class="full">
           <EvCard :key="car.vehicle_id" :ev="car" :chargers="chargers" @refresh="refresh" />
@@ -95,18 +105,13 @@ usePageTitle(() => car.value?.label ?? (loaded.value ? 'Unknown car' : ''), [{ t
         <div v-if="plan" class="full panel" data-testid="device-plan">
           <h3>Charging plan</h3>
           <div class="ctrl-list">
-            <ControllableDeviceCard :device="plan" />
+            <ControllableDeviceCard :device="plan" :chart="false" />
           </div>
         </div>
         <p v-else class="section-note">No charging plan yet.</p>
       </TimeSection>
 
       <TimeSection when="past" hint="what happened and what was learned from it">
-        <DeviceHistory :device-id="car.vehicle_id" :power-device-id="charger?.charger_id ?? null" category="vehicle" />
-        <p v-if="charger" class="footnote" style="margin:-8px 2px 14px">
-          Charging power as measured at
-          <RouterLink class="section-link" :to="'/devices/' + encodeURIComponent(charger.charger_id)">{{ charger.label }} ›</RouterLink>
-        </p>
         <DeviceSavings
           :group="savingsGroup"
           reason="savings are kept per charger, under its default car. This car is no charger's default car, so its charging counts for the car that is."

@@ -14,7 +14,7 @@ import pytest
 
 from nornwatt.assets.ev import EvWeeklyTarget
 from nornwatt.core.config import AppConfig
-from nornwatt.core.device_model import DeviceCategory
+from nornwatt.core.device_model import DeviceCategory, DeviceSpec
 from nornwatt.core.execution_log import DeviceTick, ExecutionLog
 from nornwatt.core.models import (
     ControlIntent,
@@ -28,7 +28,13 @@ from nornwatt.core.models import (
 )
 from nornwatt.core.registry import DeviceRegistry
 from nornwatt.server import Application
-from nornwatt.server.timeline import _align, build_timeline
+from nornwatt.server.timeline import (
+    NoDevices,
+    UnknownDevice,
+    _align,
+    build_group_timeline,
+    build_timeline,
+)
 from nornwatt.storage.sqlite import HistoryRow, SqliteStorageBackend
 
 NOW = datetime(2026, 12, 8, 12, 7, tzinfo=UTC)
@@ -259,6 +265,44 @@ async def test_the_car_shows_its_soc_and_the_plan_of_its_charger(app) -> None:
     assert t["car_target"]["soc_pct"] == 80.0
 
 
+async def test_the_cars_power_comes_from_its_charger_and_its_soc_stays_its_own(app) -> None:
+    # The charger reads a guest car's SoC; the car's own is 39 %.
+    await _measure(app, "cp", NOW - timedelta(minutes=30), 30, 7000.0, 55.0)
+    await _measure(app, "car", NOW - timedelta(minutes=30), 30, 0.0, 39.0)
+    t = await build_timeline(app, "car", "short", NOW)
+    at = row(t, "past", PLAN_START)
+    assert (at["kw"], at["car_soc_pct"]) == (7.0, 39.0)
+    plan = seg(t, "plan")["rows"]
+    assert [p["kw"] for p in plan].count(11.0) == 1 and sum(p["kw"] for p in plan) == 11.0
+    assert plan[8]["mode"] and seg(await build_timeline(app, "car", "mid", NOW), "outlook")["rows"][0]["kw"] == 7.0
+    long = await build_timeline(app, "car", "long", NOW)
+    assert sum(r["in_kwh"] or 0 for r in seg(long, "past")["rows"]) == pytest.approx(3.5)
+
+
+async def test_a_car_at_no_charger_takes_the_power_of_the_charger_it_is_the_default_car_of(app) -> None:
+    app._ev_assets = [SimpleNamespace(device_id="", asset_id="car", timezone="UTC")]
+    app._cfg = AppConfig(tariffs={"spot": {"type": "tibber"}}, default_tariff_id="spot", devices={
+        "cp": DeviceSpec(id="cp", category=DeviceCategory.CHARGER, type="x", params={"default_vehicle": "car"}),
+        "car": DeviceSpec(id="car", category=DeviceCategory.VEHICLE, type="x"),
+    })
+    await _measure(app, "cp", NOW - timedelta(minutes=30), 30, 3000.0, 55.0)
+    await _measure(app, "car", NOW - timedelta(minutes=30), 30, 0.0, 61.0)
+    t = await build_timeline(app, "car", "short", NOW)
+    at = row(t, "past", PLAN_START)
+    assert (at["kw"], at["car_soc_pct"]) == (3.0, 61.0)
+    # Away from the charger the plan has no charge level for it.
+    assert all(r.get("car_soc_pct") is None for r in seg(t, "plan")["rows"])
+    # Another car at its default charger: that charging is not this car's.
+    app._ev_assets.append(SimpleNamespace(device_id="cp", asset_id="other", timezone="UTC"))
+    at = row(await build_timeline(app, "car", "short", NOW), "past", PLAN_START)
+    assert (at["kw"], at["car_soc_pct"]) == (0.0, 61.0)
+    app._ev_assets.pop()
+    # Without a charger of its own: its own readings.
+    app._cfg = AppConfig(tariffs={"spot": {"type": "tibber"}}, default_tariff_id="spot")
+    at = row(await build_timeline(app, "car", "short", NOW), "past", PLAN_START)
+    assert (at["kw"], at["car_soc_pct"]) == (0.0, 61.0)
+
+
 async def test_a_consumer_shows_its_learned_forecast_ahead(app) -> None:
     t = await build_timeline(app, "tv", "short", NOW)
     plan = seg(t, "plan")["rows"]
@@ -424,3 +468,92 @@ async def test_a_flat_rate_of_its_own_had_that_price_before(app) -> None:
     assert t["tariff"]["variable"] is False
     assert {r["price"] for r in seg(t, "past")["rows"]} == {0.178}
     assert {r["price"] for r in seg(t, "plan")["rows"]} == {0.178}
+
+
+# ── a group of devices ─────────────────────────────────────────────────────
+
+async def test_a_group_sums_the_devices_and_keeps_each_part(app) -> None:
+    await _measure(app, "bat", NOW - timedelta(minutes=30), 30, 1000.0, 40.0)
+    await _measure(app, "tv", NOW - timedelta(minutes=30), 30, 200.0)
+    out = await build_group_timeline(app, ["bat", "tv", "aq"], "short", NOW)
+    group = out["group"]
+    assert [d["device_id"] for d in out["devices"]] == ["bat", "tv", "aq"]
+    assert group["device_id"] is None and kinds(group) == ["past", "plan"]
+    assert (group["start"], group["plan_end"]) == (out["devices"][0]["start"], out["devices"][0]["plan_end"])
+    for s in group["segments"]:
+        for r in s["rows"]:
+            if r.get("kw") is not None:
+                assert r["kw"] == pytest.approx(sum(r["parts"].values()))
+    past = row(group, "past", PLAN_START)
+    assert past["parts"] == {"bat": 1.0, "tv": 0.2} and past["kw"] == pytest.approx(1.2)
+    # Ahead the consumer that is only measured counts with its forecast.
+    first = seg(group, "plan")["rows"][0]
+    assert first["parts"] == {"bat": 2.0, "tv": 0.5, "aq": 0.0} and first["kw"] == pytest.approx(2.5)
+    # The price once, in the group; none in the parts.
+    assert "price" in group["columns"] and first["price_source"] == "day_ahead"
+    for d in out["devices"]:
+        assert "price" not in d["columns"]
+        assert all("price" not in r and "price_source" not in r for s in d["segments"] for r in s["rows"])
+
+
+async def test_a_groups_long_view_sums_the_energy(app) -> None:
+    await _measure(app, "bat", NOW - timedelta(hours=1), 60, 600.0)
+    await _measure(app, "tv", NOW - timedelta(hours=1), 60, 300.0)
+    group = (await build_group_timeline(app, ["bat", "tv"], "long", NOW))["group"]
+    day = next(r for r in seg(group, "past")["rows"] if r["in_kwh"])
+    assert day["in_kwh"] == pytest.approx(0.9)
+    assert day["parts"] == {"bat": pytest.approx(0.6), "tv": pytest.approx(0.3)}
+    assert "price" not in group["columns"]
+
+
+async def test_the_batteries_soc_is_weighted_by_capacity(app) -> None:
+    app._registry.register(SimpleNamespace(device_id="bat2", category=DeviceCategory.BATTERY))
+    app._storage_constraints.append(StorageConstraints(
+        device_id="bat2", capacity_kwh=30.0, max_charge_kw=3.0, max_discharge_kw=3.0))
+    await _measure(app, "bat", NOW - timedelta(minutes=30), 30, 0.0, 40.0)
+    await _measure(app, "bat2", NOW - timedelta(minutes=30), 30, 0.0, 80.0)
+    group = (await build_group_timeline(app, ["bat", "bat2"], "short", NOW))["group"]
+    # (10 kWh x 40 % + 30 kWh x 80 %) / 40 kWh
+    assert row(group, "past", PLAN_START)["soc_pct"] == 70.0
+    # Where one of them has no value, the combined one is unknown.
+    assert seg(group, "past")["rows"][0]["soc_pct"] is None
+
+
+async def test_the_groups_price_is_the_default_tariffs_unless_all_share_one_of_their_own(app) -> None:
+    from nornwatt.core.models import TariffPoint
+
+    class HeatpumpTariff:
+        async def price_schedule(self, horizon: timedelta) -> list[TariffPoint]:
+            return [TariffPoint(timestamp=PLAN_START + timedelta(hours=h), price_eur_per_kwh=0.15)
+                    for h in range(8)]
+
+    app._cfg = AppConfig(tariffs={"spot": {"type": "tibber"}, "hp": {"type": "tibber"}}, default_tariff_id="spot")
+    app._tariffs = {"hp": HeatpumpTariff()}
+    app._secondary_consumers = lambda: {"hp": ["tv", "aq"]}
+    app._tariff_label = lambda tid: tid
+
+    mixed = (await build_group_timeline(app, ["tv", "bat"], "short", NOW))["group"]
+    assert mixed["tariff"]["id"] == "spot" and seg(mixed, "plan")["rows"][0]["price"] == 0.20
+    # Every device on its own tariff, but not the same one: the default one.
+    app._secondary_consumers = lambda: {"hp": ["tv"], "hp2": ["aq"]}
+    apart = (await build_group_timeline(app, ["tv", "aq"], "short", NOW))["group"]
+    assert apart["tariff"]["id"] == "spot" and seg(apart, "plan")["rows"][0]["price"] == 0.20
+    app._secondary_consumers = lambda: {"hp": ["tv", "aq"]}
+    shared = (await build_group_timeline(app, ["tv", "aq"], "short", NOW))["group"]
+    assert shared["tariff"]["id"] == "hp" and seg(shared, "plan")["rows"][0]["price"] == 0.15
+
+
+async def test_a_group_of_unknown_or_no_devices(app) -> None:
+    with pytest.raises(UnknownDevice):
+        await build_group_timeline(app, ["bat", "nope"], "short", NOW)
+    with pytest.raises(NoDevices):
+        await build_group_timeline(app, [], "short", NOW)
+    transport = httpx.ASGITransport(app=app._build_api(), client=("127.0.0.1", 1))
+    async with httpx.AsyncClient(transport=transport, base_url="http://ea") as c:
+        assert (await c.get("/api/timeline/group", params={"devices": "bat,nope"})).status_code == 404
+        assert (await c.get("/api/timeline/group", params={"devices": ""})).status_code == 400
+        assert (await c.get("/api/timeline/group", params={"devices": "bat", "view": "year"})).status_code == 400
+        r = await c.get("/api/timeline/group", params={"devices": "bat,tv", "view": "mid"})
+        assert r.status_code == 200, r.text
+        assert [d["device_id"] for d in r.json()["devices"]] == ["bat", "tv"]
+        assert r.json()["group"]["segments"][0]["kind"] == "past"
