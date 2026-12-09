@@ -1,7 +1,14 @@
 """ENTSO-E Transparency Platform client: day-ahead prices (document A44).
 
 One ``EntsoeApi`` per (token, bidding zone) is shared by every tariff that
-uses it (see ``get_api``), so prices are fetched once per cycle.
+uses it (see ``get_api``), so prices are fetched once per cycle.  The longer
+history of a zone (prices, load, wind and solar) is kept by
+``history.ZoneMarketHistory``, with the ``fetch_*`` functions below.
+
+Besides the prices: the load forecast (A65), the wind and solar forecast
+(A69) and the measured solar generation (A75, process A16, ``psrType`` B16;
+for DE-LU in quarter hours, about an hour behind real time, sent as curve
+type A03: positions left out repeat the previous value).
 
 Request
 -------
@@ -253,12 +260,16 @@ def _points(segments: list[_Segment]) -> list[TariffPoint]:
     return [TariffPoint(timestamp=t, price_eur_per_kwh=p) for t, p in sorted(by_ts.items())]
 
 
-def parse_quantities(xml: str | bytes) -> dict[str, dict[datetime, float]]:
+def parse_quantities(
+    xml: str | bytes, *, repeat_omitted: bool = False,
+) -> dict[str, dict[datetime, float]]:
     """Quantities (MW) of a ``GL_MarketDocument`` (load or generation forecast).
 
     Returns production type (``psrType``, ``""`` for load) → start of the
     interval → MW; ``{}`` when there is no data for the period.  Positions
-    left out (solar at night) are simply missing.
+    left out (solar at night) are simply missing, unless *repeat_omitted*:
+    then a position left out repeats the previous one up to the end of its
+    period (curve type A03, as the actual generation is sent).
     """
     try:
         root = ET.fromstring(xml)
@@ -276,15 +287,26 @@ def parse_quantities(xml: str | bytes) -> dict[str, dict[datetime, float]]:
         psr = _text(_child(ts, "MktPSRType"), "psrType") or ""
         series = out.setdefault(psr, {})
         for period in _children(ts, "Period"):
-            start_s = _text(_child(period, "timeInterval"), "start")
+            interval = _child(period, "timeInterval")
+            start_s, end_s = _text(interval, "start"), _text(interval, "end")
             res_s = _text(period, "resolution")
             if not (start_s and res_s):
                 continue
             start, step = _parse_time(start_s), _parse_resolution(res_s)
+            values: dict[int, float] = {}
             for point in _children(period, "Point"):
                 pos, qty = _text(point, "position"), _text(point, "quantity")
                 if pos is not None and qty is not None:
-                    series[start + (int(pos) - 1) * step] = float(qty)
+                    values[int(pos)] = float(qty)
+            if repeat_omitted and values and end_s:
+                last: float | None = None
+                for pos in range(1, round((_parse_time(end_s) - start) / step) + 1):
+                    last = values.get(pos, last)
+                    if last is not None:
+                        series[start + (pos - 1) * step] = last
+            else:
+                for pos, qty in values.items():
+                    series[start + (pos - 1) * step] = qty
     return out
 
 
@@ -359,6 +381,22 @@ async def fetch_wind_solar_forecast(
                 wind[t] = wind.get(t, 0.0) + v
     solar = {t: v for t, v in series.get(PSR_SOLAR, {}).items() if start <= t < end}
     return wind, solar
+
+
+async def fetch_actual_solar(
+    http: httpx.AsyncClient, token: str, eic: str, start: datetime, end: datetime,
+    *, api_url: str = API_URL,
+) -> dict[datetime, float]:
+    """Measured solar generation (MW, document A75, process A16) of *start* … *end*.
+
+    Quarter hours for DE-LU, about an hour behind real time; values left out
+    repeat the previous one (zeros at night).
+    """
+    body = await _request(http, api_url, {
+        "securityToken": token, "documentType": "A75", "processType": "A16",
+        "psrType": PSR_SOLAR, "in_Domain": eic, **_period(start, end)})
+    series = parse_quantities(body, repeat_omitted=True)
+    return {t: v for t, v in series.get(PSR_SOLAR, {}).items() if start <= t < end}
 
 
 # ---------------------------------------------------------------------------

@@ -19,6 +19,11 @@ The schedule covers the published prices only (today and, from about
 13:00 CET, tomorrow); the server extends it with estimated prices beyond
 that, flagged as estimated, as for Tibber.  Without any prices a zero
 schedule is returned, so the server falls back to other tariffs.
+
+``market_history`` reads the spot prices and the solar generation of a span
+of the last weeks from the zone's shared history (``history.py``).  It asks
+the history for them on its first call only, so a tariff that never reads
+it downloads nothing extra.
 """
 
 from __future__ import annotations
@@ -27,8 +32,18 @@ import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
+import numpy as np
+
 from ...core.models import TariffPoint
 from .api import EntsoeApi
+from .history import STEP, ZoneMarketHistory
+
+#: What ``market_history`` asks the shared history for.
+HISTORY_PAST_DAYS = 31
+HISTORY_AHEAD_DAYS = 2
+_HISTORY_SERIES = ("price", "solar", "solar_actual")
+_HISTORY_REFRESH = timedelta(minutes=30)
+_HISTORY_RETRY = timedelta(minutes=10)
 
 _log = logging.getLogger(__name__)
 
@@ -76,11 +91,15 @@ class EntsoeTariff:
         api: EntsoeApi,
         formula: Formula | None = None,
         export: ExportRule | None = None,
+        history: ZoneMarketHistory | None = None,
     ) -> None:
         self._tariff_id = tariff_id
         self._api = api
         self._formula = formula or Formula()
         self._export = export or ExportRule()
+        self._history = history
+        self._history_required = False
+        self._history_next: datetime | None = None
 
     @property
     def tariff_id(self) -> str:
@@ -137,3 +156,34 @@ class EntsoeTariff:
         return [TariffPoint(timestamp=p.timestamp,
                             price_eur_per_kwh=self._export.export_price(p.price_eur_per_kwh))
                 for p in points]
+
+    async def market_history(
+        self, start: datetime, end: datetime,
+    ) -> tuple[dict[datetime, float], dict[datetime, float]]:
+        """``(spot, solar)`` per quarter hour of *start* … *end*: the day-ahead price
+        (EUR/kWh) and the zone's solar generation (MW; measured where it is,
+        else the day-ahead forecast).  Quarter hours without a value are left out.
+
+        Covers up to ``HISTORY_PAST_DAYS`` back and the published prices ahead.
+        """
+        hist = self._history
+        if hist is None:
+            return {}, {}
+        if not self._history_required:
+            self._history_required = True
+            hist.require(self._tariff_id, HISTORY_PAST_DAYS, HISTORY_AHEAD_DAYS, _HISTORY_SERIES)
+        now = datetime.now(UTC)
+        if self._history_next is None or now >= self._history_next:
+            try:
+                await hist.update(now, only=_HISTORY_SERIES)
+                self._history_next = now + _HISTORY_REFRESH
+            except Exception as exc:  # noqa: BLE001 — what is there is returned
+                _log.warning("Tariff %r: ENTSO-E history update failed: %s", self._tariff_id, exc)
+                self._history_next = now + _HISTORY_RETRY
+        start = start.astimezone(UTC)
+        price = hist.window("price", start, end)
+        actual = hist.window("solar_actual", start, end)
+        solar = np.where(np.isnan(actual), hist.window("solar", start, end), actual)
+        times = [start + i * STEP for i in range(len(price))]
+        return ({t: float(v) / 1000.0 for t, v in zip(times, price, strict=True) if not np.isnan(v)},
+                {t: float(v) for t, v in zip(times, solar, strict=True) if not np.isnan(v)})

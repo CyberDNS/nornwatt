@@ -1,7 +1,8 @@
 """LearnedPriceForecast — the spot price of the days after the published ones.
 
-Keeps a history of the bidding zone (ENTSO-E prices and load, wind and solar
-forecasts; Open-Meteo weather forecasts of several ages), refits the model of
+Reads the history of the bidding zone (ENTSO-E prices and load, wind and solar
+forecasts) from the zone's shared ``entsoe.history.ZoneMarketHistory``, keeps
+its own of Open-Meteo weather forecasts of several ages, refits the model of
 ``core/price_model.py`` every ``refit_interval_h`` and estimates the next
 ``max_lead`` days after the last published one from the current weather
 forecast.
@@ -39,7 +40,6 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-import httpx
 import numpy as np
 
 from ...core.models import ForecastPoint, ForecastQuantity
@@ -53,14 +53,9 @@ from ...core.price_model import (
     day_features,
     weekly_mean,
 )
-from ..entsoe.api import (
-    API_URL,
-    MARKET_TZ,
-    fetch_load_forecast,
-    fetch_prices,
-    fetch_wind_solar_forecast,
-)
-from .data import HOUR, DayIndex, ZoneHistory
+from ..entsoe.api import MARKET_TZ
+from ..entsoe.history import ZoneMarketHistory
+from .data import HOUR, SERIES, DayIndex, ZoneHistory
 from .weather import ZoneWeather
 from .zones import ZoneSpec
 
@@ -68,8 +63,8 @@ _log = logging.getLogger(__name__)
 
 _REFRESH = timedelta(minutes=30)
 _RETRY = timedelta(minutes=10)
-_CHUNK = timedelta(days=30)          # per ENTSO-E and Open-Meteo request
-_OVERLAP = timedelta(days=2)         # fetched again: late corrections, tomorrow's prices
+_CHUNK = timedelta(days=30)          # per Open-Meteo request
+_OVERLAP = timedelta(days=2)         # fetched again: late corrections
 _SCORED_DAYS = 400                   # scores kept
 _ACCURACY_DAYS = 90                  # … and averaged for the accuracy per lead
 _RECENT_DAYS = 14                    # days whose estimates are kept for the chart
@@ -99,26 +94,6 @@ class SpotCurve:
     built_at: datetime = field(default_factory=lambda: datetime.now(UTC))
 
 
-def _per_quarter(prices: dict[datetime, float]) -> dict[datetime, float]:
-    """Prices of a coarser market time unit repeated for each of its quarter hours.
-
-    Until 2025-10-01 the day-ahead prices were hourly (some zones half-hourly);
-    the model works on quarter hours and only learns from days that have all 96.
-    """
-    quarter = timedelta(minutes=15)
-    out = dict(prices)
-    times = sorted(prices)
-    step = quarter
-    for i, ts in enumerate(times):
-        if i + 1 < len(times):
-            gap = times[i + 1] - ts
-            if gap <= timedelta(hours=1):           # a longer gap is missing data, not a unit
-                step = gap
-        for k in range(1, int(step / quarter)):
-            out.setdefault(ts + k * quarter, prices[ts])
-    return out
-
-
 class LearnedPriceForecast:
     """``ForecastProvider`` for the spot price beyond the published days."""
 
@@ -127,8 +102,7 @@ class LearnedPriceForecast:
         forecast_id: str,
         *,
         zone: str,
-        eic: str,
-        token: str,
+        market: ZoneMarketHistory,
         spec: ZoneSpec | None,
         weather: ZoneWeather | None = None,
         history_days: int = 730,
@@ -136,22 +110,17 @@ class LearnedPriceForecast:
         refit_interval_h: float = 24.0,
         min_days: int = 60,
         data_dir: Path | None = None,
-        api_url: str | None = None,
-        http: httpx.AsyncClient | None = None,
         clock: Callable[[], datetime] | None = None,
     ) -> None:
         self._id = forecast_id
         self._zone = zone
-        self._eic = eic
-        self._token = token
+        self._market = market
         self._spec = spec
         self._weather = weather if spec is not None else None
         self._history_span = timedelta(days=history_days)
         self._max_lead = max_lead
         self._refit_interval = timedelta(hours=refit_interval_h)
         self._min_days = min_days
-        self._api_url = api_url or API_URL
-        self._http = http or httpx.AsyncClient(timeout=120.0)
         self._clock = clock or (lambda: datetime.now(UTC))
         self._history_path = data_dir / f"{forecast_id}_history.npz" if data_dir else None
         self._model_path = data_dir / f"{forecast_id}.json" if data_dir else None
@@ -160,6 +129,8 @@ class LearnedPriceForecast:
         # (a day old) the published days are seen with.
         self._leads = tuple(range(1, max_lead + 2))
         self._n_features = (len(spec.wind_points) + len(spec.solar_points) + 1) if spec else 1
+        # The earlier auction reaches further ahead than the day-ahead result.
+        market.require(forecast_id, history_days, max_lead + 2, SERIES)
 
         self._history: ZoneHistory | None = None
         self._power: PowerModel | None = None
@@ -229,12 +200,11 @@ class LearnedPriceForecast:
         hist.resize(now + timedelta(days=self._max_lead + 3))
         hist.trim(now - self._history_span - timedelta(days=30))
 
-        end = now + timedelta(days=2)
-        # The earlier auction reaches further ahead than the day-ahead result.
-        await self._fill("price", now + timedelta(days=self._max_lead + 2), self._put_prices)
+        await self._market.update(now, only=("price", "early"))
+        self._copy_series()
         self._curve = self._build_curve(now)          # the weekly mean works from here on
-        await self._fill("load", end, self._put_load)
-        await self._fill("wind", end, self._put_wind_solar)
+        await self._market.update(now, only=("load", "wind", "solar"))
+        self._copy_series()
         if self._weather is not None:
             await self._fill_weather(now)
             first, live = await self._weather.forecast(days=self._max_lead + 3, past_days=2)
@@ -309,35 +279,12 @@ class LearnedPriceForecast:
 
     # ------------------------------------------------------------- fetching
 
-    async def _fill(self, name: str, end: datetime, put: Callable[..., Any]) -> None:
+    def _copy_series(self) -> None:
+        """The zone's series on this history's grid, from the shared market history."""
         hist = self._history
         assert hist is not None
-        last = hist.last(name)
-        start = max(hist.start, last - _OVERLAP) if last is not None else hist.start
-        while start < end:
-            stop = min(start + _CHUNK, end)
-            await put(start, stop)
-            start = stop
-
-    async def _put_prices(self, start: datetime, end: datetime) -> None:
-        prices, early = await fetch_prices(self._http, self._token, self._eic, start, end,
-                                           api_url=self._api_url)
-        self._history.put("price", _per_quarter(prices))  # type: ignore[union-attr]
-        self._history.put("early", _per_quarter(early))  # type: ignore[union-attr]
-
-    async def _put_load(self, start: datetime, end: datetime) -> None:
-        load = await fetch_load_forecast(self._http, self._token, self._eic, start, end,
-                                         api_url=self._api_url)
-        self._history.put("load", load)  # type: ignore[union-attr]
-
-    async def _put_wind_solar(self, start: datetime, end: datetime) -> None:
-        wind, solar = await fetch_wind_solar_forecast(self._http, self._token, self._eic,
-                                                      start, end, api_url=self._api_url)
-        hist = self._history
-        assert hist is not None
-        hist.put("wind", wind)
-        # Solar is left out at night: zero wherever the same answer has wind.
-        hist.put("solar", {t: solar.get(t, 0.0) for t in wind})
+        for name in SERIES:
+            hist.series[name] = self._market.window(name, hist.start, hist.end)
 
     async def _fill_weather(self, now: datetime) -> None:
         hist, weather = self._history, self._weather
@@ -548,7 +495,8 @@ class LearnedPriceForecast:
             self._last_error = str(exc)
             self._next_refresh = self._clock() + _RETRY
             if self._history is not None:
-                if self._history_path is not None:      # keep what was fetched so far
+                self._copy_series()                     # keep what was fetched so far
+                if self._history_path is not None:
                     await asyncio.to_thread(self._history.save, self._history_path)
                 self._curve = self._build_curve(self._clock())
 
@@ -563,7 +511,11 @@ class LearnedPriceForecast:
 
     def _load(self) -> None:
         if self._history_path is not None:
+            # Files from before the market history was shared also hold the series.
+            self._market.seed_from(self._history_path)
             self._history = ZoneHistory.load(self._history_path, self._n_features, self._leads)
+        if self._history is not None:
+            self._copy_series()
         if self._accuracy_path is not None and self._accuracy_path.exists():
             try:
                 data = json.loads(self._accuracy_path.read_text())
