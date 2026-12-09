@@ -105,7 +105,8 @@ async def test_an_alternative_config_changes_the_plans() -> None:
     (r,) = results
     # 30 % each way: a kWh bought at 0.10 costs 1.11 when used, more than the
     # 0.50 it saves — no charging any more.
-    assert r.devices["bat"]["first_kw"][0] > 1.0
+    # (Which of the cheap hours the recorded plan charged in is a tie.)
+    assert r.devices["bat"]["max_diff_kw"] > 1.0
     assert r.devices["bat"]["first_kw"][1] == pytest.approx(0.0, abs=0.01)
 
 
@@ -152,3 +153,24 @@ async def test_a_window_off_the_5_minute_grid_is_aligned() -> None:
     source = await _source()
     result = await simulate(source, T0 + timedelta(minutes=2), T0 + timedelta(hours=1))
     assert result.start == T0 and result.buckets == 12
+
+
+async def test_replayed_plans_carry_their_solve_statistics_and_share_one_optimizer(monkeypatch) -> None:
+    """One optimizer while the settings stay the same, as live (its warm
+    start carries over from plan to plan); each result has the solve's
+    statistics."""
+    source = await _source()
+    made: list[MilpHigsOptimizer] = []
+    real = Overrides.optimizer
+
+    def counting(self, site):
+        made.append(real(self, site))
+        return made[-1]
+
+    monkeypatch.setattr(Overrides, "optimizer", counting)
+    results = await replay_plans(source, T0, T0 + timedelta(hours=8))
+    assert len(results) == 4 and len(made) == 1
+    for r in results:
+        assert r.solve is not None and r.solve["steps"] > 0 and r.solve["variables"] > 0
+        assert "hit_time_limit" in r.solve and r.to_dict()["solve"] == r.solve
+        assert r.tolerance_eur == pytest.approx(0.01)

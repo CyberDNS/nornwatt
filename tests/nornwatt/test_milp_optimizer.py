@@ -12,6 +12,7 @@ from nornwatt.core.models import (
     ForecastPoint,
     ForecastQuantity,
     StorageConstraints,
+    ThresholdConstraints,
 )
 from nornwatt.core.optimizer import OptimizationContext
 from nornwatt.plugins.flat_rate.tariff import FlatRateTariff
@@ -1431,3 +1432,191 @@ class TestSelfConsumption:
         plan = await optimizer.optimize(ctx)
         stored = [i.stored_energy_kwh for i in plan.intents if i.device_id == "bat"]
         assert stored and all(s == pytest.approx(5.0, abs=0.01) for s in stored)
+
+
+class TestSolveStatsAndSpeedups:
+    """How a plan was solved, and the speed-ups of #72: the absolute gap
+    floor with the LP polish, the relaxed battery direction with its repair,
+    and the warm start from the previous plan."""
+
+    @staticmethod
+    def _now() -> datetime:
+        return datetime(2026, 6, 1, 6, 0, tzinfo=UTC)
+
+    @staticmethod
+    def _cooler(device_id: str = "cooler") -> ThresholdConstraints:
+        return ThresholdConstraints(
+            device_id=device_id, bottom_threshold=24.0, top_threshold=26.0, unit="°C",
+            direction="reduces", rated_power_kw=0.5, active_rate_per_h=2.0, drift_rate_per_h=0.5,
+        )
+
+    def _ctx(self, now: datetime, *, hours: int = 24, cooler: str = "cooler",
+             pv_peak: float = 5.0, prices: list[float] | None = None,
+             secondary_price: float | None = None, soc: float | None = None,
+             measured: float = 25.0) -> OptimizationContext:
+        from nornwatt.core.optimizer import SecondaryTariffLoad
+
+        base = self._now()
+        n = hours + 100
+        def at(h: int) -> datetime:
+            return base + timedelta(hours=h)
+        price = prices or [0.20 + 0.15 * ((h % 24) in (7, 8, 18, 19, 20)) - 0.08 * ((h % 24) in (2, 3, 4))
+                           for h in range(n)]
+        pv = [max(0.0, pv_peak * (1 - abs((h % 24) - 13) / 6)) for h in range(n)]
+        forecasts = {
+            ForecastQuantity.PRICE: [ForecastPoint(timestamp=at(h), value=price[h % len(price)])
+                                     for h in range(n)],
+            ForecastQuantity.CONSUMPTION: [ForecastPoint(timestamp=at(h), value=0.8) for h in range(n)],
+            ForecastQuantity.PV_GENERATION: [ForecastPoint(timestamp=at(h), value=pv[h])
+                                             for h in range(n)],
+        }
+        secondary = []
+        if secondary_price is not None:
+            secondary = [SecondaryTariffLoad(
+                tariff_id="heatpump",
+                load=[ForecastPoint(timestamp=at(h), value=0.5) for h in range(n)],
+                prices=[ForecastPoint(timestamp=at(h), value=secondary_price) for h in range(n)],
+            )]
+            forecasts[ForecastQuantity.CONSUMPTION] = [
+                ForecastPoint(timestamp=at(h), value=1.3) for h in range(n)]
+        return OptimizationContext(
+            device_states={
+                "a": _state("a", soc or 40.0), "b": _state("b", soc or 60.0),
+                cooler: DeviceState(device_id=cooler, extra={"measured_value": measured}),
+            },
+            storage_constraints=[
+                _battery("a", capacity_kwh=8.0, max_charge_kw=3.0, max_discharge_kw=3.0)
+                .model_copy(update={"charge_efficiency": 0.9, "discharge_efficiency": 0.9}),
+                _battery("b", capacity_kwh=5.0, max_charge_kw=2.0, max_discharge_kw=2.0)
+                .model_copy(update={"charge_efficiency": 0.95, "discharge_efficiency": 0.95}),
+            ],
+            threshold_constraints=[self._cooler(cooler)],
+            tariffs={"grid": FlatRateTariff("grid", import_price_eur_per_kwh=0.30,
+                                            export_price_eur_per_kwh=0.08)},
+            forecasts=forecasts,
+            horizon=timedelta(hours=hours),
+            battery_cost_basis={"a": 0.15, "b": 0.15},
+            secondary_loads=secondary,
+            now=now,
+        )
+
+    @staticmethod
+    def _cost(plan) -> float:
+        cost = 0.0
+        for f in plan.flows:
+            h = f.hours or 1.0
+            cost += f.grid_import_kw * h * f.import_price - f.grid_export_kw * h * f.export_price
+            cost += sum(kw * h * p for kw, p in zip(f.secondary_kw, f.secondary_prices, strict=False))
+        return cost - 0.15 * sum(plan.flows[-1].stored_kwh.values())
+
+    @staticmethod
+    def _assert_one_direction(plan, ctx: OptimizationContext) -> None:
+        """Each slot's stored energy moves exactly as its intent says: a
+        battery that also discharged (or charged) in a charging (discharging)
+        slot would lose more than the intent accounts for."""
+        for sc in ctx.storage_constraints:
+            initial = ctx.device_states[sc.device_id].soc_pct * sc.capacity_kwh / 100.0
+            prev = initial
+            by_ts = {i.timestep: i for i in plan.intents if i.device_id == sc.device_id}
+            for f in plan.flows:
+                stored = f.stored_kwh[sc.device_id]
+                intent = by_ts.get(f.timestep)
+                kwh = intent.reserved_kwh if intent is not None else 0.0
+                expected = (kwh * sc.charge_efficiency if kwh > 0
+                            else kwh / sc.discharge_efficiency)
+                assert stored - prev == pytest.approx(expected, abs=2e-3), (sc.device_id, f.timestep)
+                prev = stored
+
+    async def test_plan_carries_its_solve_statistics(self) -> None:
+        plan = await MilpHigsOptimizer(step_minutes=60).optimize(self._ctx(self._now()))
+        s = plan.solve
+        assert s is not None
+        assert s.steps == 24
+        assert s.variables > s.binaries > 0 and s.constraints > 0
+        assert s.build_s > 0 and s.solve_s > 0 and s.polish_s > 0
+        assert s.gap is not None and s.gap_eur is not None and s.gap_eur <= 0.01 + 1e-9
+        assert s.time_limit_s == pytest.approx(5.0 + 55.0 * 0.5)
+        assert not s.hit_time_limit
+        assert s.warm_start is None          # the first plan has nothing to start from
+        assert s.repair_rounds == 0
+
+    async def test_relaxed_direction_leaves_few_binaries_and_no_battery_does_both(self) -> None:
+        ctx = self._ctx(self._now())
+        relaxed = await MilpHigsOptimizer(step_minutes=60).optimize(ctx)
+        exact = await MilpHigsOptimizer(step_minutes=60, relax_direction=False).optimize(ctx)
+        # The battery directions (2 × 24) are no longer binary; the cooler's are.
+        assert exact.solve.binaries - relaxed.solve.binaries == 48
+        self._assert_one_direction(relaxed, ctx)
+        assert self._cost(relaxed) == pytest.approx(self._cost(exact), abs=0.02)
+
+    async def test_negative_price_keeps_the_direction_binary(self) -> None:
+        """Below zero, burning energy in a battery's losses pays: those steps
+        stay binary, so the plan cannot charge and discharge at once.  (With
+        the heat pump on its own tariff: on one meter an import price below
+        the feed-in price makes the model unbounded.)"""
+        prices = [0.25] * 10 + [-0.10] * 4 + [0.30] * 10
+        ctx = self._ctx(self._now(), prices=prices, pv_peak=2.0, secondary_price=0.24)
+        plan = await MilpHigsOptimizer(step_minutes=60).optimize(ctx)
+        directions = plan.solve.binaries - 24 - 4          # the cooler, the zones
+        assert directions == 2 * 4                         # 4 negative hours × 2 batteries
+        assert plan.solve.repair_rounds == 0
+        self._assert_one_direction(plan, ctx)
+
+    async def test_a_battery_doing_both_is_repaired(self, monkeypatch) -> None:
+        """The safety net: should a relaxed step charge and discharge at once
+        (it never pays, but a tie could), the step is made binary and the
+        model solved again.  Injected: no price makes it happen on its own
+        (where burning energy pays the direction is binary; cycling across
+        steps pays more than doing both in one)."""
+        from nornwatt.plugins.milp_highs import optimizer as optimizer_module
+
+        real = optimizer_module._charging_and_discharging
+        calls: list[set] = []
+
+        def first_one_does_both(variables, relaxed):
+            found = real(variables, relaxed)
+            if not calls:
+                found = found | {min(relaxed)}
+            calls.append(found)
+            return found
+
+        monkeypatch.setattr(optimizer_module, "_charging_and_discharging", first_one_does_both)
+        ctx = self._ctx(self._now())
+        plan = await MilpHigsOptimizer(step_minutes=60).optimize(ctx)
+        plain = await MilpHigsOptimizer(step_minutes=60).optimize(ctx)
+        assert plan.solve.repair_rounds == 1
+        assert plan.solve.binaries == plain.solve.binaries + 1
+        assert not calls[-1]                       # the second solve is clean
+        self._assert_one_direction(plan, ctx)
+        assert self._cost(plan) == pytest.approx(self._cost(plain), abs=0.02)
+
+    async def test_floor_and_polish_keep_the_cost(self) -> None:
+        ctx = self._ctx(self._now())
+        default = await MilpHigsOptimizer(step_minutes=60).optimize(ctx)
+        exact = await MilpHigsOptimizer(
+            step_minutes=60, precision=1.0, polish=False, relax_direction=False, warm_start=False,
+        ).optimize(ctx)
+        assert self._cost(default) == pytest.approx(self._cost(exact), abs=0.02)
+
+    async def test_warm_start_from_the_previous_plan(self) -> None:
+        optimizer = MilpHigsOptimizer(step_minutes=60)
+        first = await optimizer.optimize(self._ctx(self._now()))
+        # An hour later the cooler is where the plan expected it.
+        ran = any(i.device_id == "cooler" and i.power_kw > 0 and i.timestep == self._now()
+                  for i in first.intents)
+        later = self._ctx(self._now() + timedelta(hours=1), measured=25.0 + (-1.5 if ran else 0.5))
+        warm = await optimizer.optimize(later)
+        assert warm.solve.warm_start is True
+        cold = await MilpHigsOptimizer(step_minutes=60, warm_start=False).optimize(later)
+        assert cold.solve.warm_start is None
+        assert self._cost(warm) == pytest.approx(self._cost(cold), abs=0.02)
+
+    async def test_stale_warm_start_is_ignored(self) -> None:
+        optimizer = MilpHigsOptimizer(step_minutes=60)
+        await optimizer.optimize(self._ctx(self._now()))
+        # Other devices: the previous decisions belong to a different model.
+        other = await optimizer.optimize(self._ctx(self._now() + timedelta(hours=1), cooler="freezer"))
+        assert other.solve.warm_start is None
+        # A plan three days later shares no slot with the last one.
+        later = await optimizer.optimize(self._ctx(self._now() + timedelta(hours=72), cooler="freezer"))
+        assert later.solve.warm_start is None

@@ -8,7 +8,10 @@ opened read-only) or a support bundle (``-i`` with the identity file for an
 encrypted one).  Times are local unless they carry a zone; a date alone is
 local midnight.  ``--config``: an alternative config.yaml whose optimizer
 settings and battery / threshold-device limits replace the recorded ones
-(devices matched by id).  ``--json FILE`` writes the full result.
+(devices matched by id).  ``--gap-abs``: the solver's absolute gap floor (€)
+to try.  ``--summary``: p50 / p95 of the solve time and the time-limit hits
+by horizon length, instead of the table per plan.  ``--json FILE`` writes the
+full result.
 
 To compare code, run the same command from another checkout (git worktree).
 """
@@ -19,6 +22,7 @@ import argparse
 import asyncio
 import json
 import logging
+import math
 import sys
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
@@ -47,9 +51,54 @@ def _fmt(v: float | None, digits: int = 2) -> str:
     return "–" if v is None else f"{v:+.{digits}f}" if digits else str(v)
 
 
+def _solve_cols(r: PlanComparison) -> str:
+    """Binaries, gap (%) and a time-limit mark of the replayed plan."""
+    s = r.solve or {}
+    gap = s.get("gap")
+    return (f"{s.get('binaries', 0):>5} {'–' if gap is None else f'{gap * 100:.3f}':>6} "
+            f"{'limit' if s.get('hit_time_limit') else '':>5}")
+
+
+def _pct(values: list[float], q: float) -> float:
+    values = sorted(values)
+    return values[min(len(values) - 1, max(0, math.ceil(q * len(values)) - 1))]
+
+
+def _summary(results: list[PlanComparison]) -> str:
+    """Solve times and time-limit hits by horizon length, and the net Δ."""
+    def steps(r: PlanComparison) -> int:
+        s = r.solve or {}
+        return int(s.get("steps") or 0)
+
+    ok = [r for r in results if r.solve_s is not None]
+    lines = [(f"{'steps':<9} {'plans':>5} {'p50 s':>7} {'p95 s':>7} {'max s':>7} {'limit hits':>10} "
+              f"{'binaries':>8}")]
+    groups: dict[str, list[PlanComparison]] = {}
+    for r in ok:
+        n = steps(r)
+        lo = n // 32 * 32
+        groups.setdefault(f"{lo}–{lo + 31}" if n else "?", []).append(r)
+    for name, rs in [*sorted(groups.items(), key=lambda kv: steps(kv[1][0])), ("all", ok)]:
+        if not rs:
+            continue
+        solves = [r.solve_s or 0.0 for r in rs]
+        hits = sum(1 for r in rs if (r.solve or {}).get("hit_time_limit"))
+        bins = [(r.solve or {}).get("binaries", 0) for r in rs]
+        lines.append(f"{name:<9} {len(rs):>5} {_pct(solves, 0.5):>7.2f} {_pct(solves, 0.95):>7.2f} "
+                     f"{max(solves):>7.2f} {hits:>10} {sum(bins) / len(bins):>8.0f}")
+    deltas = [r.cost_delta for r in results if r.cost_delta is not None]
+    errors = sum(1 for r in results if r.error)
+    lines.append("")
+    lines.append(f"{len(results)} plans, {errors} failed. Net Δ (now − then): "
+                 + (f"Σ {sum(deltas):+.3f} €, mean {sum(deltas) / len(deltas):+.4f}, "
+                    f"min {min(deltas):+.3f}, max {max(deltas):+.3f}" if deltas else "–"))
+    return "\n".join(lines)
+
+
 def _plans_table(results: list[PlanComparison]) -> str:
     lines = [(f"{'plan made':<17} {'cost then €':>11} {'cost now €':>11} "
-              f"{'end kWh then→now':>17} {'net Δ €':>8} {'solve s':>8}  largest change (first 4 h)")]
+              f"{'end kWh then→now':>17} {'net Δ €':>8} {'solve s':>8} {'bin':>5} {'gap %':>6} "
+              f"{'':>5}  largest change (first 4 h)")]
     for r in results:
         when = r.created_at.astimezone().strftime("%Y-%m-%d %H:%M")
         if r.replayed is None:
@@ -62,7 +111,7 @@ def _plans_table(results: list[PlanComparison]) -> str:
         lines.append(
             f"{when:<17} {_fmt(rec['grid_cost']):>11} {_fmt(rep['grid_cost']):>11} "
             f"{rec['end_stored_kwh']:>7}→{rep['end_stored_kwh']:<9} {_fmt(r.cost_delta, 3):>8} "
-            f"{r.solve_s:>8.2f}  {'≈ ' if r.same else ''}{change}"
+            f"{r.solve_s:>8.2f} {_solve_cols(r)}  {'≈ ' if r.same else ''}{change}"
         )
     deltas = [r.cost_delta for r in results if r.cost_delta is not None]
     solves = [r.solve_s for r in results if r.solve_s is not None]
@@ -76,7 +125,8 @@ def _plans_table(results: list[PlanComparison]) -> str:
     lines.append(
         f"{len(results)} plans, {errors} failed. Net Δ: "
         f"mean {sum(deltas) / len(deltas):+.3f} €, min {min(deltas):+.3f}, max {max(deltas):+.3f}; "
-        f"solve mean {sum(solves) / len(solves):.2f} s, max {max(solves):.2f} s"
+        f"solve mean {sum(solves) / len(solves):.2f} s, max {max(solves):.2f} s, "
+        f"{sum(1 for r in results if (r.solve or {}).get('hit_time_limit'))} at the time limit"
         if deltas and solves else f"{len(results)} plans, {errors} failed."
     )
     return "\n".join(lines)
@@ -123,6 +173,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--outlook-price-margin", type=float,
                         help="plan the outlook this far (0 … 1) towards the upper edge of the "
                              "estimated prices' band")
+    parser.add_argument("--precision", type=float,
+                        help="plan with this precision setting instead of the recorded one")
+    parser.add_argument("--gap-abs", type=float,
+                        help="the solver's absolute gap floor (€) to plan with")
+    parser.add_argument("--summary", action="store_true",
+                        help="solve times by horizon length instead of the table per plan")
     parser.add_argument("-i", "--identity", help="identity file for an encrypted bundle")
     parser.add_argument("--json", help="write the full result to this file")
     parser.add_argument("-q", "--quiet", action="store_true", help="no progress")
@@ -136,6 +192,10 @@ def main(argv: list[str] | None = None) -> int:
         overrides.outlook = timedelta(hours=args.outlook_hours)
     if args.outlook_price_margin is not None:
         overrides.outlook_price_margin = args.outlook_price_margin
+    if args.gap_abs is not None:
+        overrides.gap_abs_eur = args.gap_abs
+    if args.precision is not None:
+        overrides.precision = args.precision
 
     def tick(*_: Any) -> None:
         if not args.quiet:
@@ -148,7 +208,7 @@ def main(argv: list[str] | None = None) -> int:
         if not results:
             print("No plan with recorded inputs in the window (plans are recorded since #68).")
             return 1
-        print(_plans_table(results))
+        print(_summary(results) if args.summary else _plans_table(results))
         payload: Any = {"mode": "plans", "source": source.name, "config": overrides.source,
                         "plans": [r.to_dict() for r in results]}
     else:

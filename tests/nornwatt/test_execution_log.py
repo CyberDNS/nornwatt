@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from nornwatt.core.execution_log import DeviceTick, ExecutionLog
-from nornwatt.core.models import ControlIntent, EnergyPlan, PlanFlow
+from nornwatt.core.models import ControlIntent, EnergyPlan, PlanFlow, SolveStats
 from nornwatt.storage.sqlite import SqliteStorageBackend
 
 T0 = datetime(2026, 11, 16, 5, 0, tzinfo=timezone.utc)
@@ -132,6 +132,7 @@ class TestApi:
                 body = r.json()
                 assert datetime.fromisoformat(body["created_at"]) == midnight - timedelta(minutes=26)
                 assert len(body["intents"]) == 4 and body["flows"][0]["load_kw"] == 1.0
+                assert body["solve"] is None           # a plan without solve statistics
 
                 r = await c.get("/api/plan/snapshot", params={
                     "at": (midnight + timedelta(hours=4)).isoformat(),
@@ -149,3 +150,29 @@ class TestApi:
                 assert row["device_id"] == "zendure" and row["mode"] == "idle"
         finally:
             await app._storage.stop()
+
+
+async def test_a_stored_plan_returns_how_it_was_solved(tmp_path: Path) -> None:
+    import httpx
+
+    from nornwatt.core.config import AppConfig
+    from nornwatt.server import Application
+
+    app = Application.__new__(Application)
+    app._cfg = AppConfig()
+    app._storage = SqliteStorageBackend(tmp_path / "h.db")
+    await app._storage.start()
+    try:
+        plan = _plan(T0).model_copy(update={"solve": SolveStats(
+            build_s=0.2, solve_s=3.1, polish_s=0.1, steps=192, variables=4000, binaries=300,
+            constraints=2400, gap=0.0004, gap_eur=0.01, time_limit_s=32.5, warm_start=True)})
+        await app._storage.save_plan_snapshot(plan)
+        transport = httpx.ASGITransport(app=app._build_api(), client=("127.0.0.1", 1))
+        async with httpx.AsyncClient(transport=transport, base_url="http://ea") as c:
+            r = await c.get("/api/plan/snapshot", params={"at": (T0 + timedelta(minutes=1)).isoformat()})
+            assert r.status_code == 200, r.text
+            solve = r.json()["solve"]
+            assert solve["solve_s"] == 3.1 and solve["binaries"] == 300
+            assert solve["warm_start"] is True and solve["hit_time_limit"] is False
+    finally:
+        await app._storage.stop()

@@ -132,8 +132,10 @@ SECTION_SCHEMAS: dict[str, SectionSchema] = {
                                                       "take longer to compute"),
                 "precision": ParamSpec(float, minimum=0, default=0.5, label="Precision (%)",
                                        description="How close to the best possible plan the "
-                                                   "result must be. A smaller value takes "
-                                                   "longer to compute"),
+                                                   "result must be (0 to 1). A larger value "
+                                                   "takes longer to compute. Below 1, plans that "
+                                                   "differ by less than a cent are taken as "
+                                                   "equally good"),
                 "outlook_hours": ParamSpec(
                     float, minimum=0, maximum=168, default=120, label="Outlook (h)",
                     description="How far past the planning horizon the plan looks, in "

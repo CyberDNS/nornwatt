@@ -117,7 +117,10 @@ def build_mcp_server(api: FastAPI) -> MCPServer:
         'outlook': the flows of the days after the plan in coarse steps
         (each with its 'hours'), on estimated prices; the plan counts on
         them (a deadline or an expensive day after its horizon) but only the
-        plan itself is carried out."""
+        plan itself is carried out. 'solve': how the plan was solved (build,
+        solve and polish seconds, variables / binaries / constraints, the gap
+        reached, whether it stopped at the time limit, whether the previous
+        plan's decisions were used as a start, repair rounds)."""
         return await get("/api/plan", detail="true")
 
     @mcp.tool(annotations=_READ_ONLY)

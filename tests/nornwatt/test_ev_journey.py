@@ -328,19 +328,36 @@ def _app(habits, weekly, *, in_use: bool = True, lookahead_days: int = 7):
     )
 
 
+# The server builds the journey from the clock: these tests pin it to an
+# evening, after the day's learned trip (06:20–17:00), so that trip is over.
+# (Before 06:20 it would still be ahead and count as one more trip.)
+SERVER_NOW = datetime(2026, 12, 9, 19, 0, tzinfo=UTC)
+
+
+@pytest.fixture(autouse=True)
+def _server_clock(monkeypatch):
+    from nornwatt import server
+
+    class _Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return SERVER_NOW if tz is None else SERVER_NOW.astimezone(tz)
+
+    monkeypatch.setattr(server, "datetime", _Clock)
+
+
 async def _applied(app, goal, hours: float = 120.0):
     from nornwatt.server import Application
 
     (out,) = await Application._apply_learned_habits(
-        app, [goal], datetime.now(UTC) + timedelta(hours=hours), [0.1, 0.3]
+        app, [goal], SERVER_NOW + timedelta(hours=hours), [0.1, 0.3]
     )
     return out
 
 
 def _future_goal(**kw):
-    """A goal for tomorrow 06:00 as seen from the real now (the server
-    builds the journey from the clock)."""
-    now = datetime.now(UTC)
+    """A goal for tomorrow 06:00 as seen from the server's (pinned) now."""
+    now = SERVER_NOW
     by = (now + timedelta(days=1)).replace(hour=6, minute=0, second=0, microsecond=0)
     goal = build_goal_from_parts(
         asset_id="ev1", device_id="cp", capacity_kwh=CAPACITY, max_charge_kw=11.0, min_charge_kw=4.14,

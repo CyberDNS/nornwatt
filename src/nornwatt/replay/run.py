@@ -81,6 +81,8 @@ class Overrides:
     outlook: timedelta | None = None
     outlook_step_minutes: int | None = None
     outlook_price_margin: float | None = None
+    #: The solver's absolute gap floor (€); None = the optimizer's default.
+    gap_abs_eur: float | None = None
     storage: dict[str, StorageConstraints] = field(default_factory=dict)
     threshold: dict[str, Any] = field(default_factory=dict)
     source: str | None = None
@@ -97,6 +99,7 @@ class Overrides:
             outlook_price_margin=self.outlook_price_margin
             if self.outlook_price_margin is not None
             else float(site.get("outlook_price_margin") or 0.0),
+            **({"gap_abs_eur": self.gap_abs_eur} if self.gap_abs_eur is not None else {}),
         )
 
     def apply(self, context: OptimizationContext) -> OptimizationContext:
@@ -159,9 +162,12 @@ def load_overrides(path: Path | str) -> Overrides:
 
 # ── plan replay ─────────────────────────────────────────────────────────────
 
-def solver_gap(optimizer: MilpHigsOptimizer) -> float:
-    """The relative MIP gap the optimizer accepts (``_get_solver``)."""
-    return 10.0 ** -(2.0 + 7.0 * optimizer._precision)
+def solver_gap(optimizer: MilpHigsOptimizer) -> tuple[float, float]:
+    """The relative MIP gap and the absolute one (€) the optimizer accepts
+    (``_get_solver``)."""
+    solver = optimizer._get_solver()
+    rel = 10.0 ** -(2.0 + 7.0 * optimizer._precision)
+    return rel, float(getattr(solver, "gapAbs", None) or 0.0)
 
 
 def _flow_hours(plan: EnergyPlan, i: int) -> float:
@@ -235,6 +241,10 @@ class PlanComparison:
     tolerance: float = 0.0
     """The solver's relative MIP gap at the precision used: plans whose cost
     differs by less are equally good as far as the solver can tell."""
+    tolerance_eur: float = 0.0
+    """The solver's absolute gap (€), the same for an absolute difference."""
+    solve: dict[str, Any] | None = None
+    """How the replayed plan was solved (``EnergyPlan.solve``)."""
 
     @property
     def cost_delta(self) -> float | None:
@@ -251,7 +261,7 @@ class PlanComparison:
         if delta is None or cost is None:
             return None
         # Absolute floor: a cent is noise for any horizon.
-        return abs(delta) <= max(0.01, 2 * self.tolerance * abs(cost))
+        return abs(delta) <= max(0.01, 2 * self.tolerance_eur, 2 * self.tolerance * abs(cost))
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -259,6 +269,7 @@ class PlanComparison:
             "recorded": self.recorded, "replayed": self.replayed, "cost_delta": self.cost_delta,
             "same_within_tolerance": self.same, "tolerance": self.tolerance,
             "devices": self.devices, "solve_s": self.solve_s, "error": self.error,
+            "tolerance_eur": self.tolerance_eur, "solve": self.solve,
         }
 
 
@@ -272,6 +283,10 @@ async def replay_plans(
     """Every plan made in ``[start, end)`` made again (see module doc)."""
     overrides = overrides or Overrides()
     out: list[PlanComparison] = []
+    # One optimizer while the settings stay the same, as live: it starts
+    # each solve from the previous plan's decisions (warm start).
+    optimizer: MilpHigsOptimizer | None = None
+    optimizer_site: Mapping[str, Any] | None = None
     for created in source.snapshot_times(start, end):
         snap = source.snapshot(created)
         assert snap.inputs is not None
@@ -279,20 +294,22 @@ async def replay_plans(
         basis = dict(context.battery_cost_basis)
         context = overrides.apply(context)
         recorded = plan_figures(snap.plan, basis)
-        optimizer = overrides.optimizer(site)
-        tolerance = solver_gap(optimizer)
+        if optimizer is None or site != optimizer_site:
+            optimizer, optimizer_site = overrides.optimizer(site), site
+        tolerance, tolerance_eur = solver_gap(optimizer)
         t0 = time.monotonic()
         try:
             plan = await optimizer.optimize(context)
         except Exception as exc:  # noqa: BLE001 — an infeasible plan is a result too
             result = PlanComparison(created, snap.day_ahead, recorded, None, {}, None, str(exc),
-                                    tolerance)
+                                    tolerance, tolerance_eur)
         else:
             first = plan.flows[0].timestep if plan.flows else created
             result = PlanComparison(
                 created, snap.day_ahead, recorded, plan_figures(plan, basis),
                 _compare_devices(snap.plan, plan, first), round(time.monotonic() - t0, 3),
-                tolerance=tolerance,
+                tolerance=tolerance, tolerance_eur=tolerance_eur,
+                solve=plan.solve.model_dump() if plan.solve is not None else None,
             )
         out.append(result)
         if progress is not None:
@@ -431,6 +448,8 @@ async def simulate(
     plan: EnergyPlan | None = None
     context = first_context
     plans_made = 0
+    optimizer: MilpHigsOptimizer | None = None
+    optimizer_site: Mapping[str, Any] | None = None
 
     t = start
     while t < end:
@@ -443,8 +462,10 @@ async def simulate(
                 state = states.get(b, DeviceState(device_id=b))
                 states[b] = state.model_copy(update={"soc_pct": 100.0 * stored_sim[b] / sc.capacity_kwh})
             context = dataclasses.replace(context, device_states=states)
+            if optimizer is None or site != optimizer_site:
+                optimizer, optimizer_site = overrides.optimizer(site), site
             try:
-                plan = await overrides.optimizer(site).optimize(context)
+                plan = await optimizer.optimize(context)
                 plans_made += 1
                 if progress is not None:
                     progress(created, plan)
