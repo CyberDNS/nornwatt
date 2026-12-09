@@ -29,7 +29,9 @@ export default defineComponent({
       if (d.params?.default_vehicle) out.push(`default vehicle ${name(d.params.default_vehicle)}`)
       const controls = cfg.file.value.devices.find(o => o.controlled_by === d.id)
       if (controls) out.push(`controls ${name(controls.id)}`)
-      if (d.tariff) out.push(`tariff ${d.tariff}`)
+      if (d.default) out.push('default meter')
+      if (d.import_tariff) out.push(`${d.category === 'meter' ? 'purchase' : 'own purchase'} tariff ${d.import_tariff}`)
+      if (d.export_tariff) out.push(`${d.category === 'meter' ? 'feed-in' : 'own feed-in'} tariff ${d.export_tariff}`)
       return out
     }
     function open(device, category = null) {

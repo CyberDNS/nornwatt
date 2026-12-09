@@ -144,13 +144,14 @@ def mount_support_api(api: FastAPI, app: Application) -> None:
             ha_version=ha.ha_version if ha is not None else None,
             configuration=app.configuration_state(),
         )
+        resolution = app._cfg.tariff_resolution()
         devices = [
             DeviceInfo(
                 id=spec.id, category=spec.category.value, type=spec.type,
                 capabilities=sorted(c.value for c in spec.capabilities),
                 control=app.effective_control(spec.id),
                 metered_by=spec.metered_by, controlled_by=spec.controlled_by,
-                included_in=spec.included_in, tariff=spec.tariff,
+                included_in=spec.included_in, tariff=resolution.import_tariff_of(spec.id),
             )
             for spec in specs.values()
         ]

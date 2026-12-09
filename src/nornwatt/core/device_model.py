@@ -15,7 +15,8 @@ Config shape::
         type: tasmota                       # plugin
         host: 192.168.1.20                  # plugin settings
         profile: iskra_mt175
-        tariff: grid
+        import_tariff: household            # tariffs of the devices behind it
+        export_tariff: feed_in
         params: { max_import_kw: 24 }
 
       - id: pv_production
@@ -159,8 +160,9 @@ class ParamSpec:
     """``entity``: the entity domains it may be (``sensor``, ``switch``, …;
     empty = any, and the value is not checked).  Set: the value must be an
     entity id of one of them, and the config UI only suggests these."""
-    tariff: bool = False
-    """The value is a tariff id."""
+    tariff: bool | str = False
+    """The value is a tariff id: ``True``, or the direction of the tariffs it
+    may name (``"import"`` / ``"export"``)."""
     items: ParamSpec | None = None
     """``list``: the spec of each item."""
     fields: Mapping[str, ParamSpec] | None = None
@@ -305,7 +307,7 @@ class ParamSpec:
         if self.attribute_of:
             out["attribute_of"] = self.attribute_of
         if self.tariff:
-            out["tariff"] = True
+            out["tariff"] = self.tariff
         if self.items is not None:
             out["items"] = self.items.to_dict()
         if self.fields is not None:
@@ -862,7 +864,8 @@ CATEGORY_SCHEMAS: dict[DeviceCategory, CategorySchema] = {
         CategorySchema(
             _K.METER,
             "Electricity meter. The one meter that is not behind another is the grid "
-            "connection; the others are sub-meters and define a tariff zone.",
+            "connection; the others are sub-meters and define a tariff zone. A meter's "
+            "purchase and feed-in tariffs apply to the devices behind it.",
             title="Meter",
             required_capabilities=_caps(_C.POWER_W),
             optional_capabilities=_caps(_C.ENERGY_IN_KWH, _C.ENERGY_OUT_KWH, _C.PHASE_POWER_W),
@@ -1050,7 +1053,8 @@ def history_source_problem(field_name: str, source: Any) -> str | None:
 
 #: Keys of a device entry that belong to the model; all others are plugin settings.
 MODEL_KEYS = frozenset({
-    "id", "label", "category", "type", "tariff", "forecast", "learning", "history",
+    "id", "label", "category", "type", "import_tariff", "export_tariff", "default",
+    "forecast", "learning", "history",
     "capabilities", "params", "ha_discovery", "energy_dashboard", "control",
     *(c.value for c in ConnectionType),
 })
@@ -1065,7 +1069,14 @@ class DeviceSpec:
     type: str
     """Plugin type name: how to talk to the device."""
     label: str | None = None
-    tariff: str | None = None
+    import_tariff: str | None = None
+    """Purchase tariff: on a meter, that of the devices behind it; on any
+    other device an override (``core/tariff_resolution``)."""
+    export_tariff: str | None = None
+    """Feed-in tariff, as ``import_tariff``."""
+    default: bool = False
+    """Meters only: the meter whose tariffs the devices outside the metering
+    tree are billed on (``core/tariff_resolution``)."""
     capabilities: dict[Capability, dict[str, Any]] = field(default_factory=dict)
     """Explicit capability bindings (``{entity: …}``, ``{field: …}``)."""
     params: dict[str, Any] = field(default_factory=dict)
@@ -1124,12 +1135,10 @@ class DeviceSpec:
 
     def plugin_config(self) -> dict[str, Any]:
         """The flat dict handed to the plugin factory: settings, params,
-        ``category``, ``tariff``, connections and ``capabilities`` (keyed by name)."""
+        ``category``, connections and ``capabilities`` (keyed by name)."""
         cfg: dict[str, Any] = {**self.settings, **self.params}
         cfg["type"] = self.type
         cfg["category"] = self.category.value
-        if self.tariff is not None:
-            cfg["tariff"] = self.tariff
         for conn in ConnectionType:
             if (target := getattr(self, conn.value)) is not None:
                 cfg[conn.value] = target
@@ -1141,8 +1150,12 @@ class DeviceSpec:
         out: dict[str, Any] = {"id": self.id, "category": self.category.value, "type": self.type}
         if self.label:
             out["label"] = self.label
-        if self.tariff:
-            out["tariff"] = self.tariff
+        if self.import_tariff:
+            out["import_tariff"] = self.import_tariff
+        if self.export_tariff:
+            out["export_tariff"] = self.export_tariff
+        if self.default:
+            out["default"] = True
         out.update(self.settings)
         if self.capabilities:
             out["capabilities"] = {c.value: dict(b) for c, b in self.capabilities.items()}
@@ -1291,9 +1304,22 @@ def parse_device(device_id: str, raw: Mapping[str, Any], errors: list[str]) -> D
                                   f"(allowed: {', '.join(allowed)})")
                 elif (problem := history_source_problem(key, source)) is not None:
                     errors.append(f"{where}: history: {key}: {problem}")
-    tariff = raw.get("tariff")
-    if tariff is not None and not isinstance(tariff, str):
-        errors.append(f"{where}: 'tariff:' must be a tariff id")
+    if "tariff" in raw:
+        errors.append(f"{where}: 'tariff:' was replaced by 'import_tariff:' (and "
+                      "'export_tariff:' for feed-in); a meter's tariffs apply to the devices "
+                      "behind it")
+    tariffs: dict[str, str | None] = {}
+    for key in ("import_tariff", "export_tariff"):
+        value = raw.get(key)
+        if value is not None and not isinstance(value, str):
+            errors.append(f"{where}: '{key}:' must be a tariff id")
+        tariffs[key] = value or None
+    default = raw.get("default", False)
+    if not isinstance(default, bool):
+        errors.append(f"{where}: 'default:' must be true or false")
+    elif default and category is not DeviceCategory.METER:
+        errors.append(f"{where}: 'default:' is only for meters (the meter whose tariffs the "
+                      "devices outside the metering tree are billed on)")
     control = raw.get("control")
     if control is not None:
         if control not in CONTROL_MODES:
@@ -1310,7 +1336,9 @@ def parse_device(device_id: str, raw: Mapping[str, Any], errors: list[str]) -> D
         category=category,
         type=str(type_name),
         label=str(label) if label else None,
-        tariff=tariff,
+        import_tariff=tariffs["import_tariff"],
+        export_tariff=tariffs["export_tariff"],
+        default=default is True,
         capabilities=capabilities,
         params=params,
         settings=settings,
@@ -1415,6 +1443,9 @@ def validate_connections(specs: Mapping[str, DeviceSpec]) -> list[str]:
         errors.append("only one meter can be the grid connection (the meter without "
                       "'metered_by'), found: " + ", ".join(s.id for s in grid_meters)
                       + " — give the sub-meters 'metered_by: <meter>'")
+    defaults = [s.id for s in specs.values() if s.default]
+    if len(defaults) > 1:
+        errors.append("only one meter can be the default meter, found: " + ", ".join(defaults))
     for spec in specs.values():
         if spec.category is DeviceCategory.METER and spec.metered_by is not None:
             for name in _GRID_PARAMS:

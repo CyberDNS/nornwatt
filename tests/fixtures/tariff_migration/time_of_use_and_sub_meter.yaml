@@ -1,0 +1,36 @@
+# A day/night tariff with a feed-in price; a sub-meter on another tariff with
+# a device behind it that names no tariff (it was billed on the default one).
+tariffs:
+  household:
+    type: time_of_use
+    periods:
+      - {name: night, price_eur_per_kwh: 0.24, windows: [{from: "22:00", to: "06:00"}]}
+      - {name: day, price_eur_per_kwh: 0.32, default: true}
+    export_price_eur_per_kwh: 0.075
+    default: true
+  workshop:
+    type: flat_rate
+    import_price_eur_per_kwh: 0.28
+
+devices:
+  - id: grid_meter
+    category: meter
+    type: tasmota
+    host: 127.0.0.1:9
+    profile: iskra_mt175
+  - id: workshop_meter
+    category: meter
+    type: tasmota
+    host: 127.0.0.1:9
+    profile: iskra_mt175
+    metered_by: grid_meter
+    tariff: workshop
+  - id: compressor
+    category: consumer
+    type: generic_consumer
+    metered_by: workshop_meter
+  - id: saw
+    category: consumer
+    type: generic_consumer
+    metered_by: workshop_meter
+    tariff: workshop

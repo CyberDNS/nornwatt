@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from helpers.tariffs import site_tariffs
 
 from nornwatt.core.models import (
     DeviceState,
@@ -14,7 +15,6 @@ from nornwatt.core.models import (
     ThresholdConstraints,
 )
 from nornwatt.core.optimizer import OptimizationContext
-from nornwatt.plugins.flat_rate.tariff import FlatRateTariff
 from nornwatt.plugins.milp_highs import MilpHigsOptimizer
 from nornwatt.plugins.milp_highs import optimizer as optimizer_module
 
@@ -189,8 +189,7 @@ async def test_pv_charge_up_to_full() -> None:
         prices=[0.30] * 24,
         device_states={"bat": DeviceState(device_id="bat", soc_pct=50.0)},
         storage_constraints=[_battery(max_soc_pct=100.0)],
-        tariffs={"grid": FlatRateTariff("grid", import_price_eur_per_kwh=0.30,
-                                        export_price_eur_per_kwh=0.08)},
+        **site_tariffs(0.30, 0.08),
         forecasts={
             ForecastQuantity.PRICE: _series(now, [0.30] * 24),
             ForecastQuantity.CONSUMPTION: _series(now, [0.5] * 24),
@@ -272,8 +271,7 @@ async def test_pv_surplus_stored_while_a_separately_billed_load_imports_is_not_g
     ctx = _ctx(
         now, prices=prices,
         device_states={"bat": DeviceState(device_id="bat", soc_pct=10.0)},
-        tariffs={"grid": FlatRateTariff("grid", import_price_eur_per_kwh=0.58,
-                                        export_price_eur_per_kwh=0.08)},
+        **site_tariffs(0.58, 0.08),
         forecasts={
             ForecastQuantity.PRICE: _series(now, prices),
             ForecastQuantity.CONSUMPTION: _series(now, [0.57 + 2.0] * n),

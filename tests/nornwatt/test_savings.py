@@ -739,7 +739,7 @@ class TestServerWiring:
         app._cfg = AppConfig(
             devices={
                 "hp": DeviceSpec(id="hp", category=DeviceCategory.CONSUMER,
-                                 type="differential", tariff="heatpump"),
+                                 type="differential", import_tariff="heatpump"),
                 "grid": DeviceSpec(id="grid", category=DeviceCategory.METER, type="tasmota"),
                 "bat": DeviceSpec(id="bat", category=DeviceCategory.BATTERY, type="zendure"),
             },

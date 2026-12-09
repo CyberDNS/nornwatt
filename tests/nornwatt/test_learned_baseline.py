@@ -191,7 +191,7 @@ def test_auto_subtract_takes_learned_consumers_on_the_same_tariff():
             "freezer": {"category": "consumer", "type": "generic_consumer",
                         "forecast": {"type": "learned", "history_entity": FREEZER_KWH}},
             # other tariff (separate meter): not inside the household sensor
-            "heatpump": _ha_consumer("sensor.hp", tariff="heatpump"),
+            "heatpump": _ha_consumer("sensor.hp", import_tariff="heatpump"),
             # inside another meter: subtracted as part of that one
             "lamp": _ha_consumer("sensor.lamp", included_in="it_rack"),
             "opted_out": _ha_consumer("sensor.tv", learning=False),
@@ -236,7 +236,7 @@ def _app() -> AppConfig:
         default_tariff_id="household",
         devices=parse_devices({
             "heatpump_meter": {
-                "category": "consumer", "type": "differential", "tariff": "heatpump",
+                "category": "consumer", "type": "differential", "import_tariff": "heatpump",
                 "forecast": {"type": "learned",
                              "history_entity": "sensor.power_consumption_heatpump"},
             },

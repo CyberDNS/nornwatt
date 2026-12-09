@@ -6,7 +6,9 @@ the optimizer asked for, and ``dump_inputs`` turns the whole context into JSON:
 device states, battery and threshold limits, forecasts, goals, cost bases,
 power charges, thermal models and the moment the plan was made.  Stored with
 the plan snapshot; ``load_inputs`` gives the context back, with the recorded
-tariffs in place of the live ones.
+tariffs in place of the live ones.  Each tariff is recorded with its
+direction and the price schedules asked for; the site's feed-in tariff is
+``feed_in_tariff_id`` of the context.
 
 ``site`` holds what a replay needs besides the context: the grid connection's
 meter and the optimizer settings the plan was made with.
@@ -27,7 +29,7 @@ from ..core.constraint import Constraint
 from ..core.models import TariffPoint
 from ..core.optimizer import OptimizationContext
 from ..core.power_charge import PowerChargeContext
-from ..core.tariff import TariffModel
+from ..core.tariff import TariffModel, direction_of
 from ..core.thermal_model import ThermalModel
 
 __all__ = [
@@ -41,6 +43,10 @@ __all__ = [
 ]
 
 FORMAT_VERSION = 1
+
+#: Id of the feed-in tariff read from inputs recorded before purchase and
+#: feed-in tariffs were separate: ``<tariff id>`` + this.
+LEGACY_FEED_IN_SUFFIX = ":feed_in"
 
 _NAMESPACE = {
     "EvChargingGoal": EvChargingGoal,
@@ -88,7 +94,8 @@ class RecordingTariff:
 
     def __init__(self, tariff: TariffModel) -> None:
         self._tariff = tariff
-        self.calls: dict[str, dict[str, list[TariffPoint]]] = {"import": {}, "export": {}}
+        self.direction = direction_of(tariff)
+        self.calls: dict[str, list[TariffPoint]] = {}
 
     @property
     def tariff_id(self) -> str:
@@ -99,12 +106,7 @@ class RecordingTariff:
 
     async def price_schedule(self, horizon: timedelta) -> list[TariffPoint]:
         points = await self._tariff.price_schedule(horizon)
-        self.calls["import"][_horizon_key(horizon)] = list(points)
-        return points
-
-    async def export_price_schedule(self, horizon: timedelta) -> list[TariffPoint]:
-        points = await self._tariff.export_price_schedule(horizon)
-        self.calls["export"][_horizon_key(horizon)] = list(points)
+        self.calls[_horizon_key(horizon)] = list(points)
         return points
 
     def __getattr__(self, name: str) -> Any:
@@ -114,16 +116,18 @@ class RecordingTariff:
 class RecordedTariff:
     """A tariff that answers with the schedules recorded at the time."""
 
-    def __init__(self, tariff_id: str, calls: dict[str, dict[str, list[TariffPoint]]]) -> None:
+    def __init__(self, tariff_id: str, calls: dict[str, list[TariffPoint]],
+                 direction: str = "import") -> None:
         self._id = tariff_id
         self.calls = calls
+        self.direction = direction
 
     @property
     def tariff_id(self) -> str:
         return self._id
 
-    def _schedule(self, kind: str, horizon: timedelta) -> list[TariffPoint]:
-        recorded = self.calls.get(kind, {})
+    def _schedule(self, horizon: timedelta) -> list[TariffPoint]:
+        recorded = self.calls
         if _horizon_key(horizon) in recorded:
             return list(recorded[_horizon_key(horizon)])
         # Another horizon (an alternative config): the longest one recorded,
@@ -137,17 +141,13 @@ class RecordedTariff:
         return [p for p in points if p.timestamp < end]
 
     async def price_at(self, dt):
-        points = self._schedule("import", max(
-            (timedelta(seconds=int(k)) for k in self.calls.get("import", {})),
-            default=timedelta(hours=48)))
+        points = self._schedule(max(
+            (timedelta(seconds=int(k)) for k in self.calls), default=timedelta(hours=48)))
         before = [p for p in points if p.timestamp <= dt]
         return before[-1].price_eur_per_kwh if before else (points[0].price_eur_per_kwh if points else 0.0)
 
     async def price_schedule(self, horizon: timedelta) -> list[TariffPoint]:
-        return self._schedule("import", horizon)
-
-    async def export_price_schedule(self, horizon: timedelta) -> list[TariffPoint]:
-        return self._schedule("export", horizon)
+        return self._schedule(horizon)
 
 
 class PlanRecorder:
@@ -170,8 +170,8 @@ def dump_inputs(context: OptimizationContext, site: dict[str, Any] | None = None
         for name in adapters
     }
     out["tariffs"] = {
-        tid: {kind: {h: _POINTS.dump_python(pts, mode="json") for h, pts in calls.items()}
-              for kind, calls in t.calls.items()}
+        tid: {"direction": t.direction,
+              "price": {h: _POINTS.dump_python(pts, mode="json") for h, pts in t.calls.items()}}
         for tid, t in context.tariffs.items()
         if isinstance(t, (RecordingTariff, RecordedTariff))
     }
@@ -190,13 +190,25 @@ def load_inputs(data: dict[str, Any]) -> tuple[OptimizationContext, dict[str, An
         for name, adapter in adapters.items()
         if name in raw
     }
-    values["tariffs"] = {
-        tid: RecordedTariff(tid, {
-            kind: {h: _POINTS.validate_python(pts) for h, pts in calls.items()}
-            for kind, calls in kinds.items()
-        })
-        for tid, kinds in raw.get("tariffs", {}).items()
-    }
+    tariffs: dict[str, TariffModel] = {}
+    legacy_feed_in: str | None = None
+    for tid, rec in raw.get("tariffs", {}).items():
+        if "price" in rec:
+            calls = {h: _POINTS.validate_python(pts) for h, pts in rec["price"].items()}
+            tariffs[tid] = RecordedTariff(tid, calls, str(rec.get("direction") or "import"))
+            continue
+        # Recorded before purchase and feed-in tariffs were separate: every
+        # tariff had both, and the first with a feed-in price paid the feed-in.
+        tariffs[tid] = RecordedTariff(
+            tid, {h: _POINTS.validate_python(pts) for h, pts in rec.get("import", {}).items()})
+        export = {h: _POINTS.validate_python(pts) for h, pts in rec.get("export", {}).items()}
+        if legacy_feed_in is None and any(
+                p.price_eur_per_kwh > 0.001 for pts in export.values() for p in pts):
+            legacy_feed_in = f"{tid}{LEGACY_FEED_IN_SUFFIX}"
+            tariffs[legacy_feed_in] = RecordedTariff(legacy_feed_in, export, "export")
+    values["tariffs"] = tariffs
+    if legacy_feed_in is not None and "feed_in_tariff_id" not in raw:
+        values["feed_in_tariff_id"] = legacy_feed_in
     return OptimizationContext(**values), dict(data.get("site") or {})
 
 

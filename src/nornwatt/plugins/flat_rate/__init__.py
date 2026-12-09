@@ -1,4 +1,4 @@
-"""flat_rate plugin — constant import/export price tariff."""
+"""flat_rate plugin — a constant price per kWh, as purchase or feed-in tariff."""
 
 from __future__ import annotations
 
@@ -13,13 +13,13 @@ def register(registry: PluginRegistry) -> None:
         "flat_rate", _build_tariff,
         title="Fixed price",
         description="Constant price per kWh.",
+        directions=("import", "export"),
         settings={
-            "import_price_eur_per_kwh": ParamSpec(float, minimum=0, default=0.0,
-                                                  description="What you pay for every kWh drawn "
-                                                              "from the grid, all included"),
-            "export_price_eur_per_kwh": ParamSpec(float, minimum=0, default=0.0,
-                                                  description="What you receive for every kWh "
-                                                              "fed in"),
+            "price_eur_per_kwh": ParamSpec(float, minimum=0, default=0.0, label="Price (€/kWh)",
+                                           description="Purchase tariff: what you pay for every "
+                                                       "kWh drawn from the grid, all included. "
+                                                       "Feed-in tariff: what you receive for "
+                                                       "every kWh fed in"),
         },
     )
 
@@ -28,6 +28,6 @@ def _build_tariff(tariff_id: str, cfg: dict[str, Any], ctx: BuildContext) -> obj
     from .tariff import FlatRateTariff
     return FlatRateTariff(
         tariff_id=tariff_id,
-        import_price_eur_per_kwh=float(cfg.get("import_price_eur_per_kwh", 0.0)),
-        export_price_eur_per_kwh=float(cfg.get("export_price_eur_per_kwh", 0.0)),
+        price_eur_per_kwh=float(cfg.get("price_eur_per_kwh") or 0.0),
+        direction=str(cfg.get("direction") or "import"),
     )

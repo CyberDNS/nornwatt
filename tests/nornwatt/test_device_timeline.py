@@ -416,7 +416,7 @@ async def test_a_flat_rate_of_its_own_had_that_price_before(app) -> None:
     from nornwatt.plugins.flat_rate.tariff import FlatRateTariff
 
     app._cfg = AppConfig(tariffs={"spot": {"type": "tibber"}, "hp": {"type": "flat_rate"}}, default_tariff_id="spot")
-    app._tariffs = {"hp": FlatRateTariff("hp", import_price_eur_per_kwh=0.178, export_price_eur_per_kwh=0.0)}
+    app._tariffs = {"hp": FlatRateTariff("hp", price_eur_per_kwh=0.178)}
     app._secondary_consumers = lambda: {"hp": ["tv"]}
     now = datetime.now(UTC)
     app._display_plan = _plan(now.replace(second=0, microsecond=0) - timedelta(minutes=now.minute % 15))

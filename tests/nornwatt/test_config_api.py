@@ -18,8 +18,7 @@ CONFIG = """\
 tariffs:
   grid:
     type: flat_rate
-    import_price_eur_per_kwh: 0.30   # all day
-    default: true
+    price_eur_per_kwh: 0.30   # all day
 
 devices:
   # ── Metering ──
@@ -114,7 +113,7 @@ async def test_devices_are_listed_without_secret_values(running) -> None:
     assert _device(listing, "baseline")["metered_by"] == "grid_meter"
     assert listing["tariffs"] == [{
         "id": "grid", "type": "flat_rate",
-        "settings": {"import_price_eur_per_kwh": 0.30, "default": True},
+        "settings": {"price_eur_per_kwh": 0.30},
     }]
     assert listing["secrets"] == [{
         "name": "meter_password", "used_by": ["devices.grid_meter.password"],
@@ -306,11 +305,11 @@ async def test_tariffs_are_added_checked_and_removed(running) -> None:
     app, client, config = running
 
     resp = await client.put("/api/config/tariffs/night", json={
-        "value": {"type": "flat_rate", "settings": {"import_price_eur_per_kwh": 0.2}},
+        "value": {"type": "flat_rate", "settings": {"price_eur_per_kwh": 0.2}},
         "create": True,
     })
     assert resp.status_code == 200, resp.text
-    assert "  night:\n    type: flat_rate\n    import_price_eur_per_kwh: 0.2\n" in config.read_text()
+    assert "  night:\n    type: flat_rate\n    price_eur_per_kwh: 0.2\n" in config.read_text()
     assert "night" in app._tariffs
 
     check = (await client.post("/api/config/validate", json={
@@ -326,11 +325,12 @@ async def test_tariffs_are_added_checked_and_removed(running) -> None:
     # A tariff a device uses cannot go.
     listing = (await client.get("/api/config/file")).json()
     device = _device(listing, "baseline")
-    device["tariff"] = "night"
+    device["import_tariff"] = "night"
     assert (await client.put("/api/config/devices/baseline", json={"value": device})).status_code == 200
     resp = await client.delete("/api/config/tariffs/night")
     assert resp.status_code == 422
-    assert "tariff 'night' is not a configured tariff" in resp.json()["detail"]["errors"][0]
+    assert "import_tariff 'night' is not a configured purchase tariff" \
+        in resp.json()["detail"]["errors"][0]
 
 
 async def test_secrets_are_set_in_secrets_yaml_and_never_returned(running) -> None:

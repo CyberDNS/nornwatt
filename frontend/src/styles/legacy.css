@@ -448,6 +448,8 @@ th.num, td.num { text-align:right; font-variant-numeric:tabular-nums; }
 .cfg-time { display:flex; align-items:center; gap:4px; flex-wrap:wrap; }
 .cfg-ui .cfg-time select { width:auto; min-width:4.2em; }
 .cfg-time-sep { color:var(--muted-foreground); }
+/* a heading above one of several lists of a settings page (purchase / feed-in tariffs) */
+.cfg-group-title { font-size:1rem; font-weight:600; margin:0 0 6px; }
 /* a switch between two sets of fields (spec.selector) */
 .cfg-segmented { display:inline-flex; align-self:flex-start; flex-wrap:wrap; border:1px solid var(--border); border-radius:8px; padding:2px; gap:2px; background:var(--muted); }
 .cfg-segment { padding:5px 10px; font:inherit; font-size:.85rem; border:0; border-radius:6px; background:transparent;

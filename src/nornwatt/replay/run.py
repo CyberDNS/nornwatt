@@ -49,6 +49,7 @@ from ..core.models import (
 from ..core.optimizer import OptimizationContext
 from ..core.savings import SavingsTracker
 from ..core.savings_rebuild import HistoryBucket, rebuild_slots
+from ..core.tariff import feed_in_schedule
 from ..plugins.milp_highs import MilpHigsOptimizer
 from .inputs import load_inputs
 from .source import STEP, ReplaySource
@@ -373,12 +374,10 @@ def _price_at(context: OptimizationContext, quantity: ForecastQuantity, t: datet
 
 
 async def _export_price_at(context: OptimizationContext, t: datetime, fallback: float) -> float:
-    for tariff in context.tariffs.values():
-        sched = await tariff.export_price_schedule(context.horizon)
-        before = [p for p in sched if p.timestamp <= t]
-        if before and before[-1].price_eur_per_kwh > 0.001:
-            return before[-1].price_eur_per_kwh
-    return fallback
+    """The feed-in price at *t* of the site's feed-in tariff (*fallback* without one)."""
+    sched = await feed_in_schedule(context.tariffs, context.feed_in_tariff_id, context.horizon)
+    before = [p for p in sched if p.timestamp <= t]
+    return before[-1].price_eur_per_kwh if before else fallback
 
 
 def _step_battery(sc: StorageConstraints, stored: float, setpoint_w: float, hours: float) -> tuple[float, float]:

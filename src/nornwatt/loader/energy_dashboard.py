@@ -121,7 +121,7 @@ def add_dashboard_consumers(
             category=DeviceCategory.CONSUMER,
             type="generic_consumer",
             label=name,
-            tariff=tariff or None,
+            import_tariff=tariff or None,
             energy_dashboard=stat,
         )
         if keys & heating_cooling:

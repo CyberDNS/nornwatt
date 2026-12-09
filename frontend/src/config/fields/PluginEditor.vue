@@ -6,6 +6,10 @@ import { useConfig } from '../useConfig.js'
 // form for that plugin's settings.  v-model is the flat mapping written to
 // config.yaml: { type, ...settings }.  Used for tariffs, forecasts and a
 // forecast's fallback.
+//
+// A tariff is a purchase or a feed-in tariff (`direction`, a common key):
+// that is asked first, and only the types offering it are listed; settings
+// for the other direction (`when: {direction: …}`) are hidden.
 export default defineComponent({
   name: 'PluginEditor',
   props: {
@@ -20,26 +24,54 @@ export default defineComponent({
   setup(props, { emit }) {
     const cfg = useConfig()
     const value = computed(() => (props.modelValue && typeof props.modelValue === 'object' ? props.modelValue : {}))
-    const options = computed(() => cfg.plugins(props.kind, props.scope))
+    const directionSpec = computed(() => props.common?.direction ?? null)
+    const direction = computed(() => value.value.direction ?? directionSpec.value?.default ?? null)
+    const offers = (p) => !directionSpec.value || !p.directions?.length || p.directions.includes(direction.value)
+    const options = computed(() => cfg.plugins(props.kind, props.scope).filter(offers))
     const plugin = computed(() => cfg.plugins(props.kind).find(p => p.type === value.value.type) ?? null)
-    const specs = computed(() => (plugin.value?.settings ? { ...plugin.value.settings, ...props.common } : null))
+    const specs = computed(() => {
+      if (!plugin.value?.settings) return null
+      const { direction: _, ...common } = props.common ?? {}
+      return { ...plugin.value.settings, ...common }
+    })
+    // The direction is edited above the type, not in the settings form.
     const settings = computed(() => {
-      const { type, ...rest } = value.value
+      const { type, direction: _, ...rest } = value.value
       return rest
     })
+    const context = computed(() => (directionSpec.value ? { direction: direction.value } : {}))
+    function setDirection(d) {
+      const next = { ...value.value }
+      if (!d || d === directionSpec.value.default) delete next.direction
+      else next.direction = d
+      // A type that does not offer it goes, and so do the other direction's settings.
+      const p = cfg.plugins(props.kind).find(p => p.type === next.type)
+      if (p && p.directions?.length && !p.directions.includes(d)) {
+        return emit('update:modelValue', next.direction ? { direction: next.direction } : undefined)
+      }
+      const all = { ...(p?.settings ?? {}), ...(props.common ?? {}) }
+      for (const [k, spec] of Object.entries(all)) {
+        if (spec.when && 'direction' in spec.when && k in next
+            && ![].concat(spec.when.direction).includes(d)) delete next[k]
+      }
+      emit('update:modelValue', next)
+    }
     function setType(type) {
       if (!type) return emit('update:modelValue', undefined)
       // Keep the settings the new plugin also has.
       const next = cfg.plugins(props.kind).find(p => p.type === type)
       const allowed = next?.settings ? { ...next.settings, ...props.common } : null
       const kept = Object.fromEntries(Object.entries(settings.value).filter(([k]) => !allowed || k in allowed))
+      if (value.value.direction) kept.direction = value.value.direction
       // Settings with an example to start from (spec.initial) get it when empty.
       const initial = Object.fromEntries(Object.entries(next?.settings ?? {})
         .filter(([k, s]) => s.initial != null && kept[k] == null).map(([k, s]) => [k, JSON.parse(JSON.stringify(s.initial))]))
       emit('update:modelValue', { type, ...initial, ...kept })
     }
-    const setSettings = (s) => emit('update:modelValue', { type: value.value.type, ...(s ?? {}) })
-    return { value, options, plugin, specs, settings, setType, setSettings }
+    const setSettings = (s) => emit('update:modelValue', {
+      type: value.value.type, ...(value.value.direction ? { direction: value.value.direction } : {}), ...(s ?? {}),
+    })
+    return { value, options, plugin, specs, settings, context, directionSpec, direction, setDirection, setType, setSettings }
   },
 })
 </script>
@@ -47,6 +79,18 @@ export default defineComponent({
 <template>
   <div class="cfg-plugin">
     <div class="cfg-grid">
+      <div v-if="directionSpec" class="cfg-field cfg-wide">
+        <div class="cfg-label">
+          <span class="cfg-name">{{ directionSpec.label }}<span class="cfg-req">*</span></span>
+          <div class="cfg-segmented" role="radiogroup" :aria-label="directionSpec.label">
+            <button v-for="c in directionSpec.choices" :key="c" type="button" role="radio" :aria-checked="direction === c"
+                    :class="['cfg-segment', { 'is-on': direction === c }]" @click="setDirection(c)">
+              {{ directionSpec.choice_labels?.[c] ?? c }}
+            </button>
+          </div>
+        </div>
+        <div class="cfg-hint">{{ directionSpec.description }} · <code class="cfg-key">direction: {{ direction }}</code></div>
+      </div>
       <div class="cfg-field">
         <label class="cfg-label"><span class="cfg-name">{{ typeLabel }}<span v-if="!optional" class="cfg-req">*</span></span>
           <select :value="value.type ?? ''" @change="setType($event.target.value)">
@@ -59,7 +103,7 @@ export default defineComponent({
       </div>
     </div>
     <SchemaForm v-if="specs" :specs="specs" :model-value="settings" :key-prefix="value.type + ':'" extras
-                @update:model-value="setSettings" />
+                :context="context" @update:model-value="setSettings" />
     <JsonEditor v-else-if="value.type" kind="dict" :model-value="settings" @update:model-value="setSettings" />
   </div>
 </template>

@@ -41,11 +41,11 @@ def _plugin_errors(raw: dict) -> list[str]:
 
 
 def test_spec_splits_model_keys_params_and_plugin_settings() -> None:
-    spec = parse_devices({"bat": {**BATTERY, "label": "Zendure", "tariff": "household",
+    spec = parse_devices({"bat": {**BATTERY, "label": "Zendure", "import_tariff": "household",
                                   "maintenance_charge_w": 300}})["bat"]
     assert spec.category is DeviceCategory.BATTERY
     assert spec.type == "zendure"
-    assert spec.label == "Zendure" and spec.tariff == "household"
+    assert spec.label == "Zendure" and spec.import_tariff == "household"
     assert spec.params == {"capacity_kwh": 7.6, "max_charge_kw": 1.2, "max_discharge_kw": 0.8}
     assert spec.settings == {"cloud_key": "k", "product_key": "p", "device_key": "d",
                              "maintenance_charge_w": 300}
@@ -243,7 +243,7 @@ def test_required_capability_must_be_provided() -> None:
 
 def test_live_style_config_validates() -> None:
     specs = parse_devices({
-        "main_grid_meter": {**GRID, "tariff": "grid"},
+        "main_grid_meter": {**GRID, "import_tariff": "grid"},
         "household_meter": {"category": "meter", "type": "tibber_local", "host": "h",
                             "password": "x", "metered_by": "main_grid_meter"},
         "pv_production": {"category": "pv", "type": "generic_homeassistant",

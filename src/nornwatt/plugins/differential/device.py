@@ -31,28 +31,36 @@ Example config
     devices:
       main_grid_meter:
         category: meter
-        source:
-          type: generic_iobroker
-          power_import: "tibberlink.0.Homes.<id>.LiveMeasurement.powerImport"
-          power_export: "tibberlink.0.Homes.<id>.LiveMeasurement.powerExport"
-        tariff: export_tariff
+        type: tasmota
+        host: 192.168.1.20
+        import_tariff: household_tariff
+        export_tariff: feed_in_tariff
 
       household_meter:
         category: meter
-        source:
-          type: generic_iobroker
-          power: "<household-sub-circuit-oid>"
-        tariff: household_tariff
+        type: tibber_local
+        host: 192.168.1.21
+        metered_by: main_grid_meter
+        default: true                       # devices outside the tree: household tariff
 
-      heatpump:
+      heatpump_meter:                       # a difference meter with its own tariff
+        category: meter
+        type: differential
+        minuend: main_grid_meter
+        minuend_field: "extra.import_w"     # use gross import, not net
+        subtrahend: household_meter
+        min_w: 0.0
+        metered_by: main_grid_meter
+        import_tariff: heatpump_tariff
+
+      heatpump:                             # the heat pump behind it
         category: consumer
-        source:
-          type: differential
-          minuend: main_grid_meter
-          minuend_field: "extra.import_w"   # use gross import, not net
-          subtrahend: household_meter
-          min_w: 0.0
-        tariff: heatpump_tariff
+        type: differential
+        minuend: main_grid_meter
+        minuend_field: "extra.import_w"
+        subtrahend: household_meter
+        min_w: 0.0
+        metered_by: heatpump_meter
 
 Field access
 ------------

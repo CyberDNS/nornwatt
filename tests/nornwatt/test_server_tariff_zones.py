@@ -44,7 +44,7 @@ def _app(devices: dict[str, dict], providers: dict[str, _Forecast],
     app._cfg = AppConfig(devices=parse_devices(devices), default_tariff_id=default_tariff)
     app._tariffs = {
         "household": _SpotTariff(),
-        "heatpump": FlatRateTariff("heatpump", import_price_eur_per_kwh=0.178),
+        "heatpump": FlatRateTariff("heatpump", price_eur_per_kwh=0.178),
     }
     app._registry = SimpleNamespace(
         get=lambda device_id: SimpleNamespace(category=DeviceCategory.CONSUMER)
@@ -65,7 +65,7 @@ async def test_primary_price_is_the_default_tariff_not_a_load_weighted_blend() -
     providers = {"baseline": _Forecast(0.5), "heatpump_meter": _Forecast(3.0)}
     app = _app(
         {"baseline": {"category": "consumer", "type": "generic_consumer", "forecast": _FC},
-         "heatpump_meter": {"category": "consumer", "type": "generic_consumer", "tariff": "heatpump", "forecast": _FC}},
+         "heatpump_meter": {"category": "consumer", "type": "generic_consumer", "import_tariff": "heatpump", "forecast": _FC}},
         providers,
     )
     prices, estimated, secondary = await app._build_tariff_zone_inputs()
@@ -84,7 +84,7 @@ async def test_primary_price_is_the_default_tariff_not_a_load_weighted_blend() -
 async def test_reuses_the_planning_forecast_instance() -> None:
     providers = {"heatpump_meter": _Forecast(3.0)}
     app = _app(
-        {"heatpump_meter": {"category": "consumer", "type": "generic_consumer", "tariff": "heatpump", "forecast": _FC}},
+        {"heatpump_meter": {"category": "consumer", "type": "generic_consumer", "import_tariff": "heatpump", "forecast": _FC}},
         providers,
     )
     await app._build_tariff_zone_inputs()
@@ -94,7 +94,7 @@ async def test_reuses_the_planning_forecast_instance() -> None:
 async def test_consumers_on_the_default_tariff_are_not_secondary() -> None:
     app = _app(
         {"baseline": {"category": "consumer", "type": "generic_consumer", "forecast": _FC},
-         "climate": {"category": "consumer", "type": "generic_consumer", "tariff": "household", "forecast": _FC}},
+         "climate": {"category": "consumer", "type": "generic_consumer", "import_tariff": "household", "forecast": _FC}},
         {"baseline": _Forecast(0.5), "climate": _Forecast(0.3)},
     )
     prices, _, secondary = await app._build_tariff_zone_inputs()
@@ -103,8 +103,53 @@ async def test_consumers_on_the_default_tariff_are_not_secondary() -> None:
 
 async def test_no_default_tariff_yields_nothing() -> None:
     app = _app(
-        {"heatpump_meter": {"category": "consumer", "type": "generic_consumer", "tariff": "heatpump", "forecast": _FC}},
+        {"heatpump_meter": {"category": "consumer", "type": "generic_consumer", "import_tariff": "heatpump", "forecast": _FC}},
         {"heatpump_meter": _Forecast(3.0)},
         default_tariff=None,
     )
     assert await app._build_tariff_zone_inputs() == ([], {}, [])
+
+
+# ---------------------------------------------------------------------------
+# Tariff zones from the metering tree
+# ---------------------------------------------------------------------------
+
+
+def _zones_app(devices: dict[str, dict]) -> Application:
+    from nornwatt.core.registry import DeviceRegistry
+    from nornwatt.core.topology import build_topology
+
+    specs = parse_devices(devices)
+    app = Application.__new__(Application)
+    app._cfg = AppConfig(devices=specs, default_tariff_id="household", tariffs={
+        "household": {"type": "flat_rate"}, "heatpump": {"type": "flat_rate"}})
+    registry = DeviceRegistry()
+    for spec in specs.values():
+        registry.register(SimpleNamespace(device_id=spec.id, category=spec.category))
+    app._registry = registry
+    app._topology = build_topology(specs)
+    app._tariffs = {"household": object(), "heatpump": object()}
+    return app
+
+
+_M = {"category": "meter", "type": "tasmota", "host": "h", "profile": "iskra_mt175"}
+
+
+def test_a_difference_meter_makes_a_differential_zone() -> None:
+    app = _zones_app({
+        "grid": {**_M, "import_tariff": "household"},
+        "house": {**_M, "metered_by": "grid", "default": True},
+        "pv": {"category": "pv", "type": "homeassistant_sensor", "metered_by": "house",
+               "capabilities": {"power_w": {"entity": "sensor.pv"}}},
+        "hp_meter": {"category": "meter", "type": "differential", "minuend": "grid",
+                     "subtrahend": "house", "metered_by": "grid", "import_tariff": "heatpump"},
+        "heatpump": {"category": "consumer", "type": "differential", "minuend": "grid",
+                     "subtrahend": "house", "metered_by": "hp_meter"},
+    })
+    zones = app._build_tariff_zones()
+    assert zones["household"].meter_ids == ["house"]
+    assert zones["household"].producer_ids == ["pv"]
+    hp = zones["heatpump"]
+    assert (hp.diff_minuend_id, hp.diff_subtrahend_id) == ("grid", "house")
+    assert hp.meter_ids == []
+    assert app._secondary_consumers() == {"heatpump": ["heatpump"]}

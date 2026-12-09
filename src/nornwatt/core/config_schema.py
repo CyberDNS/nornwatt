@@ -19,7 +19,7 @@ Tariff and forecast plugins declare their own settings when they register
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from .device_model import DeviceCategory, ParamSpec, specs_to_dict
 from .power_charge import POWER_CHARGES_SPEC
@@ -69,6 +69,13 @@ class CollectionSchema:
 
 
 _POSITIVE = {"minimum": 0, "exclusive_minimum": True}
+
+#: ``direction`` of a tariff (``core/tariff_resolution``).
+TARIFF_DIRECTION = ParamSpec(
+    str, choices=("import", "export"), default="import", label="Kind",
+    choice_labels={"import": "Purchase", "export": "Feed-in"},
+    description="Purchase: the price of the energy drawn from the grid. Feed-in: what the "
+                "energy fed into the grid pays")
 
 _SEVERITY_LABELS = {"info": "Info and above", "warning": "Warning and above",
                     "critical": "Critical only"}
@@ -257,8 +264,11 @@ SECTION_SCHEMAS: dict[str, SectionSchema] = {
                                                          "conditioner, a heat pump), named like the entries "
                                                          "to leave out. They are listed with heating and "
                                                          "cooling instead of the appliances"),
-                "tariff": ParamSpec(str, tariff=True, when={"import_consumers": True},
-                                    description="Tariff the imported consumers are billed on"),
+                "tariff": ParamSpec(str, tariff="import", when={"import_consumers": True},
+                                    label="Purchase tariff",
+                                    description="Purchase tariff the imported consumers are "
+                                                "billed on. Left empty: that of the default "
+                                                "meter"),
                 "learning": ParamSpec(object, widget="learning:consumer", when={"import_consumers": True},
                                       description="Whether and how the forecasts of the "
                                                   "imported consumers are learned"),
@@ -328,12 +338,13 @@ COLLECTIONS: dict[str, CollectionSchema] = {
     c.name: c
     for c in (
         CollectionSchema(
-            "tariffs", "Tariffs", "Price models; devices and meters refer to them by id.",
+            "tariffs", "Tariffs",
+            "What a kWh costs or pays. Purchase tariffs price what you draw from the grid, "
+            "feed-in tariffs what you feed in; the meters name the tariffs of the devices "
+            "behind them.",
             plugin_kind="tariff",
-            common={"default": ParamSpec(bool, default=False, label="Default tariff",
-                                         description="The tariff at the grid connection, used "
-                                                     "by every device that names no tariff"),
-                    "power_charges": POWER_CHARGES_SPEC},
+            common={"direction": TARIFF_DIRECTION,
+                    "power_charges": replace(POWER_CHARGES_SPEC, when={"direction": "import"})},
         ),
         CollectionSchema(
             "forecasts", "Forecasts", "System-wide forecasts such as PV generation.",

@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta, timezone
 from itertools import pairwise
 
 import pytest
+from helpers.tariffs import site_tariffs
 
 from nornwatt.core.models import (
     DeviceState,
@@ -15,7 +16,6 @@ from nornwatt.core.models import (
     ThresholdConstraints,
 )
 from nornwatt.core.optimizer import OptimizationContext
-from nornwatt.plugins.flat_rate.tariff import FlatRateTariff
 from nornwatt.plugins.milp_highs import MilpHigsOptimizer
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -503,15 +503,11 @@ class TestMilpHigsOptimizerExportPrice:
             ForecastPoint(timestamp=now + timedelta(hours=h), value=1.0)
             for h in range(24)
         ]
-        grid_tariff = FlatRateTariff(
-            tariff_id="grid",
-            import_price_eur_per_kwh=0.0,
-            export_price_eur_per_kwh=0.08,
-        )
+        grid_tariffs = site_tariffs(0.0, 0.08)
         ctx = OptimizationContext(
             device_states={"bat": _state("bat", soc_pct=10.0)},
             storage_constraints=[_battery("bat", capacity_kwh=10.0, max_charge_kw=3.0)],
-            tariffs={"grid": grid_tariff},
+            **grid_tariffs,
             forecasts={
                 ForecastQuantity.PRICE: _hourly_prices(now, prices),
                 ForecastQuantity.PV_GENERATION: pv,
@@ -565,15 +561,11 @@ class TestMilpHigsOptimizerTerminalValue:
         """
         optimizer = MilpHigsOptimizer(step_minutes=60)
         now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
-        grid_tariff = FlatRateTariff(
-            tariff_id="grid",
-            import_price_eur_per_kwh=0.0,
-            export_price_eur_per_kwh=0.082,
-        )
+        grid_tariffs = site_tariffs(0.0, 0.082)
         ctx = OptimizationContext(
             device_states={"bat": _state("bat", soc_pct=80.0)},
             storage_constraints=[_battery("bat", capacity_kwh=10.0, max_discharge_kw=3.0)],
-            tariffs={"grid": grid_tariff},
+            **grid_tariffs,
             forecasts={
                 ForecastQuantity.PRICE: _hourly_prices(now, [0.25] * 24),
                 # No consumption → no load to serve; exporting is the only use
@@ -593,18 +585,14 @@ class TestMilpHigsOptimizerTerminalValue:
         """With cost_basis = 0 (e.g. free PV charge), exporting at 0.082 is profitable."""
         optimizer = MilpHigsOptimizer(step_minutes=60)
         now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
-        grid_tariff = FlatRateTariff(
-            tariff_id="grid",
-            import_price_eur_per_kwh=0.0,
-            export_price_eur_per_kwh=0.082,
-        )
+        grid_tariffs = site_tariffs(0.0, 0.082)
         # Provide consumption so the battery has something to serve before exporting
         consumption = [ForecastPoint(timestamp=now + timedelta(hours=h), value=0.5)
                        for h in range(24)]
         ctx = OptimizationContext(
             device_states={"bat": _state("bat", soc_pct=80.0)},
             storage_constraints=[_battery("bat", capacity_kwh=10.0, max_discharge_kw=3.0)],
-            tariffs={"grid": grid_tariff},
+            **grid_tariffs,
             forecasts={
                 ForecastQuantity.PRICE: _hourly_prices(now, [0.25] * 24),
                 ForecastQuantity.CONSUMPTION: consumption,
@@ -652,7 +640,6 @@ class TestEvPvSourceConstraint:
 
     @classmethod
     def _ctx(cls, now: datetime, pv_kw: float, goal) -> OptimizationContext:
-        from nornwatt.plugins.flat_rate.tariff import FlatRateTariff
         pv = [ForecastPoint(timestamp=now + timedelta(hours=h),
                             value=pv_kw if h in cls.PV_WINDOW else 0.0) for h in range(24)]
         cons = [ForecastPoint(timestamp=now + timedelta(hours=h), value=cls.CONS_KW)
@@ -661,8 +648,7 @@ class TestEvPvSourceConstraint:
             device_states={"cp": DeviceState(device_id="cp", soc_pct=60.0, available=True),
                            "bat": _state("bat", soc_pct=90.0)},
             storage_constraints=[_battery("bat", capacity_kwh=10.0)],
-            tariffs={"grid": FlatRateTariff("grid", import_price_eur_per_kwh=0.30,
-                                            export_price_eur_per_kwh=0.08)},
+            **site_tariffs(0.30, 0.08),
             forecasts={
                 ForecastQuantity.PRICE: _hourly_prices(now, [0.30] * 24),
                 ForecastQuantity.PV_GENERATION: pv,
@@ -729,7 +715,6 @@ class TestLivePvBlend:
 
     @staticmethod
     async def _flows(live_pv_w: float, forecast_kw: float):
-        from nornwatt.plugins.flat_rate.tariff import FlatRateTariff
         now = datetime.now(timezone.utc)
         pv = [ForecastPoint(timestamp=now.replace(minute=0, second=0, microsecond=0) + timedelta(hours=h),
                             value=forecast_kw) for h in range(24)]
@@ -739,8 +724,7 @@ class TestLivePvBlend:
                 "pv": DeviceState(device_id="pv", power_w=-live_pv_w),
             },
             storage_constraints=[_battery("bat")],
-            tariffs={"grid": FlatRateTariff("grid", import_price_eur_per_kwh=0.30,
-                                            export_price_eur_per_kwh=0.08)},
+            **site_tariffs(0.30, 0.08),
             forecasts={
                 ForecastQuantity.PRICE: _hourly_prices(now, [0.30] * 24),
                 ForecastQuantity.PV_GENERATION: pv,
@@ -959,14 +943,12 @@ class TestEvDeadlineBeyondHorizon:
 
     @staticmethod
     def _ctx(now: datetime, goal, *, pv_kw: float = 0.0) -> OptimizationContext:
-        from nornwatt.plugins.flat_rate.tariff import FlatRateTariff
         pv = [ForecastPoint(timestamp=now + timedelta(hours=h), value=pv_kw) for h in range(24)]
         return OptimizationContext(
             device_states={"cp": DeviceState(device_id="cp", soc_pct=goal.current_soc_pct, available=True),
                            "bat": _state("bat", soc_pct=50.0)},
             storage_constraints=[_battery("bat")],
-            tariffs={"grid": FlatRateTariff("grid", import_price_eur_per_kwh=0.30,
-                                            export_price_eur_per_kwh=0.08)},
+            **site_tariffs(0.30, 0.08),
             forecasts={ForecastQuantity.PRICE: _hourly_prices(now, [0.30] * 24),
                        ForecastQuantity.PV_GENERATION: pv},
             horizon=timedelta(hours=24),
@@ -1066,7 +1048,6 @@ class TestEvPvSlotSharesRealSurplus:
 
     async def test_no_grid_import_in_pv_labelled_ev_slots(self) -> None:
         from nornwatt.assets.ev import build_goal_from_parts
-        from nornwatt.plugins.flat_rate.tariff import FlatRateTariff
 
         now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
         # Midday: 6 kW PV, cheap; evening: expensive → battery wants to fill up
@@ -1086,8 +1067,7 @@ class TestEvPvSlotSharesRealSurplus:
             device_states={"cp": DeviceState(device_id="cp", soc_pct=10.0, available=True),
                            "bat": _state("bat", soc_pct=10.0)},
             storage_constraints=[_battery("bat", capacity_kwh=10.0, max_charge_kw=3.0)],
-            tariffs={"grid": FlatRateTariff("grid", import_price_eur_per_kwh=0.30,
-                                            export_price_eur_per_kwh=0.08)},
+            **site_tariffs(0.30, 0.08),
             forecasts={ForecastQuantity.PRICE: prices, ForecastQuantity.PV_GENERATION: pv,
                        ForecastQuantity.CONSUMPTION: cons},
             horizon=timedelta(hours=24),
@@ -1113,7 +1093,6 @@ class TestEvUrgencyTiebreak:
     @staticmethod
     def _run(pv: bool):
         from nornwatt.assets.ev import build_goal_from_parts
-        from nornwatt.plugins.flat_rate.tariff import FlatRateTariff
 
         now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
         goal = build_goal_from_parts(
@@ -1135,8 +1114,7 @@ class TestEvUrgencyTiebreak:
             device_states={"cp": DeviceState(device_id="cp", soc_pct=60.0, available=True),
                            "bat": _state("bat", soc_pct=50.0)},
             storage_constraints=[_battery("bat")],
-            tariffs={"grid": FlatRateTariff("grid", import_price_eur_per_kwh=0.30,
-                                            export_price_eur_per_kwh=0.08)},
+            **site_tariffs(0.30, 0.08),
             forecasts=fc,
             horizon=timedelta(hours=47),
             ev_charging_goals=[goal],
@@ -1195,8 +1173,7 @@ class TestSecondaryTariffLoad:
         return OptimizationContext(
             device_states=states,
             storage_constraints=[_battery("bat", capacity_kwh=10.0, max_charge_kw=3.0)],
-            tariffs={"grid": FlatRateTariff("grid", import_price_eur_per_kwh=0.0,
-                                            export_price_eur_per_kwh=export_price)},
+            **site_tariffs(0.0, export_price),
             forecasts=forecasts,
             horizon=timedelta(hours=n),
             ev_charging_goals=[ev_goal] if ev_goal else [],
@@ -1365,7 +1342,7 @@ class TestTerminalValueAbovePvRefill:
                 ForecastQuantity.PRICE: _hourly_prices(now, prices),
                 ForecastQuantity.CONSUMPTION: _hourly_prices(now, [0.5] * 12),
             },
-            tariffs={"grid": FlatRateTariff("grid", import_price_eur_per_kwh=0.50, export_price_eur_per_kwh=0.08)},
+            **site_tariffs(0.50, 0.08),
             horizon=timedelta(hours=12),
             battery_refill_kwh=refill,
         )
@@ -1491,8 +1468,7 @@ class TestSolveStatsAndSpeedups:
                 .model_copy(update={"charge_efficiency": 0.95, "discharge_efficiency": 0.95}),
             ],
             threshold_constraints=[self._cooler(cooler)],
-            tariffs={"grid": FlatRateTariff("grid", import_price_eur_per_kwh=0.30,
-                                            export_price_eur_per_kwh=0.08)},
+            **site_tariffs(0.30, 0.08),
             forecasts=forecasts,
             horizon=timedelta(hours=hours),
             battery_cost_basis={"a": 0.15, "b": 0.15},

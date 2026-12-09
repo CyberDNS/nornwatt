@@ -50,8 +50,8 @@ BACKUP_DIR = "config_backups"
 _ID_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 _SECRET_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*$")
 
-#: Key order of a newly written entry (plugin settings follow ``tariff``).
-_HEAD_KEYS = ("id", "category", "label", "type", "tariff")
+#: Key order of a newly written entry (plugin settings follow the tariffs).
+_HEAD_KEYS = ("id", "category", "label", "type", "default", "import_tariff", "export_tariff")
 _TAIL_KEYS = ("capabilities", "params", *(c.value for c in ConnectionType),
               "forecast", "learning", "history", "ha_discovery", "energy_dashboard", "control")
 
@@ -128,6 +128,7 @@ def _merge(node: CommentedMap, new: Mapping[str, Any]) -> None:
     """Make *node* equal to *new*, touching only what differs (keeps the
     comments and formatting of unchanged keys)."""
     for key in [k for k in node if k not in new]:
+        _keep_comment_lines(node, key)
         del node[key]
     for key, value in new.items():
         if key in node:
@@ -141,6 +142,26 @@ def _merge(node: CommentedMap, new: Mapping[str, Any]) -> None:
                 _merge_seq(node[key], value)
                 continue
         node[key] = _node(value)
+
+
+def _keep_comment_lines(node: CommentedMap, key: Any) -> None:
+    """Before *key* is deleted: the whole comment lines below it (ruamel keeps
+    them with the key above) go to the key before it, so they stay."""
+    tokens = node.ca.items.get(key)
+    tok = tokens[2] if tokens and len(tokens) > 2 else None
+    if tok is None or "\n" not in tok.value:
+        return
+    rest = tok.value.split("\n", 1)[1]
+    keys = list(node)
+    i = keys.index(key)
+    if not rest.strip() or i == 0 or isinstance(node[keys[i - 1]], (CommentedMap, CommentedSeq)):
+        return
+    prev = node.ca.items.get(keys[i - 1])
+    if prev and len(prev) > 2 and prev[2] is not None:
+        prev[2].value = prev[2].value.rstrip("\n") + "\n" + rest
+    else:
+        tok.value = "\n" + rest
+        node.ca.items[keys[i - 1]] = [None, None, tok, None]
 
 
 def _merge_seq(node: CommentedSeq, new: list[Any] | tuple[Any, ...]) -> None:
@@ -262,7 +283,9 @@ def entry_to_form(
         "category": entry.get("category"),
         "type": entry.get("type"),
         "label": entry.get("label"),
-        "tariff": entry.get("tariff"),
+        "import_tariff": entry.get("import_tariff"),
+        "export_tariff": entry.get("export_tariff"),
+        "default": entry.get("default") is True,
         "settings": settings,
         "capabilities": entry.get("capabilities") or {},
         "params": entry.get("params") or {},
@@ -298,7 +321,10 @@ def form_to_entry(form: Mapping[str, Any], existing: Mapping[str, Any] | None = 
     put("category", form.get("category"))
     put("label", form.get("label"))
     put("type", form.get("type"))
-    put("tariff", form.get("tariff"))
+    if form.get("default") is True:
+        entry["default"] = True
+    put("import_tariff", form.get("import_tariff"))
+    put("export_tariff", form.get("export_tariff"))
     settings = form.get("settings") or {}
     if not isinstance(settings, Mapping):
         raise ConfigStoreError("'settings' must be a mapping")
@@ -531,6 +557,34 @@ class ConfigDocument:
             lines[head] = f"{collection}: {'[]' if coll.is_list else '{}'}\n"
         return self._verified("".join(lines),
                               lambda doc: entry_id not in doc.ids(collection),
+                              f"{collection}: {entry_id}")
+
+    def with_entry_first(self, collection: str, entry_id: str) -> str:
+        """The file text with *entry_id* moved to the front of *collection*
+        (its lines as they are)."""
+        coll = self._collection(collection)
+        ids = list(coll.nodes)
+        if entry_id not in coll.nodes:
+            raise ConfigStoreError(f"{collection}: {entry_id!r} is not in the config file")
+        if ids[0] == entry_id:
+            return self.text
+        span, first = coll.spans[entry_id], coll.spans[ids[0]]
+        spaced = not self._lines[coll.spans[ids[1]].start - 1].strip()
+        lines = list(self._lines)
+        block = lines[span.start:span.tail]
+        if not block[-1].endswith("\n"):
+            block[-1] += "\n"
+        start, end = span.start, span.tail
+        if start > 0 and not lines[start - 1].strip() and (end >= len(lines)
+                                                             or not lines[end].strip()):
+            start -= 1  # no double gap where it was
+        del lines[start:end]
+        lines[first.start:first.start] = block + (["\n"] if spaced else [])
+        expected = [entry_id, *(i for i in ids if i != entry_id)]
+        entries = self.entries(collection)
+        return self._verified("".join(lines),
+                              lambda doc: doc.ids(collection) == expected
+                              and doc.entries(collection) == entries,
                               f"{collection}: {entry_id}")
 
     def with_section(self, name: str, values: Mapping[str, Any]) -> str:

@@ -10,6 +10,7 @@ export default defineComponent({
   props: {
     collection: { type: Object, required: true },   // schema.collections[n]
     entry:      { type: Object, default: null },    // { id, type, settings } or null = new
+    initial:    { type: Object, default: null },    // a new entry's first settings (e.g. { direction })
   },
   emits: ['done', 'cancel'],
   setup(props, { emit }) {
@@ -18,9 +19,10 @@ export default defineComponent({
     const form = reactive({
       id: props.entry?.id ?? '',
       // PluginEditor edits the flat mapping written to config.yaml.
-      flat: props.entry ? { type: props.entry.type, ...clone(props.entry.settings) } : {},
+      flat: props.entry ? { type: props.entry.type, ...clone(props.entry.settings) } : { ...(props.initial ?? {}) },
     })
-    const singular = props.collection.plugin_kind
+    const singular = props.collection.name === 'tariffs' && form.flat.direction === 'export'
+      ? 'feed-in tariff' : props.collection.plugin_kind
     const idProblem = computed(() => {
       if (!isNew || !form.id) return null
       if (!/^[a-z][a-z0-9_]*$/.test(form.id)) return 'Lower-case letters, digits and "_", starting with a letter.'

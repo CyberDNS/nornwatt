@@ -17,8 +17,9 @@ A classic day/night (HT/NT) tariff with cheap weekends::
             default: true                 # everything no window covers
         seasons:                          # optional price overrides by date
           - { from: "11-01", to: "02-28", periods: { day: 0.34 } }
-        export_price_eur_per_kwh: 0.08
-        default: true
+
+The same with ``direction: export`` is a feed-in tariff whose payment
+depends on the time.
 
 As a **component** on top of another tariff (``base``), its prices are added
 to the base price, e.g. time-variable grid fees (§14a EnWG, Modul 3) on a
@@ -35,7 +36,9 @@ spot price.  Devices then use the composed tariff::
           - { name: low,  price_eur_per_kwh: -0.06, windows: [{ from: "00:00", to: "06:00" }] }
           - { name: high, price_eur_per_kwh: 0.04,  windows: [{ from: "17:00", to: "21:00" }] }
           - { name: standard, price_eur_per_kwh: 0.0, default: true }
-        default: true
+
+The base must have the same direction (a purchase tariff on a purchase
+tariff, a feed-in tariff on a feed-in tariff).
 
 See ``schedule`` for how windows, days and seasons are read.
 """
@@ -112,6 +115,7 @@ def register(registry: PluginRegistry) -> None:
         title="Time of use",
         description="Fixed prices by time window, weekday and season (e.g. day/night); "
                     "optionally added on top of another tariff.",
+        directions=("import", "export"),
         settings={
             "periods": ParamSpec(list, required=True, items=_PERIOD, label="Periods",
                                  item_label="period", widget="tou_periods",
@@ -124,13 +128,12 @@ def register(registry: PluginRegistry) -> None:
                                              "the year, e.g. a winter price"),
             "timezone": ParamSpec(str, default="Europe/Berlin", label="Time zone",
                                   description="Time zone the times of the windows are in"),
-            "export_price_eur_per_kwh": ParamSpec(float, default=0.0,
-                                                  description="What you receive for every kWh "
-                                                              "fed in"),
             "base": ParamSpec(str, tariff=True, widget="base_tariff", label="Added to tariff",
                               description="These prices are added to the prices of this "
                                           "tariff, e.g. time-dependent grid fees on a spot "
-                                          "price. Left empty, the tariff stands alone"),
+                                          "price. It must be a tariff of the same kind "
+                                          "(purchase or feed-in). Left empty, the tariff "
+                                          "stands alone"),
         },
         validator=validate,
     )
@@ -154,6 +157,6 @@ def _build_tariff(tariff_id: str, cfg: dict[str, Any], ctx: BuildContext) -> obj
     return TimeOfUseTariff(
         tariff_id=tariff_id,
         schedule=schedule,
-        export_price_eur_per_kwh=float(cfg.get("export_price_eur_per_kwh", 0.0)),
         base=base,
+        direction=str(cfg.get("direction") or "import"),
     )

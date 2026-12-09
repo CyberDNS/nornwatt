@@ -42,7 +42,7 @@ the solver will never simultaneously import and export in the same step
 (no extra binary variable is needed to prevent this).
 
 The export price is resolved from the tariff in ``context.tariffs`` that
-has a non-zero ``export_price_schedule`` — typically the ``grid`` tariff.
+is the site's feed-in tariff (``OptimizationContext.feed_in_tariff_id``).
 
 Separately billed loads (``context.secondary_loads``)
 -----------------------------------------------------
@@ -127,6 +127,7 @@ from ...core.power_charge import (
     month_key,
 )
 from ...core.power_curve import CHARGE, DISCHARGE
+from ...core.tariff import direction_of, feed_in_schedule
 from ...core.thermal_model import ThermalModel, device_mode
 from .explain import ExplainInputs, explain, solve_duals
 
@@ -1842,34 +1843,16 @@ class MilpHigsOptimizer:
         samples: list[int] | None = None,
         span: timedelta | None = None,
     ) -> list[float]:
-        """Return an export (feed-in) price (€/kWh) for every timestamp.
-
-        Scans all tariffs in the context for one with a non-zero
-        ``export_price_schedule``.  Typically this is the ``grid`` tariff
-        configured with ``export_price_eur_per_kwh``.  Falls back to 0.0
-        (no export revenue) when no matching tariff is found.
-        """
-        for tariff in context.tariffs.values():
-            try:
-                sched: list[TariffPoint] = await tariff.export_price_schedule(
-                    span or context.horizon)
-                if sched and any(tp.price_eur_per_kwh > 0.001 for tp in sched):
-                    points = [
-                        ForecastPoint(timestamp=tp.timestamp, value=tp.price_eur_per_kwh)
-                        for tp in sched
-                    ]
-                    _log.debug(
-                        "MilpHigsOptimizer: using tariff %r for export prices",
-                        tariff.tariff_id,
-                    )
-                    return _interpolate_kw(points, timestamps, samples, self._step_td)
-            except Exception as exc:  # noqa: BLE001
-                _log.warning(
-                    "MilpHigsOptimizer: export tariff %r failed: %s",
-                    tariff.tariff_id,
-                    exc,
-                )
-        return [0.0] * len(timestamps)
+        """Return an export (feed-in) price (€/kWh) for every timestamp: that
+        of the site's feed-in tariff (``context.feed_in_tariff_id``), 0.0
+        (no export revenue) without one."""
+        sched = await feed_in_schedule(context.tariffs, context.feed_in_tariff_id,
+                                       span or context.horizon)
+        if not sched:
+            return [0.0] * len(timestamps)
+        points = [ForecastPoint(timestamp=tp.timestamp, value=tp.price_eur_per_kwh)
+                  for tp in sched]
+        return _interpolate_kw(points, timestamps, samples, self._step_td)
 
     async def _resolve_prices(
         self,
@@ -1882,7 +1865,7 @@ class MilpHigsOptimizer:
 
         Priority:
         1. ``ForecastQuantity.PRICE`` forecast points in the context.
-        2. First tariff in ``context.tariffs`` via ``price_schedule``.
+        2. First purchase tariff in ``context.tariffs`` via ``price_schedule``.
         3. Hard-coded default (``_DEFAULT_PRICE_EUR_KWH``).
         """
         price_fc = context.forecasts.get(ForecastQuantity.PRICE, [])
@@ -1890,6 +1873,8 @@ class MilpHigsOptimizer:
             return _interpolate_kw(price_fc, timestamps, samples, self._step_td)
 
         for tariff in context.tariffs.values():
+            if direction_of(tariff) == "export":
+                continue
             try:
                 sched: list[TariffPoint] = await tariff.price_schedule(span or context.horizon)
                 if not sched or not any(tp.price_eur_per_kwh > 0.001 for tp in sched):

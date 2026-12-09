@@ -80,12 +80,12 @@ def test_short_negative_values_take_energy_away_instead_of_being_cut_off() -> No
 
 SPECS = {
     "grid": {"category": "meter", "type": "tasmota"},
-    "household_meter": {"category": "meter", "type": "tibber_local", "metered_by": "grid", "tariff": "household"},
+    "household_meter": {"category": "meter", "type": "tibber_local", "metered_by": "grid", "import_tariff": "household"},
     "rack": {"category": "consumer", "type": "homeassistant_sensor",
              "capabilities": {"power_w": {"entity": RACK}}},
     "lamp": {"category": "consumer", "type": "homeassistant_sensor", "learning": False,
              "capabilities": {"power_w": {"entity": "sensor.lamp_power"}}},
-    "heatpump": {"category": "consumer", "type": "differential", "tariff": "heatpump",
+    "heatpump": {"category": "consumer", "type": "differential", "import_tariff": "heatpump",
                  "minuend": "grid", "subtrahend": "household_meter",
                  "forecast": {"type": "static_profile", "profile": {"weekdays": [{"hour": 0, "consumed_kwh": 8}]}}},
     "freezer": {"category": "consumer", "type": "generic_consumer",
@@ -156,7 +156,7 @@ def test_without_a_meter_there_is_nothing_to_compute_it_from() -> None:
 def test_the_earlier_baseline_becomes_the_built_in_one_under_its_id() -> None:
     fallback = {"type": "static_profile", "profile": {"weekdays": [{"hour": 0, "consumed_kwh": 10}]}}
     app = _app({"house_rest": {
-        "category": "consumer", "type": "generic_consumer", "label": "Rest", "tariff": "household",
+        "category": "consumer", "type": "generic_consumer", "label": "Rest", "import_tariff": "household",
         "forecast": {"type": "learned", "history_entity": HOUSE, "subtract": ["auto", "sensor.cooler_power"],
                      "temperature_entity": "sensor.outdoor",
                      "exclude_when": [{"entity": "sensor.tibber", "condition": "frozen"}],

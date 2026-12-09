@@ -103,16 +103,21 @@ class TestYamlConfigLoader:
     def test_parses_tariffs(self, tmp_path: Path) -> None:
         yaml_text = dedent("""\
             tariffs:
-              export_tariff:
+              household:
                 type: flat_rate
-                import_price_eur_per_kwh: 0.082
+                price_eur_per_kwh: 0.30
+              feed_in:
+                type: flat_rate
+                direction: export
+                price_eur_per_kwh: 0.082
         """)
         config_file = tmp_path / "config.yaml"
         config_file.write_text(yaml_text)
 
         cfg = YamlConfigLoader(config_file).load()
-        assert "export_tariff" in cfg.tariffs
-        assert cfg.tariffs["export_tariff"]["import_price_eur_per_kwh"] == pytest.approx(0.082)
+        assert cfg.tariffs["feed_in"]["price_eur_per_kwh"] == pytest.approx(0.082)
+        # Without meters: the first tariff of each direction.
+        assert (cfg.default_tariff_id, cfg.feed_in_tariff_id) == ("household", "feed_in")
 
     def test_parses_devices(self, tmp_path: Path) -> None:
         yaml_text = dedent("""\
@@ -177,13 +182,14 @@ def _messkonzept8_config(tmp_path: Path) -> AppConfig:
         tariffs:
           export_tariff:
             type: flat_rate
-            import_price_eur_per_kwh: 0.082
+            direction: export
+            price_eur_per_kwh: 0.082
           household_tariff:
             type: flat_rate
-            import_price_eur_per_kwh: 0.30
+            price_eur_per_kwh: 0.30
           heatpump_tariff:
             type: flat_rate
-            import_price_eur_per_kwh: 0.15
+            price_eur_per_kwh: 0.15
 
         devices:
           main_grid_meter:
@@ -191,7 +197,8 @@ def _messkonzept8_config(tmp_path: Path) -> AppConfig:
             type: generic_homeassistant
             capabilities:
               power_w: { import_entity: sensor.grid_import, export_entity: sensor.grid_export }
-            tariff: export_tariff
+            import_tariff: household_tariff
+            export_tariff: export_tariff
 
           household_meter:
             category: meter
@@ -199,16 +206,25 @@ def _messkonzept8_config(tmp_path: Path) -> AppConfig:
             metered_by: main_grid_meter
             capabilities:
               power_w: { entity: sensor.household_power }
-            tariff: household_tariff
+            import_tariff: household_tariff
+            default: true
 
-          heatpump:
-            category: consumer
+          heatpump_meter:
+            category: meter
             type: differential
             metered_by: main_grid_meter
             minuend: main_grid_meter
             subtrahend: household_meter
             min_w: 0.0
-            tariff: heatpump_tariff
+            import_tariff: heatpump_tariff
+
+          heatpump:
+            category: consumer
+            type: differential
+            metered_by: heatpump_meter
+            minuend: main_grid_meter
+            subtrahend: household_meter
+            min_w: 0.0
     """)
     config_file = tmp_path / "config.yaml"
     config_file.write_text(yaml_text)
@@ -216,11 +232,12 @@ def _messkonzept8_config(tmp_path: Path) -> AppConfig:
 
 
 class TestDeviceLoaderMesskonzept8:
-    def test_all_three_devices_registered(self, tmp_path: Path) -> None:
+    def test_all_devices_registered(self, tmp_path: Path) -> None:
         cfg = _messkonzept8_config(tmp_path)
         registry, tariffs, topology = build(cfg)
 
-        assert len(registry) == 3
+        assert len(registry) == 4
+        assert registry.get("heatpump_meter") is not None
         assert registry.get("main_grid_meter") is not None
         assert registry.get("household_meter") is not None
         assert registry.get("heatpump") is not None
@@ -264,7 +281,17 @@ class TestDeviceLoaderMesskonzept8:
 
         assert topology is not None
         child_ids = {c.device_id for c in topology.children}
-        assert child_ids == {"household_meter", "heatpump"}
+        assert child_ids == {"household_meter", "heatpump_meter"}
+        assert [c.device_id for c in topology.find("heatpump_meter").children] == ["heatpump"]
+
+    def test_tariffs_of_the_devices(self, tmp_path: Path) -> None:
+        cfg = _messkonzept8_config(tmp_path)
+        resolution = cfg.tariff_resolution()
+        assert cfg.default_tariff_id == "household_tariff"
+        assert cfg.feed_in_tariff_id == "export_tariff"
+        assert resolution.import_tariff_of("heatpump") == "heatpump_tariff"
+        assert resolution.import_tariff_of("household_meter") == "household_tariff"
+        assert resolution.export_tariff_of("heatpump") == "export_tariff"
 
     def test_by_category_queries(self, tmp_path: Path) -> None:
         cfg = _messkonzept8_config(tmp_path)
@@ -273,7 +300,8 @@ class TestDeviceLoaderMesskonzept8:
         meters = registry.by_category(DeviceCategory.METER)
         consumers = registry.by_category(DeviceCategory.CONSUMER)
 
-        assert [m.device_id for m in meters] == ["main_grid_meter", "household_meter"]
+        assert [m.device_id for m in meters] == ["main_grid_meter", "household_meter",
+                                                 "heatpump_meter"]
         assert len(consumers) == 1
         assert consumers[0].device_id == "heatpump"
 

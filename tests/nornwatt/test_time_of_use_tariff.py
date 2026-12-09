@@ -32,7 +32,6 @@ DAY_NIGHT = {
         {"name": "day", "price_eur_per_kwh": 0.32, "default": True},
     ],
     "seasons": [{"from": "11-01", "to": "02-28", "periods": {"day": 0.34}}],
-    "export_price_eur_per_kwh": 0.08,
 }
 
 
@@ -204,6 +203,16 @@ def test_config_loader_reports_schedule_and_base_problems() -> None:
     assert "tariffs: a: base tariffs form a cycle (a → b → a)" in errors
 
 
+def test_base_must_have_the_same_direction() -> None:
+    raw = {"tariffs": {
+        "spot": {"type": "flat_rate", "price_eur_per_kwh": 0.3},
+        "bonus": {"type": "time_of_use", "direction": "export", "base": "spot",
+                  "periods": [{"name": "b", "price_eur_per_kwh": 0.01, "default": True}]},
+    }}
+    errors = validate_sections(raw)
+    assert any(e.startswith("tariffs: bonus: base tariff 'spot' is a purchase tariff") for e in errors)
+
+
 def test_issue_example_loads(tmp_path) -> None:
     config = tmp_path / "config.yaml"
     config.write_text(dedent("""\
@@ -267,9 +276,6 @@ class _SpotTariff:
     async def price_schedule(self, horizon: timedelta) -> list[TariffPoint]:
         return list(self.points)
 
-    async def export_price_schedule(self, horizon: timedelta) -> list[TariffPoint]:
-        return [TariffPoint(timestamp=p.timestamp, price_eur_per_kwh=0.0) for p in self.points]
-
 
 GRID_FEES = {"periods": [  # §14a Modul 3 style: low / standard / high
     {"name": "low", "price_eur_per_kwh": -0.05, "windows": [{"from": "00:00", "to": "05:30"}]},
@@ -303,24 +309,31 @@ async def test_component_passes_on_a_base_without_prices() -> None:
     assert await tariff.price_schedule(timedelta(hours=24)) == base.points
 
 
-async def test_component_export_adds_to_base_export() -> None:
-    base = FlatRateTariff("grid", import_price_eur_per_kwh=0.30, export_price_eur_per_kwh=0.08)
-    tariff = TimeOfUseTariff("household", _schedule(GRID_FEES), base=base,
-                             export_price_eur_per_kwh=0.01)
-    assert await tariff.export_price_at(_local("2026-06-01T12:00")) == pytest.approx(0.09)
-    export = await tariff.export_price_schedule(timedelta(hours=2))
+async def test_feed_in_component_adds_to_a_feed_in_base() -> None:
+    base = FlatRateTariff("feed_in", 0.08, direction="export")
+    bonus = {"periods": [{"name": "bonus", "price_eur_per_kwh": 0.01, "default": True}]}
+    tariff = TimeOfUseTariff("feed_in_bonus", _schedule(bonus), base=base, direction="export")
+    assert await tariff.price_at(_local("2026-06-01T12:00")) == pytest.approx(0.09)
+    export = await tariff.price_schedule(timedelta(hours=2))
     assert {round(p.price_eur_per_kwh, 6) for p in export} == {0.09}
 
 
+async def test_feed_in_component_on_a_base_paying_nothing_still_adds() -> None:
+    """A feed-in base at 0 is a price, not missing prices (unlike a purchase base)."""
+    base = FlatRateTariff("feed_in", 0.0, direction="export")
+    bonus = {"periods": [{"name": "bonus", "price_eur_per_kwh": 0.05, "default": True}]}
+    tariff = TimeOfUseTariff("feed_in_bonus", _schedule(bonus), base=base, direction="export")
+    export = await tariff.price_schedule(timedelta(hours=2))
+    assert {round(p.price_eur_per_kwh, 6) for p in export} == {0.05}
+
+
 async def test_standalone_schedule_is_a_quarter_hour_grid() -> None:
-    tariff = TimeOfUseTariff("household", _schedule(DAY_NIGHT), export_price_eur_per_kwh=0.08)
+    tariff = TimeOfUseTariff("household", _schedule(DAY_NIGHT))
     sched = await tariff.price_schedule(timedelta(hours=24))
     assert all(b.timestamp - a.timestamp == timedelta(minutes=15)
                for a, b in itertools.pairwise(sched))
     assert sched[-1].timestamp - sched[0].timestamp >= timedelta(hours=24)
     assert {p.price_eur_per_kwh for p in sched} <= {0.24, 0.32, 0.34}
-    export = await tariff.export_price_schedule(timedelta(hours=24))
-    assert {p.price_eur_per_kwh for p in export} == {0.08}
 
 
 async def test_build_composes_in_dependency_order(tmp_path) -> None:
@@ -334,10 +347,9 @@ async def test_build_composes_in_dependency_order(tmp_path) -> None:
             periods:
               - { name: low, price_eur_per_kwh: -0.05, windows: [{ from: "00:00", to: "06:00" }] }
               - { name: standard, price_eur_per_kwh: 0.0, default: true }
-            default: true
           energy:
             type: flat_rate
-            import_price_eur_per_kwh: 0.30
+            price_eur_per_kwh: 0.30
     """))
     cfg = YamlConfigLoader(config).load()
     _, tariffs, _ = build(cfg)
@@ -358,9 +370,7 @@ def test_unquoted_times_are_clock_times(tmp_path) -> None:
             periods:
               - { name: high, price_eur_per_kwh: 0.04, windows: [{ from: 17:00, to: 21:00 }] }
               - { name: standard, price_eur_per_kwh: 0.0, default: true }
-            export_price_eur_per_kwh: 0.5
     """))
     cfg = YamlConfigLoader(config).load()
     window = cfg.tariffs["fees"]["periods"][0]["windows"][0]
     assert window == {"from": "17:00", "to": "21:00"}
-    assert cfg.tariffs["fees"]["export_price_eur_per_kwh"] == 0.5
