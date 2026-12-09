@@ -134,9 +134,10 @@ async def test_hold_for_the_battery_s_own_standby_names_it() -> None:
 
 async def test_explanation_does_not_change_the_plan(monkeypatch) -> None:
     now = _now()
-    explained = await MilpHigsOptimizer(step_minutes=60).optimize(_ctx(now))
-    monkeypatch.setattr(optimizer_module, "solve_duals", lambda prob: None)
-    plain = await MilpHigsOptimizer(step_minutes=60).optimize(_ctx(now))
+    # Without the polish: the LP the duals come from then leaves the values alone.
+    explained = await MilpHigsOptimizer(step_minutes=60, polish=False).optimize(_ctx(now))
+    monkeypatch.setattr(optimizer_module, "solve_duals", lambda *_: None)
+    plain = await MilpHigsOptimizer(step_minutes=60, polish=False).optimize(_ctx(now))
     # The optimizer reads the wall clock, so the two solves start a few
     # milliseconds apart and can differ in the last rounded digit.
     assert [i.power_kw for i in explained.intents] == pytest.approx(

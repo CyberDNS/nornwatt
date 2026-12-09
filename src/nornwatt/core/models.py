@@ -534,6 +534,40 @@ class PlanFlow(BaseModel):
     power charge binds."""
 
 
+class SolveStats(BaseModel):
+    """How a plan was solved (diagnostics, #72): where the time went, how
+    large the model was and how close to the optimum the solver got."""
+
+    build_s: float = 0.0
+    """Building the model (PuLP)."""
+    solve_s: float = 0.0
+    """The MILP solve(s), handing the model to the solver included."""
+    polish_s: float = 0.0
+    """Re-solving the plan as an LP with its on/off decisions fixed (the
+    plan's reasons come from this solve too)."""
+    steps: int = 0
+    """Time steps of the model, the outlook's included."""
+    variables: int = 0
+    binaries: int = 0
+    """On/off decisions (battery direction, chargers, threshold devices, …)."""
+    constraints: int = 0
+    gap: float | None = None
+    """Relative distance (fraction) between the plan and the best bound the
+    solver proved when it stopped; None when the solver does not tell."""
+    gap_eur: float | None = None
+    """The same in euros (objective of the plan − proven bound)."""
+    time_limit_s: float | None = None
+    hit_time_limit: bool = False
+    """The solver stopped at its time limit: the plan is the best one found
+    by then, not proven to be within the gap."""
+    warm_start: bool | None = None
+    """The previous plan's decisions were offered as a start: True = the
+    solver used them, False = it rejected them; None = none offered."""
+    repair_rounds: int = 0
+    """Solves repeated because a battery was planned to charge and discharge
+    in the same step (see the optimizer's ``u`` relaxation)."""
+
+
 class EnergyPlan(BaseModel):
     """Time-indexed schedule of control intents for all controllable devices.
 
@@ -554,6 +588,9 @@ class EnergyPlan(BaseModel):
     """Solved flows of the days after the plan, in coarse steps (each flow's
     ``hours``): what the plan expects to do there, on estimated prices.  Not
     followed by the control loop; the next plans decide those days."""
+    solve: SolveStats | None = None
+    """How the plan was solved (None: plans without a solve, or made before
+    it was recorded)."""
 
 
 class ConfigEntry(BaseModel):
