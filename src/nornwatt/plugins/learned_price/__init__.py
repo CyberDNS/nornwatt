@@ -26,7 +26,8 @@ prices per time of day (also used until enough history is there).
 Data: prices and load, wind and solar forecasts from the ENTSO-E Transparency
 Platform (free token), weather forecasts from https://open-meteo.com (free
 for non-commercial use, no account).  The first start fetches the history,
-which takes a few minutes.
+which takes a few minutes; it is shared with ENTSO-E tariffs of the same zone
+and token (``entsoe/history.py``).
 """
 
 from __future__ import annotations
@@ -81,6 +82,7 @@ def register(registry: PluginRegistry) -> None:
 
 
 def _build(forecast_id: str, cfg: dict[str, Any], ctx: BuildContext) -> object | None:
+    from ..entsoe.history import get_history
     from .forecast import LearnedPriceForecast
     from .weather import ZoneWeather
     from .zones import ZONE_SPECS
@@ -103,12 +105,13 @@ def _build(forecast_id: str, cfg: dict[str, Any], ctx: BuildContext) -> object |
             forecast_url=str(cfg.get("forecast_url") or "").strip() or None,
             previous_runs_url=str(cfg.get("previous_runs_url") or "").strip() or None,
         )
+    market = get_history(token, eic, zone, ctx.data_dir,
+                         str(cfg.get("api_url") or "").strip() or None)
     return LearnedPriceForecast(
-        forecast_id, zone=zone, eic=eic, token=token, spec=spec, weather=weather,
+        forecast_id, zone=zone, market=market, spec=spec, weather=weather,
         history_days=int(cfg.get("history_days", 730)),
         max_lead=int(cfg.get("max_lead_days", 4)),
         refit_interval_h=float(cfg.get("refit_interval_h", 24)),
         min_days=int(cfg.get("min_days", 60)),
         data_dir=ctx.data_dir / "learned_models" if ctx.data_dir is not None else None,
-        api_url=str(cfg.get("api_url") or "").strip() or None,
     )

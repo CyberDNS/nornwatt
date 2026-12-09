@@ -28,12 +28,13 @@ from nornwatt.core.price_model import (
 )
 from nornwatt.plugins import registry
 from nornwatt.plugins.entsoe.api import parse_a44, parse_a44_sequences, parse_quantities
+from nornwatt.plugins.entsoe.history import ZoneMarketHistory
+from nornwatt.plugins.entsoe.history import per_quarter as _per_quarter
 from nornwatt.plugins.learned_price.data import DayIndex, ZoneHistory
 from nornwatt.plugins.learned_price.forecast import (
     LearnedPriceForecast,
     SpotCurve,
     SpotEstimate,
-    _per_quarter,
 )
 from nornwatt.plugins.learned_price.weather import ZoneWeather
 from nornwatt.plugins.learned_price.zones import ZONE_SPECS, german_holidays
@@ -282,7 +283,10 @@ def test_history_roundtrip_and_reference_weather(tmp_path: Path) -> None:
     hist.save(tmp_path / "h.npz")
     loaded = ZoneHistory.load(tmp_path / "h.npz", 2, (1, 2))
     assert loaded is not None and loaded.start == start and loaded.hours == hist.hours
-    assert loaded.series["price"][1] == 80.0 and np.isnan(loaded.live).all()
+    assert np.isnan(loaded.live).all()
+    # Only the weather is saved here; the series are the shared market history's.
+    assert np.isnan(loaded.series["price"]).all() and len(loaded.series["price"]) == hist.hours * 4
+    assert loaded.weather[1][0, 0] == 1.0
     assert ZoneHistory.load(tmp_path / "h.npz", 3, (1, 2)) is None          # other inputs
     loaded.trim(start + timedelta(hours=24))
     assert loaded.start == start + timedelta(hours=24) and loaded.hours == hist.hours - 24
@@ -348,12 +352,17 @@ NOW = _utc("2026-06-10T14:00")
 PUBLISHED_UNTIL = _utc("2026-06-11T22:00")          # tomorrow's prices are out
 
 
+def _market(tmp_path: Path, http: httpx.AsyncClient, zone: str = "DE-LU",
+            eic: str = "10Y1001A1001A82H") -> ZoneMarketHistory:
+    return ZoneMarketHistory("tok", eic, zone, data_dir=tmp_path, http=http)
+
+
 def _forecast(tmp_path: Path, services: _Services, **kwargs) -> LearnedPriceForecast:
     http = httpx.AsyncClient(transport=httpx.MockTransport(services))
     return LearnedPriceForecast(
-        "spot_price", zone="DE-LU", eic="10Y1001A1001A82H", token="tok", spec=SPEC,
+        "spot_price", zone="DE-LU", market=_market(tmp_path, http), spec=SPEC,
         weather=ZoneWeather(SPEC, http=http, pause_s=0), history_days=100, max_lead=2, min_days=40,
-        data_dir=tmp_path, http=http, clock=lambda: NOW, **kwargs,
+        data_dir=tmp_path, clock=lambda: NOW, **kwargs,
     )
 
 
@@ -423,8 +432,8 @@ class TestLearnedPriceForecast:
         services = _Services(PUBLISHED_UNTIL)
         http = httpx.AsyncClient(transport=httpx.MockTransport(services))
         forecast = LearnedPriceForecast(
-            "spot_price", zone="NL", eic="10YNL----------L", token="tok", spec=None,
-            history_days=30, max_lead=2, data_dir=tmp_path, http=http, clock=lambda: NOW)
+            "spot_price", zone="NL", market=_market(tmp_path, http, "NL", "10YNL----------L"), spec=None,
+            history_days=30, max_lead=2, data_dir=tmp_path, clock=lambda: NOW)
         await forecast.refresh()
         curve = await forecast.spot_curve()
         assert curve is not None and curve.source == "weekly_mean"
@@ -449,9 +458,9 @@ class TestLearnedPriceForecast:
 
         http = httpx.AsyncClient(transport=httpx.MockTransport(limited))
         forecast = LearnedPriceForecast(
-            "spot_price", zone="DE-LU", eic="10Y1001A1001A82H", token="tok", spec=SPEC,
+            "spot_price", zone="DE-LU", market=_market(tmp_path, http), spec=SPEC,
             weather=ZoneWeather(SPEC, http=http, pause_s=6, sleep=sleep), history_days=100,
-            max_lead=2, min_days=40, data_dir=tmp_path, http=http, clock=lambda: NOW)
+            max_lead=2, min_days=40, data_dir=tmp_path, clock=lambda: NOW)
         await forecast.refresh()
         assert forecast.model is not None and forecast.last_error is None
         assert waits.count(65.0) == 2                       # waited a minute, twice
@@ -470,9 +479,9 @@ class TestLearnedPriceForecast:
         services = _Services(PUBLISHED_UNTIL, early_until=PUBLISHED_UNTIL + timedelta(days=1))
         http = httpx.AsyncClient(transport=httpx.MockTransport(services))
         forecast = LearnedPriceForecast(
-            "spot_price", zone="DE-LU", eic="10Y1001A1001A82H", token="tok", spec=SPEC,
+            "spot_price", zone="DE-LU", market=_market(tmp_path, http), spec=SPEC,
             weather=ZoneWeather(SPEC, http=http, pause_s=0), history_days=30, max_lead=2,
-            min_days=60, data_dir=tmp_path, http=http, clock=lambda: NOW)
+            min_days=60, data_dir=tmp_path, clock=lambda: NOW)
         await forecast.refresh()
         diag = await forecast.diagnostics()
         assert forecast.model is None and diag["status"] == "learning"
@@ -485,9 +494,9 @@ class TestAccuracy:
         clock = [NOW]
         http = httpx.AsyncClient(transport=httpx.MockTransport(services))
         forecast = LearnedPriceForecast(
-            "spot_price", zone="DE-LU", eic="10Y1001A1001A82H", token="tok", spec=SPEC,
+            "spot_price", zone="DE-LU", market=_market(tmp_path, http), spec=SPEC,
             weather=ZoneWeather(SPEC, http=http, pause_s=0), history_days=100, max_lead=2, min_days=40,
-            data_dir=tmp_path, http=http, clock=lambda: clock[0])
+            data_dir=tmp_path, clock=lambda: clock[0])
         await forecast.refresh()
         diag = await forecast.diagnostics()
         assert diag["kind"] == "price" and diag["status"] == "fitted" and diag["accuracy"] == []
