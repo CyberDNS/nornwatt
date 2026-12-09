@@ -207,7 +207,13 @@ from .mcp_tools import mount_mcp_server
 from .remote_access import DEFAULT_TRUSTED_HOSTS, MCP_PATH, ApiAccessMiddleware
 from .shutdown import ShutdownMiddleware
 from .support_api import mount_support_api
-from .timeline import UnknownDevice, build_timeline, plan_steps
+from .timeline import (
+    NoDevices,
+    UnknownDevice,
+    build_group_timeline,
+    build_timeline,
+    plan_steps,
+)
 
 _log = logging.getLogger(__name__)
 
@@ -5165,6 +5171,26 @@ class Application:
             except UnknownDevice:
                 raise HTTPException(status_code=404, detail=f"Unknown device: {device_id!r}") from None
             except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from None
+
+        @api.get("/api/timeline/group")
+        async def get_group_timeline(devices: str = "", view: str = "short") -> dict:
+            """Several devices on one time axis (a group page): ``devices``
+            (comma-separated ids) each as ``/api/devices/{id}/timeline``
+            answers it, without the price, and ``group``: the same segments
+            with, per step, the summed ``kw`` and each device's part
+            (``parts``; ahead, a device that is only measured with its
+            expected consumption), the batteries' combined ``soc_pct``
+            (stored / capacity), in the long view the summed ``in_kwh`` /
+            ``out_kwh`` (``parts`` / ``parts_out``), and the ``price`` once:
+            of the default tariff, unless every device is billed on the same
+            tariff of its own."""
+            ids = [d.strip() for d in devices.split(",") if d.strip()]
+            try:
+                return await build_group_timeline(self, ids, view, datetime.now(UTC))
+            except UnknownDevice as exc:
+                raise HTTPException(status_code=404, detail=f"Unknown device: {exc.args[0]!r}") from None
+            except (NoDevices, ValueError) as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from None
 
         @api.get("/api/devices/energy")

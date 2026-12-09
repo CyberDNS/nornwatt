@@ -1,8 +1,8 @@
-import type { Row, SeriesContext, TimelineData } from './types'
+import type { Lane, Row, SeriesContext, TimelineData } from './types'
 import { describe, expect, it } from 'vitest'
 import { plotTime } from '../plotTime'
-import { buildTimeline, chips, defaultChips, PRICE_DOMAIN } from './build'
-import { lineStyle, seriesFor, TINT } from './series'
+import { buildLanes, buildTimeline, chips, defaultChips, laneChips, laneLayout, MAX_LANES, PRICE_DOMAIN, visibleLanes } from './build'
+import { COMBINED, LAYERS, laneSeries, lineStyle, price, seriesFor, TINT } from './series'
 
 const COLORS = {
   solar: '#b86e00', battery: '#2a78d6', import: '#e34948', export: '#e87ba4', home: '#6250d6',
@@ -208,5 +208,116 @@ describe('long view', () => {
     expect(traces[1].y).toEqual([-3])
     expect((layout.yaxis as { title: string }).title).toBe('kWh')
     expect(layout.shapes).toEqual([])
+  })
+})
+
+// ── a group: lanes on one time axis ──
+
+/** A group of two batteries: their timelines (without price) and the group's. */
+function group() {
+  const a = data({ device_id: 'a', columns: ['kw', 'soc_pct'] })
+  const b = data({ device_id: 'b', columns: ['kw', 'soc_pct'] })
+  for (const t of [a, b]) for (const s of t.segments) for (const r of s.rows) { delete r.price; delete r.price_source }
+  const g = data({ device_id: null })
+  for (const s of g.segments) for (const r of s.rows) r.parts = { a: (r.kw ?? 0) / 2, b: (r.kw ?? 0) / 2 }
+  return { a, b, g }
+}
+const parts = [{ id: 'a', label: 'A', color: '#2a78d6' }, { id: 'b', label: 'B', color: '#eb6834' }]
+function lanes(): Lane[] {
+  const { a, b, g } = group()
+  return [
+    { key: 'combined', title: 'Combined', data: g, descriptors: COMBINED, ctx: { ...ctx('battery'), parts } },
+    { key: 'a', title: 'A', to: '/devices/a', data: a, descriptors: laneSeries('battery'), ctx: { ...ctx('battery'), color: parts[0].color } },
+    { key: 'b', title: 'B', to: '/devices/b', data: b, descriptors: laneSeries('battery'), ctx: { ...ctx('battery'), color: parts[1].color } },
+  ]
+}
+
+describe('lanes', () => {
+  it('stack the lanes from the top, the price strip once at the bottom, and grow with them', () => {
+    const one = laneLayout(1, true, false)
+    const three = laneLayout(3, true, true)
+    expect(three.lanes).toHaveLength(3)
+    expect(three.lanes[0][1]).toBe(1)
+    for (let i = 1; i < 3; i++) expect(three.lanes[i][1]).toBeLessThan(three.lanes[i - 1][0])
+    expect(three.price![0]).toBe(0)
+    expect(three.price![1]).toBeLessThan(three.lanes[2][0])
+    expect(three.height).toBeGreaterThan(one.height)
+    expect(laneLayout(4, true, true).height - three.height).toBe(laneLayout(5, true, true).height - laneLayout(4, true, true).height)
+    expect(laneLayout(2, false, true).price).toBeNull()
+  })
+
+  it('give each lane its own axes, share the time axis and draw the price once', () => {
+    const { g } = group()
+    const { traces, layout } = buildLanes(lanes(), { data: g, descriptor: price }, {}, COLORS)
+    // Three lanes: power and % per lane (y … y6), the price on y7.
+    for (const k of ['yaxis', 'yaxis2', 'yaxis3', 'yaxis4', 'yaxis5', 'yaxis6', 'yaxis7']) expect(layout[k]).toBeDefined()
+    expect((layout.yaxis4 as { overlaying: string }).overlaying).toBe('y3')
+    expect(names(traces.filter(t => t.yaxis === 'y7'))).toEqual(['Paid', 'Day-ahead price', 'Estimated price'])
+    expect(traces.filter(t => /price|Paid/i.test(t.name ?? '')).every(t => t.yaxis === 'y7')).toBe(true)
+    expect((layout.xaxis as { anchor: string }).anchor).toBe('y7')
+    expect((layout.annotations as { text: string }[]).filter(a => a.text.startsWith('Price')).length).toBe(1)
+    // Each lane's title opens the device's page.
+    const titles = (layout.annotations as { text: string }[]).map(a => a.text)
+    expect(titles).toContain('Combined')
+    expect(titles).toContain('<a href="#/devices/a" target="_self">A ›</a>')
+    expect(layout.height).toBe(laneLayout(3, true, true).height)
+  })
+
+  it('keep one colour per device in the Combined lane and in its own lane', () => {
+    const { traces } = buildLanes(lanes(), null, {}, COLORS)
+    for (const p of parts) {
+      const own = traces.find(t => t.name === 'Measured' && t.line?.color === lineStyle('measured', p.color).line.color)
+      expect(own).toBeDefined()
+      const stacked = traces.filter(t => t.name === p.label && t.yaxis === 'y')
+      expect(stacked.length).toBeGreaterThan(0)
+      expect(stacked[0].line.color).toBe(lineStyle('measured', p.color).line.color)
+    }
+    // Charging stacks up, giving back down, each part of time in its own stack.
+    const groups = new Set(traces.filter(t => t.stackgroup).map(t => t.stackgroup))
+    expect(groups).toEqual(new Set(['past+', 'plan+', 'plan-']))
+  })
+})
+
+describe('layers per type', () => {
+  it('list each type\'s layers in one table, the price drawn once outside it', () => {
+    expect(laneSeries('battery').map(d => d.key)).toEqual(['power', 'intended', 'soc'])
+    expect(laneSeries('vehicle').map(d => d.key)).toEqual(['power', 'intended', 'car_soc'])
+    expect(laneSeries('thermal_load').map(d => d.key)).toEqual(['power', 'intended', 'value', 'forecast'])
+    expect(laneSeries('pv').map(d => d.key)).toEqual(['power', 'intended', 'pv_forecast'])
+    expect(laneSeries('meter').map(d => d.key)).toEqual(['power', 'intended'])
+    expect(laneSeries('consumer').map(d => d.key)).toEqual(['power', 'intended', 'forecast'])
+    expect(seriesFor('battery').at(-1)).toBe(price)
+    // Power always; the device's own level on; plan vs. measured and expected consumption on demand.
+    for (const list of Object.values(LAYERS)) {
+      for (const d of list) expect(d.defaultOn(data())).toBe(!['forecast'].includes(d.key))
+    }
+    expect(laneSeries('battery')[1].defaultOn(data())).toBe(false)
+  })
+
+  it('switch a layer in every lane that has it with one chip', () => {
+    const { g } = group()
+    const all = lanes()
+    const c = laneChips(all, { data: g, descriptor: price }, {})
+    expect(c.map(x => x.key)).toEqual(['soc', 'price'])
+    const withSoc = buildLanes(all, null, {}, COLORS)
+    expect(withSoc.traces.filter(t => t.name === 'State of charge').map(t => t.yaxis)).toEqual(['y2', 'y4', 'y6'])
+    const off = buildLanes(all, null, { soc: false }, COLORS)
+    expect(off.traces.filter(t => t.name === 'State of charge')).toEqual([])
+    expect(off.layout.yaxis2).toBeUndefined()
+  })
+})
+
+describe('many devices', () => {
+  it('open the lanes with the most energy, in their own order, and all on request', () => {
+    const many = Array.from({ length: 8 }, (_, i) => {
+      const d = data({ device_id: `d${i}` })
+      for (const s of d.segments) for (const r of s.rows) r.kw = i === 3 ? 0 : (r.kw ?? 0) * (i + 1)
+      return { key: `d${i}`, data: d }
+    })
+    const open = visibleLanes(many, false)
+    expect(open).toHaveLength(MAX_LANES)
+    expect(open.map(l => l.key)).toEqual(['d1', 'd2', 'd4', 'd5', 'd6', 'd7'])
+    expect(visibleLanes(many, true)).toHaveLength(8)
+    expect(visibleLanes(many.slice(0, MAX_LANES), false)).toHaveLength(MAX_LANES)
   })
 })

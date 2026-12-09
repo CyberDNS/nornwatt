@@ -172,11 +172,14 @@ class UnknownDevice(LookupError):
     """No device of that id."""
 
 
-async def build_timeline(app: Any, device_id: str, view: str, now: datetime) -> dict[str, Any]:
+async def build_timeline(
+    app: Any, device_id: str, view: str, now: datetime, *, default_price: bool = False,
+) -> dict[str, Any]:
     """The timeline of *device_id* in *view* (see the module), at *now*.
 
     *app* is the running ``Application``; what it does not have (a plan, a
-    storage of savings) is left out of the answer.
+    storage of savings) is left out of the answer.  *default_price*: the
+    price of the default tariff, also for a device billed separately.
     """
     if view not in VIEWS:
         raise ValueError(f"view must be one of {VIEWS}")
@@ -201,8 +204,12 @@ async def build_timeline(app: Any, device_id: str, view: str, now: datetime) -> 
     ev_key = device_id if charger else next(
         (a.device_id for a in ev_assets if a.asset_id == device_id and a.device_id), None)
     soc_col = "car_soc_pct" if charger or vehicle else "soc_pct"
+    # Whose power, plan and energy it is: a car's are of the charger it is at,
+    # else of the charger it is the default car of; its charge level and
+    # target stay its own.
+    power_id = (_vehicle_charger(app, device_id, ev_assets) or device_id) if vehicle else device_id
 
-    own = _own_tariff(app, device_id)
+    own = None if default_price else _own_tariff(app, device_id)
     tariff_id = own or app._cfg.default_tariff_id
     out: dict[str, Any] = {
         "device_id": device_id,
@@ -230,7 +237,7 @@ async def build_timeline(app: Any, device_id: str, view: str, now: datetime) -> 
         today = now.astimezone().date()
         first = today - timedelta(days=LONG_DAYS - 1)
         begin, end = _local_midnight(first), _local_midnight(today + timedelta(days=1))
-        hours, derived = await _hour_rows(app, device_id, begin, now)
+        hours, derived = await _hour_rows(app, power_id, begin, now)
         days: dict[date, list[float]] = defaultdict(lambda: [0.0, 0.0])
         for ts, pos_kwh, neg_kwh, _kw, _soc in hours:
             day = days[ts.astimezone().date()]
@@ -255,11 +262,11 @@ async def build_timeline(app: Any, device_id: str, view: str, now: datetime) -> 
     # ── the time steps of the plan and the outlook ──
     flows = [f for f in (plan.flows if plan is not None else [])
              if f.timestep + timedelta(hours=f.hours or plan_step / _HOUR) > now]
-    mine = [i for i in (plan.intents if plan is not None else []) if i.device_id == device_id]
-    if charger and mine:
+    mine = [i for i in (plan.intents if plan is not None else []) if i.device_id == power_id]
+    if (charger or power_id != device_id) and mine:
         # A charger's intents are only its charging steps: the others are 0.
         have = {i.timestep for i in mine}
-        mine += [ControlIntent(device_id=device_id, timestep=ts, power_kw=0.0)
+        mine += [ControlIntent(device_id=power_id, timestep=ts, power_kw=0.0)
                  for ts in sorted({i.timestep for i in plan.intents} - have)]  # type: ignore[union-attr]
     steps = [s for s in plan_steps(mine, capacity_kwh=battery.capacity_kwh if battery else None,
                                    threshold=threshold is not None)
@@ -282,24 +289,30 @@ async def build_timeline(app: Any, device_id: str, view: str, now: datetime) -> 
     measured: list[Span] = []
     socs: list[Span] = []
     if short:
-        virtual = await app._virtual_history(device_id, begin, now, hourly=False)
+        virtual = await app._virtual_history(power_id, begin, now, hourly=False)
         if virtual is not None:
             out["derived"] = True
             measured = [(t := datetime.fromisoformat(r["t"]), t + _FINE, r["power_w"] / 1000.0) for r in virtual]
         else:
-            for r in await app._storage.query_history(device_id, begin, now):
+            for r in await app._storage.query_history(power_id, begin, now):
                 measured.append((r.timestamp, r.timestamp + _FINE, None if r.power_w is None else r.power_w / 1000.0))
                 socs.append((r.timestamp, r.timestamp + _FINE, r.soc_pct))
+        if power_id != device_id:
+            socs = [(r.timestamp, r.timestamp + _FINE, r.soc_pct)
+                    for r in await app._storage.query_history(device_id, begin, now)]
     else:
-        hours, out["derived"] = await _hour_rows(app, device_id, begin, now)
+        hours, out["derived"] = await _hour_rows(app, power_id, begin, now)
         measured = [(ts, ts + _HOUR, kw) for ts, _p, _n, kw, _s in hours]
         socs = [(ts, ts + _HOUR, soc) for ts, _p, _n, _kw, soc in hours]
+        if power_id != device_id:
+            own_hours, _ = await _hour_rows(app, device_id, begin, now)
+            socs = [(ts, ts + _HOUR, soc) for ts, _p, _n, _kw, soc in own_hours]
     past = _rows(past_grid, kw=_align(past_grid, now, measured, "mean"))
     for row, soc in zip(past, _align(past_grid, now, socs, "last"), strict=True):
         row[soc_col] = soc
 
     # What the plan intended (execution log, kept ~8 days), held over its slot.
-    executed = await app._storage.query_execution(begin, now, [device_id])
+    executed = await app._storage.query_execution(begin, now, [power_id])
     intended = [
         (t := datetime.fromisoformat(r["slot_start"]).astimezone(UTC), t + plan_step, r["planned_w"] / 1000.0)
         for r in executed if r.get("planned_w") is not None
@@ -392,7 +405,7 @@ async def build_timeline(app: Any, device_id: str, view: str, now: datetime) -> 
         for f in outlook:
             hours_ = f.hours or 1.0
             stop = f.timestep + timedelta(hours=hours_)
-            row: dict[str, Any] = {"t": _iso(f.timestep), "hours": hours_, "kw": f.device_kw.get(device_id)}
+            row: dict[str, Any] = {"t": _iso(f.timestep), "hours": hours_, "kw": f.device_kw.get(power_id)}
             if battery is not None:
                 row["soc_pct"] = (round(f.stored_kwh[device_id] / battery.capacity_kwh * 100, 1)
                                   if device_id in f.stored_kwh and battery.capacity_kwh else None)
@@ -411,13 +424,131 @@ async def build_timeline(app: Any, device_id: str, view: str, now: datetime) -> 
     return _finish(out)
 
 
+# ── several devices on one time axis (a group page) ─────────────────────────
+
+class NoDevices(ValueError):
+    """A group of no devices."""
+
+
+async def build_group_timeline(app: Any, device_ids: Sequence[str], view: str, now: datetime) -> dict[str, Any]:
+    """The timelines of *device_ids* in *view*, each as ``build_timeline``
+    answers it but without the price (``devices``), and the group's
+    (``group``): per step the summed power ``kw`` with each device's part
+    (``parts``), the batteries' combined state of charge (stored /
+    capacity, ``soc_pct``), in the long view the summed energy, and the price
+    once.  The price is of the default tariff, unless every device is billed
+    on the same tariff of its own.  Ahead, a device that is only measured
+    counts with its expected consumption (``forecast_kw``).  The devices'
+    steps are the same (one plan, one past), so their rows are merged by
+    time."""
+    ids = list(dict.fromkeys(i for i in device_ids if i))
+    if not ids:
+        raise NoDevices("no devices")
+    if view not in VIEWS:
+        raise ValueError(f"view must be one of {VIEWS}")
+    devices = [await build_timeline(app, i, view, now) for i in ids]
+
+    owns = {_own_tariff(app, i) for i in ids}
+    shared_own = len(owns) == 1 and None not in owns
+    priced = next((t for t, i in zip(devices, ids, strict=True) if shared_own or _own_tariff(app, i) is None), None)
+    if priced is None:
+        priced = await build_timeline(app, ids[0], view, now, default_price=True)
+    prices = {(s["kind"], r["t"]): (r.get("price"), r.get("price_source"))
+              for s in priced["segments"] for r in s["rows"]}
+
+    capacity = {sc.device_id: sc.capacity_kwh for sc in getattr(app, "_storage_constraints", [])
+                if sc.device_id in ids and sc.capacity_kwh}
+
+    def latest(key: str) -> str | None:
+        values = [t[key] for t in devices if t[key] is not None]
+        return max(values, key=datetime.fromisoformat) if values else None
+
+    group: dict[str, Any] = {
+        "device_id": None,
+        "view": view,
+        "now": _iso(now),
+        "start": min((t["start"] for t in devices), key=datetime.fromisoformat),
+        "end": latest("end"),
+        "plan_end": latest("plan_end"),
+        "outlook_end": latest("outlook_end"),
+        "derived": any(t["derived"] for t in devices),
+        "tariff": priced["tariff"],
+        "band": None,
+        "car_target": None,
+        "columns": [],
+        "segments": [],
+    }
+    for kind in ("past", "plan", "outlook"):
+        parts = [(i, next((s for s in t["segments"] if s["kind"] == kind), None)) for i, t in zip(ids, devices,
+                                                                                                strict=True)]
+        parts = [(i, s) for i, s in parts if s is not None]
+        if not parts:
+            continue
+        by_t: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
+        hours: dict[str, float] = {}
+        for i, s in parts:
+            for r in s["rows"]:
+                by_t[r["t"]][i] = r
+                if r.get("hours") is not None:
+                    hours[r["t"]] = r["hours"]
+        rows = []
+        for t in sorted(by_t, key=datetime.fromisoformat):
+            mine = by_t[t]
+            row: dict[str, Any] = {"t": t}
+            if t in hours:
+                row["hours"] = hours[t]
+            if view == "long":
+                ins = {i: r.get("in_kwh") for i, r in mine.items() if r.get("in_kwh") is not None}
+                outs = {i: r.get("out_kwh") for i, r in mine.items() if r.get("out_kwh") is not None}
+                row["in_kwh"] = round(sum(ins.values()), 3) if ins else None
+                row["out_kwh"] = round(sum(outs.values()), 3) if outs else None
+                row["parts"] = ins
+                row["parts_out"] = outs
+            else:
+                kws: dict[str, float] = {}
+                for i, r in mine.items():
+                    kw = r.get("kw")
+                    if kw is None and kind != "past":
+                        kw = r.get("forecast_kw")
+                    if kw is not None:
+                        kws[i] = kw
+                row["kw"] = _r(sum(kws.values())) if kws else None
+                row["parts"] = kws
+                if capacity:
+                    socs = {i: mine[i].get("soc_pct") for i in capacity if i in mine}
+                    if len(socs) == len(capacity) and all(v is not None for v in socs.values()):
+                        total = sum(capacity.values())
+                        row["soc_pct"] = round(sum(socs[i] * capacity[i] for i in capacity) / total, 1)
+                    else:
+                        row["soc_pct"] = None
+            price, source = prices.get((kind, t), (None, None))
+            row["price"], row["price_source"] = price, source if price is not None else None
+            rows.append(row)
+        group["segments"].append({
+            "kind": kind,
+            "start": min((s["start"] for _i, s in parts), key=datetime.fromisoformat),
+            "end": max((s["end"] for _i, s in parts), key=datetime.fromisoformat),
+            "step_minutes": parts[0][1]["step_minutes"],
+            "rows": rows,
+        })
+    _finish(group)
+
+    for t in devices:
+        t["columns"] = [c for c in t["columns"] if c != "price"]
+        for s in t["segments"]:
+            for r in s["rows"]:
+                r.pop("price", None)
+                r.pop("price_source", None)
+    return {"group": group, "devices": devices}
+
+
 def _finish(out: dict[str, Any]) -> dict[str, Any]:
     """Name the columns that have a value somewhere and leave the others out
     of the rows."""
     rows = [r for s in out["segments"] for r in s["rows"]]
     columns = [c for c in COLUMNS if any(r.get(c) is not None for r in rows)]
     out["columns"] = columns
-    meta = {"t", "hours", "reason", "mode", "price_source"}
+    meta = {"t", "hours", "reason", "mode", "price_source", "parts", "parts_out"}
     for row in rows:
         for key in list(row):
             if key not in meta and key not in columns:
@@ -430,6 +561,19 @@ def _finish(out: dict[str, Any]) -> dict[str, Any]:
 def _slot(s: dict[str, Any], default: timedelta) -> timedelta:
     hours = s.get("hours")
     return timedelta(hours=hours) if hours else default
+
+
+def _vehicle_charger(app: Any, vehicle_id: str, ev_assets: list[Any]) -> str | None:
+    """The charger whose power is the car's: the one it is at, else the one
+    it is the default car of (as the car's page names it), unless another
+    car is at that one."""
+    at = next((a.device_id for a in ev_assets if a.asset_id == vehicle_id and a.device_id), None)
+    if at:
+        return at
+    taken = {a.device_id for a in ev_assets if a.device_id}
+    return next((cid for cid, spec in app._cfg.devices.items()
+                 if spec.category is DeviceCategory.CHARGER and cid not in taken
+                 and (spec.params or {}).get("default_vehicle") == vehicle_id), None)
 
 
 def _car_target(app: Any, device_id: str, ev_assets: list[Any], now: datetime) -> dict[str, Any] | None:
