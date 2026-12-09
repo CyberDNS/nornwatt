@@ -25,6 +25,7 @@ export const PRICE_LOOK: Record<PriceSource, Look> = { actual: 'measured', day_a
 
 /** The colour of a device's power, by what it is. */
 export function powerColor(ctx: SeriesContext): string {
+  if (ctx.color) return ctx.color
   switch (ctx.category) {
     case 'pv': return ctx.colors.solar
     case 'charger': case 'vehicle': return ctx.colors.car
@@ -181,7 +182,7 @@ export const intended: SeriesDescriptor = {
 
 /** A state of charge (%): measured, then planned (each level at the end of
  *  its step, the line starting at the last measured one), then the outlook. */
-function socTraces(d: TimelineData, col: Column, color: string, name: string): Trace[] {
+export function socTraces(d: TimelineData, col: Column, color: string, name: string): Trace[] {
   const out: Trace[] = []
   const line = (look: Look) => ({ line: { color: withAlpha(color, TINT[look]), width: 2 } })
   const measured = points(d, 'past', col)
@@ -357,15 +358,102 @@ export const price: SeriesDescriptor = {
   },
 }
 
-/** The series of a device of *category*, in drawing order. New device
+// ── a group: the Combined lane ──
+
+const KINDS: [SegmentKind, Look][] = [['past', 'measured'], ['plan', 'plan'], ['outlook', 'outlook']]
+
+/** The group's power: the devices stacked in their colours (charging up,
+ *  discharging down), each part of time in its tint. */
+export const combinedPower: SeriesDescriptor = {
+  key: 'power',
+  label: 'Power',
+  axis: 'kw',
+  always: true,
+  defaultOn: () => true,
+  available: d => has(d, 'kw') || has(d, 'in_kwh') || has(d, 'out_kwh'),
+  build(d, ctx) {
+    const parts = ctx.parts ?? []
+    const out: Trace[] = []
+    if (isLong(d)) {
+      const days = rowsOf(d, 'past')
+      const x = days.map(r => plotTime(new Date(new Date(r.t).getTime() + 12 * HOUR).toISOString()))
+      const [into, given] = ENERGY_WORDS[ctx.category ?? ''] ?? ['Consumed', null]
+      for (const p of parts) {
+        const y = days.map(r => r.parts?.[p.id] ?? 0)
+        if (y.some(v => v)) {
+          out.push({ type: 'bar', name: p.label, x, y, marker: { color: p.color },
+            hovertemplate: `%{x|%a %d.%m.%Y}  %{y:.2f} kWh<extra>${p.label} · ${into ?? 'Consumed'}</extra>` })
+        }
+        const down = days.map(r => -(r.parts_out?.[p.id] ?? 0))
+        if (given && down.some(v => v)) {
+          out.push({ type: 'bar', name: p.label, x, y: down, marker: { color: withAlpha(p.color, 0.55) },
+            customdata: down.map(v => -v),
+            hovertemplate: `%{x|%a %d.%m.%Y}  %{customdata:.2f} kWh<extra>${p.label} · ${given}</extra>` })
+        }
+      }
+      return out
+    }
+    for (const [kind, look] of KINDS) {
+      const s = seg(d, kind)
+      if (!s) continue
+      for (const p of parts) {
+        const pts = s.rows.map(r => ({ t: r.t, ms: rowMs(s, r), y: r.parts?.[p.id] ?? null }))
+        if (!pts.some(q => q.y)) continue
+        const hover = `%{x|${when(d)}}  %{y:.2f} kW<extra>${p.label}</extra>`
+        if (isMid(d) || kind === 'outlook') {
+          out.push({ name: p.label, ...barStyle(look, p.color), ...stepBars(pts), hovertemplate: hover })
+          continue
+        }
+        // Lines stacked on each other: what is drawn (charging) above zero,
+        // what is given back below it, each in a stack of its own.
+        for (const [dir, f] of [['+', (v: number) => Math.max(v, 0)], ['-', (v: number) => Math.min(v, 0)]] as const) {
+          const ys = pts.map(q => (q.y == null ? 0 : f(q.y)))
+          if (!ys.some(v => v)) continue
+          const line = steps(pts.map((q, i) => ({ ...q, y: ys[i] })))
+          out.push({
+            name: p.label, mode: 'lines', ...line, stackgroup: `${kind}${dir}`,
+            line: { color: withAlpha(p.color, TINT[look]), width: 0.8, shape: 'hv' },
+            fillcolor: withAlpha(p.color, TINT[look] * 0.7), hovertemplate: hover,
+          })
+        }
+      }
+    }
+    return out
+  },
+}
+
+/** The batteries together: what they store of what they can hold. */
+export const combinedSoc: SeriesDescriptor = {
+  ...soc,
+  build: (d, ctx) => socTraces(d, 'soc_pct', ctx.colors.home, 'State of charge'),
+}
+
+/** The series of the Combined lane of a group. */
+export const COMBINED: SeriesDescriptor[] = [combinedPower, combinedSoc]
+
+/** The layers of each type of device besides its power, in drawing order.
+ *  Which are on at first is up to each series (``defaultOn``): power always,
+ *  a device's own level (state of charge, car charge level and target,
+ *  temperature, solar forecast) on, plan vs. measured and the expected
+ *  consumption on demand, the price on with a variable tariff.  New device
  *  types only list theirs here. */
+export const LAYERS: Record<string, SeriesDescriptor[]> = {
+  battery: [soc],
+  charger: [carSoc],
+  vehicle: [carSoc],
+  thermal_load: [temperature, forecast],
+  pv: [pvForecast],
+  meter: [],
+  // Any other load.
+  other: [forecast],
+}
+
+/** The series of a device's lane (without the price, which is drawn once). */
+export function laneSeries(category: string | null | undefined): SeriesDescriptor[] {
+  return [power, intended, ...(LAYERS[category ?? ''] ?? LAYERS.other)]
+}
+
+/** The series of a device of *category* on a page of its own, the price last. */
 export function seriesFor(category: string | null | undefined): SeriesDescriptor[] {
-  const list = [power, intended]
-  if (category === 'battery') list.push(soc)
-  if (category === 'charger' || category === 'vehicle') list.push(carSoc)
-  if (category === 'thermal_load') list.push(temperature)
-  if (category === 'pv') list.push(pvForecast)
-  if (!['battery', 'pv', 'charger', 'vehicle', 'meter'].includes(category ?? '')) list.push(forecast)
-  list.push(price)
-  return list
+  return [...laneSeries(category), price]
 }

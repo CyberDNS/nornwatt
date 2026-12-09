@@ -23,10 +23,10 @@ import { CONTROL_TITLES, controlLevel, KIND_TITLES } from '../lib/purposes'
 import { navItem } from '../nav'
 import { chargerOccupant, chargers, vehicles } from '../stores/inventory'
 
-// One device.  Every kind of device has the same page, in the order of time:
-// now (state and control), its timeline (measured, plan and outlook on one
-// axis), future (what the plan does now and why, the forecast), past (what
-// it saved, what was learned from it).  A section the device has nothing for
+// One device.  Every kind of device has the same page: its timeline on top
+// (measured, plan and outlook on one axis, with the price), then in the order
+// of time: now (state and control), future (what the plan does now and why,
+// the forecast), past (what it saved, what was learned from it).  A section the device has nothing for
 // says why, instead of being left out.
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const route = useRoute()
@@ -39,6 +39,7 @@ const { today } = useDeviceEnergy()
 const id = computed(() => String(route.params.id ?? ''))
 const device = computed(() => devices.value.find(d => d.device_id === id.value) ?? null)
 const category = computed(() => device.value?.category ?? null)
+const timelineDevices = computed(() => [{ device_id: id.value, category: category.value, label: device.value?.label }])
 
 // A switch that executes another device's plan is part of that device.
 watch(device, (d) => {
@@ -107,8 +108,8 @@ const level = computed(() => (device.value ? controlLevel(device.value) : 'measu
 // ── why a section has nothing ──
 const noFuture = computed(() => {
   switch (category.value) {
-    case 'pv': return 'The solar forecast comes from the forecast service set up under Settings; it is shown on the Plan page.'
-    case 'meter': return 'A meter is measured, not planned. What is expected to flow through the grid connection is on the Plan page.'
+    case 'pv': return 'Nothing is planned for a PV system: what it is expected to produce is the solar forecast in the timeline above, from the forecast service set up under Settings.'
+    case 'meter': return 'A meter is measured, not planned: what it measured is in the timeline above. What is expected to flow through the grid connection is on the Plan page.'
     case 'sensor': return 'A sensor is an input for other devices; nothing is planned for it.'
     case 'charger': return 'Charging is planned for the car that is plugged in here; the plan is on the car\'s page.'
     default: return 'Nornwatt does not control this device and has no forecast for it yet.'
@@ -142,6 +143,8 @@ const noLearned = computed(() => {
 
 <template>
   <div v-if="device && !isPart(device)" :key="id">
+    <DeviceTimeline :devices="timelineDevices" />
+
     <TimeSection when="now">
       <div class="full device-now">
         <DeviceCard :device="device" :note="note" :resting="resting" :today="energyLine(category, today[id])" class="bg-card">
@@ -188,8 +191,6 @@ const noLearned = computed(() => {
       </div>
       <DeviceControls :device-id="id" @changed="refresh(); loadPlan()" />
     </TimeSection>
-
-    <DeviceTimeline :device-id="id" :category="category" />
 
     <TimeSection when="future" hint="what is planned and expected">
       <div v-if="planned" class="full panel" data-testid="device-plan">

@@ -1,6 +1,8 @@
 // The timeline of one device (/api/devices/{id}/timeline): what was measured,
 // what the plan does next and what its outlook expects, in segments whose
-// rows carry every value on the segment's own time steps.
+// rows carry every value on the segment's own time steps.  A group of devices
+// (/api/timeline/group) comes as the same per device (without the price) and
+// as the group's: the summed power with each device's part, and the price.
 
 export type TimelineView = 'short' | 'mid' | 'long'
 
@@ -48,6 +50,10 @@ export interface Row {
   /** The plan's reason and mode for the step. */
   reason?: string | null
   mode?: string | null
+  /** A group: each device's power (kW), or its energy per day (long view). */
+  parts?: Record<string, number>
+  /** A group, long view: each device's energy given back per day. */
+  parts_out?: Record<string, number>
 }
 
 export interface Segment {
@@ -60,7 +66,8 @@ export interface Segment {
 }
 
 export interface TimelineData {
-  device_id: string
+  /** null for a group. */
+  device_id: string | null
   view: TimelineView
   now: string
   start: string
@@ -81,14 +88,43 @@ export interface TimelineData {
   segments: Segment[]
 }
 
+/** The answer for several devices: the group and each device (without price). */
+export interface GroupTimeline {
+  group: TimelineData
+  devices: TimelineData[]
+}
+
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export type Trace = Record<string, any>
+
+/** A device of a group, with the one colour it has in every lane. */
+export interface Part {
+  id: string
+  label: string
+  color: string
+}
 
 /** What a series needs to know besides the data. */
 export interface SeriesContext {
   category: string | null
   /** Colours of the theme (lib/chartTheme series()). */
   colors: Record<string, string>
+  /** The device's own colour in a group (else the colour of its category). */
+  color?: string
+  /** The Combined lane: the devices it adds up. */
+  parts?: Part[]
+}
+
+/** One lane of the chart: a device (or the Combined lane of a group), with
+ *  its own power axis and, where it has one, a % or °C axis. */
+export interface Lane {
+  key: string
+  title: string | null
+  /** The device's page (the lane's title opens it). */
+  to?: string | null
+  data: TimelineData
+  descriptors: SeriesDescriptor[]
+  ctx: SeriesContext
 }
 
 /** One series of the chart: what it is, where it is drawn and how it is built.

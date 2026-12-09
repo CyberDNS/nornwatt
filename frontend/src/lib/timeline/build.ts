@@ -1,23 +1,78 @@
-// The frame of a device's timeline: turns its series (descriptors) and the
-// data into Plotly traces and a layout.  Two plot areas share the time axis:
-// power (and state of charge or temperature on the right) on top, the price
-// in a strip below.
-import type { Axis, SeriesContext, SeriesDescriptor, TimelineData, Trace } from './types'
+// The frame of a timeline: turns lanes (a device with its series, or the
+// Combined lane of a group) and the data into Plotly traces and a layout.
+// The lanes are stacked on one time axis, each with its power axis and,
+// where it has one, a % or °C axis on the right; the price is a strip below
+// them, once.  A device's own page is the case of one lane.
+import type { Axis, Lane, SeriesContext, SeriesDescriptor, TimelineData, Trace } from './types'
 import { withAlpha } from '../chartTheme'
 import { plotTime } from '../plotTime'
 import { seg } from './series'
 
-const Y: Record<Axis, string> = { kw: 'y', pct: 'y2', value: 'y2', price: 'y3' }
+/** Heights (px): a lane (taller when it is the only one), the price strip,
+ *  the room for a lane's title above it and the gap above the strip. */
+export const LANE_PX = { single: 220, many: 150 }
+export const STRIP_PX = 76
+const TITLE_PX = 26
+const STRIP_GAP_PX = 18
+const MARGIN = { t: 16, titled: 34, b: 34 }
 
-/** Price strip below the main area (share of the height). */
-export const PRICE_DOMAIN: [number, number] = [0, 0.22]
-const MAIN_WITH_PRICE: [number, number] = [0.36, 1]
+/** Where the lanes and the price strip go: each lane's y-domain from the
+ *  top down, the strip's at the bottom (shares of the plot height), and the
+ *  height of the chart. */
+export function laneLayout(lanes: number, withPrice: boolean, titled: boolean) {
+  const lane = lanes === 1 ? LANE_PX.single : LANE_PX.many
+  const gap = titled ? TITLE_PX : 14
+  const strip = withPrice ? STRIP_PX + STRIP_GAP_PX : 0
+  const plot = lanes * lane + (lanes - 1) * gap + strip
+  const top = titled ? MARGIN.titled : MARGIN.t
+  const r = (v: number) => Math.round(v * 10_000) / 10_000
+  const domains: [number, number][] = []
+  let y = plot
+  for (let i = 0; i < lanes; i++) {
+    domains.push([r((y - lane) / plot), r(y / plot)])
+    y -= lane + gap
+  }
+  return {
+    lanes: domains,
+    price: withPrice ? [0, r(STRIP_PX / plot)] as [number, number] : null,
+    height: top + MARGIN.b + plot,
+    margin: { t: top, b: MARGIN.b },
+  }
+}
 
-/** The series that have data, each with whether it is shown (chips). */
-export function chips(data: TimelineData, descriptors: SeriesDescriptor[], on: Record<string, boolean>) {
-  return descriptors
-    .filter(d => !d.always && d.available(data))
-    .map(d => ({ key: d.key, label: d.label, on: on[d.key] ?? d.defaultOn(data) }))
+/** The price strip of a one-lane chart (share of the height). */
+export const PRICE_DOMAIN = laneLayout(1, true, false).price!
+
+/** The axis ids of lane *i* (0 = the top one): power, then the % or °C axis. */
+const axisIds = (i: number) => ({ kw: 2 * i + 1, second: 2 * i + 2 })
+const ref = (n: number) => (n === 1 ? 'y' : `y${n}`)
+const key = (n: number) => (n === 1 ? 'yaxis' : `yaxis${n}`)
+
+/** Whether a series is shown in a lane: it has data and is on. */
+function isShown(d: SeriesDescriptor, data: TimelineData, on: Record<string, boolean>): boolean {
+  return d.available(data) && (d.always || (on[d.key] ?? d.defaultOn(data)))
+}
+
+export interface Price { data: TimelineData, descriptor: SeriesDescriptor }
+
+export interface Chip { key: string, label: string, on: boolean }
+
+/** The layers that have data in some lane (or the price), each with whether
+ *  it is shown.  One chip acts on every lane that has the layer. */
+export function laneChips(lanes: Lane[], price: Price | null, on: Record<string, boolean>): Chip[] {
+  const out = new Map<string, Chip>()
+  const add = (d: SeriesDescriptor, data: TimelineData) => {
+    if (d.always || !d.available(data) || out.has(d.key)) return
+    out.set(d.key, { key: d.key, label: d.label, on: on[d.key] ?? d.defaultOn(data) })
+  }
+  for (const lane of lanes) for (const d of lane.descriptors) add(d, lane.data)
+  if (price) add(price.descriptor, price.data)
+  return [...out.values()]
+}
+
+/** The series that have data, each with whether it is shown (chips), on a one-lane chart. */
+export function chips(data: TimelineData, descriptors: SeriesDescriptor[], on: Record<string, boolean>): Chip[] {
+  return laneChips(...single(data, descriptors, { category: null, colors: {} }), on)
 }
 
 /** What the chips start with, before the user picks. */
@@ -37,29 +92,121 @@ const TICKS: Record<TimelineData['view'], Record<string, unknown>> = {
   long: { dtick: 'M1', tick0: '2000-01-01', tickformat: '%b<br>%Y', tickangle: 0 },
 }
 
-/** Height of the chart (px): taller with the price strip. */
+/** Height of a one-lane chart (px): taller with the price strip. */
 export function chartHeight(withPrice: boolean): number {
-  return withPrice ? 380 : 290
+  return laneLayout(1, withPrice, false).height
 }
 
+/** The energy of a lane in the range shown (kWh), to pick the lanes that
+ *  matter most when there are many. */
+export function laneEnergy(d: TimelineData): number {
+  let kwh = 0
+  for (const s of d.segments) {
+    for (const r of s.rows) {
+      if (d.view === 'long') { kwh += Math.abs(r.in_kwh ?? 0) + Math.abs(r.out_kwh ?? 0); continue }
+      const h = r.hours ?? (s.step_minutes ?? 60) / 60
+      kwh += Math.abs(r.kw ?? (s.kind === 'past' ? 0 : r.forecast_kw ?? 0)) * h
+    }
+  }
+  return kwh
+}
+
+/** At most this many device lanes are open before "Show all". */
+export const MAX_LANES = 6
+
+/** The device lanes to show: all of them, or the *max* with the most energy
+ *  in the range shown, in their own order. */
+export function visibleLanes<T extends { data: TimelineData }>(lanes: T[], all: boolean, max = MAX_LANES): T[] {
+  if (all || lanes.length <= max) return lanes
+  const top = new Set([...lanes].sort((a, b) => laneEnergy(b.data) - laneEnergy(a.data)).slice(0, max))
+  return lanes.filter(l => top.has(l))
+}
+
+function single(data: TimelineData, descriptors: SeriesDescriptor[], ctx: SeriesContext): [Lane[], Price | null] {
+  const price = descriptors.find(d => d.axis === 'price')
+  const lane: Lane = { key: data.device_id ?? 'device', title: null, data, ctx,
+    descriptors: descriptors.filter(d => d.axis !== 'price') }
+  return [[lane], price ? { data, descriptor: price } : null]
+}
+
+/** One device on a chart of its own. */
 export function buildTimeline(
   data: TimelineData,
   descriptors: SeriesDescriptor[],
   on: Record<string, boolean>,
   ctx: SeriesContext,
-): { traces: Trace[], layout: Record<string, unknown>, shown: SeriesDescriptor[] } {
-  const shown = descriptors.filter(d => d.available(data) && (d.always || (on[d.key] ?? d.defaultOn(data))))
-  const traces: Trace[] = []
-  for (const d of shown) {
-    for (const t of d.build(data, ctx)) traces.push({ ...t, yaxis: Y[d.axis] })
-  }
-  const axes = new Set(shown.map(d => d.axis))
-  const hasPrice = axes.has('price')
-  const second = shown.find(d => d.axis === 'pct' || d.axis === 'value')
-  const long = data.view === 'long'
+) {
+  const [lanes, price] = single(data, descriptors, ctx)
+  return buildLanes(lanes, price, on, ctx.colors)
+}
 
+/** Lanes stacked on one time axis and the price strip below them.  The
+ *  parts of time (measured, now, plan, outlook) come from the first lane. */
+export function buildLanes(
+  lanes: Lane[],
+  price: Price | null,
+  on: Record<string, boolean>,
+  colors: Record<string, string>,
+): { traces: Trace[], layout: Record<string, unknown>, shown: SeriesDescriptor[], height: number } {
+  const data = lanes[0].data
+  const long = data.view === 'long'
+  const hasPrice = price != null && isShown(price.descriptor, price.data, on)
+  const titled = lanes.some(l => l.title)
+  const frame = laneLayout(lanes.length, hasPrice, titled)
+  const priceAxis = 2 * lanes.length + 1
+
+  const traces: Trace[] = []
+  const shown: SeriesDescriptor[] = []
   const shapes: Record<string, unknown>[] = []
   const annotations: Record<string, unknown>[] = []
+  const layout: Record<string, unknown> = {}
+
+  lanes.forEach((lane, i) => {
+    const ids = axisIds(i)
+    const mine = lane.descriptors.filter(d => isShown(d, lane.data, on))
+    const axisOf: Record<Axis, number> = { kw: ids.kw, pct: ids.second, value: ids.second, price: priceAxis }
+    for (const d of mine) {
+      if (!shown.some(s => s.key === d.key)) shown.push(d)
+      for (const t of d.build(lane.data, lane.ctx)) traces.push({ ...t, yaxis: ref(axisOf[d.axis]) })
+    }
+    const second = mine.find(d => d.axis === 'pct' || d.axis === 'value')
+    const domain = frame.lanes[i]
+    layout[key(ids.kw)] = {
+      title: long ? 'kWh' : 'kW', zeroline: true, domain, anchor: 'x', nticks: lanes.length > 1 ? 4 : undefined,
+    }
+    if (second) {
+      layout[key(ids.second)] = second.axis === 'pct'
+        ? { title: '%', overlaying: ref(ids.kw), side: 'right', showgrid: false, range: [0, 105], tickvals: [0, 50, 100], anchor: 'x' }
+        : { title: lane.data.band?.unit || 'value', overlaying: ref(ids.kw), side: 'right', showgrid: false, nticks: 4, anchor: 'x' }
+      // The band a value is kept in.
+      if (second.axis === 'value' && lane.data.band) {
+        for (const y of [lane.data.band.bottom, lane.data.band.top]) {
+          if (y == null) continue
+          shapes.push({ type: 'line', xref: 'paper', x0: 0, x1: 1, yref: ref(ids.second), y0: y, y1: y,
+            line: { color: colors.home, width: 1, dash: 'dot' } })
+        }
+      }
+    }
+    if (lane.title) {
+      const text = lane.to ? `<a href="#${lane.to}" target="_self">${lane.title} ›</a>` : lane.title
+      annotations.push({ x: 0, xref: 'paper', xanchor: 'left', y: domain[1], yref: 'paper', yanchor: 'bottom',
+        yshift: 2, text, showarrow: false, captureevents: !!lane.to, font: { size: 11, color: colors.neutral } })
+    }
+  })
+
+  if (hasPrice) {
+    for (const t of price!.descriptor.build(price!.data, { category: null, colors })) {
+      traces.push({ ...t, yaxis: ref(priceAxis) })
+    }
+    shown.push(price!.descriptor)
+    layout[key(priceAxis)] = { title: 'ct/kWh', domain: frame.price, anchor: 'x', nticks: 3, zeroline: false }
+    // Which tariff's price (a heat pump on its own tariff shows its own).
+    if (price!.data.tariff.label) {
+      annotations.push({ x: 0, xref: 'paper', xanchor: 'left', xshift: 4, y: frame.price![1], yref: 'paper', yanchor: 'top',
+        text: `Price · ${price!.data.tariff.label}`, showarrow: false, font: { size: 10, color: colors.neutral } })
+    }
+  }
+
   if (!long) {
     // The parts of time, named on the chart: measured | now | plan | outlook,
     // the future lightly shaded (the outlook a little more).
@@ -70,60 +217,39 @@ export function buildTimeline(
     const planTo = data.plan_end ? plotTime(data.plan_end) : end
     const shade = (x0: string, x1: string, alpha: number) => shapes.push({
       type: 'rect', xref: 'x', yref: 'paper', x0, x1, y0: 0, y1: 1, layer: 'below', line: { width: 0 },
-      fillcolor: withAlpha(ctx.colors.neutral, alpha) })
+      fillcolor: withAlpha(colors.neutral, alpha) })
     const label = (x: string, text: string, xanchor: 'left' | 'right') => annotations.push({
       x, xref: 'x', y: 1, yref: 'paper', yanchor: 'top', xanchor, xshift: xanchor === 'left' ? 4 : -4,
-      text, showarrow: false, font: { size: 10, color: ctx.colors.neutral } })
+      text, showarrow: false, font: { size: 10, color: colors.neutral } })
     if (planTo > now) shade(now, planTo, 0.07)
     if (outlookFrom && outlook && plotTime(outlook.end) > outlookFrom) shade(outlookFrom, plotTime(outlook.end), 0.14)
     shapes.push({ type: 'line', xref: 'x', yref: 'paper', x0: now, x1: now, y0: 0, y1: 1,
-      line: { color: ctx.colors.neutral, width: 1.5 } })
+      line: { color: colors.neutral, width: 1.5 } })
     annotations.push({ x: now, xref: 'x', y: 1, yref: 'paper', yanchor: 'bottom', text: 'now', showarrow: false,
-      font: { size: 10, color: ctx.colors.neutral } })
+      font: { size: 10, color: colors.neutral } })
     if (plotTime(data.start) < now) label(now, 'measured', 'right')
     // A device without a plan of its own (only measured) has the time ahead, not a plan.
     const planned = (seg(data, 'plan')?.rows ?? []).some(r => r.kw != null || r.pv_forecast_kw != null)
     if (planTo > now) label(now, planned ? 'plan' : 'ahead', 'left')
     if (outlookFrom && outlook && plotTime(outlook.end) > outlookFrom) label(outlookFrom, 'outlook', 'left')
   }
-  // The band a value is kept in.
-  if (second?.axis === 'value' && data.band) {
-    for (const y of [data.band.bottom, data.band.top]) {
-      if (y == null) continue
-      shapes.push({ type: 'line', xref: 'paper', x0: 0, x1: 1, yref: 'y2', y0: y, y1: y,
-        line: { color: ctx.colors.home, width: 1, dash: 'dot' } })
-    }
-  }
 
-  const layout: Record<string, unknown> = {
+  const bottom = hasPrice ? priceAxis : axisIds(lanes.length - 1).kw
+  const anySecond = Object.keys(layout).some(k => (layout[k] as { overlaying?: string }).overlaying)
+  Object.assign(layout, {
     xaxis: {
-      type: 'date', range: [plotTime(data.start), plotTime(data.end)], ...TICKS[data.view],
+      type: 'date', range: [plotTime(data.start), plotTime(data.end)], anchor: ref(bottom), ...TICKS[data.view],
     },
-    yaxis: {
-      title: long ? 'kWh' : 'kW', zeroline: true, domain: hasPrice ? MAIN_WITH_PRICE : [0, 1],
-    },
-    barmode: 'overlay',
+    // Several devices stacked in one lane: charging up, giving back down.
+    barmode: lanes.some(l => l.ctx.parts?.length) ? 'relative' : 'overlay',
     bargap: long ? 0.15 : 0.08,
     // Explicit: the chart's box changes height with the strip in the same update.
-    height: chartHeight(hasPrice),
+    height: frame.height,
     showlegend: false,
     hovermode: 'closest',
-    margin: { t: 16, r: second ? 50 : 12, b: 30, l: 50 },
+    margin: { t: frame.margin.t, r: anySecond ? 50 : 12, b: frame.margin.b, l: 50 },
     shapes,
     annotations,
-  }
-  if (second) {
-    layout.yaxis2 = second.axis === 'pct'
-      ? { title: '%', overlaying: 'y', side: 'right', showgrid: false, range: [0, 105], tickvals: [0, 50, 100] }
-      : { title: data.band?.unit || 'value', overlaying: 'y', side: 'right', showgrid: false, nticks: 4 }
-  }
-  if (hasPrice) {
-    layout.yaxis3 = { title: 'ct/kWh', domain: PRICE_DOMAIN, anchor: 'x', nticks: 3, zeroline: false }
-    // Which tariff's price (a heat pump on its own tariff shows its own).
-    if (data.tariff.label) {
-      annotations.push({ x: 0, xref: 'paper', xanchor: 'left', xshift: 4, y: PRICE_DOMAIN[1], yref: 'paper', yanchor: 'top',
-        text: `Price · ${data.tariff.label}`, showarrow: false, font: { size: 10, color: ctx.colors.neutral } })
-    }
-  }
-  return { traces, layout, shown }
+  })
+  return { traces, layout, shown, height: frame.height }
 }
