@@ -1236,6 +1236,7 @@ class Application:
         self._fast_optimizer = MilpHigsOptimizer(
             step_minutes=int(opt.get("step_minutes", 60)),
             precision=0.0,
+            warm_start=False,
             **outlook_settings,
         )
 
@@ -2580,7 +2581,7 @@ class Application:
             _log.error("Optimizer failed: %s", exc)
             self._alerts.plan_failed(exc)
             return
-        self._alerts.plan_made(hit_time_limit=self._optimizer.last_hit_time_limit)
+        self._alerts.plan_made(hit_time_limit=plan.solve is not None and plan.solve.hit_time_limit)
 
         _log.info("New plan: %d intents  horizon=%s  (cap=%s)  outlook=%s (%d steps)",
                   len(plan.intents), effective_horizon, self._horizon, outlook, len(plan.outlook))
@@ -4619,6 +4620,9 @@ class Application:
             return {
                 "created_at": plan.created_at.isoformat(),
                 "step_minutes": plan.step_minutes,
+                # How the plan was solved (build / solve / polish time, model
+                # size, gap, time limit, warm start); None for older plans.
+                "solve": plan.solve.model_dump(mode="json") if plan.solve is not None else None,
                 # The days after the plan in coarse steps (each with its
                 # ``hours``), on estimated prices: what the plan expects to do
                 # there.  Not followed; the next plans decide those days.
@@ -5133,20 +5137,29 @@ class Application:
 
         @api.get("/api/devices/{device_id}/timeline")
         async def get_device_timeline(device_id: str, view: str = "short") -> dict:
-            """One device on one time axis: what was measured, what the plan
-            does next and, in the ``mid`` view, what its outlook expects, each
-            with the import price of its time: of the device's own tariff when
-            it is billed separately (a heat pump on its own tariff), else of
-            the default tariff (``price.tariff_id``).
+            """One device on one time axis, in ``segments``: ``past`` (what
+            was measured), ``plan`` (what the plan does next) and, in the
+            ``mid`` view, ``outlook`` (what its outlook expects).  Every value
+            of a row sits on its segment's steps: ``short`` = the last 12
+            hours in 5-minute steps and the plan in its own steps; ``mid`` =
+            the last 7 days and the plan per hour, the outlook in its own
+            coarse steps (``hours`` per row); ``long`` = the last 12 months,
+            ``in_kwh`` / ``out_kwh`` per local day, no plan.  Older than the
+            5-minute history (~2 weeks) the hourly history is used.
 
-            ``view``: ``short`` (the last 12 hours in 5-minute steps and the
-            plan in its own steps), ``mid`` (the last 7 days, the plan and the
-            outlook, per hour) or ``long`` (the last 12 months, kWh per local
-            day, no plan).  Power in kW, + = consumes/charges; prices in
-            €/kWh.  ``intended``: what the plan wanted in the past (execution
-            log); ``value``: a threshold device's value (temperature) and band;
-            ``pv_forecast``: the solar forecast, on a PV system's timeline
-            when it is the only one."""
+            ``now``, ``plan_end`` and ``outlook_end`` mark the segments;
+            ``columns`` names the values the rows carry: ``kw`` (+ =
+            consumes/charges), ``soc_pct`` (battery), ``car_soc_pct`` (the
+            car at a charger, or the car itself; ``car_target`` its next
+            target), ``value`` (a threshold device's temperature, ``band``
+            its thresholds), ``intended_kw`` (what the plan wanted in the
+            past, execution log), ``pv_forecast_kw`` (a PV system's, when it
+            is the only one), ``forecast_kw`` (a consumer's learned
+            consumption forecast) and ``price`` (€/kWh) with its
+            ``price_source``: ``actual`` (paid), ``day_ahead`` or
+            ``estimated``.  The price is of the device's own tariff when it
+            is billed separately, else of the default tariff (``tariff``;
+            ``tariff.variable``: the price changes with time)."""
             try:
                 return await build_timeline(self, device_id, view, datetime.now(UTC))
             except UnknownDevice:

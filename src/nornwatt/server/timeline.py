@@ -1,27 +1,39 @@
 """The timeline of one device: what was measured, what the plan does next and
 what its outlook expects, on one time axis (``/api/devices/{id}/timeline``).
 
+The answer comes in segments, ``past`` / ``plan`` / ``outlook``, each with
+rows on its own time steps; every value of a row (power, state of charge,
+temperature, forecasts, what the plan intended, the price) is put on those
+steps here, so a chart only draws them.
+
 Three views:
 
-* ``short``: the last 12 hours in 5-minute steps and the plan in its own steps;
-* ``mid``: the last 7 days, the plan and the outlook, per hour (the outlook in
-  its own coarse steps);
+* ``short``: the last 12 hours in 5-minute steps and the plan in its own
+  steps;
+* ``mid``: the last 7 days and the plan per hour, the outlook in its own
+  coarse steps (``hours`` per row);
 * ``long``: the last 12 months, energy per local day; no plan.
 
-Every segment comes with the import price of its time where there is one:
-what was paid (savings slots), what the plan planned with (day-ahead prices,
-some of them estimated) and what the outlook planned with (estimated).
+The import price of a row is marked by where it comes from: ``actual`` (what
+was paid), ``day_ahead`` (the published price the plan used) or
+``estimated`` (an estimate, as in the outlook).
 """
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from ..core.device_model import DeviceCategory
-from ..core.models import ControlIntent, EnergyPlan, PlanFlow, intent_display_mode
+from ..core.models import (
+    ControlIntent,
+    EnergyPlan,
+    ForecastQuantity,
+    intent_display_mode,
+)
 
 VIEWS = ("short", "mid", "long")
 SHORT_BACK = timedelta(hours=12)
@@ -29,6 +41,15 @@ MID_BACK = timedelta(days=7)
 LONG_DAYS = 365
 _HOUR = timedelta(hours=1)
 _FINE = timedelta(minutes=5)
+
+# The values a row can carry, in this order in ``columns``.
+COLUMNS = (
+    "kw", "in_kwh", "out_kwh", "soc_pct", "car_soc_pct", "value", "intended_kw",
+    "pv_forecast_kw", "forecast_kw", "price",
+)
+
+# A span of time with a value: ``(start, end, value)``.
+Span = tuple[datetime, datetime, Any]
 
 
 # ── the plan's steps of one device (also /api/controllable) ─────────────────
@@ -82,28 +103,67 @@ def _r(v: float | None, digits: int = 4) -> float | None:
     return None if v is None else round(v, digits)
 
 
-def _hourly(points: Iterable[tuple[datetime, dict[str, Any]]], reduce: dict[str, str]) -> list[dict[str, Any]]:
-    """Points grouped per hour: each key reduced by ``mean``, ``last``,
-    ``any`` or ``peak`` (the value of the point with the largest |kw|)."""
-    groups: dict[datetime, list[dict[str, Any]]] = defaultdict(list)
-    for ts, p in points:
-        groups[_floor(ts, _HOUR)].append(p)
+def _grid(begin: datetime, end: datetime, step: timedelta) -> list[datetime]:
+    """Steps of *step* from *begin* while before *end*."""
     out = []
-    for hour, ps in sorted(groups.items()):
-        row: dict[str, Any] = {"t": _iso(hour)}
-        for key, how in reduce.items():
-            vals = [p[key] for p in ps if p.get(key) is not None]
-            if how == "mean":
-                row[key] = _r(_mean(vals))
-            elif how == "last":
-                row[key] = vals[-1] if vals else None
-            elif how == "any":
-                row[key] = any(vals)
-            elif how == "peak":
-                best = max(ps, key=lambda p: abs(p.get("kw") or 0.0))
-                row[key] = best.get(key) or next((v for v in vals), None)
-        out.append(row)
+    t = begin
+    while t < end:
+        out.append(t)
+        t += step
     return out
+
+
+def _by_gaps(points: Sequence[tuple[datetime, Any]], longest: timedelta = _HOUR) -> list[Span]:
+    """Points that each hold until the next one (the last one as long as the
+    one before it), at most *longest*."""
+    pts = sorted(points, key=lambda p: p[0])
+    out: list[Span] = []
+    for k, (ts, v) in enumerate(pts):
+        if k + 1 < len(pts):
+            span = pts[k + 1][0] - ts
+        else:
+            span = ts - pts[k - 1][0] if k > 0 else longest
+        out.append((ts, ts + min(span, longest), v))
+    return out
+
+
+def _align(grid: Sequence[datetime], end: datetime, points: Iterable[Span], how: str) -> list[Any]:
+    """*points* (spans of time with a value) on the steps of *grid* (the last
+    step ending at *end*): per step the values of the points that overlap it,
+    reduced by ``mean``, ``last``, ``any`` or ``peak`` (of ``(kw, …)`` tuples,
+    the one of largest |kw|).  So finer points are reduced, and a coarser
+    point holds over every step it spans (a 15-minute price on 5-minute
+    steps).  ``None`` for a step no point overlaps."""
+    pts = sorted((p for p in points if p[2] is not None), key=lambda p: p[0])
+    starts = [p[0] for p in pts]
+    longest = max((p[1] - p[0] for p in pts), default=timedelta(0))
+    out: list[Any] = []
+    for k, c0 in enumerate(grid):
+        c1 = grid[k + 1] if k + 1 < len(grid) else end
+        hits = [p[2] for p in pts[bisect_left(starts, c0 - longest):bisect_left(starts, c1)] if p[1] > c0]
+        if not hits:
+            out.append(None)
+        elif how == "mean":
+            out.append(_r(_mean(hits)))
+        elif how == "last":
+            out.append(hits[-1])
+        elif how == "any":
+            out.append(any(hits))
+        elif how == "peak":
+            out.append(max(hits, key=lambda v: abs(v[0] or 0.0)))
+        else:
+            raise ValueError(how)
+    return out
+
+
+def _rows(grid: Sequence[datetime], **columns: list[Any]) -> list[dict[str, Any]]:
+    return [{"t": _iso(ts), **{k: v[i] for k, v in columns.items()}} for i, ts in enumerate(grid)]
+
+
+def _with_price(rows: list[dict[str, Any]], prices: list[Any], source: str | Sequence[str]) -> None:
+    for k, (row, price) in enumerate(zip(rows, prices, strict=True)):
+        row["price"] = price
+        row["price_source"] = (source if isinstance(source, str) else source[k]) if price is not None else None
 
 
 # ── the timeline ────────────────────────────────────────────────────────────
@@ -121,42 +181,50 @@ async def build_timeline(app: Any, device_id: str, view: str, now: datetime) -> 
     if view not in VIEWS:
         raise ValueError(f"view must be one of {VIEWS}")
     registry = app._registry
-    if registry.get(device_id) is None and device_id not in app._cfg.devices:
+    device = registry.get(device_id)
+    if device is None and device_id not in app._cfg.devices:
         raise UnknownDevice(device_id)
+    category = getattr(device, "category", None)
 
     plan: EnergyPlan | None = getattr(app, "_display_plan", None) or getattr(
         getattr(app, "_control_loop", None), "_active_plan", None
     )
     battery = next((sc for sc in getattr(app, "_storage_constraints", []) if sc.device_id == device_id), None)
     threshold = next((tc for tc in getattr(app, "_threshold_constraints", []) if tc.device_id == device_id), None)
-    charger = any(a.device_id == device_id for a in getattr(app, "_ev_assets", []))
+    ev_assets = list(getattr(app, "_ev_assets", []))
+    charger = category == DeviceCategory.CHARGER or any(a.device_id == device_id for a in ev_assets)
+    vehicle = category == DeviceCategory.VEHICLE or any(a.asset_id == device_id for a in ev_assets)
     pv_devices = registry.by_category(DeviceCategory.PV)
     is_pv = any(d.device_id == device_id for d in pv_devices)
+    # The chargepoint whose planned car SoC this timeline shows: its own, or
+    # the one its car is at.
+    ev_key = device_id if charger else next(
+        (a.device_id for a in ev_assets if a.asset_id == device_id and a.device_id), None)
+    soc_col = "car_soc_pct" if charger or vehicle else "soc_pct"
 
+    own = _own_tariff(app, device_id)
+    tariff_id = own or app._cfg.default_tariff_id
     out: dict[str, Any] = {
         "device_id": device_id,
         "view": view,
         "now": _iso(now),
+        "start": None,
+        "end": None,
+        "plan_end": None,
+        "outlook_end": None,
         "derived": False,
-        "measured": [],
-        "plan": [],
-        "plan_step_minutes": plan.step_minutes if plan is not None else None,
-        "outlook": [],
-        "intended": [],
-        "price": {"tariff_id": None, "tariff_label": None, "variable": False,
-                  "measured": [], "day_ahead": [], "outlook": []},
-        "value": None,
-        "pv_forecast": None,
+        # The price is of the device's own tariff when it is billed separately.
+        "tariff": {
+            "id": tariff_id,
+            "label": _tariff_label(app, tariff_id),
+            "variable": _is_variable(app, own) if own else _variable_price(app),
+        },
+        "band": ({"unit": threshold.unit, "bottom": threshold.bottom_threshold, "top": threshold.top_threshold}
+                 if threshold is not None else None),
+        "car_target": _car_target(app, device_id, ev_assets, now) if charger or vehicle else None,
+        "columns": [],
+        "segments": [],
     }
-
-    # The price is of the device's own tariff when it is billed separately.
-    own = _own_tariff(app, device_id)
-    tariff_id = own or app._cfg.default_tariff_id
-    out["price"].update(
-        tariff_id=tariff_id,
-        tariff_label=_tariff_label(app, tariff_id),
-        variable=_is_variable(app, own) if own else _variable_price(app),
-    )
 
     if view == "long":
         today = now.astimezone().date()
@@ -168,146 +236,232 @@ async def build_timeline(app: Any, device_id: str, view: str, now: datetime) -> 
             day = days[ts.astimezone().date()]
             day[0] += pos_kwh
             day[1] += neg_kwh
-        out.update(
-            start=_iso(begin), end=_iso(end), step_minutes=24 * 60, derived=derived,
-            measured=[
-                {"t": _iso(_local_midnight(d)), "in_kwh": round(v[0], 3), "out_kwh": round(v[1], 3)}
-                for d, v in sorted(days.items())
-            ],
-        )
-        return out
+        rows = []
+        for k in range(LONG_DAYS):
+            d = first + timedelta(days=k)
+            v = days.get(d)
+            rows.append({"t": _iso(_local_midnight(d)),
+                         "in_kwh": round(v[0], 3) if v else None, "out_kwh": round(v[1], 3) if v else None})
+        out.update(start=_iso(begin), end=_iso(end), derived=derived)
+        out["segments"] = [{"kind": "past", "start": _iso(begin), "end": _iso(now), "step_minutes": 24 * 60,
+                            "rows": rows}]
+        return _finish(out)
 
     short = view == "short"
-    begin = _floor(now - (SHORT_BACK if short else MID_BACK), _FINE if short else _HOUR)
+    fine = _FINE if short else _HOUR
+    begin = _floor(now - (SHORT_BACK if short else MID_BACK), fine)
+    plan_step = timedelta(minutes=plan.step_minutes) if plan is not None else timedelta(minutes=15)
 
-    # ── measured ──
+    # ── the time steps of the plan and the outlook ──
+    flows = [f for f in (plan.flows if plan is not None else [])
+             if f.timestep + timedelta(hours=f.hours or plan_step / _HOUR) > now]
+    mine = [i for i in (plan.intents if plan is not None else []) if i.device_id == device_id]
+    if charger and mine:
+        # A charger's intents are only its charging steps: the others are 0.
+        have = {i.timestep for i in mine}
+        mine += [ControlIntent(device_id=device_id, timestep=ts, power_kw=0.0)
+                 for ts in sorted({i.timestep for i in plan.intents} - have)]  # type: ignore[union-attr]
+    steps = [s for s in plan_steps(mine, capacity_kwh=battery.capacity_kwh if battery else None,
+                                   threshold=threshold is not None)
+             if datetime.fromisoformat(s["ts"]) + plan_step > now]
+    plan_starts = sorted({f.timestep for f in flows} | {datetime.fromisoformat(s["ts"]) for s in steps})
+    plan_end: datetime | None = None
+    if plan_starts:
+        plan_end = plan_starts[-1] + plan_step
+        if flows:
+            last = flows[-1]
+            plan_end = max(plan_end, last.timestep + timedelta(hours=last.hours or plan_step / _HOUR))
+    outlook = list(plan.outlook) if plan is not None and not short and plan_end is not None else []
+    outlook_end = (outlook[-1].timestep + timedelta(hours=outlook[-1].hours or 1.0)) if outlook else None
+    end = max(t for t in (now, plan_end, outlook_end) if t is not None)
+    out.update(start=_iso(begin), end=_iso(end), plan_end=_iso(plan_end) if plan_end else None,
+               outlook_end=_iso(outlook_end) if outlook_end else None)
+
+    # ── past ──
+    past_grid = _grid(begin, now, fine)
+    measured: list[Span] = []
+    socs: list[Span] = []
     if short:
         virtual = await app._virtual_history(device_id, begin, now, hourly=False)
         if virtual is not None:
             out["derived"] = True
-            out["measured"] = [
-                {"t": r["t"], "kw": _r(r["power_w"] / 1000.0), "soc_pct": None} for r in virtual
-            ]
+            measured = [(t := datetime.fromisoformat(r["t"]), t + _FINE, r["power_w"] / 1000.0) for r in virtual]
         else:
-            out["measured"] = [
-                {"t": _iso(r.timestamp), "kw": _r(None if r.power_w is None else r.power_w / 1000.0),
-                 "soc_pct": r.soc_pct}
-                for r in await app._storage.query_history(device_id, begin, now)
-            ]
+            for r in await app._storage.query_history(device_id, begin, now):
+                measured.append((r.timestamp, r.timestamp + _FINE, None if r.power_w is None else r.power_w / 1000.0))
+                socs.append((r.timestamp, r.timestamp + _FINE, r.soc_pct))
     else:
         hours, out["derived"] = await _hour_rows(app, device_id, begin, now)
-        out["measured"] = [{"t": _iso(ts), "kw": _r(kw), "soc_pct": soc} for ts, _p, _n, kw, soc in hours]
+        measured = [(ts, ts + _HOUR, kw) for ts, _p, _n, kw, _s in hours]
+        socs = [(ts, ts + _HOUR, soc) for ts, _p, _n, _kw, soc in hours]
+    past = _rows(past_grid, kw=_align(past_grid, now, measured, "mean"))
+    for row, soc in zip(past, _align(past_grid, now, socs, "last"), strict=True):
+        row[soc_col] = soc
 
-    # ── the plan, from the active step on ──
-    step = timedelta(minutes=plan.step_minutes) if plan is not None else _FINE
-    steps: list[dict[str, Any]] = []
-    if plan is not None:
-        mine = [i for i in plan.intents if i.device_id == device_id]
-        if charger and mine:
-            # A charger's intents are only its charging steps: the others are 0.
-            have = {i.timestep for i in mine}
-            mine += [ControlIntent(device_id=device_id, timestep=ts, power_kw=0.0)
-                     for ts in sorted({i.timestep for i in plan.intents} - have)]
-        steps = [
-            s for s in plan_steps(
-                mine, capacity_kwh=battery.capacity_kwh if battery else None, threshold=threshold is not None,
-            )
-            if datetime.fromisoformat(s["ts"]) + step > now
-        ]
-    points = [
-        (datetime.fromisoformat(s["ts"]), {
-            "kw": s["planned_kw"], "soc_pct": s.get("soc_pct"), "value": s.get("predicted_value"),
-            "reason": s["reason"], "mode": s["mode"],
-        })
-        for s in steps
-    ]
-    if short:
-        out["plan"] = [{"t": _iso(ts), **p} for ts, p in points]
-    else:
-        out["plan"] = _hourly(points, {"kw": "mean", "soc_pct": "last", "value": "last",
-                                       "reason": "peak", "mode": "peak"})
-    plan_end = (datetime.fromisoformat(steps[-1]["ts"]) + step) if steps else None
-    if plan is not None and plan.flows:
-        last = plan.flows[-1]
-        plan_end = max(plan_end or now, last.timestep + timedelta(hours=last.hours or step.total_seconds() / 3600))
-
-    # ── the outlook (mid) ──
-    outlook_end = None
-    if not short and plan is not None:
-        for f in plan.outlook:
-            hours_ = f.hours or 1.0
-            outlook_end = f.timestep + timedelta(hours=hours_)
-            if device_id not in f.device_kw:
-                continue
-            soc = None
-            if battery and device_id in f.stored_kwh and battery.capacity_kwh:
-                soc = round(f.stored_kwh[device_id] / battery.capacity_kwh * 100, 1)
-            out["outlook"].append({"t": _iso(f.timestep), "hours": hours_, "kw": f.device_kw[device_id],
-                                   "soc_pct": soc})
-
-    end = max(t for t in (now, plan_end, outlook_end) if t is not None)
-    out.update(start=_iso(begin), end=_iso(end), step_minutes=5 if short else 60)
-
-    # ── what the plan intended in the past (execution log, kept ~8 days) ──
-    rows = await app._storage.query_execution(begin, now, [device_id])
+    # What the plan intended (execution log, kept ~8 days), held over its slot.
+    executed = await app._storage.query_execution(begin, now, [device_id])
     intended = [
-        (datetime.fromisoformat(r["slot_start"]).astimezone(UTC), {"kw": r["planned_w"] / 1000.0})
-        for r in rows if r.get("planned_w") is not None
+        (t := datetime.fromisoformat(r["slot_start"]).astimezone(UTC), t + plan_step, r["planned_w"] / 1000.0)
+        for r in executed if r.get("planned_w") is not None
     ]
-    out["intended"] = (
-        [{"t": _iso(ts), "kw": _r(p["kw"])} for ts, p in intended] if short
-        else _hourly(intended, {"kw": "mean"})
-    )
+    for row, v in zip(past, _align(past_grid, now, intended, "mean"), strict=True):
+        row["intended_kw"] = v
 
-    # ── price: the device's own tariff when it is billed separately ──
     slots = await app._storage.query_savings_slots(begin, now)
-    future_flows = [f for f in (plan.flows if plan is not None else [])
-                    if f.timestep + timedelta(hours=f.hours or 0.25) > now]
-    if own:
-        paid, day_ahead = await _own_tariff_prices(app, own, begin, now, end)
-    else:
-        # What was paid (savings slots) and what the plan and outlook planned with.
-        paid = [(s["slot_start"].astimezone(UTC), {"price": s["import_price"]})
-                for s in slots if s.get("import_price") is not None]
-        flags: dict[datetime, bool] = getattr(app, "_last_price_estimated_by_ts", {}) or {}
-        day_ahead = [
-            (f.timestep, {"price": f.import_price, "estimated": _estimated(flags, f.timestep)})
-            for f in future_flows if f.import_price is not None
-        ]
-        if not short and plan is not None:
-            out["price"]["outlook"] = [
-                {"t": _iso(f.timestep), "hours": f.hours or 1.0, "price": f.import_price}
-                for f in plan.outlook if f.import_price is not None
-            ]
-    out["price"]["measured"] = (
-        [{"t": _iso(ts), "price": p["price"]} for ts, p in paid] if short else _hourly(paid, {"price": "mean"})
-    )
-    out["price"]["day_ahead"] = (
-        [{"t": _iso(ts), **p} for ts, p in day_ahead] if short
-        else _hourly(day_ahead, {"price": "mean", "estimated": "any"})
-    )
-
     if threshold is not None:
         seen = [
-            (s["slot_start"].astimezone(UTC), {"v": v})
+            (s["slot_start"].astimezone(UTC), s["slot_start"].astimezone(UTC) + _slot(s, plan_step), v)
             for s in slots
             if (v := ((s.get("detail") or {}).get("devices") or {}).get(device_id, {}).get("real_value")) is not None
         ]
-        planned = [(ts, {"v": p["value"]}) for ts, p in points if p["value"] is not None]
-        out["value"] = {
-            "unit": threshold.unit,
-            "bottom": threshold.bottom_threshold,
-            "top": threshold.top_threshold,
-            "measured": ([{"t": _iso(ts), "v": p["v"]} for ts, p in seen] if short
-                         else _hourly(seen, {"v": "mean"})),
-            "planned": ([{"t": _iso(ts), "v": p["v"]} for ts, p in planned] if short
-                        else _hourly(planned, {"v": "last"})),
-        }
+        for row, v in zip(past, _align(past_grid, now, seen, "mean"), strict=True):
+            row["value"] = v
 
-    # ── a PV system's forecast: the site's, so only with a single PV system ──
-    if is_pv and len(pv_devices) == 1:
-        out["pv_forecast"] = await _pv_forecast(app, plan, future_flows, begin, now, short)
+    # The price: what was paid; of the device's own tariff when it is billed separately.
+    schedule: list[Span] = []
+    if own:
+        paid, schedule = await _own_tariff_prices(app, own, begin, now, end)
+    else:
+        paid = [(t := s["slot_start"].astimezone(UTC), t + _slot(s, plan_step), s["import_price"])
+                for s in slots if s.get("import_price") is not None]
+    _with_price(past, _align(past_grid, now, paid, "mean"), "actual")
+
+    # A PV system's forecast: the site's, so only with a single PV system.
+    pv_forecast = is_pv and len(pv_devices) == 1
+    if pv_forecast:
+        expected = await _pv_forecast_then(app, begin, now)
+        for row, v in zip(past, _align(past_grid, now, expected, "mean"), strict=True):
+            row["pv_forecast_kw"] = v
+    out["segments"].append({"kind": "past", "start": _iso(begin), "end": _iso(now),
+                            "step_minutes": int(fine / timedelta(minutes=1)), "rows": past})
+
+    if plan_end is None:
+        return _finish(out)
+
+    # A consumer's learned forecast, ahead.
+    forecast = await _consumer_forecast(app, device_id, end - now)
+
+    # ── plan ──
+    flow_spans = [(f.timestep, f.timestep + timedelta(hours=f.hours or plan_step / _HOUR), f) for f in flows]
+    if short:
+        plan_grid = plan_starts
+        plan_from = plan_starts[0]
+    else:
+        plan_from = _floor(plan_starts[0], _HOUR)
+        plan_grid = _grid(plan_from, plan_end, _HOUR)
+    step_spans = [(t := datetime.fromisoformat(s["ts"]), t + plan_step, s) for s in steps]
+
+    def on_plan(spans: list[Span], how: str) -> list[Any]:
+        return _align(plan_grid, plan_end, spans, how)  # type: ignore[arg-type]
+
+    rows = _rows(plan_grid, kw=on_plan([(a, b, s["planned_kw"]) for a, b, s in step_spans], "mean"))
+    if battery is not None:
+        for row, v in zip(rows, on_plan([(a, b, s.get("soc_pct")) for a, b, s in step_spans], "last"), strict=True):
+            row["soc_pct"] = v
+    if threshold is not None:
+        for row, v in zip(rows, on_plan([(a, b, s.get("predicted_value")) for a, b, s in step_spans], "last"),
+                          strict=True):
+            row["value"] = v
+    why = on_plan([(a, b, (s["planned_kw"], s["reason"], s["mode"])) for a, b, s in step_spans], "peak")
+    for row, w in zip(rows, why, strict=True):
+        row["reason"], row["mode"] = (w[1], w[2]) if w is not None else (None, None)
+    if ev_key is not None:
+        for row, v in zip(rows, on_plan([(a, b, f.ev_soc_pct.get(ev_key)) for a, b, f in flow_spans], "last"),
+                          strict=True):
+            row["car_soc_pct"] = v
+    if pv_forecast:
+        for row, v in zip(rows, on_plan([(a, b, f.pv_kw) for a, b, f in flow_spans], "mean"), strict=True):
+            row["pv_forecast_kw"] = v
+    if forecast is not None:
+        for row, v in zip(rows, on_plan(forecast, "mean"), strict=True):
+            row["forecast_kw"] = v
+    if own:
+        _with_price(rows, on_plan(schedule, "mean"), "day_ahead")
+    else:
+        flags: dict[datetime, bool] = getattr(app, "_last_price_estimated_by_ts", {}) or {}
+        estimated = on_plan([(a, b, _estimated(flags, a)) for a, b, f in flow_spans], "any")
+        _with_price(rows, on_plan([(a, b, f.import_price) for a, b, f in flow_spans], "mean"),
+                    ["estimated" if e else "day_ahead" for e in estimated])
+    out["segments"].append({"kind": "plan", "start": _iso(plan_from), "end": _iso(plan_end),
+                            "step_minutes": int(plan_step / timedelta(minutes=1)) if short else 60,
+                            "rows": rows})
+
+    # ── outlook (mid): in its own steps ──
+    if outlook:
+        rows = []
+        for f in outlook:
+            hours_ = f.hours or 1.0
+            stop = f.timestep + timedelta(hours=hours_)
+            row: dict[str, Any] = {"t": _iso(f.timestep), "hours": hours_, "kw": f.device_kw.get(device_id)}
+            if battery is not None:
+                row["soc_pct"] = (round(f.stored_kwh[device_id] / battery.capacity_kwh * 100, 1)
+                                  if device_id in f.stored_kwh and battery.capacity_kwh else None)
+            if ev_key is not None:
+                row["car_soc_pct"] = f.ev_soc_pct.get(ev_key)
+            if pv_forecast:
+                row["pv_forecast_kw"] = f.pv_kw
+            if forecast is not None:
+                row["forecast_kw"] = _align([f.timestep], stop, forecast, "mean")[0]
+            price = (_align([f.timestep], stop, schedule, "mean")[0] if own else f.import_price)
+            _with_price([row], [price], "estimated")
+            rows.append(row)
+        out["segments"].append({"kind": "outlook", "start": _iso(outlook[0].timestep),
+                                "end": _iso(outlook_end), "step_minutes": None,
+                                "rows": rows})
+    return _finish(out)
+
+
+def _finish(out: dict[str, Any]) -> dict[str, Any]:
+    """Name the columns that have a value somewhere and leave the others out
+    of the rows."""
+    rows = [r for s in out["segments"] for r in s["rows"]]
+    columns = [c for c in COLUMNS if any(r.get(c) is not None for r in rows)]
+    out["columns"] = columns
+    meta = {"t", "hours", "reason", "mode", "price_source"}
+    for row in rows:
+        for key in list(row):
+            if key not in meta and key not in columns:
+                del row[key]
+        if "price" not in columns:
+            row.pop("price_source", None)
     return out
+
+
+def _slot(s: dict[str, Any], default: timedelta) -> timedelta:
+    hours = s.get("hours")
+    return timedelta(hours=hours) if hours else default
+
+
+def _car_target(app: Any, device_id: str, ev_assets: list[Any], now: datetime) -> dict[str, Any] | None:
+    """The next charge target of the car at charger *device_id* (or of the
+    car *device_id*): ``{soc_pct, by}`` from its charge plan."""
+    asset = next((a for a in ev_assets if a.asset_id == device_id), None) or next(
+        (a for a in ev_assets if a.device_id == device_id), None)
+    if asset is None or not hasattr(asset, "timezone"):
+        return None
+    from ..assets.loader import upcoming_days
+
+    days = upcoming_days(
+        asset,
+        getattr(app, "_ev_weekly_plans", {}).get(asset.asset_id, {}),
+        getattr(app, "_ev_day_overrides", {}).get(asset.asset_id, {}),
+        now,
+    )
+    nxt = next((d for d in days if not d["passed"] and d["target_soc_pct"] is not None and d["deadline_utc"]), None)
+    return {"soc_pct": nxt["target_soc_pct"], "by": nxt["deadline_utc"]} if nxt else None
+
+
+async def _consumer_forecast(app: Any, device_id: str, horizon: timedelta) -> list[Span] | None:
+    """A consumer's learned (or configured) consumption forecast in kW,
+    ``None`` without one."""
+    provider = getattr(app, "_device_forecast_providers", {}).get(device_id)
+    if provider is None or getattr(provider, "quantity", None) != ForecastQuantity.CONSUMPTION:
+        return None
+    try:
+        points = await provider.get_forecast(max(horizon, _HOUR))
+    except Exception:  # noqa: BLE001 — no forecast, the rest still shows
+        return None
+    return _by_gaps([(p.timestamp.astimezone(UTC), float(p.value)) for p in points])
 
 
 def _own_tariff(app: Any, device_id: str) -> str | None:
@@ -333,7 +487,7 @@ def _is_variable(app: Any, tariff_id: str) -> bool:
 
 async def _own_tariff_prices(
     app: Any, tariff_id: str, begin: datetime, now: datetime, end: datetime,
-) -> tuple[list[tuple[datetime, dict[str, Any]]], list[tuple[datetime, dict[str, Any]]]]:
+) -> tuple[list[Span], list[Span]]:
     """The prices of a separately billed consumer's tariff: the published
     ones remembered for the last days (before *now*) and its schedule ahead
     (up to *end*).  A flat rate, or a tariff without remembered prices whose
@@ -342,25 +496,20 @@ async def _own_tariff_prices(
     tariff = getattr(app, "_tariffs", {}).get(tariff_id)
     if tariff is not None:
         try:
-            schedule = sorted(await tariff.price_schedule(max(end - now, _HOUR)), key=lambda p: p.timestamp)
+            # One hour more: an hourly schedule starts at the hour now is in.
+            schedule = sorted(await tariff.price_schedule(max(end - now, _HOUR) + _HOUR),
+                              key=lambda p: p.timestamp)
         except Exception:  # noqa: BLE001 — no prices ahead, the rest still shows
             schedule = []
-    current = [p for p in schedule if p.timestamp <= now]
-    ahead = ([current[-1]] if current else []) + [p for p in schedule if now < p.timestamp < end]
-    day_ahead = [(p.timestamp.astimezone(UTC), {"price": p.price_eur_per_kwh, "estimated": False}) for p in ahead]
+    ahead = _by_gaps([(p.timestamp.astimezone(UTC), p.price_eur_per_kwh) for p in schedule])
 
     store = getattr(app, "_tariff_price_history", None)
     known = store.prices(tariff_id) if store is not None else {}
-    paid = [(ts, {"price": v}) for ts, v in sorted(known.items()) if begin <= ts < now]
+    paid = _by_gaps([(ts, v) for ts, v in sorted(known.items()) if begin <= ts < now])
     prices = {p.price_eur_per_kwh for p in schedule}
     if len(prices) == 1 and (not paid or not _is_variable(app, tariff_id)):
-        paid = []
-        flat = prices.pop()
-        hour = _floor(begin, _HOUR)
-        while hour < now:
-            paid.append((max(hour, begin), {"price": flat}))
-            hour += _HOUR
-    return paid, day_ahead
+        paid = [(begin, now, prices.pop())]
+    return paid, ahead
 
 
 def _variable_price(app: Any) -> bool:
@@ -420,34 +569,20 @@ async def _hour_rows(
     return out, False
 
 
-async def _pv_forecast(
-    app: Any, plan: EnergyPlan | None, future_flows: list[PlanFlow], begin: datetime, now: datetime,
-    short: bool,
-) -> dict[str, list[dict[str, Any]]]:
-    """The solar forecast: what the day-ahead plan of each past day expected
-    (plan snapshots, kept ~8 days), the plan's and the outlook's."""
-    past: list[tuple[datetime, dict[str, Any]]] = []
+async def _pv_forecast_then(app: Any, begin: datetime, now: datetime) -> list[Span]:
+    """What the day-ahead plan of each past day expected of the sun (plan
+    snapshots, kept ~8 days)."""
+    past: list[Span] = []
     day = begin.astimezone().date()
     while _local_midnight(day) < now:
         start, stop = _local_midnight(day), _local_midnight(day + timedelta(days=1))
         snapshot = await app._storage.load_plan_snapshot(start + _HOUR, day_ahead_only=True)
         if snapshot is not None:
+            step = timedelta(minutes=snapshot.step_minutes)
             past += [
-                (f.timestep, {"kw": f.pv_kw}) for f in snapshot.flows
+                (f.timestep, f.timestep + (timedelta(hours=f.hours) if f.hours else step), f.pv_kw)
+                for f in snapshot.flows
                 if start <= f.timestep < stop and begin <= f.timestep < now
             ]
         day += timedelta(days=1)
-    past.sort(key=lambda p: p[0])
-    ahead = [(f.timestep, {"kw": f.pv_kw}) for f in future_flows]
-
-    def series(points: list[tuple[datetime, dict[str, Any]]]) -> list[dict[str, Any]]:
-        return [{"t": _iso(ts), "kw": _r(p["kw"])} for ts, p in points] if short else _hourly(points, {"kw": "mean"})
-
-    return {
-        "past": series(past),
-        "plan": series(ahead),
-        "outlook": [
-            {"t": _iso(f.timestep), "hours": f.hours or 1.0, "kw": f.pv_kw}
-            for f in (plan.outlook if plan is not None and not short else [])
-        ],
-    }
+    return past

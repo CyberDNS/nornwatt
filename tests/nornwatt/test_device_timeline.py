@@ -1,21 +1,26 @@
 """The timeline of one device (``/api/devices/{id}/timeline``, server/timeline.py):
-measured, plan and outlook on one axis in three views, with the price of each."""
+segments of past, plan and outlook in three views, every value of a row on
+its segment's steps, the price marked by where it comes from."""
 
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from itertools import pairwise
 from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
 import pytest
 
+from nornwatt.assets.ev import EvWeeklyTarget
 from nornwatt.core.config import AppConfig
 from nornwatt.core.device_model import DeviceCategory
 from nornwatt.core.execution_log import DeviceTick, ExecutionLog
 from nornwatt.core.models import (
     ControlIntent,
     EnergyPlan,
+    ForecastPoint,
+    ForecastQuantity,
     Measurement,
     PlanFlow,
     StorageConstraints,
@@ -23,36 +28,48 @@ from nornwatt.core.models import (
 )
 from nornwatt.core.registry import DeviceRegistry
 from nornwatt.server import Application
-from nornwatt.server.timeline import build_timeline
+from nornwatt.server.timeline import _align, build_timeline
 from nornwatt.storage.sqlite import HistoryRow, SqliteStorageBackend
 
 NOW = datetime(2026, 12, 8, 12, 7, tzinfo=UTC)
 PLAN_START = datetime(2026, 12, 8, 12, 0, tzinfo=UTC)
 Q = timedelta(minutes=15)
+FIVE = timedelta(minutes=5)
 
 
-def _plan() -> EnergyPlan:
-    """6 hours of a battery charging 2 kW then discharging 1 kW, a charger
-    charging in one step, then 6 outlook hours."""
+def _plan(start: datetime = PLAN_START) -> EnergyPlan:
+    """From *start*, 6 hours of a battery charging 2 kW then discharging 1 kW, a charger
+    charging in one step (its car from 40 % up), then 6 outlook hours."""
     intents = []
     flows = []
     for k in range(24):
-        ts = PLAN_START + Q * k
+        ts = start + Q * k
         kw = 2.0 if k < 4 else -1.0
         intents.append(ControlIntent(device_id="bat", timestep=ts, power_kw=kw,
                                      stored_energy_kwh=5.0 + k * 0.1, reason=f"step {k}"))
         intents.append(ControlIntent(device_id="aq", timestep=ts, power_kw=0.15 if k % 2 else 0.0,
                                      stored_energy_kwh=19.0 + k * 0.01))
         flows.append(PlanFlow(timestep=ts, pv_kw=1.0 + k, grid_import_kw=0.0, grid_export_kw=0.0,
-                              hours=0.25, import_price=0.20 + 0.01 * k))
-    intents.append(ControlIntent(device_id="cp", timestep=PLAN_START + Q * 8, power_kw=11.0))
+                              hours=0.25, import_price=0.20 + 0.01 * k,
+                              ev_soc_pct={"cp": 40.0 if k < 8 else 45.0}))
+    intents.append(ControlIntent(device_id="cp", timestep=start + Q * 8, power_kw=11.0))
     outlook = [
-        PlanFlow(timestep=PLAN_START + timedelta(hours=6 + h), pv_kw=0.5, grid_import_kw=0.0,
+        PlanFlow(timestep=start + timedelta(hours=6 + h), pv_kw=0.5, grid_import_kw=0.0,
                  grid_export_kw=0.0, hours=1.0, import_price=0.30,
-                 stored_kwh={"bat": 8.0}, device_kw={"bat": 1.5, "cp": 7.0})
+                 stored_kwh={"bat": 8.0}, device_kw={"bat": 1.5, "cp": 7.0},
+                 ev_soc_pct={"cp": 45.0 + 5 * (h + 1)})
         for h in range(6)
     ]
-    return EnergyPlan(created_at=PLAN_START, step_minutes=15, intents=intents, flows=flows, outlook=outlook)
+    return EnergyPlan(created_at=start, step_minutes=15, intents=intents, flows=flows, outlook=outlook)
+
+
+class _Forecast:
+    """A consumer's learned forecast: hourly, 0.5 kW from 12:00 rising 0.1 kW per hour."""
+    quantity = ForecastQuantity.CONSUMPTION
+
+    async def get_forecast(self, horizon: timedelta) -> list[ForecastPoint]:
+        return [ForecastPoint(timestamp=PLAN_START + timedelta(hours=h), value=0.5 + 0.1 * h)
+                for h in range(int(horizon / timedelta(hours=1)) + 1)]
 
 
 @pytest.fixture
@@ -61,8 +78,8 @@ async def app(tmp_path: Path):
     app._cfg = AppConfig(tariffs={"spot": {"type": "tibber"}}, default_tariff_id="spot")
     registry = DeviceRegistry()
     for device_id, category in [("bat", DeviceCategory.BATTERY), ("aq", DeviceCategory.THERMAL_LOAD),
-                                ("cp", DeviceCategory.CHARGER), ("pv", DeviceCategory.PV),
-                                ("tv", DeviceCategory.CONSUMER)]:
+                                ("cp", DeviceCategory.CHARGER), ("car", DeviceCategory.VEHICLE),
+                                ("pv", DeviceCategory.PV), ("tv", DeviceCategory.CONSUMER)]:
         registry.register(SimpleNamespace(device_id=device_id, category=category))
     app._registry = registry
     app._storage = SqliteStorageBackend(tmp_path / "h.db")
@@ -73,7 +90,11 @@ async def app(tmp_path: Path):
     app._threshold_constraints = [ThresholdConstraints(
         device_id="aq", unit="°C", direction="reduces", rated_power_kw=0.15,
         bottom_threshold=18.0, top_threshold=20.5, active_rate_per_h=4.0, drift_rate_per_h=2.0)]
-    app._ev_assets = [SimpleNamespace(device_id="cp", asset_id="car")]
+    app._ev_assets = [SimpleNamespace(device_id="cp", asset_id="car", timezone="UTC")]
+    # Every day: 80 % by 07:00.
+    app._ev_weekly_plans = {"car": {wd: EvWeeklyTarget(wd, True, 80.0, "07:00") for wd in range(1, 8)}}
+    app._ev_day_overrides = {}
+    app._device_forecast_providers = {"tv": _Forecast()}
     # The plan's prices from 14:00 on are estimated.
     app._last_price_estimated_by_ts = {PLAN_START + timedelta(hours=h): h >= 2 for h in range(6)}
     yield app
@@ -92,40 +113,97 @@ async def _measure(app, device_id: str, start: datetime, minutes: int, power_w: 
                                              power_w=power_w, soc_pct=soc))
 
 
-# ── windows and steps ──────────────────────────────────────────────────────
+def seg(t: dict, kind: str) -> dict:
+    return next(s for s in t["segments"] if s["kind"] == kind)
 
-async def test_short_view_is_twelve_hours_back_to_the_end_of_the_plan(app) -> None:
+
+def row(t: dict, kind: str, at: datetime) -> dict:
+    return next(r for r in seg(t, kind)["rows"] if r["t"] == at.isoformat())
+
+
+def kinds(t: dict) -> list[str]:
+    return [s["kind"] for s in t["segments"]]
+
+
+# ── aligning ───────────────────────────────────────────────────────────────
+
+def test_align_reduces_finer_points_and_holds_coarser_ones() -> None:
+    hour = datetime(2026, 12, 8, 10, tzinfo=UTC)
+    grid = [hour, hour + timedelta(hours=1)]
+    fine = [(hour + FIVE * k, hour + FIVE * (k + 1), float(k)) for k in range(12)]
+    assert _align(grid, hour + timedelta(hours=2), fine, "mean") == [5.5, None]
+    assert _align(grid, hour + timedelta(hours=2), fine, "last") == [11.0, None]
+    fives = [hour + FIVE * k for k in range(6)]
+    coarse = [(hour, hour + Q, 0.1), (hour + Q, hour + 2 * Q, 0.2)]
+    assert _align(fives, hour + 2 * Q, coarse, "mean") == [0.1, 0.1, 0.1, 0.2, 0.2, 0.2]
+
+
+# ── windows, steps and segments ────────────────────────────────────────────
+
+async def test_short_view_is_twelve_hours_in_five_minutes_and_the_plan_in_its_steps(app) -> None:
     await _measure(app, "bat", NOW - timedelta(hours=1), 60, 1000.0, 40.0)
     t = await build_timeline(app, "bat", "short", NOW)
 
+    assert t["now"] == NOW.isoformat()
     assert t["start"] == datetime(2026, 12, 8, 0, 5, tzinfo=UTC).isoformat()
-    assert t["end"] == (PLAN_START + timedelta(hours=6)).isoformat()
-    assert t["step_minutes"] == 5 and t["plan_step_minutes"] == 15
-    assert len(t["measured"]) == 12
-    assert t["measured"][0] == {"t": (NOW - timedelta(hours=1)).replace(minute=5).isoformat(),
-                                "kw": 1.0, "soc_pct": 40.0}
-    # The plan from the active step on, with its state of charge and reason.
-    assert len(t["plan"]) == 24
-    first = t["plan"][0]
+    assert t["end"] == t["plan_end"] == (PLAN_START + timedelta(hours=6)).isoformat()
+    assert t["outlook_end"] is None
+    assert kinds(t) == ["past", "plan"]
+
+    past = seg(t, "past")
+    assert (past["start"], past["end"], past["step_minutes"]) == (t["start"], t["now"], 5)
+    # Every 5 minutes up to now, also where nothing was measured.
+    assert len(past["rows"]) == 145
+    stamps = [datetime.fromisoformat(r["t"]) for r in past["rows"]]
+    assert {b - a for a, b in pairwise(stamps)} == {FIVE}
+    assert past["rows"][0]["kw"] is None
+    assert row(t, "past", datetime(2026, 12, 8, 11, 5, tzinfo=UTC)) | {"price": None} == {
+        "t": datetime(2026, 12, 8, 11, 5, tzinfo=UTC).isoformat(), "kw": 1.0, "soc_pct": 40.0,
+        "price": None, "price_source": None}
+
+    # The plan from the active step on, in its own 15-minute steps.
+    plan = seg(t, "plan")
+    assert (plan["start"], plan["end"], plan["step_minutes"]) == (PLAN_START.isoformat(), t["plan_end"], 15)
+    assert len(plan["rows"]) == 24
+    first = plan["rows"][0]
     assert first["t"] == PLAN_START.isoformat() and first["kw"] == 2.0
-    assert first["soc_pct"] == 50.0 and first["reason"] == "step 0"
-    assert t["outlook"] == [] and t["price"]["outlook"] == []
+    assert first["soc_pct"] == 50.0 and first["reason"] == "step 0" and first["mode"]
+    assert t["columns"] == ["kw", "soc_pct", "price"]
 
 
-async def test_mid_view_is_hourly_with_the_outlook_per_device(app) -> None:
+async def test_mid_view_is_hourly_with_the_outlook_in_its_own_steps(app) -> None:
     t = await build_timeline(app, "bat", "mid", NOW)
 
     assert t["start"] == datetime(2026, 12, 1, 12, 0, tzinfo=UTC).isoformat()
-    assert t["end"] == (PLAN_START + timedelta(hours=12)).isoformat()
-    assert t["step_minutes"] == 60
+    assert t["plan_end"] == (PLAN_START + timedelta(hours=6)).isoformat()
+    assert t["end"] == t["outlook_end"] == (PLAN_START + timedelta(hours=12)).isoformat()
+    assert kinds(t) == ["past", "plan", "outlook"]
+    assert seg(t, "past")["step_minutes"] == 60 and len(seg(t, "past")["rows"]) == 7 * 24 + 1
     # The plan's hourly mean: 4 x 2 kW, then 4 x −1 kW.
-    assert [p["kw"] for p in t["plan"]] == [2.0, -1.0, -1.0, -1.0, -1.0, -1.0]
-    assert t["plan"][0]["soc_pct"] == 53.0        # at the end of the hour's last step
-    assert t["plan"][0]["reason"] == "step 0"
-    # The outlook from the plan's per-device power.
-    assert len(t["outlook"]) == 6
-    assert t["outlook"][0] == {"t": (PLAN_START + timedelta(hours=6)).isoformat(), "hours": 1.0,
-                               "kw": 1.5, "soc_pct": 80.0}
+    plan = seg(t, "plan")
+    assert plan["step_minutes"] == 60
+    assert [r["kw"] for r in plan["rows"]] == [2.0, -1.0, -1.0, -1.0, -1.0, -1.0]
+    assert plan["rows"][0]["soc_pct"] == 53.0        # at the end of the hour's last step
+    assert plan["rows"][0]["reason"] == "step 0"
+    # The outlook from the plan's per-device power, each row with its length.
+    outlook = seg(t, "outlook")
+    assert (outlook["start"], outlook["end"], outlook["step_minutes"]) == (t["plan_end"], t["outlook_end"], None)
+    assert len(outlook["rows"]) == 6
+    assert outlook["rows"][0] == {"t": (PLAN_START + timedelta(hours=6)).isoformat(), "hours": 1.0,
+                                  "kw": 1.5, "soc_pct": 80.0, "price": 0.30, "price_source": "estimated"}
+
+
+async def test_older_past_comes_from_the_hourly_rows(app) -> None:
+    """5-minute rows are kept ~2 weeks, hourly ones for good: the mid view
+    takes the hourly ones before the first 5-minute row."""
+    old = datetime(2026, 12, 4, 10, tzinfo=UTC)
+    await app._storage.import_history("bat", [HistoryRow(old, 1000.0, 0.0, 30.0)])
+    await _measure(app, "bat", NOW - timedelta(hours=1), 60, 600.0)
+
+    t = await build_timeline(app, "bat", "mid", NOW)
+    assert row(t, "past", old)["kw"] == 1.0
+    assert row(t, "past", old)["soc_pct"] == 30.0
+    assert row(t, "past", datetime(2026, 12, 8, 11, tzinfo=UTC))["kw"] == pytest.approx(0.6)
 
 
 async def test_long_view_is_energy_per_local_day_without_a_plan(app) -> None:
@@ -138,41 +216,75 @@ async def test_long_view_is_energy_per_local_day_without_a_plan(app) -> None:
 
     t = await build_timeline(app, "bat", "long", NOW)
 
-    assert t["step_minutes"] == 24 * 60
-    assert t["plan"] == [] and t["outlook"] == [] and t["intended"] == []
+    assert kinds(t) == ["past"]
+    assert t["plan_end"] is None and t["outlook_end"] is None
+    past = seg(t, "past")
+    assert past["step_minutes"] == 24 * 60 and len(past["rows"]) == 365
+    assert t["columns"] == ["in_kwh", "out_kwh"]
     # Which tariff, also without prices: the chips start the same in every view.
-    assert (t["price"]["tariff_id"], t["price"]["variable"]) == ("spot", True)
+    assert (t["tariff"]["id"], t["tariff"]["variable"]) == ("spot", True)
     assert datetime.fromisoformat(t["start"]).astimezone().date() == today - timedelta(days=364)
-    by_day = {datetime.fromisoformat(r["t"]).astimezone().date(): r for r in t["measured"]}
+    by_day = {datetime.fromisoformat(r["t"]).astimezone().date(): r for r in past["rows"]}
     assert (by_day[old_day]["in_kwh"], by_day[old_day]["out_kwh"]) == (1.0, 0.5)
     assert by_day[(NOW - timedelta(hours=1)).astimezone().date()]["in_kwh"] == pytest.approx(0.6)
+    assert by_day[old_day - timedelta(days=1)]["in_kwh"] is None
 
 
-# ── charger, threshold device, plan vs. measured ──────────────────────────
+# ── charger and car, threshold device, consumer, plan vs. measured ─────────
 
-async def test_a_charger_gets_zero_steps_and_its_outlook(app) -> None:
+async def test_a_charger_gets_zero_steps_its_outlook_and_the_cars_soc_and_target(app) -> None:
+    await _measure(app, "cp", NOW - timedelta(minutes=30), 30, 0.0, 38.0)
     t = await build_timeline(app, "cp", "short", NOW)
-    assert len(t["plan"]) == 24
-    assert [p["kw"] for p in t["plan"]].count(11.0) == 1
-    assert sum(p["kw"] for p in t["plan"]) == 11.0
+    plan = seg(t, "plan")["rows"]
+    assert len(plan) == 24
+    assert [p["kw"] for p in plan].count(11.0) == 1 and sum(p["kw"] for p in plan) == 11.0
+    # The car's SoC: measured (laid over the charger), then as planned.
+    assert "car_soc_pct" in t["columns"] and "soc_pct" not in t["columns"]
+    assert row(t, "past", PLAN_START)["car_soc_pct"] == 38.0
+    assert [p["car_soc_pct"] for p in plan[7:9]] == [40.0, 45.0]
+    # The next target of its charge plan: today's 07:00 has passed.
+    assert t["car_target"] == {"soc_pct": 80.0, "by": datetime(2026, 12, 9, 7, tzinfo=UTC).isoformat()}
+
     mid = await build_timeline(app, "cp", "mid", NOW)
-    assert [o["kw"] for o in mid["outlook"]] == [7.0] * 6
+    assert [o["kw"] for o in seg(mid, "outlook")["rows"]] == [7.0] * 6
+    assert seg(mid, "outlook")["rows"][-1]["car_soc_pct"] == 75.0
+    assert (await build_timeline(app, "bat", "short", NOW))["car_target"] is None
+
+
+async def test_the_car_shows_its_soc_and_the_plan_of_its_charger(app) -> None:
+    await _measure(app, "car", NOW - timedelta(minutes=30), 30, 0.0, 39.0)
+    t = await build_timeline(app, "car", "short", NOW)
+    assert row(t, "past", PLAN_START)["car_soc_pct"] == 39.0
+    assert seg(t, "plan")["rows"][8]["car_soc_pct"] == 45.0
+    assert t["car_target"]["soc_pct"] == 80.0
+
+
+async def test_a_consumer_shows_its_learned_forecast_ahead(app) -> None:
+    t = await build_timeline(app, "tv", "short", NOW)
+    plan = seg(t, "plan")["rows"]
+    assert "forecast_kw" in t["columns"] and "kw" not in t["columns"]
+    # Hourly points held over the plan's 15-minute steps.
+    assert [r["forecast_kw"] for r in plan[:5]] == [0.5, 0.5, 0.5, 0.5, 0.6]
+    mid = await build_timeline(app, "tv", "mid", NOW)
+    assert seg(mid, "outlook")["rows"][0]["forecast_kw"] == pytest.approx(1.1)
+    # Without a provider there is none.
+    assert "forecast_kw" not in (await build_timeline(app, "bat", "short", NOW))["columns"]
 
 
 async def test_a_threshold_device_shows_its_value_and_band(app) -> None:
     app._storage.query_savings_slots = _slots([
-        {"slot_start": NOW - timedelta(minutes=30), "import_price": 0.25,
+        {"slot_start": NOW - timedelta(minutes=37), "import_price": 0.25,
          "detail": {"devices": {"aq": {"real_value": 19.2}}}},
     ])
     t = await build_timeline(app, "aq", "short", NOW)
-    value = t["value"]
-    assert (value["unit"], value["bottom"], value["top"]) == ("°C", 18.0, 20.5)
-    assert value["measured"] == [{"t": (NOW - timedelta(minutes=30)).isoformat(), "v": 19.2}]
-    assert value["planned"][0]["v"] == 19.0
-    assert (await build_timeline(app, "bat", "short", NOW))["value"] is None
+    assert t["band"] == {"unit": "°C", "bottom": 18.0, "top": 20.5}
+    # The 15-minute slot from 11:30 over its three 5-minute rows.
+    assert [r["value"] for r in seg(t, "past")["rows"][-9:-5]] == [None, 19.2, 19.2, 19.2]
+    assert seg(t, "plan")["rows"][0]["value"] == 19.0
+    assert (await build_timeline(app, "bat", "short", NOW))["band"] is None
 
 
-async def test_what_the_plan_intended_comes_from_the_execution_log(app) -> None:
+async def test_what_the_plan_intended_is_held_over_its_slot(app) -> None:
     log = ExecutionLog(step_minutes=15)
     rows = []
     start = NOW - timedelta(hours=2, minutes=7)
@@ -181,36 +293,43 @@ async def test_what_the_plan_intended_comes_from_the_execution_log(app) -> None:
     await app._storage.save_execution_slots(rows)
 
     short = await build_timeline(app, "bat", "short", NOW)
-    assert [i["kw"] for i in short["intended"]] == [1.5, 1.5]
+    assert "intended_kw" in short["columns"]
+    held = [r["intended_kw"] for r in seg(short, "past")["rows"] if r["intended_kw"] is not None]
+    assert held == [1.5] * 6        # two 15-minute slots on 5-minute rows
+    assert row(short, "past", start)["intended_kw"] == 1.5
     mid = await build_timeline(app, "bat", "mid", NOW)
-    assert mid["intended"] == [{"t": start.isoformat(), "kw": 1.5}]
-    assert (await build_timeline(app, "bat", "long", NOW))["intended"] == []
+    assert row(mid, "past", start)["intended_kw"] == 1.5
+    assert "intended_kw" not in (await build_timeline(app, "bat", "long", NOW))["columns"]
 
 
 # ── price ──────────────────────────────────────────────────────────────────
 
-async def test_price_segments_paid_day_ahead_and_estimated(app) -> None:
+async def test_the_price_of_each_step_marked_by_its_source(app) -> None:
     app._storage.query_savings_slots = _slots([
         {"slot_start": NOW - timedelta(hours=1, minutes=7) + Q * k, "import_price": 0.10 + 0.04 * k}
         for k in range(4)
     ])
     short = await build_timeline(app, "bat", "short", NOW)
-    price = short["price"]
-    assert price["variable"] is True
-    assert [p["price"] for p in price["measured"]] == [0.10, 0.14, 0.18, 0.22]
-    assert price["day_ahead"][0] == {"t": PLAN_START.isoformat(), "price": 0.20, "estimated": False}
-    assert price["day_ahead"][8]["estimated"] is True        # 14:00
+    assert short["tariff"]["variable"] is True
+    # Paid per 15 minutes, held over the 5-minute rows.
+    paid = [(r["price"], r["price_source"]) for r in seg(short, "past")["rows"] if r["price"] is not None]
+    assert paid == [(0.10, "actual")] * 3 + [(0.14, "actual")] * 3 + [(0.18, "actual")] * 3 + [(0.22, "actual")] * 3
+    plan = seg(short, "plan")["rows"]
+    assert (plan[0]["price"], plan[0]["price_source"]) == (0.20, "day_ahead")
+    assert plan[8]["price_source"] == "estimated"        # 14:00
 
-    mid = (await build_timeline(app, "bat", "mid", NOW))["price"]
-    assert mid["measured"] == [{"t": (NOW - timedelta(hours=1, minutes=7)).isoformat(), "price": 0.16}]
-    assert [p["estimated"] for p in mid["day_ahead"]] == [False, False, True, True, True, True]
-    assert mid["day_ahead"][0]["price"] == pytest.approx(0.215)
-    assert mid["outlook"][0] == {"t": (PLAN_START + timedelta(hours=6)).isoformat(), "hours": 1.0, "price": 0.30}
+    mid = await build_timeline(app, "bat", "mid", NOW)
+    hour = row(mid, "past", NOW - timedelta(hours=1, minutes=7))
+    assert (hour["price"], hour["price_source"]) == (0.16, "actual")
+    plan = seg(mid, "plan")["rows"]
+    assert [r["price_source"] for r in plan] == ["day_ahead", "day_ahead"] + ["estimated"] * 4
+    assert plan[0]["price"] == pytest.approx(0.215)
+    assert {r["price_source"] for r in seg(mid, "outlook")["rows"]} == {"estimated"}
 
 
 async def test_a_flat_tariff_is_not_variable(app) -> None:
     app._cfg = AppConfig(tariffs={"flat": {"type": "flat_rate"}}, default_tariff_id="flat")
-    assert (await build_timeline(app, "bat", "short", NOW))["price"]["variable"] is False
+    assert (await build_timeline(app, "bat", "short", NOW))["tariff"]["variable"] is False
 
 
 # ── PV forecast ────────────────────────────────────────────────────────────
@@ -224,26 +343,26 @@ async def test_the_solar_forecast_only_with_one_pv_system(app) -> None:
     await app._storage.save_plan_snapshot(day_ahead, day_ahead=True)
 
     mid = await build_timeline(app, "pv", "mid", NOW)
-    forecast = mid["pv_forecast"]
-    assert [p["kw"] for p in forecast["past"]][:3] == [0.0, 1.0, 2.0]
-    assert forecast["plan"][0]["kw"] == pytest.approx((1 + 2 + 3 + 4) / 4)
-    assert [o["kw"] for o in forecast["outlook"]] == [0.5] * 6
-    assert (await build_timeline(app, "bat", "mid", NOW))["pv_forecast"] is None
+    assert "pv_forecast_kw" in mid["columns"]
+    assert [row(mid, "past", midnight + timedelta(hours=h))["pv_forecast_kw"] for h in range(3)] == [0.0, 1.0, 2.0]
+    assert seg(mid, "plan")["rows"][0]["pv_forecast_kw"] == pytest.approx((1 + 2 + 3 + 4) / 4)
+    assert [o["pv_forecast_kw"] for o in seg(mid, "outlook")["rows"]] == [0.5] * 6
+    assert "pv_forecast_kw" not in (await build_timeline(app, "bat", "mid", NOW))["columns"]
 
     app._registry.register(SimpleNamespace(device_id="pv2", category=DeviceCategory.PV))
-    assert (await build_timeline(app, "pv", "mid", NOW))["pv_forecast"] is None
+    assert "pv_forecast_kw" not in (await build_timeline(app, "pv", "mid", NOW))["columns"]
 
 
 # ── no plan, unknown device ────────────────────────────────────────────────
 
-async def test_a_device_without_a_plan_has_an_empty_plan(app) -> None:
+async def test_without_a_plan_only_the_past(app) -> None:
     t = await build_timeline(app, "tv", "mid", NOW)
-    assert t["plan"] == [] and t["outlook"] == []
+    assert all(r.get("kw") is None for r in seg(t, "plan")["rows"])
     app._display_plan = None
     app._control_loop = SimpleNamespace(_active_plan=None)
     t = await build_timeline(app, "bat", "short", NOW)
-    assert t["plan"] == [] and t["plan_step_minutes"] is None
-    assert t["end"] == NOW.isoformat()
+    assert kinds(t) == ["past"]
+    assert t["plan_end"] is None and t["end"] == NOW.isoformat()
 
 
 async def test_the_endpoint_answers_404_and_400(app) -> None:
@@ -254,6 +373,7 @@ async def test_the_endpoint_answers_404_and_400(app) -> None:
         r = await c.get("/api/devices/bat/timeline", params={"view": "mid"})
         assert r.status_code == 200, r.text
         assert r.json()["view"] == "mid"
+        assert r.json()["segments"][0]["kind"] == "past"
 
 
 # ── a consumer on its own tariff ───────────────────────────────────────────
@@ -279,16 +399,17 @@ async def test_a_separately_billed_consumer_shows_its_own_tariffs_price(app) -> 
         {"slot_start": NOW - timedelta(minutes=30), "import_price": 0.40},
     ])
 
-    price = (await build_timeline(app, "tv", "short", NOW))["price"]
-    assert (price["tariff_id"], price["tariff_label"], price["variable"]) == ("hp", "Heat pump", True)
+    t = await build_timeline(app, "tv", "short", NOW)
+    assert t["tariff"] == {"id": "hp", "label": "Heat pump", "variable": True}
     # Its own tariff's prices, not what the house paid on the default one.
-    assert [p["price"] for p in price["measured"]] == [0.11]
-    assert price["day_ahead"][0] == {"t": PLAN_START.isoformat(), "price": 0.16, "estimated": False}
-    assert datetime.fromisoformat(price["day_ahead"][-1]["t"]) < PLAN_START + timedelta(hours=6)
-    assert price["outlook"] == []
+    assert {r["price"] for r in seg(t, "past")["rows"] if r["price"] is not None} == {0.11}
+    plan = seg(t, "plan")["rows"]
+    assert (plan[0]["price"], plan[0]["price_source"]) == (0.16, "day_ahead")
+    assert plan[-1]["price"] == 0.21
     # A battery on the default tariff keeps the default price.
-    bat = (await build_timeline(app, "bat", "short", NOW))["price"]
-    assert (bat["tariff_id"], [p["price"] for p in bat["measured"]]) == ("spot", [0.40])
+    bat = await build_timeline(app, "bat", "short", NOW)
+    assert bat["tariff"]["id"] == "spot"
+    assert {r["price"] for r in seg(bat, "past")["rows"] if r["price"] is not None} == {0.40}
 
 
 async def test_a_flat_rate_of_its_own_had_that_price_before(app) -> None:
@@ -297,7 +418,9 @@ async def test_a_flat_rate_of_its_own_had_that_price_before(app) -> None:
     app._cfg = AppConfig(tariffs={"spot": {"type": "tibber"}, "hp": {"type": "flat_rate"}}, default_tariff_id="spot")
     app._tariffs = {"hp": FlatRateTariff("hp", import_price_eur_per_kwh=0.178, export_price_eur_per_kwh=0.0)}
     app._secondary_consumers = lambda: {"hp": ["tv"]}
-    price = (await build_timeline(app, "tv", "short", datetime.now(UTC)))["price"]
-    assert price["variable"] is False
-    assert {p["price"] for p in price["measured"]} == {0.178}
-    assert {p["price"] for p in price["day_ahead"]} == {0.178}
+    now = datetime.now(UTC)
+    app._display_plan = _plan(now.replace(second=0, microsecond=0) - timedelta(minutes=now.minute % 15))
+    t = await build_timeline(app, "tv", "short", now)
+    assert t["tariff"]["variable"] is False
+    assert {r["price"] for r in seg(t, "past")["rows"]} == {0.178}
+    assert {r["price"] for r in seg(t, "plan")["rows"]} == {0.178}
