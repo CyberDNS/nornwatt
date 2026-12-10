@@ -39,6 +39,9 @@ export const fetchTimeline = (id, view) =>
   call(`/api/devices/${encodeURIComponent(id)}/timeline?view=${encodeURIComponent(view)}`)
 export const fetchGroupTimeline = (ids, view) =>
   call(`/api/timeline/group?devices=${ids.map(encodeURIComponent).join(',')}&view=${encodeURIComponent(view)}`)
+// The whole house on one time axis (the Home page).
+/** @param {'short' | 'mid' | 'long'} view */
+export const fetchHouseTimeline = (view) => call(`/api/timeline/house?view=${encodeURIComponent(view)}`)
 export const fetchConfig   = ()           => call('/api/config')
 // { summary: true }: status and model parameters only (no chart data);
 // { deviceId }: only that device's models.

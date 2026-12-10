@@ -62,10 +62,9 @@ def test_control_is_switched_on_per_device(observing_app, page) -> None:  # noqa
 
     page.goto(base + "/#/devices/home_battery")
     control = page.get_by_test_id("device-control")
-    # The page knows the device only from the first status that lists it,
-    # which takes a while when the machine is busy.
-    expect(control).to_be_visible(timeout=30_000)
-    expect(control.get_by_test_id("control-chip")).to_have_text("Observing")
+    # The app has only just started: give the first visit of the device page
+    # more than the default 5 s on a busy machine.
+    expect(control.get_by_test_id("control-chip")).to_have_text("Observing", timeout=15_000)
     control.get_by_test_id("control-switch").click()
     expect(control.get_by_test_id("control-confirm")).to_contain_text("takes over this device")
     control.get_by_test_id("control-confirm-ok").click()

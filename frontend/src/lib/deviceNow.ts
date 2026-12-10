@@ -1,0 +1,162 @@
+// A device right now, as one row: what it does (badges), its power (always,
+// with a bar against what it can draw), its second figure where it has one
+// (a charge level, a temperature) and what the plan changes next.  The same
+// row for a battery, a car, a heating or cooling load and an appliance, so
+// every card of devices reads alike.
+import { fmt, fmtWhen } from './format'
+
+/** What the plan calls a mode, as the device does it. */
+export const MODE: Record<string, string> = {
+  run: 'running', charge_from_grid: 'charging from the grid', charge_from_pv: 'charging from solar',
+  charge_phase2: 'charging', force_charging: 'charging at full power', discharge: 'discharging',
+  grid_feed_in: 'feeding into the grid', idle: 'idle', standby: 'idle', no_plan: 'idle',
+}
+
+export const modeText = (m: string | null | undefined): string => MODE[m ?? ''] ?? (m ?? 'unknown').replace(/_/g, ' ')
+
+export type NowKind = 'battery' | 'car' | 'heating' | 'appliance'
+
+/** The look of a badge: what the device does (`on`: draws or gives power,
+ *  `off`: does nothing), or a fact about it (`info`, `muted`). */
+export type BadgeTone = 'on' | 'off' | 'info' | 'muted'
+export type BadgeIcon = 'charge' | 'discharge' | 'heat' | 'cool' | 'run' | 'idle' | 'plug' | 'unplug'
+
+export interface Badge { text: string, tone: BadgeTone, icon: BadgeIcon }
+
+export interface DeviceNowRow {
+  id: string
+  label: string
+  kind: NowKind
+  /** What it does now, and facts about it ("Charging", "Plugged in · Garage"). */
+  badges: Badge[]
+  /** Whether it draws or gives power now. */
+  active: boolean
+  /** Its power (W, + = draws or charges, − = gives); always shown. */
+  powerW: number
+  /** A consumer without a meter: the power is what its forecast expects. */
+  estimated: boolean
+  /** What it can draw (W), for the bar; null: the card scales its devices to the largest. */
+  maxW: number | null
+  /** What it can give (W): a battery's bar goes both ways. */
+  maxOutW: number | null
+  /** The charge level (battery, car), for the second figure. */
+  socPct: number | null
+  /** A car's target level, marked on its bar. */
+  targetPct: number | null
+  /** The second figure when it is not a charge level: "19.1 °C". */
+  value: string | null
+  /** The car's goal: "80 % by 07:00", "charging now to 90 %". */
+  goal: string | null
+  /** What the plan changes next: "starts charging from the grid 23:29 · in 6 h". */
+  next: string | null
+}
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+
+/** "in 25 min", "in 2 h", "in 3.5 h". */
+export function inText(minutes: number): string {
+  if (minutes < 60) return `in ${Math.max(1, Math.round(minutes))} min`
+  const h = minutes / 60
+  return `in ${h < 10 && Math.round(h * 2) % 2 ? fmt(Math.round(h * 2) / 2, 1) : fmt(Math.round(h), 0)} h`
+}
+
+/** The plan's next change of a controllable entry: "starts charging from
+ *  the grid 23:29 · in 6 h", "goes idle 20:29 · in 3 h". */
+export function nextChange(entry: any, now: Date = new Date()): string | null {
+  const n = entry?.plan?.next_change
+  if (!n || n.in_minutes == null) return null
+  const at = fmtWhen(new Date(now.getTime() + n.in_minutes * 60_000), now)
+  const what = modeText(n.mode)
+  const verb = what === 'idle' ? 'goes idle' : `starts ${what}`
+  return `${verb} ${at} · ${inText(n.in_minutes)}`
+}
+
+const W = 10
+const kw = (v: unknown) => (typeof v === 'number' && v > 0 ? v * 1000 : null)
+const idle: Badge = { text: 'Idle', tone: 'off', icon: 'idle' }
+
+function row(d: any, kind: NowKind, extra: Partial<DeviceNowRow>): DeviceNowRow {
+  return {
+    id: d.device_id, label: d.label ?? d.device_id, kind, badges: [], active: false,
+    powerW: d.power_w ?? 0, estimated: false, maxW: null, maxOutW: null,
+    socPct: null, targetPct: null, value: null, goal: null, next: null, ...extra,
+  }
+}
+
+/** A battery: charging or discharging, else idle; its charge level. */
+export function batteryNow(d: any, entry?: any, now?: Date): DeviceNowRow {
+  const w = d.power_w ?? 0
+  const badge: Badge = w > W
+    ? { text: 'Charging', tone: 'on', icon: 'charge' }
+    : w < -W ? { text: 'Discharging', tone: 'on', icon: 'discharge' } : idle
+  return row(d, 'battery', {
+    badges: [badge], active: Math.abs(w) > W, powerW: w,
+    maxW: kw(entry?.max_charge_kw), maxOutW: kw(entry?.max_discharge_kw),
+    socPct: d.soc_pct ?? entry?.soc_pct ?? null, next: nextChange(entry, now),
+  })
+}
+
+/** A heating or cooling load: heating, cooling or running, else idle; its
+ *  temperature where it has one. */
+export function heatingNow(d: any, entry?: any, now?: Date): DeviceNowRow {
+  const estimated = !!d.is_virtual && d.forecast_power_w != null
+  const w = (estimated ? d.forecast_power_w : d.power_w) ?? 0
+  const on = w > W
+  const badge: Badge = !on
+    ? idle
+    : entry?.direction === 'reduces'
+      ? { text: 'Cooling', tone: 'on', icon: 'cool' }
+      : entry?.direction === 'increases' ? { text: 'Heating', tone: 'on', icon: 'heat' } : { text: 'Running', tone: 'on', icon: 'run' }
+  return row(d, 'heating', {
+    badges: [badge], active: on, powerW: w, estimated, maxW: kw(entry?.rated_power_kw),
+    value: entry?.current_value != null ? `${fmt(entry.current_value, 1)} ${entry.unit ?? ''}`.trim() : null,
+    next: nextChange(entry, now),
+  })
+}
+
+/** An appliance: running, else idle; a consumer without a meter with what
+ *  its forecast expects. */
+export function applianceNow(d: any, entry?: any, now?: Date): DeviceNowRow {
+  const estimated = !!d.is_virtual && d.forecast_power_w != null
+  const w = (estimated ? d.forecast_power_w : d.power_w) ?? 0
+  const on = w > 5
+  return row(d, 'appliance', {
+    badges: [on ? { text: 'Running', tone: 'on', icon: 'run' } : idle], active: on, powerW: w, estimated,
+    next: nextChange(entry, now),
+  })
+}
+
+/** A car (/api/vehicles): charging, plugged in (where) or not; its charge
+ *  level and target; its goal and, plugged in, the plan's next change. */
+export function carNow(ev: any, entry?: any, now: Date = new Date()): DeviceNowRow {
+  const w = ev.power_w ?? 0
+  const charging = w > 50
+  const badges: Badge[] = []
+  if (charging) badges.push({ text: 'Charging', tone: 'on', icon: 'charge' })
+  badges.push(ev.connected
+    ? { text: ev.charger_label ?? 'Plugged in', tone: 'info', icon: 'plug' }
+    : { text: 'Not plugged in', tone: 'muted', icon: 'unplug' })
+  const force = ev.force_charge ? ev.force_charge.target_soc_pct ?? ev.charge_limit_soc_pct ?? null : null
+  const goal = ev.force_charge
+    ? `charging now to ${fmt(force, 0)} %`
+    : ev.goal?.target_soc_pct != null && ev.goal?.target_by
+      ? `${fmt(ev.goal.target_soc_pct, 0)} % by ${fmtWhen(ev.goal.target_by, now)}`
+      : null
+  return {
+    id: ev.vehicle_id, label: ev.label ?? ev.vehicle_id, kind: 'car', badges, active: charging,
+    powerW: w, estimated: false, maxW: kw(ev.max_charge_kw), maxOutW: null,
+    socPct: ev.soc_pct ?? null, targetPct: force ?? ev.goal?.target_soc_pct ?? null, value: null, goal,
+    next: ev.connected && !ev.force_charge ? nextChange(entry, now) : null,
+  }
+}
+
+/** The power bar of a row: how much of its scale it fills (0..1), and to
+ *  which side (a battery giving power fills to the left).  Without a
+ *  maximum of its own a row is scaled to *fallbackW* (the largest power in
+ *  its card). */
+export function powerBar(r: DeviceNowRow, fallbackW: number): { share: number, out: boolean, twoWay: boolean } {
+  const out = r.powerW < 0
+  const max = (out ? r.maxOutW ?? r.maxW : r.maxW) ?? fallbackW
+  const share = max > 0 ? Math.min(Math.abs(r.powerW) / max, 1) : 0
+  return { share: Math.abs(r.powerW) > W ? Math.max(share, 0.04) : 0, out, twoWay: r.kind === 'battery' }
+}
