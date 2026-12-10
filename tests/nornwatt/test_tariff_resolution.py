@@ -122,6 +122,18 @@ def test_a_type_only_offers_its_directions() -> None:
                        "(only a purchase tariff)")]
 
 
+def test_a_solar_market_value_is_a_meter_s_export_tariff_only() -> None:
+    tariffs = {**TARIFFS, "market_value": {"type": "solar_market_value", "direction": "export",
+                                           "zone": "DE-LU", "token": "t"}}
+    validate_plugins(parse_devices({
+        "grid": {**_METER, "import_tariff": "household", "export_tariff": "market_value"},
+    }), tariffs)
+    with pytest.raises(DeviceConfigError, match="import_tariff 'market_value' is a feed-in"):
+        validate_plugins(parse_devices({
+            "grid": {**_METER, "import_tariff": "market_value"},
+        }), tariffs)
+
+
 def test_power_charges_belong_to_the_site_purchase_tariff() -> None:
     pc = [{"type": "monthly_peak", "eur_per_kw_month": 4.2}]
     tariffs = {**TARIFFS, "heatpump": {**TARIFFS["heatpump"], "power_charges": pc}}
