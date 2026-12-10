@@ -20,7 +20,8 @@ schedule is returned, so the server falls back to other tariffs.
 ``market_history`` reads the spot prices and the solar generation of a span
 of the last weeks from the zone's shared history (``history.py``).  It asks
 the history for them on its first call only, so a tariff that never reads
-it downloads nothing extra.
+it downloads nothing extra.  The solar market value feed-in tariff
+(``solar_value.py``) reads it.
 """
 
 from __future__ import annotations
