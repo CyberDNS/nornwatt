@@ -33,6 +33,7 @@ from nornwatt.server.timeline import (
     UnknownDevice,
     _align,
     build_group_timeline,
+    build_house_timeline,
     build_timeline,
 )
 from nornwatt.storage.sqlite import HistoryRow, SqliteStorageBackend
@@ -557,3 +558,131 @@ async def test_a_group_of_unknown_or_no_devices(app) -> None:
         assert r.status_code == 200, r.text
         assert [d["device_id"] for d in r.json()["devices"]] == ["bat", "tv"]
         assert r.json()["group"]["segments"][0]["kind"] == "past"
+
+
+# ── the whole house ────────────────────────────────────────────────────────
+
+def _house_flows(solar: float = 3.0, grid: float = 0.5, battery: float = 1.0):
+    """What /api/energy splits from the meters: per bucket solar, the grid
+    (+ import), the batteries (+ charging) and the consumption by purpose
+    (household 1 kW, the car the rest), 5-minute buckets up to 3 days, else
+    hourly."""
+    async def flows(start: datetime, end: datetime) -> dict:
+        step = FIVE if end - start <= timedelta(days=3) else timedelta(hours=1)
+        series = []
+        t = start
+        while t < end:
+            used = solar + grid - battery
+            series.append({
+                "t": t.isoformat(), "solar_kw": solar, "soc_pct": 50.0,
+                "purposes_kw": {"household": 1.0, "mobility": used - 1.0},
+                "battery_kw": battery, "import_kw": max(grid, 0.0), "export_kw": max(-grid, 0.0),
+                "imports_kw": {"spot": max(grid, 0.0)},
+            })
+            t += step
+        return {"bucket_minutes": int(step / timedelta(minutes=1)), "series": series}
+    return flows
+
+
+async def _house(app, view: str) -> dict:
+    app._energy_flows = _house_flows()
+    return await build_house_timeline(app, view, NOW)
+
+
+@pytest.mark.parametrize("view", ["short", "mid"])
+async def test_the_house_timeline_has_contiguous_segments(app, view) -> None:
+    t = await _house(app, view)
+    assert t["device_id"] is None and t["view"] == view
+    assert kinds(t) == (["past", "plan"] if view == "short" else ["past", "plan", "outlook"])
+    past, plan = seg(t, "past"), seg(t, "plan")
+    assert past["end"] == t["now"]
+    # The plan starts in the step now is in, so it reaches back to (or before) now.
+    assert datetime.fromisoformat(plan["start"]) <= NOW
+    assert plan["end"] == t["plan_end"]
+    if view == "mid":
+        assert seg(t, "outlook")["start"] == t["plan_end"]
+        assert seg(t, "outlook")["end"] == t["outlook_end"] == t["end"]
+    for s in t["segments"]:
+        stamps = [datetime.fromisoformat(r["t"]) for r in s["rows"]]
+        if s["step_minutes"]:
+            assert {b - a for a, b in pairwise(stamps)} <= {timedelta(minutes=s["step_minutes"])}
+    assert t["columns"] == ["solar_kw", "household_kw", "heating_cooling_kw", "mobility_kw", "battery_kw",
+                            "soc_pct", "import_kw", "export_kw", "price"]
+
+
+async def test_the_houses_purposes_add_up_to_the_consumption(app) -> None:
+    t = await _house(app, "short")
+    for r in seg(t, "past")["rows"][-12:]:
+        used = r["solar_kw"] + r["import_kw"] - r["export_kw"] - r["battery_kw"]
+        assert r["household_kw"] + r["heating_cooling_kw"] + r["mobility_kw"] == pytest.approx(used)
+
+
+async def test_the_houses_battery_is_positive_when_charging(app) -> None:
+    t = await _house(app, "short")
+    assert seg(t, "past")["rows"][-1]["battery_kw"] == 1.0
+    plan = seg(t, "plan")["rows"]
+    # The plan's battery charges 2 kW for an hour, then discharges 1 kW.
+    assert [r["battery_kw"] for r in plan[:5]] == [2.0, 2.0, 2.0, 2.0, -1.0]
+    assert plan[0]["soc_pct"] == 50.0
+    # The car charges in the one step the plan gives it.
+    assert plan[8]["mobility_kw"] == 11.0 and plan[7]["mobility_kw"] == 0.0
+    assert plan[0]["solar_kw"] == 1.0
+
+
+async def test_the_houses_consumption_ahead_comes_from_the_forecast(app) -> None:
+    app._last_forecast_pts = {ForecastQuantity.CONSUMPTION: [
+        ForecastPoint(timestamp=PLAN_START + timedelta(hours=h), value=0.8) for h in range(13)]}
+    t = await _house(app, "mid")
+    plan = seg(t, "plan")["rows"]
+    assert plan[0]["household_kw"] == pytest.approx(0.8)
+    # The threshold device the plan runs every other step counts as heating.
+    assert plan[0]["heating_cooling_kw"] == pytest.approx(0.075)
+
+
+async def test_the_houses_prices_are_labelled(app) -> None:
+    app._storage.query_savings_slots = _slots([
+        {"slot_start": NOW - timedelta(minutes=30), "import_price": 0.40}])
+    t = await _house(app, "mid")
+    assert t["tariffs"][0] == {"id": "spot", "label": "Spot", "default": True, "variable": True, "devices": []}
+    assert {r["price_source"] for r in seg(t, "past")["rows"] if r.get("price") is not None} == {"actual"}
+    assert [r["price_source"] for r in seg(t, "plan")["rows"]] == ["day_ahead"] * 2 + ["estimated"] * 4
+    assert {r["price_source"] for r in seg(t, "outlook")["rows"]} == {"estimated"}
+
+
+async def test_the_houses_own_tariffs_add_their_prices(app) -> None:
+    from nornwatt.plugins.flat_rate.tariff import FlatRateTariff
+
+    app._cfg = AppConfig(tariffs={"spot": {"type": "tibber"}, "hp": {"type": "flat_rate"}}, default_tariff_id="spot")
+    app._tariffs = {"hp": FlatRateTariff("hp", price_eur_per_kwh=0.178)}
+    app._secondary_consumers = lambda: {"hp": ["tv"]}
+    app._energy_flows = _house_flows()
+    now = datetime.now(UTC)
+    app._display_plan = _plan(now.replace(second=0, microsecond=0) - timedelta(minutes=now.minute % 15))
+    t = await build_house_timeline(app, "short", now)
+    assert t["tariffs"][1] == {"id": "hp", "label": "Hp", "default": False, "variable": False, "devices": ["Tv"]}
+    assert {r["prices"]["hp"] for r in seg(t, "plan")["rows"]} == {0.178}
+    assert {r["prices"]["hp"] for r in seg(t, "past")["rows"]} == {0.178}
+
+
+async def test_the_houses_long_view_is_energy_per_day(app) -> None:
+    t = await _house(app, "long")
+    assert kinds(t) == ["past"]
+    s = seg(t, "past")
+    assert s["step_minutes"] == 24 * 60 and len(s["rows"]) == 365
+    today = s["rows"][-2]  # a whole day
+    assert today["solar_kwh"] == pytest.approx(72.0)
+    assert today["charge_kwh"] == pytest.approx(24.0) and today["discharge_kwh"] == 0.0
+    assert today["household_kwh"] == pytest.approx(24.0)
+    assert today["import_kwh"] == pytest.approx(12.0)
+    assert "price" not in t["columns"]
+
+
+async def test_the_house_endpoint_answers_each_view(app) -> None:
+    app._energy_flows = _house_flows()
+    transport = httpx.ASGITransport(app=app._build_api(), client=("127.0.0.1", 1))
+    async with httpx.AsyncClient(transport=transport, base_url="http://ea") as c:
+        for view in ("short", "mid", "long"):
+            r = await c.get("/api/timeline/house", params={"view": view})
+            assert r.status_code == 200, r.text
+            assert r.json()["view"] == view
+        assert (await c.get("/api/timeline/house", params={"view": "year"})).status_code == 400

@@ -1,11 +1,11 @@
 <script setup lang="ts">
-// Where the energy went, over a period of choice: the flows between the
-// sources and what used the energy (/api/energy), as a diagram.
-import type { Flow, FlowNode } from './EnergySankey.vue'
+// Where the energy went, over a period of choice (/api/energy): what it
+// came from and what it went to, as two bars of 100 %.
+import type { Flow, FlowNode } from '../lib/energyFlows'
 import { onMounted, onUnmounted, ref } from 'vue'
 import { fetchEnergy } from '../api.js'
 import { startOfToday } from '../lib/plotTime'
-import EnergySankey from './EnergySankey.vue'
+import EnergyBars from './EnergyBars.vue'
 import RangeButtons from './RangeButtons.vue'
 
 interface Range { label: string, days: number, untilNow: boolean }
@@ -47,11 +47,11 @@ onUnmounted(() => clearInterval(timer))
   <section class="panel full" aria-label="Where the energy went" data-testid="energy-flows">
     <div class="panel-head flows-head">
       <h2>Where the energy went</h2>
-      <span class="link-row-sub" style="white-space:normal">from each source to what used it</span>
+      <span class="link-row-sub" style="white-space:normal">what it came from and what it went to</span>
       <span class="ev-actions-spacer" />
       <RangeButtons :ranges="RANGES" :active="pending ?? range" @pick="load" />
     </div>
-    <EnergySankey v-if="flows.length" :nodes="nodes" :flows="flows" />
+    <EnergyBars v-if="flows.length" :nodes="nodes" :flows="flows" />
     <p v-else class="text-muted-foreground py-8 text-center text-sm">{{ loaded ? 'No measurements in this period.' : 'Loading…' }}</p>
     <p v-if="hourly && flows.length" class="link-row-sub" style="white-space:normal">
       From hourly values: import and export within the same hour cancel out.
