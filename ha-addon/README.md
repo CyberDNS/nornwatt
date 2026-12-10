@@ -59,6 +59,11 @@ Nornwatt is the new name of Energy Assistant. Home Assistant treats it as a new 
 | Nornwatt (edge) | Pre-release        | on every published release                 |
 | Nornwatt        | Stable             | when a release is promoted after edge      |
 
+Each channel is a separate add-on with its own configuration and data. To switch
+channels without starting over, export the installation under **Settings → Backup &
+move**, stop that add-on, and import the file in the other one
+([Switching channels](https://nornwatt.com/docs/getting-started/switching-channels/)).
+
 ## Issues
 
 Please open issues on the [Nornwatt project page](https://github.com/CyberDNS/nornwatt/issues).  

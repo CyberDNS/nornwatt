@@ -1,7 +1,7 @@
 // The categories of the Settings area.  `sections` are config.yaml sections
 // shown as forms; `panel` picks a dedicated editor.
 import type { Component } from 'vue'
-import { BellRing, Cable, CloudSun, Cpu, FileCode, KeyRound, Palette, PlugZap, ReceiptEuro } from '@lucide/vue'
+import { ArchiveRestore, BellRing, Cable, CloudSun, Cpu, FileCode, KeyRound, Palette, PlugZap, ReceiptEuro } from '@lucide/vue'
 
 export interface SettingsPage {
   id: string
@@ -10,7 +10,7 @@ export interface SettingsPage {
   icon: Component
   /** Tailwind classes of the icon tile. */
   tone: string
-  panel: 'devices' | 'collection' | 'sections' | 'secrets' | 'interface' | 'text'
+  panel: 'devices' | 'collection' | 'sections' | 'secrets' | 'interface' | 'text' | 'backup'
   sections?: string[]
   /** Stored in this browser rather than in config.yaml. */
   local?: boolean
@@ -39,6 +39,8 @@ export const SETTINGS_PAGES: SettingsPage[] = [
   { id: 'interface', title: 'User interface', icon: Palette, tone: 'bg-orange-500', panel: 'interface',
     local: true,
     description: 'Theme and how the app behaves inside Home Assistant, for this device' },
+  { id: 'backup', title: 'Backup & move', icon: ArchiveRestore, tone: 'bg-teal-600', panel: 'backup',
+    description: 'Export this installation, or import one from another add-on channel or machine' },
 ]
 
 export function settingsPage(id: string | undefined): SettingsPage | undefined {

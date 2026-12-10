@@ -523,6 +523,8 @@ async def test_sigterm_releases_before_the_connections_close(monkeypatch) -> Non
     seen: dict[str, bool] = {}
 
     class FakeApp:
+        restart_requested = False  # a signal stops it: no restart
+
         def __init__(self, **_kw: Any) -> None:
             pass
 
@@ -540,9 +542,11 @@ async def test_sigterm_releases_before_the_connections_close(monkeypatch) -> Non
     monkeypatch.setattr(main_module, "Application", FakeApp)
     loop = asyncio.get_running_loop()
     try:
-        await asyncio.wait_for(asyncio.create_task(main_module._run(None, None)), 5)  # type: ignore[arg-type]
+        restart = await asyncio.wait_for(
+            asyncio.create_task(main_module._run(None, None)), 5)  # type: ignore[arg-type]
     finally:
         for sig in (signal.SIGINT, signal.SIGTERM):
             loop.remove_signal_handler(sig)
         connection.cancel()
     assert seen == {"connection_alive": True}
+    assert restart is False

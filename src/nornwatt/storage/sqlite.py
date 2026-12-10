@@ -49,6 +49,7 @@ Call ``start()`` before the first write/query and ``stop()`` on shutdown::
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import sqlite3
@@ -196,6 +197,17 @@ _PURGE_BATCH_SIZE = 10_000
 # (see _migrate_utc_timestamps).  Older versions stored the offset the source
 # delivered, e.g. Tibber's local "+01:00".
 _SCHEMA_VERSION_UTC_TIMESTAMPS = 1
+
+# The database schema version this build writes (``PRAGMA user_version``).
+#
+# Rule: schema changes are additive (``CREATE TABLE IF NOT EXISTS``,
+# ``ADD COLUMN``), so an older Nornwatt still reads a database a newer one has
+# used.  Bump SCHEMA_VERSION (and migrate in ``start()``) whenever that stops
+# being true: a table or column dropped or renamed, or a stored value that
+# changes its meaning or unit.  An import (nornwatt.backup) refuses a database
+# whose version is above this build's, and older versions then say which
+# release the data needs.
+SCHEMA_VERSION = _SCHEMA_VERSION_UTC_TIMESTAMPS
 _UTC_TIMESTAMP_TABLES = ("measurements", "ledger_history")
 
 # PRAGMA auto_vacuum value for INCREMENTAL mode.
@@ -597,6 +609,23 @@ class SqliteStorageBackend:
         await self._db.execute(_CREATE_LEDGER_HISTORY_INDEX)
         await self._db.commit()
         await self._migrate_utc_timestamps()
+        async with self._db.execute("PRAGMA user_version") as cursor:
+            row = await cursor.fetchone()
+        if row is None or int(row[0]) < SCHEMA_VERSION:
+            await self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            await self._db.commit()
+
+    @property
+    def db_path(self) -> Path:
+        return self._db_path
+
+    async def online_backup(self, dest: Path) -> None:
+        """A consistent copy of the database in *dest* (SQLite online backup,
+        from a connection of its own, in a thread), with the open 5-minute
+        buckets stored first.  Writes go on meanwhile."""
+        if self._db is not None:
+            await self.flush()
+        await asyncio.to_thread(online_backup, self._db_path, dest)
 
     async def _migrate_utc_timestamps(self) -> None:
         """Rewrite history timestamps stored with a non-UTC offset, once.
@@ -1707,3 +1736,22 @@ def _utc_ts(ts: datetime) -> str:
 def _utc_iso(ts: datetime) -> str:
     """ISO string in UTC — one fixed format, so text comparison orders by time."""
     return _as_utc(ts).isoformat(timespec="seconds")
+
+
+def online_backup(source: Path, dest: Path) -> None:
+    """Copy the SQLite database *source* into *dest* with SQLite's online
+    backup: a consistent copy even while another connection writes.
+
+    In one step: copying in steps starts over whenever the app writes, which
+    it does every few seconds.  Writers wait meanwhile (busy timeout, 5 s by
+    default; a copy of a few hundred MB takes about a second)."""
+    dest.unlink(missing_ok=True)
+    src = sqlite3.connect(source, timeout=30)
+    try:
+        out = sqlite3.connect(dest)
+        try:
+            src.backup(out)
+        finally:
+            out.close()
+    finally:
+        src.close()

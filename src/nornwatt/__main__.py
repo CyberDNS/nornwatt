@@ -56,6 +56,7 @@ import signal
 import sys
 from pathlib import Path
 
+from .backup import apply_pending_import
 from .server import Application
 from .support import logbuffer
 from .version import version_label
@@ -155,7 +156,8 @@ def _configure_logging() -> None:
     logbuffer.install()
 
 
-async def _run(config_path: Path, db_path: Path) -> None:
+async def _run(config_path: Path, db_path: Path) -> bool:
+    """Run the app; True when it asked to be started again."""
     app = Application(config_path=config_path, db_path=db_path)
     loop = asyncio.get_running_loop()
     main_task = asyncio.current_task()
@@ -173,6 +175,17 @@ async def _run(config_path: Path, db_path: Path) -> None:
         loop.add_signal_handler(sig, _signal_handler, sig)
 
     await app.run_forever()
+    return app.restart_requested
+
+
+def _restart() -> None:
+    """Start the process again in place (same PID: the add-on container keeps
+    running), e.g. to apply an imported backup."""
+    logging.getLogger(__name__).info("Restarting")
+    logging.shutdown()
+    # The command line it was started with (the ``nornwatt`` script or
+    # ``python -m nornwatt``), interpreter options included.
+    os.execv(sys.executable, [sys.executable, *sys.orig_argv[1:]])
 
 
 _HELP = """\
@@ -198,10 +211,17 @@ def main() -> None:
     _configure_logging()
     logging.getLogger(__name__).info("Nornwatt %s", version_label())
     config_path, db_path = _parse_args()
+    # An import confirmed in the UI (Settings → Backup & move) goes in place
+    # before anything opens the database.
+    try:
+        apply_pending_import(config_path, db_path)
+    except Exception:  # start with whatever is in place
+        logging.getLogger(__name__).exception("Applying the imported backup failed")
     _adopt_legacy_db(db_path)
     # A config mistake never ends the process: the app then starts in
     # "configuration needed" state and shows the problems in the web UI.
-    asyncio.run(_run(config_path, db_path))
+    if asyncio.run(_run(config_path, db_path)):
+        _restart()
 
 
 if __name__ == "__main__":

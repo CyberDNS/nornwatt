@@ -85,3 +85,68 @@ def test_interoperates_with_age_cli(tmp_path) -> None:
     theirs = subprocess.run(["age", "-r", RECIPIENT], input=plain,
                             capture_output=True, check=True).stdout
     assert age.decrypt(theirs, IDENTITY) == plain
+
+
+# ── passphrase (scrypt), for backups ─────────────────────────────────────────
+
+# A low work factor keeps the tests fast; the format is the same.
+_WF = 10
+
+
+@pytest.mark.parametrize("size", [0, 1, 64 * 1024, 64 * 1024 + 1, 2 * 64 * 1024])
+def test_passphrase_round_trip(size: int) -> None:
+    plain = os.urandom(size)
+    data = age.encrypt_with_passphrase(plain, "correct horse", work_factor=_WF)
+    assert data.startswith(b"age-encryption.org/v1\n-> scrypt ")
+    assert age.decrypt_with_passphrase(data, "correct horse") == plain
+
+
+def test_passphrase_file_round_trip(tmp_path) -> None:
+    src, enc, out = tmp_path / "plain", tmp_path / "enc", tmp_path / "out"
+    src.write_bytes(os.urandom(300_000))
+    age.encrypt_file(src, enc, "correct horse", work_factor=_WF)
+    age.decrypt_file(enc, out, "correct horse")
+    assert out.read_bytes() == src.read_bytes()
+
+
+def test_wrong_passphrase_and_wrong_kind_are_refused() -> None:
+    data = age.encrypt_with_passphrase(b"backup", "correct horse", work_factor=_WF)
+    with pytest.raises(age.AgeError, match="wrong passphrase"):
+        age.decrypt_with_passphrase(data, "wrong horse")
+    with pytest.raises(age.AgeError, match="not encrypted with a passphrase"):
+        age.decrypt_with_passphrase(age.encrypt(b"x", [RECIPIENT]), "correct horse")
+    with pytest.raises(age.AgeError):
+        age.decrypt_with_passphrase(b"not an age file", "correct horse")
+    tampered = data[:-1] + bytes([data[-1] ^ 1])
+    with pytest.raises(age.AgeError, match="authentication"):
+        age.decrypt_with_passphrase(tampered, "correct horse")
+    with pytest.raises(age.AgeError, match="truncated|authentication"):
+        age.decrypt_with_passphrase(data[:-20], "correct horse")
+
+
+def test_empty_passphrase_is_refused() -> None:
+    with pytest.raises(age.AgeError):
+        age.encrypt_with_passphrase(b"x", "", work_factor=_WF)
+
+
+def _with_tty(command: str, typed: bytes) -> subprocess.CompletedProcess:
+    # age reads a passphrase from the terminal only: give it one with script(1).
+    return subprocess.run(["script", "-qec", command, "/dev/null"], input=typed,
+                          capture_output=True, timeout=60, check=True)
+
+
+@pytest.mark.skipif(shutil.which("age") is None or shutil.which("script") is None,
+                    reason="age command-line tool (or script) not installed")
+def test_passphrase_interoperates_with_age_cli(tmp_path) -> None:
+    plain = tmp_path / "plain"
+    plain.write_bytes(os.urandom(150_000))
+
+    ours, out = tmp_path / "ours.age", tmp_path / "out"
+    age.encrypt_file(plain, ours, "correct horse", work_factor=_WF)
+    _with_tty(f"age -d -o {out} {ours}", b"correct horse\n")
+    assert out.read_bytes() == plain.read_bytes()
+
+    theirs, back = tmp_path / "theirs.age", tmp_path / "back"
+    _with_tty(f"age -p -o {theirs} {plain}", b"correct horse\ncorrect horse\n")
+    age.decrypt_file(theirs, back, "correct horse")
+    assert back.read_bytes() == plain.read_bytes()
