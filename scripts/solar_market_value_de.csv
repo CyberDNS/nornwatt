@@ -1,0 +1,15 @@
+# Published monthly solar market value (MW Solar) of Germany, ct/kWh, from the
+# monthly table at netztransparenz.de (Marktprämie → Marktwertübersicht).
+# Typed in by hand; add a line per month. Read by check_solar_market_value.py.
+month,ct_per_kwh
+2026-01,11.019
+2026-02,7.717
+2026-03,5.455
+2026-04,1.317
+2026-05,3.296
+2026-06,6.190
+2026-07,5.226
+2026-08,6.359
+2026-09,8.177
+2026-10,13.390
+2026-11,22.097
