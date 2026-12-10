@@ -2,14 +2,15 @@
 import type { GroupTimeline, Lane, Part, TimelineData, TimelineView } from '../lib/timeline/types'
 import type { Price } from '../lib/timeline/build'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { fetchGroupTimeline, fetchTimeline } from '../api.js'
+import { fetchGroupTimeline, fetchHouseTimeline, fetchTimeline } from '../api.js'
 import { planVersion } from '../composables/useStatus.js'
 import { useTimelineView } from '../composables/useTimelineView'
 import { colorway, series } from '../lib/chartTheme'
 import { deviceLink } from '../lib/deviceLinks'
 import { buildLanes, laneChips, MAX_LANES, visibleLanes } from '../lib/timeline/build'
-import { COMBINED, laneSeries, price } from '../lib/timeline/series'
+import { COMBINED, houseLanes, housePrice, laneSeries, price, priceNote } from '../lib/timeline/series'
 import PlotlyChart from './PlotlyChart.js'
+import InfoHint from './InfoHint.vue'
 import RangeButtons from './RangeButtons.vue'
 
 // Devices on one time axis: what was measured (full colour), now (a line),
@@ -17,9 +18,10 @@ import RangeButtons from './RangeButtons.vue'
 // on estimated prices), with the price in a strip below.  One device is one
 // lane; several are a Combined lane (the group's power) above one lane per
 // device, the price once at the bottom.  The series come per device type
-// (lib/timeline/series); this is the frame around them.
+// (lib/timeline/series); this is the frame around them.  `house`: the whole
+// house instead of devices (the Home page), its explanation behind an (i).
 interface Device { device_id: string, category?: string | null, label?: string | null }
-const props = defineProps<{ devices: Device[] }>()
+const props = withDefaults(defineProps<{ devices?: Device[], house?: boolean }>(), { devices: () => [], house: false })
 
 interface Range { label: string, view: TimelineView, title: string }
 const RANGES: Range[] = [
@@ -43,11 +45,13 @@ let request = 0
 let timer: ReturnType<typeof setInterval> | undefined
 
 async function load(v: TimelineView = view.value) {
-  if (!ids.value.length) return
+  if (!ids.value.length && !props.house) return
   const mine = ++request
   pending.value = v
   try {
-    const resp = isGroup.value
+    const resp = props.house
+      ? { group: null as unknown as TimelineData, devices: [await fetchHouseTimeline(v) as TimelineData] }
+      : isGroup.value
       ? await fetchGroupTimeline(ids.value, v) as GroupTimeline
       : { group: null as unknown as TimelineData, devices: [await fetchTimeline(ids.value[0], v) as TimelineData] }
     if (mine !== request) return // a newer click won
@@ -76,10 +80,24 @@ const kind = computed(() => {
   return cats.size === 1 ? [...cats][0] : null
 })
 
+// A phone: lower lanes, so the house stays within about 420 px.
+const phone = ref(typeof window !== 'undefined' && window.matchMedia('(max-width: 640px)').matches)
+
 const allLanes = computed<{ device: Lane[], combined: Lane | null, price: Price | null }>(() => {
   const d = data.value
   if (!d) return { device: [], combined: null, price: null }
   const colors = series() as unknown as Record<string, string>
+  if (props.house) {
+    const t = d.devices[0]
+    if (!t || t.device_id !== null) return { device: [], combined: null, price: null }
+    const lanes: Lane[] = houseLanes(t).map(l => ({
+      key: l.key, title: l.title, data: t, descriptors: l.descriptors, ctx: { category: null, colors, stack: true },
+      px: l.px[phone.value ? 1 : 0],
+    }))
+    // The strip names the tariffs (a fixed one with its price).
+    const priced = { ...t, tariff: { ...t.tariff, label: priceNote(t) || t.tariff.label } }
+    return { device: lanes, combined: null, price: { data: priced, descriptor: housePrice } }
+  }
   const byId = new Map(d.devices.map(t => [t.device_id, t]))
   if (!isGroup.value) {
     const dev = props.devices[0]
@@ -110,13 +128,15 @@ const allLanes = computed<{ device: Lane[], combined: Lane | null, price: Price 
 })
 const lanes = computed<Lane[]>(() => {
   const { device, combined } = allLanes.value
+  if (props.house) return device
   const open = visibleLanes(device, showAll.value)
   return combined ? [combined, ...open] : open
 })
 const hidden = computed(() => allLanes.value.device.length - (lanes.value.length - (allLanes.value.combined ? 1 : 0)))
 
 const chart = computed(() => (lanes.value.length
-  ? buildLanes(lanes.value, allLanes.value.price, on.value, series() as unknown as Record<string, string>)
+  ? buildLanes(lanes.value, allLanes.value.price, on.value, series() as unknown as Record<string, string>,
+      props.house && phone.value ? { stripPx: 50 } : {})
   : null))
 const layerChips = computed(() => (lanes.value.length ? laneChips(lanes.value, allLanes.value.price, on.value) : []))
 function toggle(key: string) {
@@ -125,7 +145,7 @@ function toggle(key: string) {
 
 const hasPrice = computed(() => chart.value?.shown.some(d => d.axis === 'price') ?? false)
 const height = computed(() => `${chart.value?.height ?? 290}px`)
-const primary = computed<TimelineData | null>(() => (isGroup.value ? data.value?.group : data.value?.devices[0]) ?? null)
+const primary = computed<TimelineData | null>(() => (isGroup.value && !props.house ? data.value?.group : data.value?.devices[0]) ?? null)
 const hasOutlook = computed(() => primary.value?.segments.some(s => s.kind === 'outlook') ?? false)
 const derived = computed(() => data.value?.devices.some(t => t.derived) ?? false)
 /** A device only measured counts ahead with its expected consumption. */
@@ -142,15 +162,23 @@ const stepHint = computed(() => {
 
 <template>
   <div
-    class="full panel device-timeline" data-testid="device-timeline" :data-view="shownView"
+    class="full panel device-timeline" :data-testid="house ? 'house-timeline' : 'device-timeline'" :data-view="shownView"
     :data-lanes="lanes.map(l => l.key).join(',')" :data-price="hasPrice ? 'shown' : 'hidden'"
   >
     <div class="panel-head">
-      <h3>Timeline</h3>
+      <slot name="title"><h3>Timeline</h3></slot>
+      <InfoHint v-if="house" label="About this chart" data-testid="house-timeline-hint">
+        Consumption, stacked by what it is for, with solar as a line over it: the part under the line is what solar
+        covers. The house takes solar first; what solar has left charges the batteries (the Battery lane, charging up,
+        discharging down, the level on the right) or goes to the grid. Full colour: measured · lighter: plan<template v-if="hasOutlook"> ·
+        lightest: outlook, on estimated prices</template>. {{ stepHint }} The price strip shows the import price; a
+        tariff of its own with a fixed price is named with it. Drag to move in time, pinch or Ctrl + scroll to zoom,
+        double-click to see everything.
+      </InfoHint>
       <span class="ev-actions-spacer" />
       <RangeButtons :ranges="RANGES" :active="active" @pick="pick" />
     </div>
-    <div v-if="layerChips.length || allLanes.device.length > MAX_LANES" class="timeline-chips" role="group" aria-label="Layers">
+    <div v-if="layerChips.length || (!house && allLanes.device.length > MAX_LANES)" class="timeline-chips" role="group" aria-label="Layers">
       <button
         v-for="c in layerChips" :key="c.key" type="button"
         :class="['timeline-chip', c.on ? 'on' : '']" :aria-pressed="c.on" :data-testid="'timeline-chip-' + c.key"
@@ -159,7 +187,7 @@ const stepHint = computed(() => {
         {{ c.label }}
       </button>
       <button
-        v-if="allLanes.device.length > MAX_LANES" type="button" class="timeline-chip timeline-lanes"
+        v-if="!house && allLanes.device.length > MAX_LANES" type="button" class="timeline-chip timeline-lanes"
         :aria-pressed="showAll" data-testid="timeline-show-all" @click="showAll = !showAll"
       >
         {{ showAll ? `Show the ${MAX_LANES} largest` : `Show all ${allLanes.device.length} devices` }}
@@ -183,7 +211,7 @@ const stepHint = computed(() => {
         consumers with their own meter, per hour, from Home Assistant.
       </template>
     </p>
-    <p class="chart-hint">
+    <p v-if="!house" class="chart-hint">
       <template v-if="shownView !== 'long'">
         Full colour: measured · lighter: plan<template v-if="hasOutlook"> · lightest: outlook, on estimated prices</template>.
       </template>

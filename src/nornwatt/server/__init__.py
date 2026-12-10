@@ -219,6 +219,7 @@ from .timeline import (
     NoDevices,
     UnknownDevice,
     build_group_timeline,
+    build_house_timeline,
     build_timeline,
     plan_steps,
 )
@@ -288,6 +289,16 @@ def _float_or_none(value: Any) -> float | None:
         return float(value) if value is not None else None
     except (TypeError, ValueError):
         return None
+
+
+def _grid_by_tariff(flows: dict[tuple[str, str], float], hours: float) -> dict[str, float]:
+    """The grid energy of one bucket's *flows* (kWh) per tariff, as kW."""
+    out: dict[str, float] = defaultdict(float)
+    if hours > 0:
+        for (source, _sink), kwh in flows.items():
+            if source.startswith(GRID_PREFIX):
+                out[source[len(GRID_PREFIX):]] += kwh / hours
+    return {k: round(v, 4) for k, v in out.items()}
 
 
 def _as_utc(ts: datetime) -> datetime:
@@ -5210,6 +5221,23 @@ class Application:
             except (NoDevices, ValueError) as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from None
 
+        @api.get("/api/timeline/house")
+        async def get_house_timeline(view: str = "short") -> dict:
+            """The whole house on one time axis (the Home page), in the
+            segments of ``/api/devices/{id}/timeline``: per step the solar
+            production (``solar_kw``), the consumption by what it is for
+            (``household_kw``, ``heating_cooling_kw``, ``mobility_kw``), the
+            batteries together (``battery_kw``, + = charging; ``soc_pct``),
+            the grid (``import_kw``, ``export_kw``) and the default tariff's
+            ``price`` with its ``price_source``; a tariff a load is billed on
+            apart from the house adds its price per row (``prices``, named in
+            ``tariffs``).  The long view is energy per local day (``*_kwh``,
+            the batteries as ``charge_kwh`` / ``discharge_kwh``)."""
+            try:
+                return await build_house_timeline(self, view, datetime.now(UTC))
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from None
+
         @api.get("/api/devices/energy")
         async def get_device_energy(
             hours: float | None = None,
@@ -5525,6 +5553,8 @@ class Application:
                     "label": self._label(sc.device_id),
                     "category": "battery",
                     "capacity_kwh": sc.capacity_kwh,
+                    "max_charge_kw": sc.max_charge_kw,
+                    "max_discharge_kw": sc.max_discharge_kw,
                     "min_soc_pct": sc.min_soc_pct,
                     "max_soc_pct": sc.max_soc_pct,
                     "soc_pct": soc_pct,
@@ -6521,8 +6551,14 @@ class Application:
                     "solar_kw": round(b.solar_kw, 4),
                     "soc_pct": None if b.soc_pct is None else round(b.soc_pct, 1),
                     "purposes_kw": {k: round(v, 4) for k, v in b.purposes_kw.items()},
+                    # The batteries (+ = charging) and the grid connection.
+                    "battery_kw": round(m.battery_kw, 4),
+                    "import_kw": round(max(m.grid_kw, 0.0), 4),
+                    "export_kw": round(max(-m.grid_kw, 0.0), 4),
+                    # What came from the grid at each tariff (kW).
+                    "imports_kw": _grid_by_tariff(b.flows, m.hours),
                 }
-                for b in summary.series
+                for m, b in zip(buckets, summary.series, strict=True)
             ],
             "totals": {
                 "solar_kwh": round(summary.solar_kwh, 3),

@@ -1,0 +1,71 @@
+import { describe, expect, it } from 'vitest'
+import { applianceNow, batteryNow, carNow, heatingNow, inText, nextChange, powerBar } from './deviceNow'
+
+const NOW = new Date(2026, 11, 9, 12, 0)
+const plan = (mode: string, minutes: number) => ({ plan: { current_mode: 'idle', next_change: { mode, in_minutes: minutes } } })
+const badges = (r: { badges: { text: string }[] }) => r.badges.map(b => b.text)
+
+describe('deviceNow', () => {
+  it('says when the next change comes', () => {
+    expect(inText(25)).toBe('in 25 min')
+    expect(inText(120)).toBe('in 2 h')
+    expect(inText(210)).toBe('in 3.5 h')
+    expect(nextChange(plan('charge_from_grid', 120), NOW)).toBe('starts charging from the grid 14:00 · in 2 h')
+    expect(nextChange(plan('idle', 30), NOW)).toBe('goes idle 12:30 · in 30 min')
+    expect(nextChange(plan('run', 13 * 60), NOW)).toBe('starts running tomorrow 01:00 · in 13 h')
+    expect(nextChange({ plan: { next_change: null } }, NOW)).toBeNull()
+    expect(nextChange(undefined, NOW)).toBeNull()
+  })
+
+  it('shows a battery charging, discharging or idle with its power, both ways, and its charge level', () => {
+    const entry = { ...plan('discharge', 60), max_charge_kw: 5, max_discharge_kw: 4 }
+    const r = batteryNow({ device_id: 'b', label: 'Battery', power_w: 2500, soc_pct: 55 }, entry, NOW)
+    expect(r).toMatchObject({ kind: 'battery', active: true, powerW: 2500, maxW: 5000, maxOutW: 4000, socPct: 55,
+      next: 'starts discharging 13:00 · in 1 h' })
+    expect(badges(r)).toEqual(['Charging'])
+    expect(powerBar(r, 1000)).toEqual({ share: 0.5, out: false, twoWay: true })
+    const out = batteryNow({ device_id: 'b', power_w: -1000, soc_pct: 40 }, entry)
+    expect(badges(out)).toEqual(['Discharging'])
+    expect(powerBar(out, 1000)).toEqual({ share: 0.25, out: true, twoWay: true })
+    const idle = batteryNow({ device_id: 'b', power_w: 3, soc_pct: 40 })
+    expect(idle).toMatchObject({ active: false, next: null, label: 'b' })
+    expect(badges(idle)).toEqual(['Idle'])
+    expect(powerBar(idle, 1000).share).toBe(0)
+  })
+
+  it('shows heating and cooling with its power and the temperature', () => {
+    const cooler = heatingNow({ device_id: 'aq', label: 'Aquarium', power_w: 150 },
+      { ...plan('idle', 45), direction: 'reduces', current_value: 19.07, unit: '°C', rated_power_kw: 0.15 }, NOW)
+    expect(cooler).toMatchObject({ kind: 'heating', powerW: 150, maxW: 150, value: '19.1 °C', next: 'goes idle 12:45 · in 45 min' })
+    expect(badges(cooler)).toEqual(['Cooling'])
+    expect(powerBar(cooler, 1000).share).toBe(1)
+    const pump = heatingNow({ device_id: 'hp', label: 'Heat pump', power_w: 2100 })
+    expect(pump).toMatchObject({ value: null, next: null, maxW: null })
+    expect(badges(pump)).toEqual(['Running'])
+    // Without a maximum, scaled to the largest in its card.
+    expect(powerBar(pump, 4200).share).toBe(0.5)
+    expect(badges(heatingNow({ device_id: 'hp', power_w: 0 }))).toEqual(['Idle'])
+  })
+
+  it('shows an appliance running with its power, a consumer without a meter as expected', () => {
+    expect(applianceNow({ device_id: 'tv', power_w: 201 })).toMatchObject({ powerW: 201, active: true, estimated: false })
+    expect(applianceNow({ device_id: 'base', power_w: 300, is_virtual: true, forecast_power_w: 280 }))
+      .toMatchObject({ powerW: 280, estimated: true })
+    expect(badges(applianceNow({ device_id: 'tv', power_w: 2 }))).toEqual(['Idle'])
+  })
+
+  it('shows a car with where it is plugged in, its goal and target, or the next change', () => {
+    const car = { vehicle_id: 'c', label: 'Car', connected: true, charger_label: 'Garage', soc_pct: 29, power_w: 0, max_charge_kw: 11 }
+    const target = new Date(2026, 11, 10, 7, 0).toISOString()
+    const r = carNow({ ...car, goal: { target_soc_pct: 80, target_by: target } }, plan('charge_phase2', 120), NOW)
+    expect(r).toMatchObject({ kind: 'car', socPct: 29, targetPct: 80, maxW: 11000, goal: '80 % by tomorrow 07:00',
+      next: 'starts charging 14:00 · in 2 h' })
+    expect(r.badges).toEqual([{ text: 'Garage', tone: 'info', icon: 'plug' }])
+    const forced = carNow({ ...car, power_w: 7400, force_charge: { target_soc_pct: 90 } }, plan('idle', 60), NOW)
+    expect(forced).toMatchObject({ active: true, goal: 'charging now to 90 %', targetPct: 90, next: null })
+    expect(badges(forced)).toEqual(['Charging', 'Garage'])
+    const away = carNow({ ...car, connected: false }, plan('charge_phase2', 60), NOW)
+    expect(away).toMatchObject({ next: null })
+    expect(away.badges).toEqual([{ text: 'Not plugged in', tone: 'muted', icon: 'unplug' }])
+  })
+})

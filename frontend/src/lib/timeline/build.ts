@@ -18,23 +18,25 @@ const MARGIN = { t: 16, titled: 34, b: 34 }
 
 /** Where the lanes and the price strip go: each lane's y-domain from the
  *  top down, the strip's at the bottom (shares of the plot height), and the
- *  height of the chart. */
-export function laneLayout(lanes: number, withPrice: boolean, titled: boolean) {
-  const lane = lanes === 1 ? LANE_PX.single : LANE_PX.many
+ *  height of the chart.  *lanes*: how many, or the height of each (px);
+ *  *stripPx*: the strip's height where it is not the standard one. */
+export function laneLayout(lanes: number | number[], withPrice: boolean, titled: boolean, stripPx = STRIP_PX) {
+  const n = typeof lanes === 'number' ? lanes : lanes.length
+  const heights = typeof lanes === 'number' ? Array.from({ length: n }, () => (n === 1 ? LANE_PX.single : LANE_PX.many)) : lanes
   const gap = titled ? TITLE_PX : 14
-  const strip = withPrice ? STRIP_PX + STRIP_GAP_PX : 0
-  const plot = lanes * lane + (lanes - 1) * gap + strip
+  const strip = withPrice ? stripPx + STRIP_GAP_PX : 0
+  const plot = heights.reduce((a, h) => a + h, 0) + (n - 1) * gap + strip
   const top = titled ? MARGIN.titled : MARGIN.t
   const r = (v: number) => Math.round(v * 10_000) / 10_000
   const domains: [number, number][] = []
   let y = plot
-  for (let i = 0; i < lanes; i++) {
+  for (const lane of heights) {
     domains.push([r((y - lane) / plot), r(y / plot)])
     y -= lane + gap
   }
   return {
     lanes: domains,
-    price: withPrice ? [0, r(STRIP_PX / plot)] as [number, number] : null,
+    price: withPrice ? [0, r(stripPx / plot)] as [number, number] : null,
     height: top + MARGIN.b + plot,
     margin: { t: top, b: MARGIN.b },
   }
@@ -147,12 +149,14 @@ export function buildLanes(
   price: Price | null,
   on: Record<string, boolean>,
   colors: Record<string, string>,
+  opts: { stripPx?: number } = {},
 ): { traces: Trace[], layout: Record<string, unknown>, shown: SeriesDescriptor[], height: number } {
   const data = lanes[0].data
   const long = data.view === 'long'
   const hasPrice = price != null && isShown(price.descriptor, price.data, on)
   const titled = lanes.some(l => l.title)
-  const frame = laneLayout(lanes.length, hasPrice, titled)
+  const sized = lanes.some(l => l.px)
+  const frame = laneLayout(sized ? lanes.map(l => l.px ?? LANE_PX.many) : lanes.length, hasPrice, titled, opts.stripPx)
   const priceAxis = 2 * lanes.length + 1
 
   const traces: Trace[] = []
@@ -229,7 +233,7 @@ export function buildLanes(
       font: { size: 10, color: colors.neutral } })
     if (plotTime(data.start) < now) label(now, 'measured', 'right')
     // A device without a plan of its own (only measured) has the time ahead, not a plan.
-    const planned = (seg(data, 'plan')?.rows ?? []).some(r => r.kw != null || r.pv_forecast_kw != null)
+    const planned = (seg(data, 'plan')?.rows ?? []).some(r => r.kw != null || r.pv_forecast_kw != null || r.solar_kw != null)
     if (planTo > now) label(now, planned ? 'plan' : 'ahead', 'left')
     if (outlookFrom && outlook && plotTime(outlook.end) > outlookFrom) label(outlookFrom, 'outlook', 'left')
   }
@@ -241,7 +245,7 @@ export function buildLanes(
       type: 'date', range: [plotTime(data.start), plotTime(data.end)], anchor: ref(bottom), ...TICKS[data.view],
     },
     // Several devices stacked in one lane: charging up, giving back down.
-    barmode: lanes.some(l => l.ctx.parts?.length) ? 'relative' : 'overlay',
+    barmode: lanes.some(l => l.ctx.parts?.length || l.ctx.stack) ? 'relative' : 'overlay',
     bargap: long ? 0.15 : 0.08,
     // Explicit: the chart's box changes height with the strip in the same update.
     height: frame.height,

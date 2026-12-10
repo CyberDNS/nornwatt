@@ -20,7 +20,14 @@ export type Axis = 'kw' | 'pct' | 'value' | 'price'
 
 /** The values a row can carry (``columns`` names those that have data). */
 export type Column = 'kw' | 'in_kwh' | 'out_kwh' | 'soc_pct' | 'car_soc_pct' | 'value' | 'intended_kw'
-  | 'pv_forecast_kw' | 'forecast_kw' | 'price'
+  | 'pv_forecast_kw' | 'forecast_kw' | 'price' | HouseColumn
+
+/** The values of the house timeline (/api/timeline/house): power, and in
+ *  the long view energy per day. */
+export type HouseColumn = 'solar_kw' | 'household_kw' | 'heating_cooling_kw' | 'mobility_kw' | 'battery_kw'
+  | 'import_kw' | 'export_kw'
+  | 'solar_kwh' | 'household_kwh' | 'heating_cooling_kwh' | 'mobility_kwh' | 'charge_kwh' | 'discharge_kwh'
+  | 'import_kwh' | 'export_kwh'
 
 /** One time step. A column the answer does not name is left out. */
 export interface Row {
@@ -54,6 +61,10 @@ export interface Row {
   parts?: Record<string, number>
   /** A group, long view: each device's energy given back per day. */
   parts_out?: Record<string, number>
+  /** The house: the price of each tariff a load is billed on apart from the house. */
+  prices?: Record<string, number>
+  /** The house: its values by column (see HouseColumn). */
+  [column: string]: unknown
 }
 
 export interface Segment {
@@ -86,6 +97,8 @@ export interface TimelineData {
   car_target: { soc_pct: number, by: string } | null
   columns: Column[]
   segments: Segment[]
+  /** The house: the default tariff and each tariff a load is billed on apart from it. */
+  tariffs?: { id: string, label: string, default: boolean, variable: boolean, devices: string[] }[]
 }
 
 /** The answer for several devices: the group and each device (without price). */
@@ -113,6 +126,8 @@ export interface SeriesContext {
   color?: string
   /** The Combined lane: the devices it adds up. */
   parts?: Part[]
+  /** Bars of the lane stack on each other (up and down from zero). */
+  stack?: boolean
 }
 
 /** One lane of the chart: a device (or the Combined lane of a group), with
@@ -125,6 +140,8 @@ export interface Lane {
   data: TimelineData
   descriptors: SeriesDescriptor[]
   ctx: SeriesContext
+  /** Its height (px), where it is not the standard one. */
+  px?: number
 }
 
 /** One series of the chart: what it is, where it is drawn and how it is built.
