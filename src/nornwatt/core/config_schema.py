@@ -91,7 +91,7 @@ SECTION_SCHEMAS: dict[str, SectionSchema] = {
     for s in (
         SectionSchema(
             "backends", "Connections",
-            "Home Assistant and the MQTT broker, shared by all devices that use them.",
+            "Home Assistant, the MQTT broker and the OCPP server, shared by all devices that use them.",
             {
                 "homeassistant": ParamSpec(
                     dict, label="Home Assistant",
@@ -123,6 +123,31 @@ SECTION_SCHEMAS: dict[str, SectionSchema] = {
                                                                "login"),
                         "password": ParamSpec(str, secret=True,
                                               description="Only if the broker asks for a login"),
+                    }),
+                "ocpp": ParamSpec(
+                    dict, label="OCPP server",
+                    description="Needed for wallboxes controlled over OCPP 1.6J. Enter "
+                                "ws://<Nornwatt host>:<port>/<charge point id> as the backend "
+                                "URL (central system) in the wallbox",
+                    fields={
+                        "port": ParamSpec(int, minimum=1, maximum=65535, default=9000,
+                                          label="Port",
+                                          description="Port the wallboxes connect to"),
+                        "host": ParamSpec(str, default="0.0.0.0", advanced=True,
+                                          label="Listen address",
+                                          description="Network address the server listens on. "
+                                                      "0.0.0.0 = all"),
+                        "allowed_tags": ParamSpec(
+                            list, items=ParamSpec(str), label="RFID tags allowed (empty = all)",
+                            item_label="tag",
+                            description="RFID tags a wallbox may start charging with. Empty: "
+                                        "every tag, and charging without a tag"),
+                        "password": ParamSpec(str, secret=True, label="Password (optional)",
+                                              description="When set, a wallbox must log in with "
+                                                          "its charge point id as user name and "
+                                                          "this password (OCPP Security "
+                                                          "Profile 1). Empty: any wallbox on the "
+                                                          "network may connect"),
                     }),
             },
         ),

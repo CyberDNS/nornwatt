@@ -26,6 +26,7 @@ dependencies = [
     "smllib>=1.7",
     "ruamel-yaml>=0.18",
     "cryptography>=42",  # support bundles: age encryption (nornwatt/support/age.py)
+    "ocpp>=2.0",
 ]
 
 [project.scripts]

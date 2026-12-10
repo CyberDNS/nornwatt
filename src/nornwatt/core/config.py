@@ -82,11 +82,24 @@ class MqttConfig:
 
 
 @dataclass
+class OcppConfig:
+    """The OCPP 1.6J central system wallboxes connect to (``backends.ocpp``)."""
+
+    port: int = 9000
+    host: str = "0.0.0.0"
+    #: RFID tags a wallbox may start charging with; empty = every tag.
+    allowed_tags: list[str] = field(default_factory=list)
+    #: OCPP Security Profile 1 (HTTP Basic auth, user = charge point id).
+    password: str | None = None
+
+
+@dataclass
 class BackendsConfig:
     """Connection parameters for all configured backends."""
 
     homeassistant: HomeAssistantConfig | None = None
     mqtt: MqttConfig | None = None
+    ocpp: OcppConfig | None = None
 
 
 @dataclass

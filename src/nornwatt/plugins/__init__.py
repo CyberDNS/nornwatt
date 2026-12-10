@@ -40,6 +40,7 @@ from . import (  # noqa: E402
     learned_price,
     learned_pv,
     modbus,
+    ocpp,
     openwb_homeassistant,
     openwb_mqtt,
     static_profile,
@@ -67,6 +68,7 @@ learned.register(registry)
 learned_price.register(registry)
 learned_pv.register(registry)
 modbus.register(registry)
+ocpp.register(registry)
 openwb_homeassistant.register(registry)
 openwb_mqtt.register(registry)
 static_profile.register(registry)
