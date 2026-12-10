@@ -159,3 +159,45 @@ export async function downloadSupportBundle(body) {
   if (!res.ok) throw new Error(`${res.status}: ${await res.text()}`)
   return { blob: await res.blob(), disposition: res.headers.get('Content-Disposition') }
 }
+
+// Backup & move (server/backup_api.py): export the installation, import one.
+export const fetchBackup = () => call('/api/backup')
+/** The encrypted export: `{ blob, disposition }`. */
+export async function downloadBackup(passphrase) {
+  const res = await fetch(_apiBase + '/api/backup/export', _json('POST', { passphrase }))
+  if (!res.ok) {
+    let detail = null
+    try { detail = (await res.json()).detail } catch { /* not JSON */ }
+    throw new Error(typeof detail === 'string' ? detail : `${res.status} ${res.statusText}`)
+  }
+  return { blob: await res.blob(), disposition: res.headers.get('Content-Disposition') }
+}
+/**
+ * Upload an export to be checked (XMLHttpRequest: fetch reports no upload
+ * progress).  Resolves to `{ ok, status, report, errors }`; a refused import
+ * (409) carries the report with its reasons.
+ * @param {Blob} file @param {string} passphrase @param {(fraction: number) => void} [onProgress]
+ */
+export function uploadBackup(file, passphrase, onProgress) {
+  return new Promise((resolve) => {
+    const xhr = new XMLHttpRequest()
+    xhr.open('POST', _apiBase + '/api/backup/import')
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream')
+    xhr.setRequestHeader('X-Backup-Passphrase', encodeURIComponent(passphrase))
+    xhr.upload.onprogress = (e) => { if (e.lengthComputable && onProgress) onProgress(e.loaded / e.total) }
+    xhr.onerror = () => resolve({ ok: false, status: 0, report: null, errors: ['Server not reachable'] })
+    xhr.onload = () => {
+      let body = null
+      try { body = JSON.parse(xhr.responseText) } catch { /* not JSON */ }
+      if (xhr.status === 200) return resolve({ ok: true, status: 200, report: body, errors: [] })
+      const detail = body?.detail
+      const report = detail && typeof detail === 'object' && 'errors' in detail ? detail : null
+      const errors = report?.errors ?? [typeof detail === 'string' ? detail : `${xhr.status} ${xhr.statusText}`]
+      resolve({ ok: false, status: xhr.status, report, errors })
+    }
+    xhr.send(file)
+  })
+}
+export const discardBackupImport = () => configCall('/api/backup/import', { method: 'DELETE' })
+export const applyBackupImport = (confirmedStopped) =>
+  configCall('/api/backup/import/apply', _json('POST', { confirmed_stopped: confirmedStopped }))

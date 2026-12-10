@@ -210,6 +210,7 @@ from ..replay.inputs import decompress as decompress_inputs
 from ..storage.sqlite import HISTORY_5M_RETENTION, SqliteStorageBackend
 from ..version import version_info, version_label
 from .alerting import AlertService
+from .backup_api import mount_backup_api
 from .config_api import mount_config_api
 from .mcp_tools import mount_mcp_server
 from .remote_access import DEFAULT_TRUSTED_HOSTS, MCP_PATH, ApiAccessMiddleware
@@ -934,6 +935,10 @@ class Application:
         self._config_path = Path(config_path)
         self._db_path = Path(db_path)
         self.tasks: list[asyncio.Task[None]] = []
+        # request_restart(): run_forever() ends and the process starts again
+        # (__main__), e.g. to apply an imported backup.
+        self._restart_requested = False
+        self._main_task: asyncio.Task | None = None
 
         # Set by start()
         self._cfg: AppConfig
@@ -1571,8 +1576,27 @@ class Application:
             _log.debug("API server ended with an error", exc_info=True)
         self._api_server = None
 
+    @property
+    def restart_requested(self) -> bool:
+        return self._restart_requested
+
+    @property
+    def db_path(self) -> Path:
+        return self._db_path
+
+    def request_restart(self, delay_s: float = 0.5) -> None:
+        """End ``run_forever`` normally (devices released, data stored) so
+        that ``__main__`` starts the process again.  After *delay_s*: the
+        response of the request that asked for it goes out first."""
+        self._restart_requested = True
+        _log.info("Restart requested")
+        task = self._main_task
+        if task is not None and not task.done():
+            asyncio.get_running_loop().call_later(delay_s, task.cancel)
+
     async def run_forever(self) -> None:
         """Start and block until a task ends (e.g. cancelled by SIGINT)."""
+        self._main_task = asyncio.current_task()
         await self.start()
         try:
             while True:
@@ -5362,6 +5386,8 @@ class Application:
 
         # ── Support bundles (server/support_api.py) ─────────────────────
         mount_support_api(api, self)
+        # ── Export / import of the whole installation (server/backup_api.py)
+        mount_backup_api(api, self)
 
         # ── Device self-test (server/self_test_api.py) ──────────────────
         mount_self_test_api(api, self)

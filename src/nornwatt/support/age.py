@@ -1,14 +1,15 @@
 """A small implementation of the age file format (https://age-encryption.org/v1).
 
-Only what support bundles need: X25519 recipients (``age1…``) and
-identities (``AGE-SECRET-KEY-1…``).  Files written here decrypt with the
-``age`` command-line tool and with ``rage``, and files those tools write for an
-X25519 recipient decrypt here.  The primitives come from ``cryptography``.
+X25519 recipients (``age1…``) and identities (``AGE-SECRET-KEY-1…``) for
+support bundles, and passphrases (scrypt, as ``age -p``) for backups.  Files
+written here decrypt with the ``age`` command-line tool and with ``rage``, and
+files those tools write for an X25519 recipient or a passphrase decrypt here.
+The primitives come from ``cryptography`` and ``hashlib``.
 
 Format (binary, not armored)::
 
     age-encryption.org/v1
-    -> X25519 <ephemeral share, base64>
+    -> X25519 <ephemeral share, base64>        (or: -> scrypt <salt> <log2 N>)
     <file key wrapped for the recipient, base64>
     --- <header MAC, base64>
     <16-byte nonce><payload: ChaCha20-Poly1305 STREAM in 64 KiB chunks>
@@ -17,9 +18,13 @@ Format (binary, not armored)::
 from __future__ import annotations
 
 import base64
+import hashlib
 import hmac
+import io
 import os
 from hashlib import sha256
+from pathlib import Path
+from typing import BinaryIO
 
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric.x25519 import (
@@ -32,7 +37,11 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 __all__ = [
     "AgeError",
     "decrypt",
+    "decrypt_file",
+    "decrypt_with_passphrase",
     "encrypt",
+    "encrypt_file",
+    "encrypt_with_passphrase",
     "generate_identity",
     "recipient_of",
 ]
@@ -43,6 +52,13 @@ _CHUNK = 64 * 1024
 _TAG = 16
 _RECIPIENT_HRP = "age"
 _IDENTITY_HRP = "age-secret-key-"
+_SCRYPT_LABEL = b"age-encryption.org/v1/scrypt"
+# log2 of scrypt's N, as ``age -p`` writes it (256 MiB of memory for a moment).
+SCRYPT_WORK_FACTOR = 18
+# Larger factors are refused when decrypting: N = 2**20 already needs 1 GiB.
+_SCRYPT_MAX_WORK_FACTOR = 20
+_MAX_LINE = 4096
+_MAX_STANZAS = 64
 
 
 class AgeError(ValueError):
@@ -182,14 +198,18 @@ def _nonce(counter: int, last: bool) -> bytes:
     return counter.to_bytes(11, "big") + (b"\x01" if last else b"\x00")
 
 
-# ── encrypt / decrypt ────────────────────────────────────────────────────────
+# ── header ───────────────────────────────────────────────────────────────────
 
-def encrypt(plaintext: bytes, recipients: list[str]) -> bytes:
-    """*plaintext* encrypted for every X25519 recipient in *recipients*."""
+def _finish_header(file_key: bytes, stanzas: bytes) -> bytes:
+    header = _VERSION_LINE + b"\n" + stanzas + b"---"
+    mac = hmac.new(_hkdf(file_key, b"", b"header"), header, sha256).digest()
+    return header + b" " + _b64(mac) + b"\n"
+
+
+def _x25519_stanzas(file_key: bytes, recipients: list[str]) -> bytes:
     if not recipients:
         raise AgeError("no recipient")
-    file_key = os.urandom(16)
-    header = _VERSION_LINE + b"\n"
+    out = b""
     for recipient in recipients:
         their = _recipient_bytes(recipient)
         ephemeral = X25519PrivateKey.generate()
@@ -199,88 +219,204 @@ def encrypt(plaintext: bytes, recipients: list[str]) -> bytes:
             raise AgeError("recipient is a low-order point")
         wrap_key = _hkdf(shared, share + their, _X25519_INFO)
         body = ChaCha20Poly1305(wrap_key).encrypt(bytes(12), file_key, None)
-        header += b"-> X25519 " + _b64(share) + b"\n" + _wrap_lines(body)
-    header += b"---"
-    mac = hmac.new(_hkdf(file_key, b"", b"header"), header, sha256).digest()
-    header += b" " + _b64(mac) + b"\n"
+        out += b"-> X25519 " + _b64(share) + b"\n" + _wrap_lines(body)
+    return out
 
-    nonce = os.urandom(16)
-    aead = ChaCha20Poly1305(_hkdf(file_key, nonce, b"payload"))
-    chunks = [plaintext[i:i + _CHUNK] for i in range(0, len(plaintext), _CHUNK)] or [b""]
-    payload = b"".join(
-        aead.encrypt(_nonce(i, i == len(chunks) - 1), chunk, None)
-        for i, chunk in enumerate(chunks)
+
+def _scrypt_key(passphrase: str, salt: bytes, work_factor: int) -> bytes:
+    n = 1 << work_factor
+    return hashlib.scrypt(
+        passphrase.encode(), salt=_SCRYPT_LABEL + salt, n=n, r=8, p=1, dklen=32,
+        maxmem=256 * 8 * n + (1 << 20),
     )
-    return header + nonce + payload
 
 
-def decrypt(data: bytes, identity: str) -> bytes:
-    """*data* (a binary age file) decrypted with *identity*."""
-    key = _identity_key(identity)
-    ours = _raw_public(key.public_key())
-    lines_end = data.find(b"\n---")
-    if not data.startswith(_VERSION_LINE + b"\n") or lines_end < 0:
+def _scrypt_stanza(file_key: bytes, passphrase: str, work_factor: int) -> bytes:
+    if not passphrase:
+        raise AgeError("empty passphrase")
+    if not 1 <= work_factor <= _SCRYPT_MAX_WORK_FACTOR:
+        raise AgeError(f"scrypt work factor must be 1…{_SCRYPT_MAX_WORK_FACTOR}")
+    salt = os.urandom(16)
+    body = ChaCha20Poly1305(_scrypt_key(passphrase, salt, work_factor)).encrypt(
+        bytes(12), file_key, None)
+    return b"-> scrypt " + _b64(salt) + b" " + str(work_factor).encode() + b"\n" + _wrap_lines(body)
+
+
+def _read_header(src: BinaryIO) -> tuple[bytes, bytes, list[tuple[list[bytes], bytes]]]:
+    """(header up to and including ``---``, its MAC, [(stanza args, body)])."""
+    first = src.readline(_MAX_LINE)
+    if first != _VERSION_LINE + b"\n":
         raise AgeError("not an age file (or an armored one: remove the armor first)")
-    mac_end = data.find(b"\n", lines_end + 4)
-    if mac_end < 0:
-        raise AgeError("truncated header")
-    header = data[: lines_end + 4]
-    mac_line = data[lines_end + 4: mac_end]
-    if not mac_line.startswith(b" "):
-        raise AgeError("malformed header MAC")
-    mac = _unb64(mac_line[1:])
-    body = data[mac_end + 1:]
-
-    stanza_lines = header[len(_VERSION_LINE) + 1:].split(b"\n")[:-1]  # drop "---"
-    file_key: bytes | None = None
-    i = 0
-    while i < len(stanza_lines):
-        args = stanza_lines[i].split(b" ")
-        if args[0] != b"->":
+    header = first
+    stanzas: list[tuple[list[bytes], bytes]] = []
+    while True:
+        line = src.readline(_MAX_LINE)
+        if not line.endswith(b"\n"):
+            raise AgeError("truncated header")
+        if line.startswith(b"---"):
+            header += b"---"
+            mac_line = line[3:-1]
+            if not mac_line.startswith(b" "):
+                raise AgeError("malformed header MAC")
+            return header, _unb64(mac_line[1:]), stanzas
+        header += line
+        args = line[:-1].split(b" ")
+        if args[0] != b"->" or len(args) < 2 or len(stanzas) >= _MAX_STANZAS:
             raise AgeError("malformed stanza")
-        i += 1
         body_lines: list[bytes] = []
         while True:
-            if i >= len(stanza_lines):
+            body_line = src.readline(_MAX_LINE)
+            if not body_line.endswith(b"\n"):
                 raise AgeError("truncated stanza")
-            line = stanza_lines[i]
-            i += 1
-            body_lines.append(line)
-            if len(line) < 64:
+            header += body_line
+            body_lines.append(body_line[:-1])
+            if len(body_line) - 1 < 64:
                 break
-        if file_key is not None or args[1:2] != [b"X25519"] or len(args) != 3:
+        stanzas.append((args[1:], _unb64(b"".join(body_lines))))
+
+
+def _unwrap_x25519(stanzas: list[tuple[list[bytes], bytes]], identity: str) -> bytes:
+    key = _identity_key(identity)
+    ours = _raw_public(key.public_key())
+    for args, wrapped in stanzas:
+        if args[:1] != [b"X25519"] or len(args) != 2:
             continue
-        share = _unb64(args[2])
-        wrapped = _unb64(b"".join(body_lines))
+        share = _unb64(args[1])
         if len(share) != 32 or len(wrapped) != 32:
             raise AgeError("malformed X25519 stanza")
         shared = key.exchange(X25519PublicKey.from_public_bytes(share))
         wrap_key = _hkdf(shared, share + ours, _X25519_INFO)
         try:
-            file_key = ChaCha20Poly1305(wrap_key).decrypt(bytes(12), wrapped, None)
+            return ChaCha20Poly1305(wrap_key).decrypt(bytes(12), wrapped, None)
         except Exception:  # noqa: BLE001, S112 — a stanza for someone else
             continue
-    if file_key is None:
-        raise AgeError("this file is not encrypted for this identity")
+    raise AgeError("this file is not encrypted for this identity")
+
+
+def _unwrap_scrypt(stanzas: list[tuple[list[bytes], bytes]], passphrase: str) -> bytes:
+    if not any(args[:1] == [b"scrypt"] for args, _ in stanzas):
+        raise AgeError("this file is not encrypted with a passphrase")
+    if len(stanzas) != 1:
+        raise AgeError("a passphrase-encrypted file must have only one stanza")
+    args, wrapped = stanzas[0]
+    if len(args) != 3 or not args[2].isdigit() or args[2].startswith(b"0"):
+        raise AgeError("malformed scrypt stanza")
+    salt = _unb64(args[1])
+    work_factor = int(args[2])
+    if len(salt) != 16 or len(wrapped) != 32:
+        raise AgeError("malformed scrypt stanza")
+    if work_factor > _SCRYPT_MAX_WORK_FACTOR:
+        raise AgeError(f"scrypt work factor {work_factor} is too large")
+    try:
+        return ChaCha20Poly1305(_scrypt_key(passphrase, salt, work_factor)).decrypt(
+            bytes(12), wrapped, None)
+    except Exception:  # noqa: BLE001
+        raise AgeError("wrong passphrase") from None
+
+
+# ── payload (STREAM, chunk by chunk) ─────────────────────────────────────────
+
+def _write_payload(file_key: bytes, src: BinaryIO, dst: BinaryIO) -> None:
+    nonce = os.urandom(16)
+    dst.write(nonce)
+    aead = ChaCha20Poly1305(_hkdf(file_key, nonce, b"payload"))
+    counter = 0
+    chunk = src.read(_CHUNK)
+    while True:
+        following = src.read(_CHUNK) if len(chunk) == _CHUNK else b""
+        last = not following
+        dst.write(aead.encrypt(_nonce(counter, last), chunk, None))
+        if last:
+            return
+        chunk = following
+        counter += 1
+
+
+def _read_payload(file_key: bytes, src: BinaryIO, dst: BinaryIO) -> None:
+    nonce = src.read(16)
+    if len(nonce) < 16:
+        raise AgeError("truncated payload")
+    aead = ChaCha20Poly1305(_hkdf(file_key, nonce, b"payload"))
+    step = _CHUNK + _TAG
+    counter = 0
+    chunk = src.read(step)
+    while True:
+        following = src.read(step) if len(chunk) == step else b""
+        last = not following
+        try:
+            plain = aead.decrypt(_nonce(counter, last), chunk, None)
+        except Exception:  # noqa: BLE001
+            raise AgeError("payload authentication failed") from None
+        if last and not plain and counter > 0:
+            raise AgeError("empty last chunk")
+        dst.write(plain)
+        if last:
+            return
+        chunk = following
+        counter += 1
+
+
+def _decrypt_stream(src: BinaryIO, dst: BinaryIO, unwrap) -> None:
+    header, mac, stanzas = _read_header(src)
+    file_key = unwrap(stanzas)
     expected = hmac.new(_hkdf(file_key, b"", b"header"), header, sha256).digest()
     if not hmac.compare_digest(expected, mac):
         raise AgeError("header MAC mismatch")
+    _read_payload(file_key, src, dst)
 
-    if len(body) < 16:
-        raise AgeError("truncated payload")
-    aead = ChaCha20Poly1305(_hkdf(file_key, body[:16], b"payload"))
-    payload = body[16:]
-    out: list[bytes] = []
-    step = _CHUNK + _TAG
-    count = max(1, -(-len(payload) // step))
-    for n in range(count):
-        chunk = payload[n * step:(n + 1) * step]
-        last = n == count - 1
-        try:
-            plain = aead.decrypt(_nonce(n, last), chunk, None)
-        except Exception:  # noqa: BLE001
-            raise AgeError("payload authentication failed") from None
-        if last and not plain and n > 0:
-            raise AgeError("empty last chunk")
-        out.append(plain)
-    return b"".join(out)
+
+# ── encrypt / decrypt ────────────────────────────────────────────────────────
+
+def encrypt(plaintext: bytes, recipients: list[str]) -> bytes:
+    """*plaintext* encrypted for every X25519 recipient in *recipients*."""
+    file_key = os.urandom(16)
+    out = io.BytesIO()
+    out.write(_finish_header(file_key, _x25519_stanzas(file_key, recipients)))
+    _write_payload(file_key, io.BytesIO(plaintext), out)
+    return out.getvalue()
+
+
+def decrypt(data: bytes, identity: str) -> bytes:
+    """*data* (a binary age file) decrypted with *identity*."""
+    out = io.BytesIO()
+    _decrypt_stream(io.BytesIO(data), out, lambda stanzas: _unwrap_x25519(stanzas, identity))
+    return out.getvalue()
+
+
+def encrypt_file(
+    src: Path, dst: Path, passphrase: str, *, work_factor: int = SCRYPT_WORK_FACTOR,
+) -> None:
+    """Encrypt the file *src* into *dst* with *passphrase* (age scrypt
+    recipient, as ``age -p``), chunk by chunk: the file may be large."""
+    file_key = os.urandom(16)
+    header = _finish_header(file_key, _scrypt_stanza(file_key, passphrase, work_factor))
+    with src.open("rb") as fin, dst.open("wb") as fout:
+        fout.write(header)
+        _write_payload(file_key, fin, fout)
+
+
+def decrypt_file(src: Path, dst: Path, passphrase: str) -> None:
+    """Decrypt the passphrase-encrypted age file *src* into *dst*.
+
+    Raises AgeError on a wrong passphrase or a damaged file; *dst* may then
+    hold part of the plaintext (the caller removes it)."""
+    with src.open("rb") as fin, dst.open("wb") as fout:
+        _decrypt_stream(fin, fout, lambda stanzas: _unwrap_scrypt(stanzas, passphrase))
+
+
+def encrypt_with_passphrase(
+    plaintext: bytes, passphrase: str, *, work_factor: int = SCRYPT_WORK_FACTOR,
+) -> bytes:
+    """*plaintext* encrypted with *passphrase* (in memory)."""
+    file_key = os.urandom(16)
+    out = io.BytesIO()
+    out.write(_finish_header(file_key, _scrypt_stanza(file_key, passphrase, work_factor)))
+    _write_payload(file_key, io.BytesIO(plaintext), out)
+    return out.getvalue()
+
+
+def decrypt_with_passphrase(data: bytes, passphrase: str) -> bytes:
+    """*data* decrypted with *passphrase* (in memory)."""
+    out = io.BytesIO()
+    _decrypt_stream(io.BytesIO(data), out, lambda stanzas: _unwrap_scrypt(stanzas, passphrase))
+    return out.getvalue()
