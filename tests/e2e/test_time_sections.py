@@ -22,6 +22,7 @@ import functools
 import http.server
 import json
 import threading
+import time
 from datetime import datetime, timedelta
 from urllib.parse import parse_qs, urlparse
 
@@ -172,14 +173,22 @@ def _group(ids: list[str], view: str) -> dict:
     return {"group": group, "devices": devices}
 
 
+EXPECTED_ORDER = ["device-timeline", "section-now", "section-future", "section-past"]
+
+
 def _timeline_first(pg) -> None:
     """The timeline is the first thing on the page, above Now."""
     sync_api.expect(pg.get_by_test_id("device-timeline")).to_be_visible()
-    order = pg.evaluate(
+    # Read the order once the page has settled: right after a hash navigation
+    # the previous page can be on its way out while this one mounts.
+    query = (
         "[...document.querySelectorAll('[data-testid^=\"section-\"], [data-testid=device-timeline]')]"
         ".map(e => e.dataset.testid)"
     )
-    assert order == ["device-timeline", "section-now", "section-future", "section-past"], order
+    deadline = time.monotonic() + 10
+    while (order := pg.evaluate(query)) != EXPECTED_ORDER and time.monotonic() < deadline:
+        pg.wait_for_timeout(100)
+    assert order == EXPECTED_ORDER, order
     # No other chart of its own: no history, no group charts, no plan charts in Future.
     for gone in ("device-history", "purpose-history", "purpose-forecast"):
         sync_api.expect(pg.get_by_test_id(gone)).to_have_count(0)
@@ -452,9 +461,10 @@ def test_every_device_and_group_page_opens_with_the_timeline(server, page) -> No
     for path, lanes in [("/batteries", "combined,bat,bat2"), ("/cars", "car"), ("/heating", "combined,aq,hp"),
                         ("/devices/bat", "bat"), ("/devices/cp", "cp"), ("/cars/car", "car")]:
         page.goto(f"{server}/#{path}")
-        _timeline_first(page)
+        # This page's lanes first: the previous page's timeline may still be up.
         timeline = page.get_by_test_id("device-timeline")
         expect(timeline).to_have_attribute("data-lanes", lanes)
+        _timeline_first(page)
         expect(timeline.locator(".annotation-text", has_text="Price ·")).to_have_count(1)
     assert page.errors == []
 

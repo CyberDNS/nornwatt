@@ -296,7 +296,8 @@ _SAVINGS_SLOTS_ADDED_COLUMNS = {
     "stored_detail": "TEXT",
     # Saving per component ({"batteries": €, "<car>": €, "<device>": €}) and
     # per-car / per-device detail ({"evs": {...}, "devices": {...}}, and
-    # "forced": kWh a battery charged on its own, when it did).
+    # "forced": kWh a battery charged on its own, when it did; "mirrored": kWh
+    # a battery moved under a device self-test).
     "components": "TEXT",
     "detail": "TEXT",
 }
@@ -445,6 +446,21 @@ CREATE TABLE IF NOT EXISTS charger_guest_mode (
 )
 """
 
+# Device self-tests (core/self_test.py): one row per test, the state as
+# JSON.  finished_at NULL = running (or interrupted by a restart).
+_CREATE_SELF_TESTS_TABLE = """
+CREATE TABLE IF NOT EXISTS self_tests (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id   TEXT NOT NULL,
+    started_at  TEXT NOT NULL,
+    finished_at TEXT,
+    state       TEXT NOT NULL
+)
+"""
+
+SELF_TESTS_KEEP = 5
+"""Finished self-tests kept per device."""
+
 # Tables whose rows belong to a vehicle (keyed by its former asset id).
 _EV_ID_TABLES = ("ev_weekly_plan", "ev_day_overrides", "ev_force_charge", "ev_disabled")
 
@@ -557,6 +573,7 @@ class SqliteStorageBackend:
         await self._db.execute(_CREATE_VEHICLE_SESSIONS_TABLE)
         await self._db.execute(_CREATE_CHARGER_NEXT_VEHICLE_TABLE)
         await self._db.execute(_CREATE_CHARGER_GUEST_MODE_TABLE)
+        await self._db.execute(_CREATE_SELF_TESTS_TABLE)
         # The accounting before #82; its rows were only kept for debugging.
         await self._db.execute("DROP TABLE IF EXISTS savings_actual")
         await self._db.execute("DROP TABLE IF EXISTS savings_predicted")
@@ -1207,6 +1224,64 @@ class SqliteStorageBackend:
         async with self._db.execute("SELECT charger_id, mode FROM charger_guest_mode") as cur:
             return {c: m for c, m in await cur.fetchall()}
 
+    # ------------------------------------------------------------------
+    # Device self-tests
+    # ------------------------------------------------------------------
+
+    async def save_self_test(
+        self, test_id: int | None, device_id: str, started_at: datetime,
+        finished_at: datetime | None, state: dict[str, Any],
+    ) -> int:
+        """Insert (*test_id* None) or update one self-test; returns its id.
+        Finishing one keeps only the newest ``SELF_TESTS_KEEP`` of the device."""
+        assert self._db is not None
+        finished = _utc_iso(finished_at) if finished_at is not None else None
+        if test_id is None:
+            cur = await self._db.execute(
+                "INSERT INTO self_tests (device_id, started_at, finished_at, state)"
+                " VALUES (?, ?, ?, ?)",
+                (device_id, _utc_iso(started_at), finished, json.dumps(state)),
+            )
+            test_id = int(cur.lastrowid)
+        else:
+            await self._db.execute(
+                "UPDATE self_tests SET finished_at = ?, state = ? WHERE id = ?",
+                (finished, json.dumps(state), test_id),
+            )
+        if finished is not None:
+            await self._db.execute(
+                "DELETE FROM self_tests WHERE device_id = ? AND finished_at IS NOT NULL"
+                " AND id NOT IN (SELECT id FROM self_tests WHERE device_id = ?"
+                " AND finished_at IS NOT NULL ORDER BY id DESC LIMIT ?)",
+                (device_id, device_id, SELF_TESTS_KEEP),
+            )
+        await self._db.commit()
+        return test_id
+
+    async def load_self_tests(
+        self, device_id: str | None = None, *, running: bool | None = None,
+    ) -> list[dict[str, Any]]:
+        """Self-tests, newest first: ``{id, device_id, started_at, finished_at,
+        state}``.  *running* True: only those without a finish time."""
+        assert self._db is not None
+        where, params = [], []
+        if device_id is not None:
+            where.append("device_id = ?")
+            params.append(device_id)
+        if running is not None:
+            where.append("finished_at IS NULL" if running else "finished_at IS NOT NULL")
+        sql = "SELECT id, device_id, started_at, finished_at, state FROM self_tests"
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        sql += " ORDER BY id DESC"
+        async with self._db.execute(sql, params) as cur:
+            rows = await cur.fetchall()
+        return [
+            {"id": i, "device_id": d, "started_at": datetime.fromisoformat(s_),
+             "finished_at": datetime.fromisoformat(f) if f else None, "state": json.loads(st)}
+            for i, d, s_, f, st in rows
+        ]
+
     async def query_vehicle_sessions(self, start: datetime, end: datetime) -> list[dict]:
         """Sessions overlapping ``[start, end)``, oldest first."""
         assert self._db is not None
@@ -1252,7 +1327,8 @@ class SqliteStorageBackend:
                 }),
                 json.dumps(slot.components),
                 json.dumps({"evs": slot.evs, "devices": slot.devices,
-                            **({"forced": slot.forced_kwh} if slot.forced_kwh else {})}),
+                            **({"forced": slot.forced_kwh} if slot.forced_kwh else {}),
+                            **({"mirrored": slot.mirrored_kwh} if slot.mirrored_kwh else {})}),
             ),
         )
         await self._db.commit()

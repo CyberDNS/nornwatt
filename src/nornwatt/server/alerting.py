@@ -173,6 +173,7 @@ class AlertService:
             connections=tuple(self._connections()),
             failsafe=None if static else app._failsafe.to_dict(),
             planning=None if static else self._planning(now),
+            under_test=frozenset() if static else frozenset(app._under_test()),
         )
 
     def _devices(self, now: datetime, static: bool) -> list[DeviceHealth]:

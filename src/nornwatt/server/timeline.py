@@ -730,3 +730,335 @@ async def _pv_forecast_then(app: Any, begin: datetime, now: datetime) -> list[Sp
             ]
         day += timedelta(days=1)
     return past
+
+
+# ── the whole house (the Home page) ─────────────────────────────────────────
+
+# The values of a row of the house timeline: power (kW), and in the long view
+# energy per local day (kWh).
+HOUSE_COLUMNS = (
+    "solar_kw", "household_kw", "heating_cooling_kw", "mobility_kw", "battery_kw", "soc_pct",
+    "import_kw", "export_kw", "price",
+)
+HOUSE_DAY_COLUMNS = (
+    "solar_kwh", "household_kwh", "heating_cooling_kwh", "mobility_kwh", "charge_kwh", "discharge_kwh",
+    "import_kwh", "export_kwh",
+)
+_PURPOSES = ("household", "heating_cooling", "mobility")
+_RECENT = timedelta(days=2)
+
+
+async def build_house_timeline(app: Any, view: str, now: datetime) -> dict[str, Any]:
+    """The whole house in *view* (see the module), at *now*, in the segments
+    of ``build_timeline``: per step the solar production (``solar_kw``), the
+    consumption by what it is for (``household_kw``, ``heating_cooling_kw``,
+    ``mobility_kw``), the batteries together (``battery_kw``, + = charging;
+    ``soc_pct``, stored / capacity), the grid (``import_kw``, ``export_kw``)
+    and the price of the default tariff (``price``, ``price_source``).  A
+    tariff a load is billed on apart from the house adds its price per row
+    (``prices``, by tariff id; ``tariffs`` names them).
+
+    The past is what ``/api/energy`` splits from the meters, the plan its
+    flows and intents (the consumption from the forecast), the outlook the
+    plan's outlook.  The long view is energy per local day: ``*_kwh``, the
+    batteries as ``charge_kwh`` / ``discharge_kwh``; no plan."""
+    if view not in VIEWS:
+        raise ValueError(f"view must be one of {VIEWS}")
+    plan: EnergyPlan | None = getattr(app, "_display_plan", None) or getattr(
+        getattr(app, "_control_loop", None), "_active_plan", None
+    )
+    default_id = app._cfg.default_tariff_id
+    own = _own_tariffs(app)
+    out: dict[str, Any] = {
+        "device_id": None,
+        "view": view,
+        "now": _iso(now),
+        "start": None,
+        "end": None,
+        "plan_end": None,
+        "outlook_end": None,
+        "derived": False,
+        "tariff": {"id": default_id, "label": _tariff_label(app, default_id), "variable": _variable_price(app)},
+        "tariffs": [
+            {"id": default_id, "label": _tariff_label(app, default_id), "default": True,
+             "variable": _variable_price(app), "devices": []},
+            *({"id": tid, "label": _tariff_label(app, tid), "default": False, "variable": _is_variable(app, tid),
+               "devices": [_device_label(app, d) for d in ids]} for tid, ids in own.items()),
+        ],
+        "band": None,
+        "car_target": None,
+        "columns": [],
+        "segments": [],
+    }
+
+    if view == "long":
+        today = now.astimezone().date()
+        first = today - timedelta(days=LONG_DAYS - 1)
+        begin, end = _local_midnight(first), _local_midnight(today + timedelta(days=1))
+        days: dict[date, dict[str, float]] = defaultdict(lambda: defaultdict(float))
+        for b, hours in await _measured(app, begin, now, _floor(now - _RECENT, _HOUR)):
+            day = days[datetime.fromisoformat(b["t"]).astimezone().date()]
+            day["solar_kwh"] += b["solar_kw"] * hours
+            for p in _PURPOSES:
+                day[f"{p}_kwh"] += b["purposes_kw"].get(p, 0.0) * hours
+            day["charge_kwh"] += max(b.get("battery_kw") or 0.0, 0.0) * hours
+            day["discharge_kwh"] += max(-(b.get("battery_kw") or 0.0), 0.0) * hours
+            day["import_kwh"] += (b.get("import_kw") or 0.0) * hours
+            day["export_kwh"] += (b.get("export_kw") or 0.0) * hours
+        rows = []
+        for k in range(LONG_DAYS):
+            d = first + timedelta(days=k)
+            v = days.get(d)
+            rows.append({"t": _iso(_local_midnight(d)),
+                         **{c: (round(v[c], 3) if v is not None else None) for c in HOUSE_DAY_COLUMNS}})
+        out.update(start=_iso(begin), end=_iso(end))
+        out["segments"] = [{"kind": "past", "start": _iso(begin), "end": _iso(now), "step_minutes": 24 * 60,
+                            "rows": rows}]
+        return _finish_house(out, HOUSE_DAY_COLUMNS)
+
+    short = view == "short"
+    fine = _FINE if short else _HOUR
+    begin = _floor(now - (SHORT_BACK if short else MID_BACK), fine)
+    plan_step = timedelta(minutes=plan.step_minutes) if plan is not None else timedelta(minutes=15)
+    flows_ahead = [f for f in (plan.flows if plan is not None else [])
+                   if f.timestep + timedelta(hours=f.hours or plan_step / _HOUR) > now]
+    plan_end: datetime | None = None
+    if flows_ahead:
+        last = flows_ahead[-1]
+        plan_end = last.timestep + timedelta(hours=last.hours or plan_step / _HOUR)
+    outlook = list(plan.outlook) if plan is not None and not short and plan_end is not None else []
+    outlook_end = (outlook[-1].timestep + timedelta(hours=outlook[-1].hours or 1.0)) if outlook else None
+    end = max(t for t in (now, plan_end, outlook_end) if t is not None)
+    out.update(start=_iso(begin), end=_iso(end), plan_end=_iso(plan_end) if plan_end else None,
+               outlook_end=_iso(outlook_end) if outlook_end else None)
+
+    # ── past: the meters, split by /api/energy ──
+    series = [(datetime.fromisoformat(r["t"]).astimezone(UTC), timedelta(hours=h), r)
+              for r, h in await _measured(app, begin, now, begin if short else _floor(now - _RECENT, _HOUR))]
+
+    def spans(value: Any) -> list[Span]:
+        return [(t, t + bucket, value(r)) for t, bucket, r in series]
+
+    past_grid = _grid(begin, now, fine)
+
+    def on_past(points: list[Span], how: str = "mean") -> list[Any]:
+        return _align(past_grid, now, points, how)
+
+    past = _rows(
+        past_grid,
+        solar_kw=on_past(spans(lambda b: b["solar_kw"])),
+        **{f"{p}_kw": on_past(spans(lambda b, p=p: b["purposes_kw"].get(p, 0.0))) for p in _PURPOSES},
+        battery_kw=on_past(spans(lambda b: b.get("battery_kw"))),
+        soc_pct=on_past(spans(lambda b: b.get("soc_pct")), "last"),
+        import_kw=on_past(spans(lambda b: b.get("import_kw"))),
+        export_kw=on_past(spans(lambda b: b.get("export_kw"))),
+    )
+    slots = await app._storage.query_savings_slots(begin, now)
+    paid = [(t := s["slot_start"].astimezone(UTC), t + _slot(s, plan_step), s["import_price"])
+            for s in slots if s.get("import_price") is not None]
+    _with_price(past, on_past(paid), "actual")
+    own_prices = {tid: await _own_tariff_prices(app, tid, begin, now, end) for tid in own}
+    _with_prices(past, {tid: on_past(p[0]) for tid, p in own_prices.items()})
+    out["segments"].append({"kind": "past", "start": _iso(begin), "end": _iso(now),
+                            "step_minutes": int(fine / timedelta(minutes=1)), "rows": past})
+
+    if plan_end is None or plan is None:
+        return _finish_house(out, HOUSE_COLUMNS)
+
+    # ── plan: its flows and intents, the consumption from the forecast ──
+    category = {d.device_id: d.category for d in app._registry.all()}
+    capacity = {sc.device_id: sc.capacity_kwh for sc in getattr(app, "_storage_constraints", [])
+                if sc.capacity_kwh}
+    batteries = set(capacity) | {sc.device_id for sc in getattr(app, "_storage_constraints", [])}
+    chargers = {i for i, c in category.items() if c == DeviceCategory.CHARGER}
+    thermal = {i for i, c in category.items() if c == DeviceCategory.THERMAL_LOAD}
+    consumption, heating = await _house_forecast(app, end - now)
+
+    flow_spans = [(f.timestep, f.timestep + timedelta(hours=f.hours or plan_step / _HOUR), f) for f in flows_ahead]
+    plan_starts = [f.timestep for f in flows_ahead]
+    if short:
+        plan_grid, plan_from = plan_starts, plan_starts[0]
+    else:
+        plan_from = _floor(plan_starts[0], _HOUR)
+        plan_grid = _grid(plan_from, plan_end, _HOUR)
+
+    def on_plan(points: Iterable[Span], how: str = "mean") -> list[Any]:
+        return _align(plan_grid, plan_end, list(points), how)  # type: ignore[arg-type]
+
+    by_step: dict[datetime, dict[str, float]] = defaultdict(lambda: defaultdict(float))
+    stored: dict[datetime, dict[str, float]] = defaultdict(dict)
+    for i in plan.intents:
+        if i.device_id in batteries:
+            by_step[i.timestep]["battery"] += i.power_kw
+            if i.stored_energy_kwh is not None:
+                stored[i.timestep][i.device_id] = i.stored_energy_kwh
+        elif i.device_id in chargers:
+            by_step[i.timestep]["mobility"] += max(i.power_kw, 0.0)
+        elif i.device_id in thermal:
+            by_step[i.timestep]["thermal"] += max(i.power_kw, 0.0)
+    total_capacity = sum(capacity.values())
+
+    def soc_of(levels: dict[str, float]) -> float | None:
+        if not total_capacity or set(capacity) - set(levels):
+            return None
+        return round(sum(levels[d] for d in capacity) / total_capacity * 100, 1)
+
+    def step(key: str) -> list[Span]:
+        return [(a, b, by_step.get(a, {}).get(key, 0.0)) for a, b, _f in flow_spans]
+
+    total = on_plan(consumption) if consumption else [None] * len(plan_grid)
+    heat_fc = on_plan(heating) if heating else [0.0] * len(plan_grid)
+    load = on_plan([(a, b, f.load_kw) for a, b, f in flow_spans])
+    thermal_kw = on_plan(step("thermal"))
+    household, heating_kw = _split_consumption(total, heat_fc, load, thermal_kw)
+    rows = _rows(
+        plan_grid,
+        solar_kw=on_plan([(a, b, f.pv_kw) for a, b, f in flow_spans]),
+        household_kw=household,
+        heating_cooling_kw=heating_kw,
+        mobility_kw=on_plan(step("mobility")),
+        battery_kw=on_plan(step("battery")),
+        soc_pct=on_plan([(a, b, soc_of(stored[a])) for a, b, _f in flow_spans if a in stored], "last"),
+        import_kw=on_plan([(a, b, f.grid_import_kw) for a, b, f in flow_spans]),
+        export_kw=on_plan([(a, b, f.grid_export_kw) for a, b, f in flow_spans]),
+    )
+    flags: dict[datetime, bool] = getattr(app, "_last_price_estimated_by_ts", {}) or {}
+    estimated = on_plan([(a, b, _estimated(flags, a)) for a, b, _f in flow_spans], "any")
+    _with_price(rows, on_plan([(a, b, f.import_price) for a, b, f in flow_spans]),
+                ["estimated" if e else "day_ahead" for e in estimated])
+    _with_prices(rows, {tid: on_plan(p[1]) for tid, p in own_prices.items()})
+    out["segments"].append({"kind": "plan", "start": _iso(plan_from), "end": _iso(plan_end),
+                            "step_minutes": int(plan_step / timedelta(minutes=1)) if short else 60, "rows": rows})
+
+    # ── outlook (mid): in its own steps ──
+    if outlook:
+        rows = []
+        for f in outlook:
+            hours_ = f.hours or 1.0
+            stop = f.timestep + timedelta(hours=hours_)
+
+            def at(points: list[Span], how: str = "mean", f: Any = f, stop: datetime = stop) -> Any:
+                return _align([f.timestep], stop, points, how)[0]
+
+            thermal_now = sum(max(kw, 0.0) for d, kw in f.device_kw.items() if d in thermal)
+            hh, hc = _split_consumption([at(consumption) if consumption else None],
+                                        [at(heating) if heating else 0.0], [f.load_kw], [thermal_now])
+            battery_kw = (sum(kw for d, kw in f.device_kw.items() if d in batteries)
+                          if any(d in batteries for d in f.device_kw) else f.storage_kw)
+            mobility = (sum(max(kw, 0.0) for d, kw in f.device_kw.items() if d in chargers)
+                        if any(d in chargers for d in f.device_kw) else sum(f.ev_kw.values()))
+            row: dict[str, Any] = {
+                "t": _iso(f.timestep), "hours": hours_, "solar_kw": f.pv_kw, "household_kw": hh[0],
+                "heating_cooling_kw": hc[0], "mobility_kw": _r(mobility), "battery_kw": _r(battery_kw),
+                "soc_pct": soc_of(f.stored_kwh), "import_kw": f.grid_import_kw, "export_kw": f.grid_export_kw,
+            }
+            _with_price([row], [f.import_price], "estimated")
+            _with_prices([row], {tid: [at(p[1])] for tid, p in own_prices.items()})
+            rows.append(row)
+        out["segments"].append({"kind": "outlook", "start": _iso(outlook[0].timestep), "end": _iso(outlook_end),
+                                "step_minutes": None, "rows": rows})
+    return _finish_house(out, HOUSE_COLUMNS)
+
+
+async def _measured(app: Any, begin: datetime, now: datetime, cut: datetime) -> list[tuple[dict[str, Any], float]]:
+    """The buckets of ``/api/energy`` in ``[begin, now)``, each with its
+    length in hours: before *cut* as that answers them (hourly over long
+    windows), from *cut* on in 5-minute buckets, since an hour is rolled up
+    only when it is over."""
+    cut = min(max(cut, begin), now)
+    out: list[tuple[dict[str, Any], float]] = []
+    for a, b in ((begin, cut), (cut, now)):
+        if b > a:
+            flows = await app._energy_flows(a, b)
+            hours = (flows.get("bucket_minutes") or 5) / 60.0
+            out += [(r, hours) for r in flows.get("series", [])]
+    return out
+
+
+def _split_consumption(
+    total: Sequence[float | None], heating_forecast: Sequence[float | None],
+    load: Sequence[float | None], thermal: Sequence[float | None],
+) -> tuple[list[float | None], list[float | None]]:
+    """The household and the heating and cooling ahead, per step: of the
+    expected consumption (*total*; the plan's inflexible *load* less its
+    planned *thermal* devices where there is no forecast) the part the
+    heating consumers are expected to draw is heating, the rest household;
+    the *thermal* devices the plan runs add to the heating."""
+    household: list[float | None] = []
+    heating: list[float | None] = []
+    for tot, fc, ld, th in zip(total, heating_forecast, load, thermal, strict=True):
+        planned = th or 0.0
+        if tot is None:
+            tot = None if ld is None else max(ld - planned, 0.0)
+        if tot is None:
+            household.append(None)
+            heating.append(_r(planned) if planned else None)
+            continue
+        part = min(fc or 0.0, tot)
+        household.append(_r(tot - part))
+        heating.append(_r(part + planned))
+    return household, heating
+
+
+async def _house_forecast(app: Any, horizon: timedelta) -> tuple[list[Span], list[Span]]:
+    """The expected consumption of the house (all consumption forecasts
+    summed) and the part of it the heating and cooling consumers are
+    expected to draw, as spans in kW."""
+    summed: dict[datetime, float] = defaultdict(float)
+    for p in (getattr(app, "_last_forecast_pts", None) or {}).get(ForecastQuantity.CONSUMPTION, []):
+        summed[p.timestamp.astimezone(UTC)] += float(p.value)
+    total = _by_gaps(list(summed.items()))
+    heating: list[Span] = []
+    specs = app._cfg.devices
+    relations = getattr(app, "_device_relations", None)
+    for device_id, provider in getattr(app, "_device_forecast_providers", {}).items():
+        if getattr(provider, "quantity", None) != ForecastQuantity.CONSUMPTION or relations is None:
+            continue
+        if relations(specs.get(device_id)).get("purpose") != "heating_cooling":
+            continue
+        points = await _consumer_forecast(app, device_id, horizon)
+        heating += points or []
+    if not heating:
+        return total, []
+    # Several heating consumers: their sum per step of the total.
+    stamps = sorted({a for a, _b, _v in heating} | {a for a, _b, _v in total})
+    if not stamps:
+        return total, []
+    last = max(b for _a, b, _v in heating)
+    grid = [t for t in stamps if t < last]
+    summed_heating: list[Span] = []
+    for k, t in enumerate(grid):
+        stop = grid[k + 1] if k + 1 < len(grid) else last
+        kw = sum(v for a, b, v in heating if a < stop and b > t and v is not None)
+        summed_heating.append((t, stop, kw))
+    return total, summed_heating
+
+
+def _own_tariffs(app: Any) -> dict[str, list[str]]:
+    """The tariffs loads are billed on apart from the house, with their devices."""
+    consumers = getattr(app, "_secondary_consumers", None)
+    return dict(consumers()) if consumers is not None else {}
+
+
+def _device_label(app: Any, device_id: str) -> str:
+    label = getattr(app, "_label", None)
+    return label(device_id) if label is not None else device_id
+
+
+def _with_prices(rows: list[dict[str, Any]], prices: dict[str, list[Any]]) -> None:
+    """The price of each tariff of its own, per row (``prices``)."""
+    if not prices:
+        return
+    for k, row in enumerate(rows):
+        row["prices"] = {tid: v[k] for tid, v in prices.items() if v[k] is not None}
+
+
+def _finish_house(out: dict[str, Any], columns: Sequence[str]) -> dict[str, Any]:
+    """Name the columns of the house timeline that have a value somewhere."""
+    rows = [r for s in out["segments"] for r in s["rows"]]
+    out["columns"] = [c for c in columns if any(r.get(c) is not None for r in rows)]
+    if "price" not in out["columns"]:
+        for row in rows:
+            row.pop("price", None)
+            row.pop("price_source", None)
+    return out

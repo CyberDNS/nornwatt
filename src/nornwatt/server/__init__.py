@@ -213,12 +213,14 @@ from .alerting import AlertService
 from .config_api import mount_config_api
 from .mcp_tools import mount_mcp_server
 from .remote_access import DEFAULT_TRUSTED_HOSTS, MCP_PATH, ApiAccessMiddleware
+from .self_test_api import SelfTestRunner, mount_self_test_api
 from .shutdown import ShutdownMiddleware
 from .support_api import mount_support_api
 from .timeline import (
     NoDevices,
     UnknownDevice,
     build_group_timeline,
+    build_house_timeline,
     build_timeline,
     plan_steps,
 )
@@ -288,6 +290,16 @@ def _float_or_none(value: Any) -> float | None:
         return float(value) if value is not None else None
     except (TypeError, ValueError):
         return None
+
+
+def _grid_by_tariff(flows: dict[tuple[str, str], float], hours: float) -> dict[str, float]:
+    """The grid energy of one bucket's *flows* (kWh) per tariff, as kW."""
+    out: dict[str, float] = defaultdict(float)
+    if hours > 0:
+        for (source, _sink), kwh in flows.items():
+            if source.startswith(GRID_PREFIX):
+                out[source[len(GRID_PREFIX):]] += kwh / hours
+    return {k: round(v, 4) for k, v in out.items()}
 
 
 def _as_utc(ts: datetime) -> datetime:
@@ -1027,6 +1039,9 @@ class Application:
         # Health checks and alerts (server/alerting.py): for the whole
         # process, across config reloads.
         self._alerts = AlertService(self)
+        # Device self-test (server/self_test_api.py): one at a time, across
+        # config reloads.
+        self._self_tests = SelfTestRunner(self)
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -1144,6 +1159,19 @@ class Application:
                 if ha.supervisor else {"source": "config", "label": ha.url}
             ),
         }
+
+    def _under_test(self) -> dict[str, Any]:
+        """Devices the control loop sends a self-test's setpoint to."""
+        loop = getattr(self, "_control_loop", None)
+        return loop.overrides if loop is not None else {}
+
+    @property
+    def self_tests(self) -> SelfTestRunner:
+        """The device self-test runner (``server/self_test_api.py``)."""
+        runner = getattr(self, "_self_tests", None)
+        if runner is None:
+            runner = self._self_tests = SelfTestRunner(self)
+        return runner
 
     def _start_loops(self) -> None:
         if self._config_problems:
@@ -1499,6 +1527,7 @@ class Application:
         """Cancel all running tasks and close the storage backend."""
         api_task = next((t for t in self.tasks if t.get_name() == "api"), None)
         loops = [t for t in self.tasks if t is not api_task]
+        await self.self_tests.cancel()
         for task in loops:
             task.cancel()
         if loops:
@@ -1648,6 +1677,7 @@ class Application:
 
     async def _stop_runtime(self) -> None:
         """Stop the loops and everything built from the configuration."""
+        await self.self_tests.cancel()
         for task in self._runtime_tasks:
             task.cancel()
         await asyncio.gather(*self._runtime_tasks, return_exceptions=True)
@@ -2661,8 +2691,10 @@ class Application:
     async def _control_task(self) -> None:
         """Send setpoints on every control tick based on the active plan."""
         await self._first_poll_done.wait()  # ensure registry and plan are ready
-        # Whatever a previous run left behind (a crash during a forced charge)
-        # ends here; the first control tick commands the devices again.
+        # Whatever a previous run left behind (a crash during a forced charge
+        # or a self-test) ends here; the first control tick commands the
+        # devices again.
+        await self.self_tests.recover()
         await self._release_devices()
 
         last = time.monotonic()
@@ -3202,6 +3234,11 @@ class Application:
                 if (st := device_states.get(sc.device_id)) is not None
                 and st.forced_charge_w is not None
             ),
+            # A battery under a self-test: the uncontrolled one does the same.
+            mirrored=frozenset(
+                sc.device_id for sc in self._storage_constraints
+                if sc.device_id in self._under_test()
+            ),
             devices={
                 tc.device_id: DeviceLive(
                     power_kw=power_kw(tc.device_id),
@@ -3591,6 +3628,10 @@ class Application:
                         b for b, kwh in ((old.get("detail") or {}).get("forced") or {}).items()
                         if kwh and kwh > 0
                     ) | own_charge.get(slot_start(start, step), frozenset()),
+                    mirrored=frozenset(
+                        b for b, kwh in ((old.get("detail") or {}).get("mirrored") or {}).items()
+                        if kwh and kwh > 0
+                    ),
                 ))
             if not buckets:
                 return
@@ -5210,6 +5251,23 @@ class Application:
             except (NoDevices, ValueError) as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from None
 
+        @api.get("/api/timeline/house")
+        async def get_house_timeline(view: str = "short") -> dict:
+            """The whole house on one time axis (the Home page), in the
+            segments of ``/api/devices/{id}/timeline``: per step the solar
+            production (``solar_kw``), the consumption by what it is for
+            (``household_kw``, ``heating_cooling_kw``, ``mobility_kw``), the
+            batteries together (``battery_kw``, + = charging; ``soc_pct``),
+            the grid (``import_kw``, ``export_kw``) and the default tariff's
+            ``price`` with its ``price_source``; a tariff a load is billed on
+            apart from the house adds its price per row (``prices``, named in
+            ``tariffs``).  The long view is energy per local day (``*_kwh``,
+            the batteries as ``charge_kwh`` / ``discharge_kwh``)."""
+            try:
+                return await build_house_timeline(self, view, datetime.now(UTC))
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from None
+
         @api.get("/api/devices/energy")
         async def get_device_energy(
             hours: float | None = None,
@@ -5304,6 +5362,9 @@ class Application:
 
         # ── Support bundles (server/support_api.py) ─────────────────────
         mount_support_api(api, self)
+
+        # ── Device self-test (server/self_test_api.py) ──────────────────
+        mount_self_test_api(api, self)
 
         # ── EV charging targets ────────────────────────────────────────
 
@@ -5525,6 +5586,8 @@ class Application:
                     "label": self._label(sc.device_id),
                     "category": "battery",
                     "capacity_kwh": sc.capacity_kwh,
+                    "max_charge_kw": sc.max_charge_kw,
+                    "max_discharge_kw": sc.max_discharge_kw,
                     "min_soc_pct": sc.min_soc_pct,
                     "max_soc_pct": sc.max_soc_pct,
                     "soc_pct": soc_pct,
@@ -6521,8 +6584,14 @@ class Application:
                     "solar_kw": round(b.solar_kw, 4),
                     "soc_pct": None if b.soc_pct is None else round(b.soc_pct, 1),
                     "purposes_kw": {k: round(v, 4) for k, v in b.purposes_kw.items()},
+                    # The batteries (+ = charging) and the grid connection.
+                    "battery_kw": round(m.battery_kw, 4),
+                    "import_kw": round(max(m.grid_kw, 0.0), 4),
+                    "export_kw": round(max(-m.grid_kw, 0.0), 4),
+                    # What came from the grid at each tariff (kW).
+                    "imports_kw": _grid_by_tariff(b.flows, m.hours),
                 }
-                for b in summary.series
+                for m, b in zip(buckets, summary.series, strict=True)
             ],
             "totals": {
                 "solar_kwh": round(summary.solar_kwh, 3),
