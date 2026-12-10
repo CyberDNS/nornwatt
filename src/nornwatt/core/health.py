@@ -178,6 +178,9 @@ class HealthSnapshot:
     failsafe: dict[str, Any] | None = None
     planning: PlanningHealth | None = None
     """``None``: nothing is planned (configuration needed)."""
+    under_test: frozenset[str] = frozenset()
+    """Devices under a self-test (``core/self_test.py``): the test judges
+    them, not the "does not follow" check."""
 
 
 def _minutes(seconds: float) -> str:
@@ -314,7 +317,8 @@ class HealthChecks:
         if not snapshot.commanding:
             return []
         findings = []
-        controls = {c.device_id: c for c in snapshot.controls}
+        controls = {c.device_id: c for c in snapshot.controls
+                    if c.device_id not in snapshot.under_test}
 
         def finding(device_id: str, label: str, message: str) -> Finding:
             return Finding(
@@ -329,6 +333,8 @@ class HealthChecks:
 
         # Entities written through Home Assistant that show another value.
         for d in snapshot.devices:
+            if d.device_id in snapshot.under_test:
+                continue
             refused = [a for a in d.actuators if a.get("followed") is False]
             if not refused:
                 continue

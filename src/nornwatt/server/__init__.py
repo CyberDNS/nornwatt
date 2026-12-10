@@ -213,6 +213,7 @@ from .alerting import AlertService
 from .config_api import mount_config_api
 from .mcp_tools import mount_mcp_server
 from .remote_access import DEFAULT_TRUSTED_HOSTS, MCP_PATH, ApiAccessMiddleware
+from .self_test_api import SelfTestRunner, mount_self_test_api
 from .shutdown import ShutdownMiddleware
 from .support_api import mount_support_api
 from .timeline import (
@@ -1027,6 +1028,9 @@ class Application:
         # Health checks and alerts (server/alerting.py): for the whole
         # process, across config reloads.
         self._alerts = AlertService(self)
+        # Device self-test (server/self_test_api.py): one at a time, across
+        # config reloads.
+        self._self_tests = SelfTestRunner(self)
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -1144,6 +1148,19 @@ class Application:
                 if ha.supervisor else {"source": "config", "label": ha.url}
             ),
         }
+
+    def _under_test(self) -> dict[str, Any]:
+        """Devices the control loop sends a self-test's setpoint to."""
+        loop = getattr(self, "_control_loop", None)
+        return loop.overrides if loop is not None else {}
+
+    @property
+    def self_tests(self) -> SelfTestRunner:
+        """The device self-test runner (``server/self_test_api.py``)."""
+        runner = getattr(self, "_self_tests", None)
+        if runner is None:
+            runner = self._self_tests = SelfTestRunner(self)
+        return runner
 
     def _start_loops(self) -> None:
         if self._config_problems:
@@ -1499,6 +1516,7 @@ class Application:
         """Cancel all running tasks and close the storage backend."""
         api_task = next((t for t in self.tasks if t.get_name() == "api"), None)
         loops = [t for t in self.tasks if t is not api_task]
+        await self.self_tests.cancel()
         for task in loops:
             task.cancel()
         if loops:
@@ -1648,6 +1666,7 @@ class Application:
 
     async def _stop_runtime(self) -> None:
         """Stop the loops and everything built from the configuration."""
+        await self.self_tests.cancel()
         for task in self._runtime_tasks:
             task.cancel()
         await asyncio.gather(*self._runtime_tasks, return_exceptions=True)
@@ -2661,8 +2680,10 @@ class Application:
     async def _control_task(self) -> None:
         """Send setpoints on every control tick based on the active plan."""
         await self._first_poll_done.wait()  # ensure registry and plan are ready
-        # Whatever a previous run left behind (a crash during a forced charge)
-        # ends here; the first control tick commands the devices again.
+        # Whatever a previous run left behind (a crash during a forced charge
+        # or a self-test) ends here; the first control tick commands the
+        # devices again.
+        await self.self_tests.recover()
         await self._release_devices()
 
         last = time.monotonic()
@@ -3202,6 +3223,11 @@ class Application:
                 if (st := device_states.get(sc.device_id)) is not None
                 and st.forced_charge_w is not None
             ),
+            # A battery under a self-test: the uncontrolled one does the same.
+            mirrored=frozenset(
+                sc.device_id for sc in self._storage_constraints
+                if sc.device_id in self._under_test()
+            ),
             devices={
                 tc.device_id: DeviceLive(
                     power_kw=power_kw(tc.device_id),
@@ -3591,6 +3617,10 @@ class Application:
                         b for b, kwh in ((old.get("detail") or {}).get("forced") or {}).items()
                         if kwh and kwh > 0
                     ) | own_charge.get(slot_start(start, step), frozenset()),
+                    mirrored=frozenset(
+                        b for b, kwh in ((old.get("detail") or {}).get("mirrored") or {}).items()
+                        if kwh and kwh > 0
+                    ),
                 ))
             if not buckets:
                 return
@@ -5304,6 +5334,9 @@ class Application:
 
         # ── Support bundles (server/support_api.py) ─────────────────────
         mount_support_api(api, self)
+
+        # ── Device self-test (server/self_test_api.py) ──────────────────
+        mount_self_test_api(api, self)
 
         # ── EV charging targets ────────────────────────────────────────
 

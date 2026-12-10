@@ -557,6 +557,65 @@ def _forced_charge(live: LiveSituation, device_id: str) -> bool:
     return state is not None and state.forced_charge_w is not None
 
 
+#: Display mode of a device under a self-test (``ControlLoop.set_override``).
+SELF_TEST_MODE = "self_test"
+
+
+@dataclass(frozen=True)
+class Override:
+    """A setpoint the control loop sends a device instead of the plan's
+    (the device self-test, ``core/self_test.py``)."""
+
+    setpoint_w: float
+    behaviour: Behaviour
+    token: int = 0
+    """Identifies the request; returned with ``ControlLoop.override_sent``."""
+
+
+@dataclass(frozen=True)
+class OverrideSent:
+    """What a tick made of an override: the setpoint after the grid limit
+    and the power charges (None: no command), and when."""
+
+    token: int
+    setpoint_w: float | None
+    at: datetime
+
+
+class _OverrideCurtail:
+    """Grid limit participant for a device under an override: the setpoint
+    is what it draws; curtailing lowers a charge (a charger to 0 W below its
+    minimum, an on/off load to off), never into discharge."""
+
+    def __init__(self, contributor: Any) -> None:
+        self._c = contributor
+
+    @property
+    def device_id(self) -> str:
+        return self._c.device_id
+
+    @property
+    def is_ev(self) -> bool:
+        return bool(getattr(self._c, "is_ev", False))
+
+    def expected_draw_w(self, setpoint_w: float, live: LiveSituation) -> float | None:
+        return setpoint_w
+
+    def curtail_setpoint_w(
+        self, setpoint_w: float, reduce_by_w: float, live: LiveSituation
+    ) -> float:
+        if setpoint_w <= 0.0:
+            return setpoint_w
+        new_w = max(0.0, setpoint_w - reduce_by_w)
+        if isinstance(self._c, StorageControlContributor):
+            return new_w
+        asset = getattr(self._c, "asset", None)
+        if asset is not None:
+            min_w = max(asset.min_charge_kw * 1000.0, 1.0)
+            return new_w if new_w >= min_w else 0.0
+        return 0.0  # on/off
+
+
 # ──────────────────────────────────────────────────────────────────────────────
 # ControlLoop
 # ──────────────────────────────────────────────────────────────────────────────
@@ -628,6 +687,32 @@ class ControlLoop:
         self._slot_energy: dict[str, _SlotEnergy] = {}
         # Devices whose last command failed (logged once until it works again).
         self._failing: set[str] = set()
+        # Setpoints sent instead of the plan's (device self-test) and what
+        # the last tick made of them.
+        self._overrides: dict[str, Override] = {}
+        self.override_sent: dict[str, OverrideSent] = {}
+
+    # ------------------------------------------------------------------
+    # Overrides (device self-test, core/self_test.py)
+    # ------------------------------------------------------------------
+
+    def set_override(
+        self, device_id: str, setpoint_w: float, behaviour: Behaviour | str, token: int = 0,
+    ) -> None:
+        """Send *setpoint_w* to *device_id* from the next tick on, instead of
+        what the plan asks — also when the device is observed.  The other
+        batteries are planned without it; the grid limit and the power
+        charges still hold it down."""
+        self._overrides[device_id] = Override(setpoint_w, Behaviour(behaviour), token)
+
+    def clear_override(self, device_id: str) -> None:
+        """Back to the plan (the caller releases the device)."""
+        self._overrides.pop(device_id, None)
+        self.override_sent.pop(device_id, None)
+
+    @property
+    def overrides(self) -> dict[str, Override]:
+        return dict(self._overrides)
 
     # ------------------------------------------------------------------
     # Plan management
@@ -738,6 +823,11 @@ class ControlLoop:
             for device_id, setpoint_w, _mode, intent in rows
         }
         self._remember(rows, live)
+        for device_id, ov in self._overrides.items():
+            if device_id in setpoints:
+                self.override_sent[device_id] = OverrideSent(
+                    ov.token, setpoints[device_id][0] if send_commands else None, live.timestamp,
+                )
         if not send_commands:
             self.last_setpoints = {}
             self.last_behaviours = {}
@@ -746,7 +836,8 @@ class ControlLoop:
             setpoint_w, intent = setpoints[contributor.device_id]
 
             if (setpoint_w is not None and send_commands
-                    and contributor.device_id not in observed):
+                    and (contributor.device_id not in observed
+                         or contributor.device_id in self._overrides)):
                 device = registry.get(contributor.device_id)
                 if device is not None:
                     await self._send(device, contributor.device_id, setpoint_w,
@@ -869,12 +960,25 @@ class ControlLoop:
         by_id = {c.device_id: c for c in self._contributors}
         out: dict[str, Behaviour | None] = {}
         for did, sp, _mode, intent in rows:
+            ov = self._overrides.get(did)
+            if ov is not None:
+                out[did] = self._override_behaviour(ov, sp, by_id.get(did))
+                continue
             behaviour_for = getattr(by_id.get(did), "behaviour_for", None)
             out[did] = (
                 behaviour_for(sp, intent, live, curtailed=did in curtailed)
                 if behaviour_for is not None and sp is not None else None
             )
         return out
+
+    @staticmethod
+    def _override_behaviour(ov: Override, sp: float | None, contributor: Any) -> Behaviour | None:
+        """The override's behaviour; held down to 0 W, hold (a battery) or stop."""
+        if sp is None:
+            return None
+        if abs(sp - ov.setpoint_w) <= 1.0 or abs(sp) > 0.5:
+            return ov.behaviour
+        return Behaviour.HOLD if isinstance(contributor, StorageControlContributor) else Behaviour.STOP
 
     # ------------------------------------------------------------------
     # Helpers
@@ -903,8 +1007,11 @@ class ControlLoop:
         # counted on that charge is not carried out by Nornwatt once the
         # device has stopped: the battery is idle until the next plan.
         forced_ids: set[str] = set()
+        # A device under a self-test gets its override; the other batteries
+        # are planned without it, and its power is load like any other.
+        override_ids = set(self._overrides)
         for c in self._contributors:
-            if not isinstance(c, StorageControlContributor):
+            if not isinstance(c, StorageControlContributor) or c.device_id in override_ids:
                 continue
             intent = intents[c.device_id]
             if _forced_charge(live, c.device_id):
@@ -919,7 +1026,7 @@ class ControlLoop:
         live.ev_pv_planned_ids = {
             c.device_id
             for c in self._contributors
-            if getattr(c, "is_ev", False)
+            if getattr(c, "is_ev", False) and c.device_id not in override_ids
             # Not for a car that is only expected (the plan's expected session).
             and getattr(c, "car_present", True)
             and (i := intents[c.device_id]) is not None
@@ -969,13 +1076,22 @@ class ControlLoop:
             and live.device_states[c.device_id].power_w is not None
             and live.device_states[c.device_id].power_w > 0
         )
-        effective_grid_w = grid_ref_w + current_discharge_w - current_charge_w
+        # A battery under a self-test counts at its test setpoint: its
+        # discharge covers that much of the load, so the other batteries
+        # step back for it (one that only discharges to cover the load has
+        # nothing to discharge into otherwise); its charge is no load for
+        # them to cover.
+        override_discharge_w = sum(
+            min(0.0, ov.setpoint_w) for did, ov in self._overrides.items()
+            if any(c.device_id == did for c in storage_contributors)
+        )
+        effective_grid_w = grid_ref_w + current_discharge_w - current_charge_w + override_discharge_w
 
         storage_inputs: list[StorageSliceInput] = []
         for contributor in self._contributors:
             if not isinstance(contributor, StorageControlContributor):
                 continue
-            if contributor.device_id in forced_ids:
+            if contributor.device_id in forced_ids or contributor.device_id in override_ids:
                 continue
             intent = intents[contributor.device_id]
             planned_w = (intent.power_kw * 1000.0) if intent is not None else 0.0
@@ -992,7 +1108,8 @@ class ControlLoop:
             # PV surplus, and dropping the plan for it switched the discharge
             # off for a tick (and, repeated, on and off).
             export_allowed = intent.export_allowed if intent is not None else False
-            base_grid_w = live.grid_power_w + current_discharge_w - current_charge_w
+            base_grid_w = (live.grid_power_w + current_discharge_w - current_charge_w
+                           + override_discharge_w)
             if intent is not None and intent.power_kw < -0.001 and base_grid_w < -1.0 and not export_allowed:
                 planned_w = 0.0
 
@@ -1056,7 +1173,7 @@ class ControlLoop:
         # supplying 1 kW and the heat pump is using 2 kW, grid import is only
         # 1 kW — but the house load is 3 kW, so we can safely discharge up to
         # 3 kW total without pushing anything back to the grid.
-        remaining_import_w = max(0.0, grid_ref_w + current_discharge_w)
+        remaining_import_w = max(0.0, grid_ref_w + current_discharge_w + override_discharge_w)
 
         result: list[tuple[str, float | None, str, ControlIntent | None]] = []
         for contributor in self._contributors:
@@ -1066,6 +1183,13 @@ class ControlLoop:
                 and isinstance(contributor._constraints, ThresholdConstraints)
             )
             mode = "no_plan" if intent is None else intent_display_mode(intent, is_threshold=is_threshold)
+
+            ov = self._overrides.get(contributor.device_id)
+            if ov is not None:
+                if isinstance(contributor, StorageControlContributor):
+                    self._last_storage_setpoints_w[contributor.device_id] = ov.setpoint_w
+                result.append((contributor.device_id, ov.setpoint_w, SELF_TEST_MODE, intent))
+                continue
 
             if contributor.device_id in forced_ids:
                 self._last_storage_setpoints_w[contributor.device_id] = 0.0
@@ -1144,9 +1268,13 @@ class ControlLoop:
         if not guards:
             return rows
         limited: dict[str, float | None] = {did: sp for did, sp, _m, _i in rows}
+        participants = [
+            _OverrideCurtail(c) if c.device_id in self._overrides else c
+            for c in self._contributors
+        ]
         for guard in guards:
             limited = guard.apply(
-                limited, list(self._contributors), live, previous=self.last_setpoints,
+                limited, participants, live, previous=self.last_setpoints,
             )
         out: list[tuple[str, float | None, str, ControlIntent | None]] = []
         storage_ids = {

@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { setDeviceControl } from '../api.js'
+import { fetchSelfTest, setDeviceControl } from '../api.js'
 import { Switch } from '@/components/ui/switch'
 import { useProjectedSavings } from '../composables/useProjectedSavings'
 import { fmtDate } from '../lib/format'
+import { handOverNote } from '../lib/selfTest'
 
 // Observe mode (issue #134): whether Nornwatt controls this device or
 // only observes it, with a switch to change it and, while observing, what
@@ -27,15 +28,23 @@ const observing = computed(() => props.control === 'observe')
 const asking = ref<string | null>(null)   // the mode waiting for confirmation
 const saving = ref(false)
 const errors = ref<string[]>([])
+// Handing over: what the last self-test says (untested, failed).
+const testNote = ref<string | null>(null)
 
 const saving_eur = computed(() => ofGroup(props.group))
 const since = computed(() => projected.value?.since
   ? fmtDate(projected.value.since) : null)
 const eur = (v: number) => `${v < -0.005 ? '−' : v > 0.005 ? '+' : ''}${Math.abs(v).toFixed(2)} €`
 
-function ask(on: boolean) {
+async function ask(on: boolean) {
   errors.value = []
+  testNote.value = null
   asking.value = on ? 'active' : 'observe'
+  if (on) {
+    try {
+      testNote.value = handOverNote(await fetchSelfTest(props.deviceId))
+    } catch { /* hand over without the note */ }
+  }
 }
 async function confirm() {
   if (!asking.value) return
@@ -88,6 +97,9 @@ async function confirm() {
         Nornwatt stops sending commands and hands the device back to its own logic right
         away. It keeps planning it and shows what control would have saved.
       </p>
+      <p v-if="asking === 'active' && testNote" class="test-note" data-testid="control-test-note">
+        {{ testNote }}
+      </p>
       <ul v-if="errors.length" class="ev-error">
         <li v-for="e in errors" :key="e">{{ e }}</li>
       </ul>
@@ -103,4 +115,5 @@ async function confirm() {
 
 <style scoped>
 .confirm { margin-top: .75rem; display: flex; flex-direction: column; gap: .6rem; font-size: .875rem; }
+.test-note { color: var(--warning, inherit); font-weight: 500; }
 </style>

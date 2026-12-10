@@ -80,6 +80,9 @@ class HistoryBucket:
     forced_charge: frozenset[str] = frozenset()
     """Batteries that charged on their own in the bucket's slot, as recorded
     (``SavingsSlot.forced_kwh``)."""
+    mirrored: frozenset[str] = frozenset()
+    """Batteries under a device self-test in the bucket's slot, as recorded
+    (``SavingsSlot.mirrored_kwh``)."""
 
 
 @dataclass(frozen=True)
@@ -200,6 +203,7 @@ def rebuild_slots(
             devices={d: real for d, (real, _unc) in b.devices.items()},
             uncontrolled_devices={d: unc for d, (_real, unc) in b.devices.items()},
             forced_charge=b.forced_charge,
+            mirrored=b.mirrored,
         )
 
     for b in buckets:

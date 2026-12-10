@@ -59,7 +59,7 @@ SECTIONS: tuple[Section, ...] = (
     Section("system", "System", "Version, installation type, Python and Home Assistant versions, "
             "configuration state."),
     Section("devices", "Devices", "Each device's id, category, plugin type and capabilities "
-            "(no hosts or credentials)."),
+            "(no hosts or credentials), and the last self-test of each device."),
     Section("config", "Configuration", "config.yaml without secrets, hosts, coordinates and keys."),
     Section("status", "Current state", "Live values, setpoints and the optimizer's inputs at the "
             "time the bundle is made."),
@@ -165,6 +165,10 @@ async def collect(
             | {"id": a.device_id(d.id)}
             for d in devices
         ]))
+        # Device self-tests: the running one and the last result per device.
+        self_tests = await fetch("/api/self-tests", None)
+        if self_tests is not None:
+            files["self_tests.json"] = _json(a.data(self_tests))
 
     if "config" in want and config is not None:
         files["config.yaml"] = yaml.safe_dump(

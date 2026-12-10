@@ -175,11 +175,18 @@ def _group(ids: list[str], view: str) -> dict:
 def _timeline_first(pg) -> None:
     """The timeline is the first thing on the page, above Now."""
     sync_api.expect(pg.get_by_test_id("device-timeline")).to_be_visible()
-    order = pg.evaluate(
-        "[...document.querySelectorAll('[data-testid^=\"section-\"], [data-testid=device-timeline]')]"
-        ".map(e => e.dataset.testid)"
-    )
-    assert order == ["device-timeline", "section-now", "section-future", "section-past"], order
+    query = ("[...document.querySelectorAll('[data-testid^=\"section-\"], [data-testid=device-timeline]')]"
+             ".map(e => e.dataset.testid)")
+    expected = ["device-timeline", "section-now", "section-future", "section-past"]
+    # The page may still be rendering (or re-rendering for the first status):
+    # wait for the sections, then say what is there if they never come.
+    try:
+        pg.wait_for_function(f"JSON.stringify({query}) === {json.dumps(json.dumps(expected))}",
+                             timeout=15_000)
+    except sync_api.TimeoutError:
+        pass
+    order = pg.evaluate(query)
+    assert order == expected, order
     # No other chart of its own: no history, no group charts, no plan charts in Future.
     for gone in ("device-history", "purpose-history", "purpose-forecast"):
         sync_api.expect(pg.get_by_test_id(gone)).to_have_count(0)
