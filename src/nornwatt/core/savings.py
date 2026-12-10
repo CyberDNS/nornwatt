@@ -85,6 +85,10 @@ Device behaviour both houses share
   it would do the same without Nornwatt, so the uncontrolled battery charges
   the same energy in the same intervals, and what that charge costs is no
   loss against the uncontrolled house.
+* A battery under a device self-test (``core/self_test.py``) is *mirrored*:
+  the uncontrolled battery charges and discharges exactly what the real one
+  does (``LiveSample.mirrored``), so the test's energy is neither a saving
+  nor a loss.
 * Both houses run on the same battery efficiency: the learned one once it is
   in use (``efficiency: learned`` and a confident estimate), else the
   configured one.  The real house's losses are what the SoC readings show,
@@ -572,6 +576,10 @@ class LiveSample:
     """Batteries charging on their own in this interval, whatever they are
     sent (``DeviceState.forced_charge_w``): the uncontrolled battery charges
     the same."""
+    mirrored: AbstractSet[str] = frozenset()
+    """Batteries under a device self-test in this interval: the uncontrolled
+    battery charges and discharges the same AC energy as the real one, and
+    nothing else (``SavingsSlot.mirrored_kwh``)."""
     uncontrolled_devices: Mapping[str, DeviceLive] | None = None
     """Replay only (``core/savings_rebuild``): what the uncontrolled
     thermostat of each threshold device did, as recorded.  Given, the
@@ -617,6 +625,10 @@ class SavingsSlot:
     forced_kwh: dict[str, float] = field(default_factory=dict)
     """Per battery: energy it charged on its own in the slot (AC kWh, see
     ``LiveSample.forced_charge``), mirrored onto the uncontrolled battery."""
+    mirrored_kwh: dict[str, float] = field(default_factory=dict)
+    """Per battery: energy it moved under a device self-test in the slot (AC
+    kWh charged plus discharged, see ``LiveSample.mirrored``), done the same
+    by the uncontrolled battery."""
 
     @property
     def saving(self) -> float:
@@ -941,9 +953,12 @@ class SavingsTracker:
         charge: dict[str, float] = {}
         discharge: dict[str, float] = {}
         forced: dict[str, float] = {}
+        mirrored: dict[str, float] = {}
         flex_kwh = 0.0
         for device_id, sc in self._batteries.items():
             kw = sample.storage_kw.get(device_id, 0.0)
+            if device_id in sample.mirrored:
+                mirrored[device_id] = 0.0   # idle in both houses unless it moves
             if abs(kw) * 1000.0 <= sc.standby_w:
                 continue  # standby draw: household load in both houses
             kwh = kw * hours
@@ -951,13 +966,18 @@ class SavingsTracker:
             if kwh > 0:
                 charge[device_id] = kwh
                 stored = sample.stored_kwh.get(device_id)
-                if device_id in sample.forced_charge:
+                if device_id in sample.mirrored:
+                    pass
+                elif device_id in sample.forced_charge:
                     forced[device_id] = kwh
                     slot.forced_kwh[device_id] = slot.forced_kwh.get(device_id, 0.0) + kwh
                 elif stored is not None and stored < sc.capacity_kwh * sc.min_soc_pct / 100.0 - 1e-6:
                     forced[device_id] = kwh
             else:
                 discharge[device_id] = -kwh
+            if device_id in sample.mirrored:
+                mirrored[device_id] = kwh
+                slot.mirrored_kwh[device_id] = slot.mirrored_kwh.get(device_id, 0.0) + abs(kwh)
         real_ev: dict[str, float] = {}
         for device_id, ev in sample.ev.items():
             if ev.plugged:
@@ -981,7 +1001,8 @@ class SavingsTracker:
         self._update_sessions(sample, previous)
         u_dev = self._step_devices(sample, previous, hours)
         u_charge, u_discharge, u_ev, u_churn = self._simulate(
-            sample, household, forced, hours, extra_load=sum(u_dev.values())
+            sample, household, forced, hours, extra_load=sum(u_dev.values()),
+            mirrored=mirrored,
         )
         unc = _house_costs(
             household, secondary, *prices, self._batteries, self.state.unc,
@@ -990,7 +1011,7 @@ class SavingsTracker:
         )
         real.cost += self._self_consume(self.state.real, hours)
         unc.cost += self._self_consume(self.state.unc, hours)
-        for device_id in sample.forced_charge:
+        for device_id in sample.forced_charge | sample.mirrored:
             # What a charge of the device's own did not fit into the
             # uncontrolled battery is paid for and stored nowhere.
             sc, u_led = self._batteries.get(device_id), self.state.unc.get(device_id)
@@ -1236,13 +1257,18 @@ class SavingsTracker:
         forced: Mapping[str, float],
         hours: float,
         extra_load: float = 0.0,
+        mirrored: Mapping[str, float] | None = None,
     ) -> tuple[dict[str, float], dict[str, float], dict[str, float], float]:
         """Flows of the uncontrolled house for one interval (AC kWh), and the
         energy bought and fed in at the same time by regulating batteries.
 
         *extra_load*: energy of the uncontrolled threshold devices — ordinary
         load, covered by PV before the batteries charge.
+
+        *mirrored*: AC energy per battery under a self-test (+ charge,
+        − discharge): the uncontrolled battery does the same and nothing else.
         """
+        mirrored = mirrored or {}
         churn = 0.0
 
         def left_at_meter(import_w: float, export_w: float) -> tuple[float, float]:
@@ -1278,10 +1304,28 @@ class SavingsTracker:
                 # full battery (``tick`` drops what does not fit).
                 take = kwh if device_id in sample.forced_charge else min(kwh, room(device_id))
                 charge[device_id] = charge.get(device_id, 0.0) + take
+        # A battery under a self-test does what the real one does: a charge
+        # is drawn the same (what does not fit is dropped after the
+        # interval), a discharge as far as the uncontrolled battery holds it.
+        mirrored_out = 0.0
+        for device_id, kwh in mirrored.items():
+            if device_id not in led:
+                continue
+            if kwh > 0:
+                charge[device_id] = charge.get(device_id, 0.0) + kwh
+            elif kwh < 0:
+                sc = self._batteries[device_id]
+                usable = max(0.0, led[device_id].stored_kwh - sc.capacity_kwh * sc.min_soc_pct / 100.0)
+                give = min(-kwh, sc.ac_from_stored_kwh(usable, hours))
+                if give > 0:
+                    discharge[device_id] = give
+                    mirrored_out += give
 
         surplus = max(0.0, -(household + extra_load))
         if sample.pv_kw is not None:
             surplus = min(surplus, max(0.0, sample.pv_kw) * hours)
+        # A mirrored charge takes the surplus first, as it does in the real house.
+        surplus = max(0.0, surplus - sum(kwh for kwh in mirrored.values() if kwh > 0))
         secondary_kwh = sum(max(0.0, kw) * hours for kw, _ in sample.secondary)
         end = sample.timestamp
 
@@ -1339,7 +1383,7 @@ class SavingsTracker:
         # load (heat pump) takes is gone for it.
         site_surplus = max(0.0, surplus - secondary_kwh)
         for device_id, sc in self._batteries.items():
-            if device_id not in led or surplus <= 1e-12:
+            if device_id not in led or device_id in mirrored or surplus <= 1e-12:
                 continue
             avail = min(surplus, site_surplus) if sc.own_meter == "grid_connection" else surplus
             # Regulating, it leaves part of the surplus at the meter.  (Taking
@@ -1362,11 +1406,12 @@ class SavingsTracker:
         # Deficit of the zone (household + cars): batteries discharge.  One
         # regulating on the grid connection point also covers what the
         # separately billed loads still draw there.
-        zone = household + extra_load + sum(charge.values()) + sum(ev_kwh.values())
+        zone = (household + extra_load + sum(charge.values()) + sum(ev_kwh.values())
+                - mirrored_out)
         deficit = max(0.0, zone)
         behind = max(0.0, secondary_kwh - max(0.0, -zone))
         for device_id, sc in self._batteries.items():
-            if device_id not in led or charge.get(device_id, 0.0) > 0:
+            if device_id not in led or device_id in mirrored or charge.get(device_id, 0.0) > 0:
                 continue
             want = deficit + (behind if sc.own_meter == "grid_connection" else 0.0)
             if want <= 1e-12:

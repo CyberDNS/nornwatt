@@ -133,6 +133,13 @@ export const reloadConfig = () => configCall('/api/config/reload', { method: 'PO
 // Observe mode (#134): 'observe' | 'active', written to config.yaml and applied at once.
 export const setDeviceControl = (id, control) =>
   configCall(`/api/config/devices/${encodeURIComponent(id)}/control`, _json('PUT', { control }))
+// Device self-test (#218): the running test and the last results; start
+// (switchOk: a switch / thermal load may be switched on and off) and stop.
+export const fetchSelfTest = (id) => call(`/api/devices/${encodeURIComponent(id)}/self-test`)
+export const startSelfTest = (id, switchOk = false) =>
+  configCall(`/api/devices/${encodeURIComponent(id)}/self-test`, _json('POST', { switch_ok: switchOk }))
+export const stopSelfTest = (id) =>
+  configCall(`/api/devices/${encodeURIComponent(id)}/self-test`, { method: 'DELETE' })
 // config.yaml as text (the editor of last resort, also when it is not valid YAML).
 export const fetchConfigText = () => configCall('/api/config/text')
 export const saveConfigText = (text, revision) =>

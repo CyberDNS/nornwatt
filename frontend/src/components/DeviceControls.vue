@@ -3,6 +3,7 @@ import type { Ref } from 'vue'
 import type { Status } from '../composables/usePowerFlow'
 import { computed, inject } from 'vue'
 import DeviceControl from './DeviceControl.vue'
+import DeviceSelfTest from './DeviceSelfTest.vue'
 
 // The observe/active switches that concern one device (issue #134): its own
 // when Nornwatt commands it, else those of the devices it is
@@ -33,9 +34,12 @@ const targets = computed(() => {
 </script>
 
 <template>
-  <DeviceControl
-    v-for="t in targets" :key="t.id"
-    :device-id="t.id" :control="t.control" :group="t.group" :via="t.via"
-    @changed="emit('changed')"
-  />
+  <template v-for="t in targets" :key="t.id">
+    <DeviceControl
+      :device-id="t.id" :control="t.control" :group="t.group" :via="t.via"
+      @changed="emit('changed')"
+    />
+    <!-- The self-test is on the page of the device it tests. -->
+    <DeviceSelfTest v-if="!t.via" :device-id="t.id" @changed="emit('changed')" />
+  </template>
 </template>
