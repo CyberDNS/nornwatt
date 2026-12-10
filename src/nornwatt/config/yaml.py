@@ -45,6 +45,7 @@ from ..core.config import (
     BackendsConfig,
     HomeAssistantConfig,
     MqttConfig,
+    OcppConfig,
 )
 from ..core.device_model import DeviceConfigError, parse_devices
 from ..core.tariff_resolution import TariffResolution
@@ -458,4 +459,14 @@ def _parse_backends(cfg: dict[str, Any]) -> BackendsConfig:
             password=mqtt_cfg.get("password"),
         )
 
-    return BackendsConfig(homeassistant=homeassistant, mqtt=mqtt)
+    ocpp: OcppConfig | None = None
+    if "ocpp" in cfg:
+        ocpp_cfg = cfg["ocpp"] or {}  # "ocpp:" alone = all defaults
+        ocpp = OcppConfig(
+            port=int(ocpp_cfg.get("port", 9000)),
+            host=str(ocpp_cfg.get("host", "0.0.0.0")),
+            allowed_tags=[str(t) for t in ocpp_cfg.get("allowed_tags") or []],
+            password=ocpp_cfg.get("password") or None,
+        )
+
+    return BackendsConfig(homeassistant=homeassistant, mqtt=mqtt, ocpp=ocpp)

@@ -198,6 +198,7 @@ from ..loader.energy_dashboard import import_energy_dashboard
 from ..loader.forecast_config import effective_forecast_configs
 from ..plugins import registry as plugin_registry
 from ..plugins._homeassistant.client import HAClient
+from ..plugins._ocpp import stop_central_systems
 from ..plugins.milp_highs import MilpHigsOptimizer
 from ..plugins.mqtt_publisher import (
     EvMqttPublisher,
@@ -1543,6 +1544,7 @@ class Application:
             await self._stop_api(api_task)
         if self._mqtt_publisher is not None:
             await self._mqtt_publisher.stop()
+        await stop_central_systems()  # the OCPP server: frees its port
         if hasattr(self, "_storage"):
             await self._storage.stop()
         ha_client = getattr(getattr(self, "_build_ctx", None), "ha_client", None)

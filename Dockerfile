@@ -99,6 +99,8 @@ ENV NORNWATT_COMMIT=${GIT_COMMIT} \
 
 # API port (default in application is 8088; override via config.yaml server.port)
 EXPOSE 8088
+# OCPP 1.6J central system (wallboxes, backends.ocpp)
+EXPOSE 9000
 
 # Health check — poll the API root endpoint
 HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
