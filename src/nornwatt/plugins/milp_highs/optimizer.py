@@ -85,6 +85,14 @@ devices are not modelled there (a car may charge any energy in an hour, a
 cooler runs a share of it).  Only the horizon's part is returned as intents
 and flows; the outlook's flows are ``EnergyPlan.outlook``.
 
+End value
+---------
+Energy left in a battery at the end of the plan (the horizon, or the outlook
+when there is one) is worth its cost basis (``context.battery_cost_basis``,
+the planner ledger) plus the battery's wear per stored kWh
+(``degradation_cost_per_kwh``).  Energy the next day's PV surplus would
+replace (``context.battery_refill_kwh``) is worth less, see ``terminal_split``.
+
 Output
 ------
 An ``EnergyPlan`` whose ``intents`` contain one ``ControlIntent`` per
@@ -439,65 +447,25 @@ class MilpHigsOptimizer:
 
         initial_energy = self._initial_energy(batteries, context)
 
-        # ── Terminal value: max(actual cost basis, p70 × η_d) ───────────
-        # Reflects what 1 kWh stored in the battery is worth at the end of
-        # the planning horizon.  Two competing lower bounds:
-        #
-        #   cost_basis  — what we actually paid per stored kWh (ledger).
-        #                 Sets the economic floor: never sell below cost.
-        #                 Discharge threshold = cost_basis / η_d.
-        #
-        #   p70 × (η_d − 0.01)  — expected future dispatch value based on
-        #                 forecast prices.  p70 = 70th-percentile of the
-        #                 48-hour price curve.  The (−0.01) offset ensures
-        #                 discharge is triggered AT p70, not just above it
-        #                 (avoids the exact-threshold numerical tie).
-        #                 Discharge threshold ≈ p70.
-        #
-        # Taking max() means: the optimizer holds unless BOTH the price is
-        # high enough to cover cost AND it's in the top ~30% of prices.
-        # When basis = 0.0 (first start), only the p70 term applies.
-        # Once the ledger has tracked real charge prices, the basis term
-        # prevents selling below cost regardless of the price distribution.
-        sorted_prices = sorted(prices)
-        p30 = sorted_prices[int(0.30 * len(sorted_prices))]
-        p70 = sorted_prices[int(0.70 * len(sorted_prices))]
+        # ── Terminal value: cost basis + wear ──────────────────────────
+        # What 1 kWh left in the battery at the end of the plan is worth:
+        # what it cost (the planner ledger's cost basis) plus the wear of
+        # storing it again (degradation_cost_per_kwh).  The plan does not use
+        # stored energy below what it cost, and refilling it later would cost
+        # the wear on top.  The same rule for every battery, with and without
+        # an outlook.  Wear is added here, not stored in the ledger: the
+        # ledger's basis decays with the spot floor, wear does not.
         cost_bases = context.battery_cost_basis or {}
-        terminal_value_basis: dict[str, float] = {}
-        def discharge_yield(sc: StorageConstraints) -> float:
-            """AC kWh a stored kWh gives when it is used later, with the
-            tie-breaking margin above and the fixed loss while converting
-            at full power (the least it can be)."""
-            fixed = sc.discharge_loss_w / (sc.max_discharge_kw * _WH) if sc.max_discharge_kw > 0 else 0.0
-            return max(0.0, sc.discharge_efficiency - 0.01) * max(0.0, 1.0 - fixed)
-
-        for sc in batteries:
-            if sc.no_grid_charge:
-                # PV-only battery: recharges for free from PV every day.
-                # Using p70 over-values stored energy and blocks discharge.
-                # Using export_price under-values it: the battery discharges at
-                # any positive price, depleting itself during cheap daytime EV
-                # slots and leaving nothing for overnight — and won't plan PV
-                # recharging (TV < export + degradation/η_c).
-                #
-                # p30 × (η_d − 0.01) sits between the two: discharge threshold
-                # ≈ p30 (below typical night prices, above typical daytime).
-                # PV recharging is profitable because TV × η_c > export + deg.
-                tv = max(
-                    cost_bases.get(sc.device_id, 0.0),
-                    p30 * discharge_yield(sc),
-                )
-            else:
-                tv = max(
-                    cost_bases.get(sc.device_id, 0.0),
-                    p70 * discharge_yield(sc),
-                )
-            terminal_value_basis[sc.device_id] = tv
+        terminal_value_basis: dict[str, float] = {
+            sc.device_id: cost_bases.get(sc.device_id, 0.0) + sc.degradation_cost_per_kwh
+            for sc in batteries
+        }
         # ── Terminal value above the PV refill ─────────────────────────
         # Energy left at the end that the next day's PV surplus would have
         # stored anyway only pushes that PV out to the grid: above
         # max − refill it is worth the feed-in price per stored kWh
-        # (export / η_c), floored at its cost basis like the rest.
+        # (export / η_c), floored at its cost basis and capped at the end
+        # value above (cost basis + wear).
         terminal_split: dict[str, tuple[float, float]] = {}
         export_end = export_prices[-1] if export_prices else 0.0
         for sc in batteries:
@@ -517,11 +485,8 @@ class MilpHigsOptimizer:
                 {b: f"{v:.3f} €/kWh above {k:.2f} kWh" for b, (k, v) in terminal_split.items()},
             )
         _log.debug(
-            "MilpHigsOptimizer: p30=%.4f  p70=%.4f €/kWh  TV=%s  (from %d price steps)",
-            p30,
-            p70,
+            "MilpHigsOptimizer: terminal value (cost basis + wear) €/kWh: %s",
             {sc.device_id: round(terminal_value_basis[sc.device_id], 4) for sc in batteries},
-            len(prices),
         )
 
         # ── Threshold devices ──────────────────────────────────────────
@@ -964,11 +929,11 @@ class MilpHigsOptimizer:
             Cost basis (€/kWh) for energy *already stored* — used as the
             discharge threshold (the optimizer won't discharge below this).
         terminal_value_basis:
-            Expected future market value (€/kWh) of energy left in the
-            battery at the END of the horizon.  This is the key knob for
-            PV recharge incentives: charging from PV is worthwhile when
-            terminal_value_basis > export_price/η_c + degradation_cost.
-            If None, falls back to battery_cost_basis.
+            Value (€/kWh) of energy left in the battery at the END of the
+            horizon: cost basis + wear (``degradation_cost_per_kwh``).
+            Storing PV pays when it is above export_price/η_c + wear,
+            i.e. when the PV is worth less exported than what the stored
+            energy cost.  If None, falls back to battery_cost_basis.
         terminal_split:
             Per battery ``(keep_kwh, low_value)``: end energy up to
             ``keep_kwh`` is worth ``terminal_value_basis``, energy above it
@@ -1264,10 +1229,9 @@ class MilpHigsOptimizer:
         ) + pulp.lpSum(sec_p[k][t] * s_imp[(k, t)] for k in K for t in T)
         # Terminal value: energy remaining at end of horizon is worth
         # tv_basis €/kWh — subtract it (it reduces net cost).
-        # tv_basis is SEPARATE from battery_cost_basis (the discharge threshold):
-        # it should reflect the expected *future market value* of stored energy
-        # so the optimizer is incentivised to refill from PV whenever future
-        # dispatch prices exceed the effective charging cost.
+        # tv_basis is cost basis + wear (see optimize()), separate from
+        # battery_cost_basis: energy is not used below what it cost, and the
+        # wear of storing it again is counted too.
         # e is in Wh, tv_basis in €/kWh → coefficient = tv_basis / _WH (€/Wh).
         tv_basis = terminal_value_basis if terminal_value_basis is not None else (battery_cost_basis or {})
         split = terminal_split or {}

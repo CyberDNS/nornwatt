@@ -96,7 +96,9 @@ async def test_power_limit_is_a_binding_constraint() -> None:
 
 
 async def test_discharge_and_hold_compare_with_the_stored_energy_value() -> None:
-    plan = await MilpHigsOptimizer(step_minutes=60).optimize(_ctx(_now()))
+    # Stored at 0.30 €/kWh: worth discharging at 0.40 and 0.45, not at 0.25.
+    plan = await MilpHigsOptimizer(step_minutes=60).optimize(
+        _ctx(_now(), battery_cost_basis={"bat": 0.30}))
     intents = _by_slot(plan, "bat")
     discharging = [i for i in intents if i.power_kw < 0]
     assert discharging
@@ -189,6 +191,7 @@ async def test_pv_charge_up_to_full() -> None:
         prices=[0.30] * 24,
         device_states={"bat": DeviceState(device_id="bat", soc_pct=50.0)},
         storage_constraints=[_battery(max_soc_pct=100.0)],
+        battery_cost_basis={"bat": 0.30},  # a new ledger: the import price
         **site_tariffs(0.30, 0.08),
         forecasts={
             ForecastQuantity.PRICE: _series(now, [0.30] * 24),

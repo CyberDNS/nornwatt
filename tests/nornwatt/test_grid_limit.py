@@ -246,14 +246,20 @@ async def _plan_peak_import_kw(max_import_kw: float | None) -> float:
                            max_discharge_kw=3.0, min_soc_pct=10.0, max_soc_pct=95.0)
         for did in ("a", "b")
     ]
-    # Two cheap hours, then expensive: both batteries want to fill at once.
+    # Two cheap hours, then expensive: both batteries want to fill at once
+    # for the 1 kW house load in the expensive hours.
     prices = [0.40, 0.05, 0.05] + [0.50] * 21
     ctx = OptimizationContext(
         device_states={b.device_id: DeviceState(device_id=b.device_id, soc_pct=10.0) for b in batteries},
         storage_constraints=batteries,
-        forecasts={ForecastQuantity.PRICE: [
-            ForecastPoint(timestamp=now + timedelta(hours=i), value=p) for i, p in enumerate(prices)
-        ]},
+        forecasts={
+            ForecastQuantity.PRICE: [
+                ForecastPoint(timestamp=now + timedelta(hours=i), value=p) for i, p in enumerate(prices)
+            ],
+            ForecastQuantity.CONSUMPTION: [
+                ForecastPoint(timestamp=now + timedelta(hours=i), value=1.0) for i in range(len(prices))
+            ],
+        },
         horizon=timedelta(hours=24),
         max_import_kw=max_import_kw,
     )

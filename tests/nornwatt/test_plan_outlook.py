@@ -50,10 +50,12 @@ def _goal(target_by: datetime, soc: float = 50.0):
 
 def _ctx(prices: list[float], *, outlook: timedelta = OUTLOOK, goal=None,
          load_kw: float = 0.0, **extra) -> OptimizationContext:
+    extra.setdefault("battery_cost_basis", {"bat": 0.30})  # a new ledger: the import price
+    extra.setdefault("storage_constraints", [_battery()])
     return OptimizationContext(
         device_states={"bat": DeviceState(device_id="bat", soc_pct=50.0),
-                       "cp": DeviceState(device_id="cp", soc_pct=50.0, available=True)},
-        storage_constraints=[_battery()],
+                       "cp": DeviceState(device_id="cp", soc_pct=50.0, available=True)}
+        | extra.pop("device_states", {}),
         **site_tariffs(0.30, 0.08),
         forecasts={ForecastQuantity.PRICE: _hourly(prices),
                    ForecastQuantity.CONSUMPTION: _hourly([load_kw] * len(prices))},
@@ -142,6 +144,24 @@ async def test_a_deadline_in_the_outlook_is_charged_now_when_later_is_dearer() -
     blind = await MilpHigsOptimizer(step_minutes=60).optimize(
         _ctx(prices, goal=goal, outlook=timedelta(0)))
     assert _ev_kwh(blind.flows) < 0.1
+
+
+async def test_the_end_value_applies_at_the_end_of_the_outlook() -> None:
+    """Basis + wear (0.30 + 0.05) is the value at the end of the outlook: an
+    outlook at 0.36 (0.342 per stored kWh) keeps the energy, at 0.40 (0.38)
+    the outlook uses it.  The horizon (0.30) is worth neither discharging
+    (0.285) nor charging for (0.30 / 0.95 + 0.05 = 0.366)."""
+    bat = _battery().model_copy(update={"purchase_price_eur": 500.0, "cycle_life": 1000})
+
+    async def end_kwh(outlook_price: float) -> float:
+        plan = await MilpHigsOptimizer(step_minutes=60).optimize(_ctx(
+            [0.30] * 24 + [outlook_price] * 48, load_kw=0.5,
+            storage_constraints=[bat], battery_cost_basis={"bat": 0.30},
+            device_states={"bat": DeviceState(device_id="bat", soc_pct=90.0)}))
+        return plan.outlook[-1].stored_kwh["bat"]
+
+    assert await end_kwh(0.36) == pytest.approx(9.0, abs=0.05)
+    assert await end_kwh(0.40) == pytest.approx(1.0, abs=0.05)
 
 
 async def test_the_charger_minimum_is_not_modelled_in_the_outlook() -> None:
