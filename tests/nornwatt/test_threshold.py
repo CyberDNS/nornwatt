@@ -189,6 +189,7 @@ class TestThresholdMilp:
             threshold_constraints=[tc],
             forecasts={ForecastQuantity.PRICE: _prices(now, prices)},
             horizon=timedelta(hours=24),
+            battery_cost_basis={"bat": 0.40},  # stored at the current import price
         )
         plan = await optimizer.optimize(ctx)
         cooler_intents = {i.timestep: i for i in plan.intents if i.device_id == "cooler"}

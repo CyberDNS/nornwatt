@@ -953,6 +953,8 @@ class TestEvDeadlineBeyondHorizon:
                        ForecastQuantity.PV_GENERATION: pv},
             horizon=timedelta(hours=24),
             ev_charging_goals=[goal],
+            # A new ledger starts at the import price.
+            battery_cost_basis={"bat": 0.30},
         )
 
     @staticmethod
@@ -1156,7 +1158,7 @@ class TestSecondaryTariffLoad:
                 for h, v in enumerate(values)]
 
     def _ctx(self, now, *, prices, household_kw, heatpump_kw, soc=10.0, pv_kw=None,
-             ev_goal=None, hp_as_secondary=True, export_price=0.08):
+             ev_goal=None, hp_as_secondary=True, export_price=0.08, basis=0.0):
         from nornwatt.core.optimizer import SecondaryTariffLoad
 
         n = len(prices)
@@ -1182,6 +1184,7 @@ class TestSecondaryTariffLoad:
                 load=self._series(now, [heatpump_kw] * n),
                 prices=self._series(now, [self.HP_PRICE] * n),
             )] if hp_as_secondary else [],
+            battery_cost_basis={"bat": basis},
         )
 
     @staticmethod
@@ -1226,16 +1229,17 @@ class TestSecondaryTariffLoad:
 
     async def test_discharge_into_heatpump_load_is_valued_at_heatpump_price(self) -> None:
         """With no household load, discharging only saves the heat pump price,
-        which is below what the stored energy is worth — so hold it.  The
-        same load billed at the primary price would be worth discharging for."""
+        which is below what the stored energy is worth (its cost basis,
+        0.30) — so hold it.  The same load billed at the primary price would
+        be worth discharging for."""
         now = self._now()
         prices = [0.40] * 12
         opt = MilpHigsOptimizer(step_minutes=60)
         as_secondary = await opt.optimize(
-            self._ctx(now, prices=prices, household_kw=0.0, heatpump_kw=2.0, soc=90.0))
+            self._ctx(now, prices=prices, household_kw=0.0, heatpump_kw=2.0, soc=90.0, basis=0.30))
         as_primary = await opt.optimize(
             self._ctx(now, prices=prices, household_kw=0.0, heatpump_kw=2.0, soc=90.0,
-                      hp_as_secondary=False))
+                      hp_as_secondary=False, basis=0.30))
         assert all(k >= -0.01 for k in self._bat_kw(as_secondary, now))
         assert any(k < -0.5 for k in self._bat_kw(as_primary, now))
 
@@ -1245,7 +1249,8 @@ class TestSecondaryTariffLoad:
         n = 6
         plan = await MilpHigsOptimizer(step_minutes=60).optimize(
             self._ctx(now, prices=[0.30] * n, household_kw=0.5, heatpump_kw=1.0,
-                      pv_kw=[4.0] * n, soc=95.0))  # battery full: surplus has nowhere else to go
+                      pv_kw=[4.0] * n, soc=95.0,  # battery full: surplus has nowhere else to go
+                      basis=0.30))  # stored at the import price: not worth using now
         for flow in plan.flows[1:]:
             assert flow.grid_import_kw == pytest.approx(0.0, abs=0.01)
             assert flow.grid_export_kw == pytest.approx(4.0 - 0.5 - 1.0, abs=0.01)
@@ -1331,13 +1336,19 @@ class TestTerminalValueAbovePvRefill:
 
     @staticmethod
     def _ctx(now: datetime, refill: dict[str, float]) -> OptimizationContext:
-        # Night at 0.50 €/kWh, then an evening peak at 0.60 €/kWh: p70 = 0.60,
-        # so without a refill the battery only covers the peak (charging from
-        # the grid at night does not pay: 0.60 × 0.81 < 0.50).
+        # Night at 0.50 €/kWh, then an evening peak at 0.60 €/kWh.  Stored at
+        # 0.45 with 0.05 wear, the end value is 0.50: the night (0.50 × 0.95)
+        # is below it and the peak (0.60 × 0.95) above, so without a refill
+        # the battery only covers the peak (charging from the grid at night
+        # does not pay: 0.50 / 0.95 + 0.05 > 0.50).  Above the refill the end
+        # energy is only worth its basis, 0.45, so the night uses it.
         prices = [0.50] * 8 + [0.60] * 4
+        bat = _battery("bat", max_discharge_kw=2.0).model_copy(
+            update={"purchase_price_eur": 500.0, "cycle_life": 1000})  # 0.05 €/kWh wear
         return OptimizationContext(
             device_states={"bat": _state("bat", soc_pct=90.0)},
-            storage_constraints=[_battery("bat", max_discharge_kw=2.0)],
+            storage_constraints=[bat],
+            battery_cost_basis={"bat": 0.45},
             forecasts={
                 ForecastQuantity.PRICE: _hourly_prices(now, prices),
                 ForecastQuantity.CONSUMPTION: _hourly_prices(now, [0.5] * 12),
@@ -1365,11 +1376,64 @@ class TestTerminalValueAbovePvRefill:
         now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
         plan = await MilpHigsOptimizer(step_minutes=60).optimize(self._ctx(now, {"bat": 4.0}))
         intents = sorted(plan.intents, key=lambda i: i.timestep)
-        # Without a refill the plan ends at ~7.4 kWh.  Above 9.5 − 4 = 5.5 kWh
+        # Without a refill the plan ends at ~6.9 kWh.  Above 9.5 − 4 = 5.5 kWh
         # the end energy is cheap: the night uses what lies above, and the
         # plan ends at the level the PV can top up.
         assert sum(-i.power_kw for i in intents[:8] if i.power_kw < 0) > 1.0
         assert intents[-1].stored_energy_kwh == pytest.approx(5.5, abs=0.3)
+
+
+class TestEndValueIsCostBasisPlusWear:
+    """Energy left at the end of the plan is worth its cost basis plus the
+    battery's wear per stored kWh, for every battery; no price percentile."""
+
+    @staticmethod
+    def _now() -> datetime:
+        return datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
+
+    @staticmethod
+    def _ctx(now: datetime, prices: list[float], bat: StorageConstraints, *,
+             soc: float = 90.0, basis: float = 0.0) -> OptimizationContext:
+        return OptimizationContext(
+            device_states={"bat": _state("bat", soc_pct=soc)},
+            storage_constraints=[bat],
+            forecasts={
+                ForecastQuantity.PRICE: _hourly_prices(now, prices),
+                ForecastQuantity.CONSUMPTION: _hourly_prices(now, [1.0] * len(prices)),
+            },
+            **site_tariffs(prices[0], 0.0),
+            horizon=timedelta(hours=len(prices)),
+            battery_cost_basis={"bat": basis},
+        )
+
+    @staticmethod
+    def _discharged_kwh(plan) -> float:
+        return sum(-i.power_kw for i in plan.intents if i.device_id == "bat" and i.power_kw < 0)
+
+    async def test_discharges_only_above_basis_plus_wear(self) -> None:
+        # Stored at 0.30 with 0.05 wear: worth 0.35 per stored kWh.  At 0.36
+        # a stored kWh saves 0.36 × 0.95 = 0.342 (below), at 0.40 it saves 0.38.
+        now = self._now()
+        bat = _battery("bat").model_copy(update={"purchase_price_eur": 500.0, "cycle_life": 1000})
+        assert bat.degradation_cost_per_kwh == pytest.approx(0.05)
+        opt = MilpHigsOptimizer(step_minutes=60)
+        below = await opt.optimize(self._ctx(now, [0.36] * 12, bat, basis=0.30))
+        above = await opt.optimize(self._ctx(now, [0.40] * 12, bat, basis=0.30))
+        assert self._discharged_kwh(below) < 0.01
+        assert self._discharged_kwh(above) > 5.0
+
+    async def test_pv_only_battery_gets_the_same_rule(self) -> None:
+        # A battery that never charges from the grid, nothing paid for its
+        # energy: worth only its wear, so it covers the load in the cheap
+        # hours too (the old 30th-percentile value, 0.40 here, held it then).
+        now = self._now()
+        bat = _battery("bat", capacity_kwh=40.0).model_copy(
+            update={"no_grid_charge": True, "purchase_price_eur": 2000.0, "cycle_life": 1000})
+        assert bat.degradation_cost_per_kwh == pytest.approx(0.05)
+        plan = await MilpHigsOptimizer(step_minutes=60).optimize(
+            self._ctx(now, [0.10] * 4 + [0.40] * 8, bat, basis=0.0))
+        cheap = sorted((i for i in plan.intents if i.device_id == "bat"), key=lambda i: i.timestep)[:4]
+        assert all(i.power_kw < -0.9 for i in cheap)
 
 
 class TestSelfConsumption:
@@ -1384,6 +1448,7 @@ class TestSelfConsumption:
             storage_constraints=[bat],
             forecasts={ForecastQuantity.PRICE: _hourly_prices(now, [0.30] * 12)},
             horizon=timedelta(hours=12),
+            battery_cost_basis={"bat": 0.30},  # stored at the import price
         )
         plan = await optimizer.optimize(ctx)
         stored = [i.stored_energy_kwh for i in plan.intents if i.device_id == "bat"]

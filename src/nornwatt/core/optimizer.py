@@ -72,9 +72,9 @@ class OptimizationContext:
     outlook:
         Time after the horizon planned along in coarse steps.
     battery_cost_basis:
-        Weighted-average cost basis per storage device (from BatteryCostLedger).
-        Used as terminal value in the MILP — energy left at end of horizon is
-        worth this much, so the optimizer won't sell it for less.
+        Cost basis per storage device (from the planner ledger).  The MILP
+        values energy left at the end of the plan at this basis plus the
+        battery's wear per stored kWh, so it won't use it for less.
     """
 
     device_states: dict[str, DeviceState]
@@ -102,12 +102,19 @@ class OptimizationContext:
     timestamps that have one.  The outlook can plan with a price between the
     estimate and this edge (the optimizer's ``outlook_price_margin``)."""
     battery_cost_basis: dict[str, float] = field(default_factory=dict)
+    """Cost basis (€/kWh) per storage device, supplied by the planner ledger.
+
+    The optimizer values energy left at the end of the plan at this basis plus
+    the battery's wear per stored kWh (``degradation_cost_per_kwh``; added by
+    the optimizer, not stored here), so it does not use stored energy for less
+    than it cost.  A device absent from this dict has a basis of 0 (its end
+    value is its wear alone)."""
     battery_refill_kwh: dict[str, float] = field(default_factory=dict)
     """Energy (kWh stored) each battery can expect to take in from PV surplus
     in the 24 h after the horizon.  Energy left at the end above
     ``max − refill`` would only push that PV out to the grid, so it is worth
-    the feed-in price, not the usual terminal value.  Missing = unknown (the
-    whole end energy keeps the terminal value)."""
+    the feed-in price, not basis + wear.  Missing = unknown (the whole end
+    energy is worth basis + wear)."""
     ev_charging_goals: list[EvChargingGoal] = field(default_factory=list)
     secondary_loads: list[SecondaryTariffLoad] = field(default_factory=list)
     """Separately billed inflexible loads — see ``SecondaryTariffLoad``.
@@ -149,13 +156,6 @@ class OptimizationContext:
     Each goal carries the current SoC, deadline, phase1/phase2 energy split,
     and charge-curve data.  The MILP optimizer uses these to schedule grid
     charging slots while respecting the departure deadline.
-    """
-    """Cost basis (€/kWh) per storage device, supplied by BatteryCostLedger.
-
-    Used by the MILP as a terminal value: stored energy left at the end of the
-    planning horizon is worth ``battery_cost_basis[device_id]`` €/kWh.  This
-    prevents the optimizer from discharging below what it cost to charge.
-    If a device is absent from this dict the terminal value defaults to 0.
     """
 
 

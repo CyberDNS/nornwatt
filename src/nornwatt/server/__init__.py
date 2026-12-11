@@ -1293,6 +1293,9 @@ class Application:
 
         # 7 — Ledger + control loop
         self._ledger = BatteryCostLedger()
+        # Batteries whose new ledger could not get the current import price
+        # (``_init_ledger``); the next planning run sets it.
+        self._ledger_basis_pending: set[str] = set()
         self._control_loop = ControlLoop(
             ledger=self._ledger, grid_limit=self._grid_limit()
         )
@@ -2482,7 +2485,7 @@ class Application:
 
         # Cap the effective horizon at the latest data point actually available.
         # Without this, price arrays are padded with repeated last-known values
-        # (nearest-neighbour artefact), which corrupts the p70 terminal-value calc.
+        # (nearest-neighbour artefact), which would plan on prices nobody published.
         effective_horizon = _infer_effective_horizon(
             forecasts, self._optimizer._step_min, self._horizon
         )
@@ -2598,6 +2601,7 @@ class Application:
         if self._projection is not None:
             self._projection.set_batteries(storage_constraints)
         battery_refill = await self._battery_refill(effective_horizon + outlook, storage_constraints)
+        await self._apply_pending_ledger_basis()
         context = OptimizationContext(
             device_states=device_states,
             storage_constraints=storage_constraints,
@@ -6024,13 +6028,20 @@ class Application:
            know what the stored energy actually cost, so we assume it cost what
            it costs to buy right now.  The ledger will converge to real prices
            as soon as the battery cycles through its first charge event.
+
+        If the current price cannot be fetched, a new ledger starts at 0 and
+        the device is remembered in ``_ledger_basis_pending``: the first
+        planning run with a current import price sets it then
+        (``_apply_pending_ledger_basis``).
         """
         # Fetch current spot price once for first-start basis initialisation.
         now = datetime.now(timezone.utc)
         spot_price = 0.0
+        price_known = False
         if self._default_tariff is not None:
             try:
                 spot_price = await self._default_tariff.price_at(now)
+                price_known = True
             except Exception as exc:  # noqa: BLE001
                 _log.warning("_init_ledger: could not fetch spot price: %s", exc)
 
@@ -6075,6 +6086,33 @@ class Application:
                 stored_energy_kwh=stored_kwh,
                 cost_basis_eur_per_kwh=cost_basis,
             )
+            if not price_known and cost_basis < 0.001:
+                self._ledger_basis_pending.add(sc.device_id)
+
+    async def _apply_pending_ledger_basis(self) -> None:
+        """Start the ledgers ``_init_ledger`` left at 0 (no price then) at
+        the current import price, once one is available.  A ledger that has
+        taken in a charge since keeps its basis."""
+        if not self._ledger_basis_pending or self._default_tariff is None:
+            return
+        try:
+            price = await self._default_tariff.price_at(datetime.now(UTC))
+        except Exception as exc:  # noqa: BLE001
+            _log.debug("Ledger basis still pending, no current price: %s", exc)
+            return
+        for device_id in sorted(self._ledger_basis_pending):
+            if (self._ledger.cost_basis(device_id) or 0.0) < 0.001:
+                stored = float(self._ledger.stored_energy(device_id) or 0.0)
+                self._ledger.initialise(
+                    device_id,
+                    stored_energy_kwh=stored,
+                    cost_basis_eur_per_kwh=price,
+                )
+                _log.info(
+                    "Ledger init (price now known)  %r  stored=%.2f kWh  basis=%.4f \u20ac/kWh",
+                    device_id, stored, price,
+                )
+        self._ledger_basis_pending.clear()
 
     def _sync_ledger_stored_energy_from_soc(self) -> None:
         """Keep ledger stored energy anchored to live SoC readings."""
