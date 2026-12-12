@@ -67,7 +67,8 @@ SECTIONS: tuple[Section, ...] = (
                               "slot, and what each plan was made from (prices, forecasts, limits)."),
     Section("execution", "Execution", "Per slot and device: planned power, setpoint sent and "
                                       "measured power."),
-    Section("savings", "Savings", "Savings slots of the time window with all cost components."),
+    Section("savings", "Savings", "Savings slots of the time window with all cost components and "
+                                  "the energy held for later, and the savings timeline."),
     Section("logs", "Log", "Log lines of the time window."),
     Section("scenario", "Replay scenario", "Measured power and state of charge per device and the "
                                            "day-ahead prices and PV forecast, to replay the window."),
@@ -209,6 +210,12 @@ async def collect(
 
     if "savings" in want:
         files["savings.json"] = _json(a.data(await fetch("/api/savings/slots", window)))
+        # The savings timeline as the Savings page draws it, over the local
+        # days from the window's start to today.
+        days = (datetime.now(UTC).astimezone().date() - start.astimezone().date()).days + 1
+        timeline = await fetch("/api/savings/timeline", {"days": str(max(1, min(days, 366)))})
+        if timeline is not None:
+            files["savings_timeline.json"] = _json(a.data(timeline))
 
     if "logs" in want:
         if log_lines is None:

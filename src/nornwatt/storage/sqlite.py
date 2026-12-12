@@ -312,6 +312,10 @@ _SAVINGS_SLOTS_ADDED_COLUMNS = {
     # a battery moved under a device self-test).
     "components": "TEXT",
     "detail": "TEXT",
+    # What the real house holds beyond the uncontrolled one at the slot's end,
+    # per group, and what the plan of that time expected of it
+    # (``SavingsTracker.held``).  NULL for slots recorded before.
+    "held": "TEXT",
 }
 
 SAVINGS_KEEP_DAYS = 400
@@ -1340,8 +1344,8 @@ class SqliteStorageBackend:
             " uncontrolled_cost, real_bill, uncontrolled_bill, ev_saving,"
             " real_battery_kwh, uncontrolled_battery_kwh, real_ev_kwh, uncontrolled_ev_kwh,"
             " real_stored_kwh, uncontrolled_stored_kwh, import_price, stored_detail,"
-            " components, detail)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " components, detail, held)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 _utc_iso(slot.start), slot.hours, slot.real_cost, slot.uncontrolled_cost,
                 slot.real_bill, slot.uncontrolled_bill, slot.ev_saving,
@@ -1358,6 +1362,7 @@ class SqliteStorageBackend:
                 json.dumps({"evs": slot.evs, "devices": slot.devices,
                             **({"forced": slot.forced_kwh} if slot.forced_kwh else {}),
                             **({"mirrored": slot.mirrored_kwh} if slot.mirrored_kwh else {})}),
+                json.dumps(slot.held) if slot.held else None,
             ),
         )
         await self._db.commit()
@@ -1412,7 +1417,7 @@ class SqliteStorageBackend:
             "SELECT slot_start, hours, real_cost, uncontrolled_cost, real_bill,"
             " uncontrolled_bill, ev_saving, real_battery_kwh, uncontrolled_battery_kwh,"
             " real_ev_kwh, uncontrolled_ev_kwh, real_stored_kwh, uncontrolled_stored_kwh,"
-            " import_price, stored_detail, components, detail"
+            " import_price, stored_detail, components, detail, held"
             f" FROM {_slots_table(projected)}"
             " WHERE slot_start >= ? AND slot_start < ? ORDER BY slot_start",
             (_utc_iso(start), _utc_iso(end)),
@@ -1438,6 +1443,7 @@ class SqliteStorageBackend:
                 "stored_detail": json.loads(r[14]) if r[14] else None,
                 "components": json.loads(r[15]) if r[15] else {},
                 "detail": json.loads(r[16]) if r[16] else {},
+                "held": json.loads(r[17]) if r[17] else None,
             }
             for r in rows
         ]

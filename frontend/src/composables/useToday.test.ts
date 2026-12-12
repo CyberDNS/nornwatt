@@ -2,16 +2,14 @@ import { describe, expect, it } from 'vitest'
 import { savingWindows, tariffRow } from './useToday'
 
 describe('today in figures', () => {
-  it('sums the saving of the last 3, 7 and 30 local days, today included', () => {
-    const today = new Date(2026, 11, 9, 15, 0)
-    const day = (d: number, real: number) => ({ start: new Date(2026, 11, d).toISOString(), real })
-    const buckets = [day(9, 1), day(8, 2), day(7, 4), day(6, 8), day(3, 16), day(2, 32), day(1, 64)]
-    expect(savingWindows(buckets, today)).toEqual([
-      { days: 3, saving: 7 },
-      { days: 7, saving: 31 },
-      { days: 30, saving: 127 },
+  it('takes today, 3 and 7 days from the figures the Savings page shows', () => {
+    const figures = [{ days: 1, saved: 0.4 }, { days: 3, saved: -1.2 }, { days: 7, saved: 3.5 }]
+    expect(savingWindows(figures)).toEqual([
+      { days: 1, saving: 0.4 },
+      { days: 3, saving: -1.2 },
+      { days: 7, saving: 3.5 },
     ])
-    expect(savingWindows([], today)[0]).toEqual({ days: 3, saving: null })
+    expect(savingWindows([])[0]).toEqual({ days: 1, saving: null })
   })
 
   it('names a tariff once and its devices only when they are not its name', () => {

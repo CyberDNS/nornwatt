@@ -767,6 +767,7 @@ class TestServerWiring:
         app._tariff_price_cache = (float("inf"), {"household": 0.30, "heatpump": 0.18})
         app._savings = SavingsTracker([BAT], step_minutes=15)
         app._planned_saving = None
+        app._plan_points = []
         app._storage = SqliteStorageBackend(tmp_path / "h.db")
         await app._storage.start()
         return app
@@ -864,6 +865,82 @@ class TestServerWiring:
         finally:
             await app._storage.stop()
 
+
+    async def test_api_saved_over_local_days_with_what_is_held(self, tmp_path: Path) -> None:
+        """``days=1`` starts at local midnight; the saved figure is what was
+        booked since plus the change of what is held.  The Home figures, the
+        Savings totals and the timeline agree."""
+        import httpx
+
+        from nornwatt.core.savings import window_start
+
+        app = await self._app(tmp_path)
+        try:
+            now = datetime.now(UTC)
+            midnight = window_start(1, now)
+
+            def held(expected: float) -> dict:
+                return {"batteries": {"kind": "batteries", "kwh": 2.0, "cost_eur": 0.4,
+                                      "value_eur_per_kwh": 0.2 + expected / 2,
+                                      "expected_eur": expected}}
+
+            await app._storage.save_savings_slot(SavingsSlot(
+                midnight - timedelta(minutes=15), 0.25, 0.30, 0.50, 0.30, 0.50, 0.0,
+                components={"batteries": 0.20}, held=held(0.10)))
+            await app._storage.save_savings_slot(SavingsSlot(
+                midnight, 0.25, 0.30, 0.35, 0.30, 0.35, 0.0,
+                components={"batteries": 0.05}, held=held(0.40)))
+            transport = httpx.ASGITransport(app=app._build_api(), client=("127.0.0.1", 1))
+            async with httpx.AsyncClient(transport=transport, base_url="http://ea") as c:
+                today = (await c.get("/api/savings", params={"days": 1})).json()
+                week = (await c.get("/api/savings", params={"days": 7})).json()
+                timeline = (await c.get("/api/savings/timeline", params={"days": 1})).json()
+                only = (await c.get("/api/savings/timeline",
+                                    params={"days": 1, "groups": "nothing"})).json()
+            assert datetime.fromisoformat(today["start"]) == midnight
+            # Booked today 0.05, held went from 0.10 to 0.40.
+            assert today["totals"]["saved"] == pytest.approx(0.05 + 0.30)
+            assert today["totals"]["expected"] == pytest.approx(0.40)
+            assert today["totals"]["held_kwh"] == {"batteries": pytest.approx(2.0)}
+            # The 7 days hold both slots and began with nothing held.
+            assert week["totals"]["saved"] == pytest.approx(0.25 + 0.40)
+            figures = {f["days"]: f for f in today["figures"]}
+            assert list(figures) == [1, 3, 7]
+            assert figures[1]["saved"] == pytest.approx(today["totals"]["saved"])
+            assert figures[7]["saved"] == pytest.approx(week["totals"]["saved"])
+            assert figures[1]["by_group"] == {"batteries": pytest.approx(0.35)}
+            assert figures[1]["held_by_group"] == {
+                "batteries": {"kwh": pytest.approx(2.0), "expected": pytest.approx(0.40)}}
+            assert timeline["figures"] == today["figures"]          # Home = Savings
+
+            assert datetime.fromisoformat(timeline["start"]) == midnight
+            assert timeline["saved"] == [0.0, pytest.approx(0.35)]
+            assert len(timeline["t"]) == len(timeline["price"]) == 2
+            assert timeline["plan"] == {"t": [], "saved": [], "price": []}
+            (lane,) = timeline["lanes"]
+            assert lane["kind"] == "batteries"
+            assert lane["series"][0]["kwh"] == [2.0, 2.0]
+            # Groups: only those asked for; no battery group, no lane.
+            assert [g["id"] for g in timeline["groups"]] == ["batteries"]
+            assert only["groups"] == [] and only["lanes"] == []
+            assert only["saved"] == [0.0, 0.0]
+        finally:
+            await app._storage.stop()
+
+    async def test_api_timeline_lane_even_when_nothing_is_held(self, tmp_path: Path) -> None:
+        import httpx
+
+        app = await self._app(tmp_path)
+        try:
+            transport = httpx.ASGITransport(app=app._build_api(), client=("127.0.0.1", 1))
+            async with httpx.AsyncClient(transport=transport, base_url="http://ea") as c:
+                timeline = (await c.get("/api/savings/timeline", params={"days": 3})).json()
+            (lane,) = timeline["lanes"]
+            assert lane["kind"] == "batteries" and lane["series"][0]["kwh"] == [0.0]
+            assert timeline["saved"] == [0.0]
+            assert [f["saved"] for f in timeline["figures"]] == [0.0, 0.0, 0.0]
+        finally:
+            await app._storage.stop()
 
     async def test_api_counts_battery_wear_in_both_houses(self, tmp_path: Path) -> None:
         """6000 € / (1000 cycles × 10 kWh) = 0.60 € per kWh stored (η_c = 1):

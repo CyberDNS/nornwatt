@@ -7,6 +7,7 @@ import { STATIC_INTERACTION, useTimeZoom } from '../composables/useTimeZoom.ts'
 // A chart.  Interaction is deliberately small: hover for values, and on time
 // axes drag / pinch / Ctrl+wheel to move and zoom in time (useTimeZoom).
 // The vertical axis is fixed; there is no box zoom, selection or mode bar.
+// `xspan` is emitted with the span of time shown (ms) after each zoom.
 
 function fixedY(layout) {
   const out = { ...layout }
@@ -41,7 +42,8 @@ export default defineComponent({
     height:  { type: String, default: '260px' },
     barmode: { type: String, default: undefined },
   },
-  setup(props) {
+  emits: ['xspan'],
+  setup(props, { emit }) {
     const el = ref(null)
     let initialized = false
     let ro = null
@@ -83,6 +85,10 @@ export default defineComponent({
       } else {
         Plotly.newPlot(el.value, props.traces, layout, STATIC_INTERACTION.config)
         initialized = true
+        el.value.on?.('plotly_relayout', () => {
+          const a = el.value?._fullLayout?.xaxis
+          if (a?.range) emit('xspan', Math.abs(a.r2l(a.range[1]) - a.r2l(a.range[0])))
+        })
       }
       zoom.drawn()
     }

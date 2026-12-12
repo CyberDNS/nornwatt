@@ -14,11 +14,12 @@ import PowerChargeStatus from '../components/PowerChargeStatus.vue'
 import { useCars } from '../composables/useCars'
 import { usePowerFlow } from '../composables/usePowerFlow'
 import { tariffRow, useToday } from '../composables/useToday'
+import { savedWords, toneClass, windowName } from '../lib/savings'
 import { useLiveDevices } from '../composables/useLiveDevices'
 import { deviceLink } from '../lib/deviceLinks'
 import type { DeviceNowRow } from '../lib/deviceNow'
 import { applianceNow, batteryNow, carNow, heatingNow } from '../lib/deviceNow'
-import { devicePowerW, fmt, fmtEur, gainClass } from '../lib/format'
+import { devicePowerW, fmt, fmtEur } from '../lib/format'
 import { PURPOSE_ICONS, purposeOf } from '../lib/purposes'
 
 // Home: the house at a glance, now and next.  What flows where right now,
@@ -197,8 +198,8 @@ const tariffRows = computed(() => tariffs.value.map(t => ({ ...t, ...tariffRow(t
             </dt>
             <dd class="saving-row">
               <span v-for="w in savings" :key="w.days" :data-testid="`saving-${w.days}d`">
-                <span :class="['saving-value', gainClass(w.saving)]">{{ fmtEur(w.saving, true) }}</span>
-                <span class="link-row-sub">last {{ w.days }} days</span>
+                <span :class="['saving-value', toneClass(savedWords(w.saving).tone)]">{{ savedWords(w.saving).text }}</span>
+                <span class="link-row-sub">{{ windowName(w.days) }}</span>
               </span>
               <span v-if="!savings.length" class="text-muted-foreground text-sm">—</span>
             </dd>

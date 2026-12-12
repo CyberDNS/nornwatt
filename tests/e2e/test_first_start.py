@@ -234,13 +234,16 @@ def test_fresh_install_is_set_up_in_the_ui(fresh_app, fake_ha, page) -> None:
     expect(page.get_by_text("Plan created:")).to_be_visible(timeout=20_000)
 
     # Home: the device cards, the house on its timeline (with the price below
-    # it) and the saving of the last days; no separate today or price chart,
+    # it) and the saving of today and the last 3 and 7 days; no separate today or price chart,
     # no table of what happens next.
     page.goto(base + "/#/")
     expect(page.get_by_test_id("group-tiles").get_by_role("region", name="Appliances")).to_be_visible()
     expect(page.get_by_test_id("house-timeline")).to_be_visible()
     expect(page.get_by_test_id("saving-windows")).to_contain_text("Saved by planning")
-    expect(page.get_by_test_id("saving-windows")).to_contain_text("30 days")
+    # Today, the last 3 and 7 days, as on the Savings page: a fresh house is about even.
+    for days, name in ((1, "today"), (3, "3 days"), (7, "7 days")):
+        expect(page.get_by_test_id(f"saving-{days}d")).to_contain_text(name)
+        expect(page.get_by_test_id(f"saving-{days}d")).to_contain_text("about even")
     for gone in ("today-chart", "price-chart", "next-up"):
         expect(page.get_by_test_id(gone)).to_have_count(0)
 

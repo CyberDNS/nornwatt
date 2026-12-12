@@ -81,7 +81,11 @@ class FakeApi:
         if path == "/api/execution":
             return {"slots": [{"device_id": "bat", "setpoint_w": 1200}]}
         if path == "/api/savings/slots":
-            return {"slots": [{"slot_start": START.isoformat(), "saving": 0.12}]}
+            return {"slots": [{"slot_start": START.isoformat(), "saving": 0.12,
+                               "held": {"banzert": {"kind": "car", "kwh": 2.0}}}]}
+        if path == "/api/savings/timeline":
+            assert 1 <= int(params["days"]) <= 366
+            return {"t": [START.isoformat()], "saved": [0.0], "lanes": []}
         if path == "/api/history":
             assert params["device_ids"] == "bat,banzert"
             return {"measurements": {
@@ -122,7 +126,8 @@ async def test_full_bundle_has_every_section_anonymised() -> None:
     files = await _collect(BundleRequest(START, END, report={"what_happened": "Banzert did not charge"}))
     assert set(files) == {
         "manifest.json", "system.json", "devices.json", "config.yaml", "status.json",
-        "plan_inputs.json", "plans.json", "execution.json", "savings.json", "log.txt",
+        "plan_inputs.json", "plans.json", "execution.json", "savings.json", "savings_timeline.json",
+        "log.txt",
         "scenario/meta.json", "scenario/plans.json", "scenario/series.json.gz",
         "scenario/ledger.json",
     } | {n for n in files if n.startswith("plan_inputs/")}

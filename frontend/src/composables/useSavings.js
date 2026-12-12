@@ -1,5 +1,5 @@
 import { ref, computed } from 'vue'
-import { fetchSavings } from '../api.js'
+import { fetchSavingsDays } from '../api.js'
 import { series } from '../lib/chartTheme.ts'
 import { fmtEur } from '../lib/format.ts'
 
@@ -18,14 +18,15 @@ function colors() {
 const HOUR_MS = 3600000
 const DAY_MS  = 24 * HOUR_MS
 
-// Rolling windows ending now; the server picks the bar size from the length.
+// Local calendar days, today included; the server picks the bar size from
+// the length.
 const RANGES = [
-  { hours: 24,   label: '24 h', tick: { dtick: 3 * HOUR_MS, tickformat: '%H:%M' } },
-  { hours: 72,   label: '3 d',  tick: { dtick: 12 * HOUR_MS, tickformat: '%d.%m. %H:%M' } },
-  { hours: 168,  label: '7 d',  tick: { dtick: DAY_MS, tickformat: '%d.%m.' } },
-  { hours: 720,  label: '30 d', tick: { dtick: DAY_MS, tickformat: '%d.%m.' } },
-  { hours: 2160, label: '90 d', tick: { dtick: 7 * DAY_MS, tickformat: '%d.%m.' } },
-  { hours: 8760, label: '1 y',  tick: { dtick: 'M1', tickformat: '%b %y' } },
+  { days: 1,   label: 'Today', tick: { dtick: 3 * HOUR_MS, tickformat: '%H:%M' } },
+  { days: 3,   label: '3 d',  tick: { dtick: 12 * HOUR_MS, tickformat: '%d.%m. %H:%M' } },
+  { days: 7,   label: '7 d',  tick: { dtick: DAY_MS, tickformat: '%d.%m.' } },
+  { days: 30,  label: '30 d', tick: { dtick: DAY_MS, tickformat: '%d.%m.' } },
+  { days: 90,  label: '90 d', tick: { dtick: 7 * DAY_MS, tickformat: '%d.%m.' } },
+  { days: 365, label: '1 y',  tick: { dtick: 'M1', tickformat: '%b %y' } },
 ]
 
 const BUCKET_LABEL = { hour: 'hour', day: 'day', week: 'week' }
@@ -48,10 +49,11 @@ function cumulative(values) {
   return values.map(v => (acc += v))
 }
 
-// Everything the savings charts need for one time range: the totals, the
-// charts of the whole house, and one panel per controlled group (the
-// batteries together, each car, each controlled device).  Used by the Savings
-// page and by the "What it saved" section of a device page.
+// Everything the savings need for one range of days: the totals, the saved
+// figures (today, 3 and 7 days), the days, and one panel per controlled group
+// (the batteries together, each car, each controlled device).  Used by the
+// Savings page and by the "What it saved" section of a device page.  The
+// Savings page's chart is SavingsTimeline.
 export function useSavings(initial = RANGES[0]) {
   const range  = ref(initial)
   const data   = ref(null)
@@ -66,7 +68,7 @@ export function useSavings(initial = RANGES[0]) {
     const mine = ++request
     pending.value = r
     try {
-      const resp = await fetchSavings(r.hours)
+      const resp = await fetchSavingsDays(r.days)
       if (mine !== request) return  // a newer click won
       data.value = resp
       range.value = r
@@ -90,6 +92,8 @@ export function useSavings(initial = RANGES[0]) {
   // planned saving is a forecast: shown per day, in no total.
   const days = computed(() => data.value?.days ?? [])
   const planned = computed(() => data.value?.planned ?? null)
+  // The saved figure of today, the last 3 and the last 7 days.
+  const figures = computed(() => data.value?.figures ?? [])
   // Slots recomputed after the baseline changed ({from, to, at, …}), or null.
   const recomputed = computed(() => data.value?.recomputed ?? null)
   const bucketLabel = computed(() => BUCKET_LABEL[data.value?.bucket] ?? 'period')
@@ -101,19 +105,6 @@ export function useSavings(initial = RANGES[0]) {
   // Per-slot detail (24 h / 3 d): what the batteries and cars did.
   const slots = computed(() => data.value?.slots ?? null)
   const slotX = computed(() => (slots.value ?? []).map(r => localX(r.slot_start)))
-  const SLOT_HOVER = '%{x|%d.%m. %H:%M}  %{y:.2f} €<extra>%{fullData.name}</extra>'
-
-  const savingTraces = computed(() => {
-    const perSlot = slots.value != null
-    const y = perSlot ? slots.value.map(r => r.saving) : buckets.value.map(b => b.real)
-    return [{
-      name: 'Saving', type: 'bar', x: perSlot ? slotX.value : x.value, y,
-      marker: { color: y.map(v => (v >= 0 ? colors().saving : colors().loss)) },
-      hovertemplate: perSlot ? SLOT_HOVER : HOVER.value,
-    }]
-  })
-  const savingTitle = computed(() =>
-    slots.value != null ? '15 min' : bucketLabel.value)
 
   const storedText = house => (slots.value ?? []).map(r => {
     const d = r.stored_detail?.[house] ?? {}
@@ -147,13 +138,6 @@ export function useSavings(initial = RANGES[0]) {
   // what the group did per slot; longer ones the group's saving per bar.
   const groups = computed(() => data.value?.groups ?? [])
   const groupSaving = id => totals.value?.components?.[id] ?? 0
-  const breakdown = computed(() => {
-    const comps = totals.value?.components ?? {}
-    const byKind = { batteries: 0, car: 0, device: 0 }
-    for (const g of groups.value) byKind[g.kind] = (byKind[g.kind] ?? 0) + (comps[g.id] ?? 0)
-    return byKind
-  })
-
   const carSlotTraces = g => {
     const r = slots.value ?? []
     const realK = r.map(s => s.detail?.evs?.[g.id]?.real_kwh ?? 0)
@@ -266,43 +250,6 @@ export function useSavings(initial = RANGES[0]) {
              height: short ? (g.kind === 'car' ? '240px' : '280px') : '220px' }
   }))
 
-  // The realized saving, added up over the window.
-  const cumulativeTraces = computed(() => [{
-    name: 'Saving', mode: 'lines', x: x.value, y: cumulative(buckets.value.map(b => b.real)),
-    line: { color: colors().saving, width: 2.5, shape: 'hv' },
-    fill: 'tozeroy', fillcolor: 'rgba(76,175,125,.12)', hovertemplate: HOVER.value,
-  }])
-
-  // The two houses on one axis: what each cost per bar of the window.  The
-  // gap between the lines is the saving of that bar (shaded).  Per bar, not
-  // added up: a saving of cents would vanish against a total of euros.
-  const costOverlayTraces = computed(() => {
-    const unc = buckets.value.map(b => b.uncontrolled_cost)
-    const real = buckets.value.map(b => b.real_cost)
-    const sum = values => values.reduce((a, v) => a + (v ?? 0), 0)
-    const ahead = sum(real) <= sum(unc)
-    return [
-      { name: 'Without Nornwatt (simulated)', mode: 'lines', x: x.value, y: unc,
-        line: { color: colors().uncontrolled, width: 2, dash: 'dash', shape: 'hv' }, hovertemplate: HOVER.value },
-      { name: 'With Nornwatt (real)', mode: 'lines', x: x.value, y: real,
-        line: { color: colors().real, width: 2.5, shape: 'hv' },
-        fill: 'tonexty', fillcolor: ahead ? 'rgba(76,175,125,.16)' : 'rgba(227,73,72,.12)',
-        hovertemplate: HOVER.value },
-    ]
-  })
-
-  // The saving of the window: what is realized.
-  const headline = computed(() => (totals.value ? totals.value.real : null))
-
-  const costTraces = computed(() => [
-    { name: 'Uncontrolled house', type: 'bar', x: x.value,
-      y: buckets.value.map(b => b.uncontrolled_cost),
-      marker: { color: colors().uncontrolled }, hovertemplate: HOVER.value },
-    { name: 'Real house', type: 'bar', x: x.value,
-      y: buckets.value.map(b => b.real_cost),
-      marker: { color: colors().real }, hovertemplate: HOVER.value },
-  ])
-
   // One layout object per chart: Plotly writes the computed axis ranges
   // back into the layout it is given, so charts must not share axes.
   const layout = (extra = {}) => ({
@@ -313,12 +260,6 @@ export function useSavings(initial = RANGES[0]) {
     yaxis: { title: '€', zeroline: true, zerolinecolor: colors().uncontrolled },
     ...extra,
   })
-  const savingLayout     = computed(() => layout({ showlegend: false }))
-  const cumulativeLayout = computed(() => layout({
-    showlegend: cumulativeTraces.value.length > 1,
-    legend: { orientation: 'h', y: -0.15, font: { size: 10 } },
-  }))
-  const costLayout       = computed(() => layout())
   // Price on its own right axis, scaled to its range (not from 0) so the
   // variation over the window stays visible.
   const priceAxis = computed(() => {
@@ -338,9 +279,8 @@ export function useSavings(initial = RANGES[0]) {
 
   return {
     RANGES, range, groupSaving, pending, data, loaded, error, load, eur, kwh,
-    buckets, totals, allTime, pct, days, planned, recomputed, bucketLabel,
-    savingTraces, cumulativeTraces, costTraces, costOverlayTraces, headline, panels, breakdown, groups,
-    slots, savingTitle, savingLayout, cumulativeLayout, costLayout,
+    buckets, totals, allTime, pct, days, planned, recomputed, bucketLabel, figures,
+    panels, groups, slots,
   }
 }
 

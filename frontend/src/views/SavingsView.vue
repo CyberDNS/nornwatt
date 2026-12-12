@@ -3,27 +3,47 @@ import { ChevronDown, ChevronRight, Settings } from '@lucide/vue'
 import { computed, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import InfoHint from '../components/InfoHint.vue'
-import PlotlyChart from '../components/PlotlyChart.js'
-import RangeButtons from '../components/RangeButtons.vue'
+import SavingsTimeline from '../components/SavingsTimeline.vue'
 import { savingsLink } from '../lib/deviceLinks'
-import { gainClass } from '../lib/format'
+import { fmtEur, fmtKwh } from '../lib/format'
+import { causeLine, HELD_EXPLANATION, savedWords, sentence, toneClass, windowName } from '../lib/savings'
 import { useSavings } from '../composables/useSavings.js'
 
-// The past in money: what the house cost with Nornwatt against a simulated
-// house without it, on the same load, PV and prices.  Realized: what is
-// booked.  Planned: what the active plan expects of today and the coming
-// days, shown per day and in no total.  What each car, the batteries and each
-// controlled device contributed is listed with a link to the page that shows it.
-const {
-  RANGES, range, pending, loaded, error, load, eur, buckets, totals, allTime, pct, days, planned, recomputed, bucketLabel,
-  savingTraces, cumulativeTraces, costOverlayTraces, headline, panels, groups,
-  savingTitle, savingLayout, cumulativeLayout, costLayout,
-} = useSavings()
-onMounted(() => load(range.value))
+// What Nornwatt saved against a simulated house without it, on the same
+// load, PV and prices.  Saved is what was booked plus what the active plan
+// expects from the energy the house holds now beyond the house without
+// Nornwatt (lib/savings).  The timeline shows it over time; below, per
+// group and per day, with a link to the page of each group.
+const { RANGES, loaded, error, load, days, recomputed, groups, figures, planned, totals } = useSavings()
+onMounted(() => load(RANGES[2]))   // the last 7 days: the figures, the groups and the days
+
+const week = computed(() => figures.value.find(f => f.days === 7) ?? null)
+const labelOf = computed(() => Object.fromEntries(groups.value.map(g => [g.id, g.label])))
+const headline = computed(() => sentence(week.value))
+const cause = computed(() => causeLine(week.value, labelOf.value))
 
 // What "without Nornwatt" means: each device on its own logic, as set per
 // device (its baseline behaviour) — one line per device.
 const baseline = computed(() => groups.value.flatMap(g => g.baseline ?? []))
+
+// Per group over the last 7 days: saved, what it holds now, what that is
+// expected to bring.
+const byGroup = computed(() => groups.value.map(g => ({
+  ...g,
+  saved: week.value?.by_group?.[g.id] ?? 0,
+  held: week.value?.held_by_group?.[g.id] ?? null,
+  // The batteries' saving is net of their wear; this is that part of it
+  // (+ = the real batteries were cycled less than those without Nornwatt).
+  wear: g.kind === 'batteries' && g.wear && totals.value
+    ? (totals.value.uncontrolled_wear ?? 0) - (totals.value.real_wear ?? 0) : null,
+})))
+const unitOf = computed(() => Object.fromEntries(groups.value.map(g => [g.id, g.unit])))
+/** Held for later in words: kWh, for heating & cooling also the device's own difference. */
+function heldText(kwh, delta, unit) {
+  if (kwh == null) return '—'
+  const text = fmtKwh(kwh)
+  return delta != null && unit ? `${text} · ${delta > 0 ? '+' : ''}${delta.toFixed(1)} ${unit}` : text
+}
 
 // Today and the days the plan reaches, then the days before (newest first).
 const today = computed(() => days.value.find(d => d.realized != null && d.planned != null) ?? null)
@@ -34,172 +54,109 @@ const dayRows = computed(() => [
   ...(today.value ? [{ d: today.value, kind: 'today' }] : []),
   ...past.value.map(d => ({ d, kind: 'past' })),
 ])
-// Realized savings to show.  The planned saving and the baseline are known
-// from the first plan, before any slot is booked.
-const hasData = computed(() => !!totals.value && buckets.value.length > 0)
 
-// What the active plan still expects of each group over the days it reaches
-// (the rest of today and the coming days): a forecast, in no total.
-const plannedBy = computed(() => {
-  const out = {}
-  for (const d of planned.value?.days ?? [])
-    for (const [id, v] of Object.entries(d.components ?? {})) out[id] = (out[id] ?? 0) + v
-  return out
-})
-const plannedDays = computed(() => (planned.value?.days ?? []).reduce((a, d) => a + d.planned, 0))
-
-// Day rows open to one row per group: realized, planned and expected as the
-// day began, per car, the batteries and each device.
+// Day rows open to one row per group.
 const open = ref(new Set())
 const toggle = date => {
   const s = new Set(open.value)
   s.has(date) ? s.delete(date) : s.add(date)
   open.value = s
 }
-const labelOf = computed(() => Object.fromEntries(groups.value.map(g => [g.id, g.label])))
 const order = computed(() => Object.fromEntries(groups.value.map((g, i) => [g.id, i])))
 const componentsOf = d => Object.entries(d.components ?? {})
-  .map(([id, c]) => ({ id, label: labelOf.value[id] ?? id, ...c }))
-  .filter(c => [c.realized, c.planned, c.day_ahead].some(v => v != null && Math.abs(v) >= 0.005))
+  .map(([id, c]) => ({ id, label: labelOf.value[id] ?? id, unit: unitOf.value[id], ...c }))
+  .filter(c => [c.saved, c.planned, c.held_kwh, c.expected].some(v => v != null && Math.abs(v) >= 0.005))
   .sort((a, b) => (order.value[a.id] ?? 99) - (order.value[b.id] ?? 99) || a.label.localeCompare(b.label))
-const money = v => (v == null ? '—' : eur(v, true))
+/** A day's (or group's) expected value: of what it holds at the end, or
+ *  for a day to come what the plan expects of it. */
+const expectedOf = (r, x) => (r.kind === 'coming' ? x.planned : x.expected)
+const words = v => savedWords(v)
+const money = v => (v == null ? '—' : words(v).text)
 const dateTime = iso => new Date(iso).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
 const dayLabel = iso => new Date(`${iso}T12:00:00`).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })
 </script>
 
 <template>
   <div>
-    <RangeButtons :ranges="RANGES" :active="pending ?? range" @pick="load" />
-
     <div v-if="error" class="bad" style="margin-bottom:8px;font-size:.82rem">⚠ {{ error }}</div>
 
-    <div v-if="loaded && !buckets.length" class="panel savings-empty">
-      <h2>No savings recorded in this window</h2>
-      <p>
-        Savings are booked per 15-minute slot by comparing the real house with the
-        same house without Nornwatt, on the same load, PV and prices. The first
-        numbers appear a few minutes after start. What the plan expects is below.
+    <div class="panel full" data-testid="savings-summary">
+      <p v-if="headline" class="savings-sentence" data-testid="savings-sentence">{{ headline }}</p>
+      <p v-if="cause" class="savings-cause" data-testid="savings-cause">{{ cause }}</p>
+      <div v-if="figures.length" class="kpis savings-kpis">
+        <div v-for="f in figures" :key="f.days" class="card" :data-testid="`savings-figure-${f.days}d`">
+          <div class="k">{{ windowName(f.days) === 'today' ? 'Today' : `Last ${windowName(f.days)}` }}</div>
+          <div class="v" :class="toneClass(words(f.saved).tone)">{{ words(f.saved).text }}</div>
+          <div class="savings-sub">{{ fmtKwh(Object.values(f.held_kwh).reduce((a, v) => a + v, 0)) }} held for later</div>
+        </div>
+      </div>
+      <p v-else-if="loaded" class="panel-hint">
+        Savings are booked per 15-minute slot by comparing the real house with the same house without
+        Nornwatt, on the same load, PV and prices. The first numbers appear a few minutes after start.
       </p>
     </div>
 
-    <template v-if="hasData">
-      <div class="kpis savings-kpis">
-        <div class="card" data-testid="savings-headline">
-          <div class="k">Saved</div>
-          <div class="v" :class="gainClass(headline)">{{ eur(headline, true) }}</div>
-          <div v-if="pct != null" class="savings-sub">{{ pct.toFixed(1) }} % of the cost without Nornwatt</div>
-          <div class="savings-sub" data-testid="savings-realised">realized in this window</div>
+    <div class="panel full" data-testid="savings-timeline-panel">
+      <h2>Saved over time <InfoHint>{{ HELD_EXPLANATION }} The line is solid up to now and dotted where the active plan continues it; the bars are its change per day, or per hour over two days or less (outlined: the plan). A plan is a forecast that every new plan replaces.</InfoHint></h2>
+      <SavingsTimeline />
+    </div>
+
+    <div v-if="byGroup.length" class="panel full" data-testid="savings-breakdown">
+      <h2>Where it comes from <InfoHint>Over the last 7 days. Saved: booked, plus the change of what the energy held for later is expected to bring. Held for later: energy held now beyond the house without Nornwatt (for heating and cooling also the difference in the device's own unit). Expected: what the active plan expects it to bring.</InfoHint></h2>
+      <div class="link-list">
+        <div class="link-row savings-cols">
+          <span class="link-row-main" />
+          <span class="link-row-value">Saved</span>
+          <span class="link-row-value">Held for later</span>
+          <span class="link-row-value">Expected</span>
+          <span class="link-row-chevron" />
         </div>
-        <div class="card">
-          <div class="k">Without Nornwatt</div>
-          <div class="v">{{ eur(totals.uncontrolled_cost) }}</div>
-          <div class="savings-sub">simulated · grid bill {{ eur(totals.uncontrolled_bill) }}</div>
-        </div>
-        <div class="card">
-          <div class="k">With Nornwatt</div>
-          <div class="v">{{ eur(totals.real_cost) }}</div>
-          <div class="savings-sub">real · grid bill {{ eur(totals.real_bill) }}</div>
-        </div>
-        <div v-if="today" class="card" data-testid="savings-today">
-          <div class="k">Today</div>
-          <div class="v" :class="gainClass(today.realized + today.planned)">{{ eur(today.realized + today.planned, true) }}</div>
-          <div class="savings-sub">{{ eur(today.realized, true) }} realized, {{ eur(today.planned, true) }} planned</div>
-        </div>
-        <div v-if="allTime" class="card">
-          <div class="k">All time</div>
-          <div class="v" :class="gainClass(allTime.real)">{{ eur(allTime.real, true) }}</div>
-          <div class="savings-sub">over {{ (allTime.hours / 24).toFixed(1) }} days</div>
-        </div>
+        <RouterLink v-for="g in byGroup" :key="g.id" :to="savingsLink(g)" class="link-row" :data-testid="`savings-group-${g.id}`">
+          <span class="link-row-main">{{ g.label }}<span v-if="g.wear != null" class="savings-sub block"
+              data-testid="savings-breakdown-wear">of which wear {{ fmtEur(g.wear, true) }}</span></span>
+          <span class="link-row-value" :class="toneClass(words(g.saved).tone)">{{ words(g.saved).text }}</span>
+          <span class="link-row-value">{{ heldText(g.held?.kwh ?? 0, g.held?.delta, g.unit) }}</span>
+          <span class="link-row-value">{{ money(g.held?.expected ?? 0) }}</span>
+          <ChevronRight class="link-row-chevron" />
+        </RouterLink>
       </div>
+    </div>
 
-      <div class="panel full" data-testid="savings-overlay">
-        <h2>Cost per {{ bucketLabel }}: without and with Nornwatt <InfoHint>Both houses on the same consumption, PV and prices. Where the solid line runs below the dashed one, Nornwatt saved; where it runs above, it spent more, usually to charge for later. The gap is what is realized; what the plan still expects is under "Realized and planned".</InfoHint></h2>
-        <PlotlyChart :traces="costOverlayTraces" :layout="costLayout" height="280px" />
-      </div>
-
-      <div v-if="panels.length" class="panel full" data-testid="savings-breakdown">
-        <h2>Where it comes from <InfoHint>Realized: booked in this window. Planned: what the current plan still expects of the rest of today and the coming days it reaches, a forecast that every new plan replaces and that is added to no total. Per day under "Realized and planned".</InfoHint></h2>
-        <div class="link-list">
-          <div class="link-row savings-cols">
-            <span class="link-row-main" />
-            <span class="link-row-value">Realized</span>
-            <span class="link-row-value">Planned</span>
-            <span class="link-row-chevron" />
-          </div>
-          <RouterLink v-for="p in panels" :key="p.id" :to="savingsLink(p)" class="link-row">
-            <span class="link-row-main">{{ p.label }}<span
-              v-if="p.wear != null" class="savings-sub block" data-testid="savings-breakdown-wear">of which wear {{ eur(p.wear, true) }}</span></span>
-            <span class="link-row-value" :class="gainClass(p.saving)">{{ eur(p.saving, true) }}</span>
-            <span class="link-row-value savings-planned" :class="gainClass(plannedBy[p.id] ?? 0)"
-                  data-testid="savings-breakdown-planned">{{ planned ? eur(plannedBy[p.id] ?? 0, true) : '—' }}</span>
-            <ChevronRight class="link-row-chevron" />
-          </RouterLink>
-          <div class="link-row savings-total">
-            <span class="link-row-main">Saved</span>
-            <span class="link-row-value" :class="gainClass(headline)">{{ eur(headline, true) }}</span>
-            <span class="link-row-value savings-planned" :class="gainClass(plannedDays)">{{ planned ? eur(plannedDays, true) : '—' }}</span>
-            <span class="link-row-chevron" />
-          </div>
-        </div>
-      </div>
-
-    </template>
-
-      <div v-if="loaded && days.length" class="panel full" data-testid="savings-days">
-        <h2>Realized and planned <InfoHint>Realized is booked from measurements. Planned is what the current plan expects of the hours still to come: a forecast that every new plan replaces, shown per day and added to no total. Energy charged today for tomorrow shows as a planned saving tomorrow.</InfoHint></h2>
-        <table class="savings-days">
-          <thead>
-            <tr><th>Day</th><th>Realized</th><th>Planned</th><th>Expected as the day began</th></tr>
-          </thead>
-          <template v-for="r in dayRows" :key="r.d.date">
-            <tbody>
-              <tr :data-testid="`savings-day-${r.kind}`" class="savings-day" :class="{ open: open.has(r.d.date) }"
-                  @click="toggle(r.d.date)">
-                <td>
-                  <component :is="open.has(r.d.date) ? ChevronDown : ChevronRight" :size="14" class="savings-day-chevron" />
-                  {{ dayLabel(r.d.date) }}{{ r.kind === 'today' ? ' (today)' : '' }}
-                </td>
-                <td :class="r.d.realized == null ? '' : gainClass(r.d.realized)">{{ money(r.d.realized) }}</td>
-                <td :class="r.d.planned == null ? '' : gainClass(r.d.planned)">{{ money(r.d.planned) }}</td>
-                <td>{{ money(r.d.day_ahead) }}</td>
-              </tr>
-            </tbody>
-            <tbody v-if="open.has(r.d.date)" class="savings-day-detail" data-testid="savings-day-components">
-              <tr v-for="c in componentsOf(r.d)" :key="c.id">
-                <td>{{ c.label }}</td>
-                <td :class="c.realized == null ? '' : gainClass(c.realized)">{{ money(c.realized) }}</td>
-                <td :class="c.planned == null ? '' : gainClass(c.planned)">{{ money(c.planned) }}</td>
-                <td>{{ money(c.day_ahead) }}</td>
-              </tr>
-              <tr v-if="!componentsOf(r.d).length"><td colspan="4" class="panel-hint">Nothing per device for this day.</td></tr>
-              <tr v-else-if="r.d.day_ahead != null && componentsOf(r.d).every(c => c.day_ahead == null)">
-                <td colspan="4" class="panel-hint">Expected as the day began was kept only in total for this day.</td>
-              </tr>
-            </tbody>
-          </template>
-        </table>
-        <p v-if="planned && Math.abs(planned.stored_at_end) >= 0.005" class="panel-hint" data-testid="savings-stored-at-end">
-          When the plan ends, the batteries hold energy worth {{ eur(planned.stored_at_end, true) }} more than
-          without Nornwatt (at the plan's own value of stored energy). It is in none of the days above.
-        </p>
-      </div>
-
-    <template v-if="hasData">
-      <div class="row2-eq">
-        <div class="panel">
-          <h2>Saving per {{ savingTitle }} <InfoHint>What each {{ bucketLabel === 'hour' ? 'step' : bucketLabel }} realized.</InfoHint></h2>
-          <PlotlyChart :traces="savingTraces" :layout="savingLayout" height="260px" />
-        </div>
-        <div class="panel">
-          <h2>Saving over time <InfoHint>Realized, added up over the window. Stored energy counts when it is used.</InfoHint></h2>
-          <PlotlyChart :traces="cumulativeTraces" :layout="cumulativeLayout" height="260px" />
-        </div>
-      </div>
-
-    </template>
+    <div v-if="loaded && days.length" class="panel full" data-testid="savings-days">
+      <h2>Per day <InfoHint>Saved: what the day booked plus the change of what the energy held for later is expected to bring; the days add up to every window. Held for later and Expected: at the end of the day. For the days to come, Expected is what the active plan expects of them: a forecast that every new plan replaces.</InfoHint></h2>
+      <table class="savings-days">
+        <thead>
+          <tr><th>Day</th><th>Saved</th><th>Held for later</th><th>Expected</th></tr>
+        </thead>
+        <template v-for="r in dayRows" :key="r.d.date">
+          <tbody>
+            <tr :data-testid="`savings-day-${r.kind}`" class="savings-day" :class="{ open: open.has(r.d.date) }"
+                @click="toggle(r.d.date)">
+              <td>
+                <component :is="open.has(r.d.date) ? ChevronDown : ChevronRight" :size="14" class="savings-day-chevron" />
+                {{ dayLabel(r.d.date) }}{{ r.kind === 'today' ? ' (today)' : r.kind === 'coming' ? ' (plan)' : '' }}
+              </td>
+              <td :class="r.d.saved == null ? '' : toneClass(words(r.d.saved).tone)">{{ money(r.d.saved) }}</td>
+              <td>{{ heldText(r.d.held_kwh) }}</td>
+              <td>{{ money(expectedOf(r, r.d)) }}</td>
+            </tr>
+          </tbody>
+          <tbody v-if="open.has(r.d.date)" class="savings-day-detail" data-testid="savings-day-components">
+            <tr v-for="c in componentsOf(r.d)" :key="c.id">
+              <td>{{ c.label }}</td>
+              <td :class="c.saved == null ? '' : toneClass(words(c.saved).tone)">{{ money(c.saved) }}</td>
+              <td>{{ heldText(c.held_kwh, c.delta, c.unit) }}</td>
+              <td>{{ money(expectedOf(r, c)) }}</td>
+            </tr>
+            <tr v-if="!componentsOf(r.d).length"><td colspan="4" class="panel-hint">Nothing per device for this day.</td></tr>
+          </tbody>
+        </template>
+      </table>
+      <p v-if="!planned" class="panel-hint" style="margin-top:8px">No plan yet: the days to come appear with the first plan.</p>
+    </div>
 
       <div v-if="loaded && baseline.length" class="panel full" data-testid="savings-baseline">
-        <h2>Compared with: your devices without Nornwatt <InfoHint>The same house, load, PV and prices, with every device on its own. What each one does there is a setting of the device: a row opens it. Battery wear counts in both houses and is part of what the batteries saved: each kWh stored costs the battery's purchase price ÷ (cycle life × capacity). Stored energy is costed when it is used, at what it cost to store it; charging saves nothing by itself, the saving is realized when the energy replaces grid power. Until then it shows as a planned saving of the day the plan uses it.</InfoHint></h2>
+        <h2>Compared with: your devices without Nornwatt <InfoHint>The same house, load, PV and prices, with every device on its own. What each one does there is a setting of the device: a row opens it. Battery wear counts in both houses and is part of what the batteries saved: each kWh stored costs the battery's purchase price ÷ (cycle life × capacity). Stored energy is costed when it is used, at what it cost to store it; charging saves nothing by itself, the saving is booked when the energy replaces grid power. Until then it is held for later and counts in Saved at what the active plan expects it to bring.</InfoHint></h2>
         <div class="link-list">
           <RouterLink v-for="b in baseline" :key="b.device_id" class="link-row"
                       :to="{ path: '/settings/devices', query: { device: b.device_id } }">
@@ -219,11 +176,10 @@ const dayLabel = iso => new Date(`${iso}T12:00:00`).toLocaleDateString(undefined
 </template>
 
 <style scoped>
-.savings-total { font-weight: 650; border-top: 2px solid var(--border); }
-.savings-total .link-row-main { font-weight: 650; }
 .link-row-chevron:empty { width: 16px; flex: none; }
 .link-row .link-row-value { min-width: 5.5em; text-align: right; }
-.savings-planned { font-weight: 500; }
+.savings-sentence { font-size: 1.05rem; font-weight: 600; margin: 0 0 4px; }
+.savings-cause { font-size: .85rem; color: var(--muted-foreground); margin: 0 0 8px; }
 .savings-cols { border-top: none; padding-top: 0; padding-bottom: 2px; }
 .savings-cols .link-row-value { font-weight: 500; font-size: .78rem; color: var(--muted-foreground); }
 .savings-days td:not(:first-child) { white-space: nowrap; }
