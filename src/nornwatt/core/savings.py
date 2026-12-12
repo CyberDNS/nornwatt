@@ -52,6 +52,17 @@ Charging slots therefore save nothing; the saving appears when the energy is
 used: (price at that moment − ledger cost) × kWh.  Energy still stored is not
 counted in either house until it is used.
 
+Battery wear (each stored kWh costs ``degradation_cost_per_kwh``: purchase
+price ÷ (cycle life × capacity)) is part of what a stored kWh cost: charging
+puts it into the ledger with the energy's own cost (``Ledger.wear_eur``) and
+the energy that is used takes it out at the average, so it is a cost of the
+slot that uses the energy, in both houses.  Wear on energy still stored waits
+with it.  Energy that leaves the ledger as a loss (self-consumption) takes its
+share of wear as a cost of that moment.  Battery energy a car or device gets
+carries only its energy cost; its wear stays with the batteries, whose saving
+is net of wear.  Each slot records the wear it expensed (``real_wear`` /
+``uncontrolled_wear``).
+
 Cars work the same way with a FIFO ledger per charging session: energy one
 car got earlier than the other is held at its cost, and once both cars have
 charged the same kWh the difference in what they paid for it is booked.
@@ -234,7 +245,7 @@ from .thermal_model import ThermalModel, device_mode
 
 STATE_VERSION = 2
 
-BASELINE_VERSION = 6
+BASELINE_VERSION = 7
 """Version of what the uncontrolled house does.  Slots recorded with an older
 one are recomputed from the history where it reaches (``savings_rebuild``):
 1 = every device on its own logic, baseline per device (#170);
@@ -247,7 +258,9 @@ one are recomputed from the history where it reaches (``savings_rebuild``):
     saving booked against the old baseline;
 6 = self-consumption is paid as it happens in both houses, what the real SoC
     readings show beyond the model is in neither, and a charge the device
-    does on its own is paid for in full by the uncontrolled house too."""
+    does on its own is paid for in full by the uncontrolled house too;
+7 = battery wear goes into the ledger with the stored energy and is booked
+    when that energy is used, not in the slot that charged."""
 
 # Live samples further apart than this are not bridged: the time in between
 # is left out of both houses instead of being priced with a stale reading.
@@ -325,25 +338,45 @@ class Ledger:
     """Real ledgers: kWh by which the SoC readings moved the stored energy
     apart from the modelled flows since the last correction (+ = more than
     modelled).  They are in ``stored_kwh`` at no value of their own."""
+    wear_eur: float = 0.0
+    """The part of ``value_eur`` that is battery wear (each stored kWh costs
+    ``degradation_cost_per_kwh``); it leaves with the energy, pro rata."""
 
     @property
     def cost_per_kwh(self) -> float:
         return self.value_eur / self.stored_kwh if self.stored_kwh > 1e-9 else 0.0
 
-    def add(self, stored_kwh: float, cost_eur: float) -> None:
+    def add(self, stored_kwh: float, cost_eur: float, wear_eur: float = 0.0) -> None:
+        """Store *stored_kwh* at *cost_eur* plus their *wear_eur*."""
         self.stored_kwh += stored_kwh
-        self.value_eur += cost_eur
+        self.value_eur += cost_eur + wear_eur
+        self.wear_eur += wear_eur
 
     def take(self, stored_kwh: float) -> float:
         """Remove *stored_kwh*; return their cost at the average cost."""
+        return self.take_split(stored_kwh)[0]
+
+    def take_split(self, stored_kwh: float) -> tuple[float, float]:
+        """Remove *stored_kwh*; return their cost at the average cost and the
+        part of it that is wear."""
         if stored_kwh <= 0.0:
-            return 0.0
+            return 0.0, 0.0
+        wear = self._wear_share(stored_kwh)
         cost = self.cost_per_kwh * stored_kwh
         if self.value_eur > 0:
             cost = min(cost, self.value_eur)  # SoC readings may lag the flows
         self.value_eur -= cost
+        self.wear_eur -= wear
         self.stored_kwh = max(0.0, self.stored_kwh - stored_kwh)
-        return cost
+        return cost, wear
+
+    def _wear_share(self, stored_kwh: float) -> float:
+        """Wear of *stored_kwh* of the stored energy (average, at most all)."""
+        if self.wear_eur <= 0.0:
+            return 0.0
+        if self.stored_kwh <= 1e-9:
+            return self.wear_eur
+        return self.wear_eur * min(1.0, stored_kwh / self.stored_kwh)
 
     def follow(self, stored_kwh: float, band_kwh: float) -> float:
         """Set the stored energy to a reading; return the value (€) taken out
@@ -352,7 +385,7 @@ class Ledger:
         The value is kept while the unexplained kWh stay within *band_kwh*
         (reading steps); beyond it the ledger gets back the average cost it
         had before they came or went, so they cost nothing and are worth
-        nothing.
+        nothing.  The wear in it follows the same way.
         """
         stored_kwh = max(0.0, stored_kwh)
         self.drift_kwh += stored_kwh - self.stored_kwh
@@ -364,14 +397,17 @@ class Ledger:
         if modelled <= 1e-9 or self.value_eur <= 0.0:
             return 0.0   # nothing modelled to take the average cost from
         value = self.value_eur * stored_kwh / modelled
+        self.wear_eur *= stored_kwh / modelled
         change, self.value_eur = value - self.value_eur, value
         return change
 
     def resize(self, stored_kwh: float) -> None:
-        """Set the stored energy, keeping the average cost."""
+        """Set the stored energy, keeping the average cost (and wear)."""
         avg = self.cost_per_kwh
+        wear = self.wear_eur / self.stored_kwh if self.stored_kwh > 1e-9 else 0.0
         self.stored_kwh = max(0.0, stored_kwh)
         self.value_eur = avg * self.stored_kwh
+        self.wear_eur = wear * self.stored_kwh
 
     def match(self, other: Ledger, stored_kwh: float | None = None) -> None:
         """Take over *other*'s stored energy and its cost (housekeeping).
@@ -383,9 +419,12 @@ class Ledger:
         if stored_kwh is None:
             self.stored_kwh = max(0.0, other.stored_kwh)
             self.value_eur = max(0.0, other.value_eur) if self.stored_kwh > 0 else 0.0
+            self.wear_eur = max(0.0, other.wear_eur) if self.stored_kwh > 0 else 0.0
             return
         self.stored_kwh = max(0.0, stored_kwh)
         self.value_eur = max(0.0, other.cost_per_kwh * self.stored_kwh)
+        wear = other.wear_eur / other.stored_kwh if other.stored_kwh > 1e-9 else 0.0
+        self.wear_eur = max(0.0, wear * self.stored_kwh)
 
 
 @dataclass
@@ -658,6 +697,10 @@ class SavingsSlot:
     held: dict[str, dict[str, Any]] = field(default_factory=dict)
     """What the real house holds beyond the uncontrolled one at the end of
     the slot, per group (``SavingsTracker.held``)."""
+    real_wear: float = 0.0
+    """Battery wear the real house expensed in the slot (part of
+    ``real_cost``): the wear of the stored energy it used."""
+    uncontrolled_wear: float = 0.0
 
     @property
     def saving(self) -> float:
@@ -696,6 +739,8 @@ class _HouseResult:
     """Cost of each car's charged energy, moved into its session queue."""
     net_kwh: float = 0.0
     """Net energy of the default-tariff zone (+ import, − surplus)."""
+    wear: float = 0.0
+    """Battery wear of the stored energy used (part of ``cost``)."""
 
 
 def _house_costs(
@@ -718,9 +763,14 @@ def _house_costs(
         Default-tariff zone energy without batteries and cars (+ deficit,
         − PV surplus).
     charge_kwh / discharge_kwh:
-        AC energy per battery (both ≥ 0).  The ledgers are updated.
+        AC energy per battery (both ≥ 0).  The ledgers are updated: a stored
+        kWh goes in at its share of the bill plus its wear
+        (``degradation_cost_per_kwh``), which is not a cost of this interval
+        but of the one that uses it.
     ev_kwh:
-        Energy per car (≥ 0); its cost is returned, not booked.
+        Energy per car (≥ 0); its cost is returned, not booked.  Battery
+        energy a car gets carries only its energy cost: its wear stays a cost
+        of the house (the batteries' saving is net of wear).
 
     churn_kwh:
         Energy bought and fed in at the same time on top of the net flows (a
@@ -745,15 +795,17 @@ def _house_costs(
         )
         churn_cost = max(0.0, churn_kwh * import_price - fed_in_value)
 
-    used_cost = 0.0
+    used_cost = used_wear = 0.0
     for device_id, kwh in discharge_kwh.items():
         if kwh > 0:
             sc = batteries[device_id]
-            used_cost += ledgers[device_id].take(sc.stored_for_ac_kwh(kwh, hours))
+            cost, wear = ledgers[device_id].take_split(sc.stored_for_ac_kwh(kwh, hours))
+            used_cost += cost
+            used_wear += wear
 
     to_house = min(discharged, max(0.0, household_kwh))
     to_ev = min(discharged - to_house, ev_total)
-    ev_battery_cost = used_cost * to_ev / discharged if discharged > 0 else 0.0
+    ev_battery_cost = (used_cost - used_wear) * to_ev / discharged if discharged > 0 else 0.0
     ev_grid = ev_total - to_ev
 
     flex = charged + ev_grid
@@ -763,7 +815,8 @@ def _house_costs(
     for device_id, kwh in charge_kwh.items():
         if kwh > 0:
             sc = batteries[device_id]
-            ledgers[device_id].add(sc.stored_from_ac_kwh(kwh, hours), marginal * kwh / flex)
+            stored = sc.stored_from_ac_kwh(kwh, hours)
+            ledgers[device_id].add(stored, marginal * kwh / flex, stored * sc.degradation_cost_per_kwh)
     ev_cost = {
         device_id: (
             (marginal * ev_grid / flex if flex > 1e-12 else 0.0) + ev_battery_cost
@@ -772,7 +825,7 @@ def _house_costs(
         if ev_total > 0
     }
     cost = bill - marginal + (used_cost - ev_battery_cost) + churn_cost
-    return _HouseResult(bill=bill + churn_cost, cost=cost, ev_cost=ev_cost, net_kwh=net)
+    return _HouseResult(bill=bill + churn_cost, cost=cost, ev_cost=ev_cost, net_kwh=net, wear=used_wear)
 
 
 # ---------------------------------------------------------------------------
@@ -1140,8 +1193,12 @@ class SavingsTracker:
             u_charge, u_discharge, {**u_ev, **{_dev(d): e for d, e in u_dev.items()}},
             hours, churn_kwh=u_churn,
         )
-        real.cost += self._self_consume(self.state.real, hours)
-        unc.cost += self._self_consume(self.state.unc, hours)
+        for res, ledgers in ((real, self.state.real), (unc, self.state.unc)):
+            cost, wear = self._self_consume(ledgers, hours)
+            res.cost += cost
+            res.wear += wear
+        slot.real_wear += real.wear
+        slot.uncontrolled_wear += unc.wear
         for device_id in sample.forced_charge | sample.mirrored:
             # What a charge of the device's own did not fit into the
             # uncontrolled battery is paid for and stored nowhere.
@@ -1265,7 +1322,7 @@ class SavingsTracker:
                 self.state.real[device_id] = Ledger(stored, stored * basis)
             if device_id not in self.state.unc:
                 led = self.state.real[device_id]
-                self.state.unc[device_id] = Ledger(led.stored_kwh, led.value_eur)
+                self.state.unc[device_id] = Ledger(led.stored_kwh, led.value_eur, wear_eur=led.wear_eur)
                 self.state.last_resync[device_id] = sample.timestamp.isoformat()
 
     def _sync_real(self, sample: LiveSample) -> None:
@@ -1280,17 +1337,20 @@ class SavingsTracker:
             band = sc.capacity_kwh * DRIFT_BAND_PCT / 100.0 if sc is not None else float("inf")
             led.follow(stored, band)
 
-    def _self_consume(self, ledgers: Mapping[str, Ledger], hours: float) -> float:
+    def _self_consume(self, ledgers: Mapping[str, Ledger], hours: float) -> tuple[float, float]:
         """Take the batteries' constant self-consumption out of *ledgers*;
-        return what those kWh cost (average cost), a cost of this interval.
+        return what those kWh cost (average cost), a cost of this interval,
+        and the part of it that is wear.
         In the real house the SoC readings show the same loss, so the ledger
         is ahead of the reading by it and ``_sync_real`` finds no drift."""
-        cost = 0.0
+        cost = wear = 0.0
         for device_id, led in ledgers.items():
             sc = self._batteries.get(device_id)
             if sc is not None and sc.self_consumption_w > 0:
-                cost += led.take(min(led.stored_kwh, sc.self_consumption_w / 1000.0 * hours))
-        return cost
+                c, w = led.take_split(min(led.stored_kwh, sc.self_consumption_w / 1000.0 * hours))
+                cost += c
+                wear += w
+        return cost, wear
 
     def _update_sessions(self, sample: LiveSample, previous: datetime) -> None:
         """Open a session at plug-in; close it at unplug."""
@@ -1736,38 +1796,6 @@ class SavingsTracker:
         return [slot] if slot.hours > 0 else []
 
 
-def forecast_wear(
-    slots: Sequence[SavingsSlot],
-    batteries: Sequence[StorageConstraints],
-    stored_at_start: Mapping[str, Mapping[str, Mapping[str, float]]] | None = None,
-) -> list[float]:
-    """Battery wear per slot of ``SavingsTracker.forecast`` (uncontrolled
-    minus real, €): each kWh a battery's stored energy rises by costs its
-    ``degradation_cost_per_kwh``.  *stored_at_start*: the tracker's
-    ``stored()`` when the forecast began, for what the first slot stores."""
-    by_id = {sc.device_id: sc for sc in batteries}
-    previous: dict[str, dict[str, float]] = {
-        key: {device_id: led["kwh"] for device_id, led in (stored_at_start or {}).get(house, {}).items()}
-        for key, house in (("real", "real"), ("unc", "uncontrolled"))
-        if stored_at_start is not None
-    }
-    out: list[float] = []
-    for slot in slots:
-        wear = 0.0
-        for house, stored, sign in (("real", slot.real_stored, -1.0),
-                                    ("unc", slot.uncontrolled_stored, 1.0)):
-            before = previous.get(house)
-            if before is not None:
-                for device_id, kwh in stored.items():
-                    sc = by_id.get(device_id)
-                    rise = kwh - before.get(device_id, kwh)
-                    if sc is not None and rise > 0:
-                        wear += sign * rise * sc.degradation_cost_per_kwh
-            previous[house] = dict(stored)
-        out.append(wear)
-    return out
-
-
 def held_expected(
     held: Mapping[str, Mapping[str, Any]] | None, groups: AbstractSet[str] | None = None,
 ) -> float:
@@ -1857,16 +1885,13 @@ def planned_saving(
     slots: Sequence[SavingsSlot],
     batteries: Sequence[StorageConstraints],
     stored_values: Mapping[str, float],
-    stored_at_start: Mapping[str, Mapping[str, Mapping[str, float]]] | None = None,
     ev_ahead: Mapping[str, tuple[float, float]] | None = None,
     ev_values: Mapping[str, float] | None = None,
 ) -> dict[str, Any]:
     """Sum the slots of ``SavingsTracker.forecast`` to the planned saving.
 
     *stored_values*: what the plan holds a stored kWh of each battery to be
-    worth at its end (€/kWh stored).  *stored_at_start*: the tracker's
-    ``stored()`` when the forecast began, for the wear of what the first slot
-    stores.  Returns::
+    worth at its end (€/kWh stored).  Returns::
 
         {"start", "end",                  # ISO, of the slots
          "days": [{"date", "planned", "hours", "components", "wear"}],   # local days
@@ -1875,29 +1900,26 @@ def planned_saving(
          "total": €}                      # the days and stored_at_end
 
     Battery wear (each kWh stored costs ``degradation_cost_per_kwh``) is a
-    cost in both houses, as in the realized saving: part of the
-    ``batteries`` component, and ``wear`` says how much of it (uncontrolled
-    minus real).  ``stored_at_end`` counts usable energy (above the
-    minimum SoC) at its value minus what it cost to store (its ledger share),
-    real minus uncontrolled.  A car with a value in *ev_values* (€/kWh at the
+    cost in both houses, booked as in the realized saving when the stored
+    energy is used: part of the ``batteries`` component, and ``wear`` says
+    how much of it (uncontrolled minus real).  ``stored_at_end`` counts
+    usable energy (above the minimum SoC) at its value minus what it cost to
+    store (its ledger share, wear included), real minus uncontrolled.  A car with a value in *ev_values* (€/kWh at the
     wall: what charging later is expected to cost, ``core/driving_habits``)
     adds the energy it got beyond the uncontrolled car, *ev_ahead*
     ``(kWh, €)`` from ``SavingsTracker.forecast``, at that value minus its cost.
     """
     by_id = {sc.device_id: sc for sc in batteries}
     days: dict[str, dict[str, Any]] = {}
-    for slot, wear in zip(slots, forecast_wear(slots, batteries, stored_at_start), strict=True):
+    for slot in slots:
         day = days.setdefault(
             slot.start.astimezone().date().isoformat(),
             {"planned": 0.0, "hours": 0.0, "components": {}, "wear": 0.0},
         )
-        components = dict(slot.components)
-        if wear:
-            components[BATTERIES] = components.get(BATTERIES, 0.0) + wear
-            day["wear"] += wear
-        day["planned"] += slot.saving + wear
+        day["wear"] += slot.uncontrolled_wear - slot.real_wear
+        day["planned"] += slot.saving
         day["hours"] += slot.hours
-        for key, value in components.items():
+        for key, value in slot.components.items():
             day["components"][key] = day["components"].get(key, 0.0) + value
 
     stored_at_end = 0.0

@@ -93,26 +93,41 @@ def test_a_plan_that_does_what_the_baseline_does_plans_no_saving() -> None:
     assert result["total"] == pytest.approx(0.0, abs=1e-9)
 
 
-def test_days_are_local_days_and_wear_counts_in_both_houses() -> None:
-    worn = BAT.model_copy(update={"purchase_price_eur": 1000.0, "cycle_life": 1000})   # 0.10 €/kWh stored
+def test_days_are_local_days_and_wear_counts_when_the_energy_is_used() -> None:
+    # 0.10 €/kWh stored, empty at 0 %.
+    worn = BAT.model_copy(update={"purchase_price_eur": 1000.0, "cycle_life": 1000, "min_soc_pct": 0.0})
     tracker = SavingsTracker([worn], step_minutes=60)
-    tracker.tick(_live(-1, 0.0, MIN))
-    tracker.tick(_live(0, 0.0, MIN))
+    tracker.tick(_live(-1, 0.0, 0.0))
+    tracker.tick(_live(0, 0.0, 0.0))
     # The plan charges 2 kWh from the grid at once (no PV: the baseline does nothing) …
-    steps = [_step(1, load=0.0, battery_kw=2.0, stored=3.0, price=0.20)]
+    steps = [_step(1, load=0.0, battery_kw=2.0, stored=2.0, price=0.20)]
     # … and uses them 14 hours later, on the next local day.
-    steps += [_step(h, load=0.0, battery_kw=0.0, stored=3.0, price=0.20) for h in range(2, 14)]
-    steps += [_step(14, load=2.0, battery_kw=-2.0, stored=1.0, price=0.50)]
-    start = tracker.stored()
-    result = planned_saving(tracker.forecast(T0, steps), [worn], {"bat": 0.0}, start)
+    steps += [_step(h, load=0.0, battery_kw=0.0, stored=2.0, price=0.20) for h in range(2, 14)]
+    steps += [_step(14, load=2.0, battery_kw=-2.0, stored=0.0, price=0.50)]
+    result = planned_saving(tracker.forecast(T0, steps), [worn], {"bat": 0.0})
     today, tomorrow = result["days"]
     assert date.fromisoformat(tomorrow["date"]) == date.fromisoformat(today["date"]) + timedelta(days=1)
-    # 2 kWh stored, real house only: part of the batteries' saving.
-    assert today["components"] == {"batteries": pytest.approx(-0.20)}
-    assert today["wear"] == pytest.approx(-0.20) and tomorrow["wear"] == 0.0
-    assert today["planned"] == pytest.approx(-0.20)
-    assert tomorrow["planned"] == pytest.approx(2.0 * (0.50 - 0.20))
+    # Charging books nothing; the wear of the 2 kWh (real house only) comes
+    # with them when they are used, part of the batteries' saving.
+    assert today["planned"] == pytest.approx(0.0, abs=1e-9) and today["wear"] == 0.0
+    assert tomorrow["wear"] == pytest.approx(-0.20)
+    assert tomorrow["components"] == {"batteries": pytest.approx(2.0 * (0.50 - 0.20) - 0.20)}
+    assert tomorrow["planned"] == pytest.approx(2.0 * (0.50 - 0.20) - 0.20)
+    # The same total as with the wear booked when charging.
     assert result["total"] == pytest.approx(0.40)
+
+
+def test_energy_held_at_the_end_is_valued_net_of_its_wear() -> None:
+    worn = BAT.model_copy(update={"purchase_price_eur": 1000.0, "cycle_life": 1000, "min_soc_pct": 0.0})
+    tracker = SavingsTracker([worn], step_minutes=60)
+    tracker.tick(_live(-1, 0.0, 0.0))
+    tracker.tick(_live(0, 0.0, 0.0))
+    result = planned_saving(
+        tracker.forecast(T0, [_step(1, load=0.0, battery_kw=2.0, stored=2.0, price=0.20)]),
+        [worn], {"bat": 0.50})
+    assert result["days"][0]["planned"] == pytest.approx(0.0, abs=1e-9)
+    # 2 kWh worth 0.50, less 0.20 paid and 0.10 wear each.
+    assert result["stored_at_end"] == pytest.approx(2.0 * (0.50 - 0.20 - 0.10))
 
 
 def test_planning_twice_gives_the_same_and_adds_nothing() -> None:

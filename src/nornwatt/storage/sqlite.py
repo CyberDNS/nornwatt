@@ -1360,6 +1360,7 @@ class SqliteStorageBackend:
                 }),
                 json.dumps(slot.components),
                 json.dumps({"evs": slot.evs, "devices": slot.devices,
+                            "wear": {"real": slot.real_wear, "uncontrolled": slot.uncontrolled_wear},
                             **({"forced": slot.forced_kwh} if slot.forced_kwh else {}),
                             **({"mirrored": slot.mirrored_kwh} if slot.mirrored_kwh else {})}),
                 json.dumps(slot.held) if slot.held else None,

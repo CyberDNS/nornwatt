@@ -943,8 +943,8 @@ class TestServerWiring:
             await app._storage.stop()
 
     async def test_api_counts_battery_wear_in_both_houses(self, tmp_path: Path) -> None:
-        """6000 € / (1000 cycles × 10 kWh) = 0.60 € per kWh stored (η_c = 1):
-        the real house charges 1 kWh, the uncontrolled one 2 kWh."""
+        """A slot that used stored energy carrying 0.60 € wear in the real
+        house and 1.20 € in the uncontrolled one (part of their costs)."""
         import httpx
 
         worn = BAT.model_copy(update={"purchase_price_eur": 6000.0, "cycle_life": 1000})
@@ -954,9 +954,10 @@ class TestServerWiring:
         try:
             now = datetime.now(UTC)
             await app._storage.save_savings_slot(SavingsSlot(
-                now - timedelta(hours=2), 0.25, 0.30, 0.30, 0.30, 0.30, 0.0,
+                now - timedelta(hours=2), 0.25, 0.90, 1.50, 0.30, 0.30, 0.0,
                 real_battery_kwh=1.0, uncontrolled_battery_kwh=2.0,
                 real_stored={"bat": 2.0}, uncontrolled_stored={"bat": 3.0},
+                components={"batteries": 0.60}, real_wear=0.60, uncontrolled_wear=1.20,
             ))
             transport = httpx.ASGITransport(app=app._build_api(), client=("127.0.0.1", 1))
             async with httpx.AsyncClient(transport=transport, base_url="http://ea") as c:
@@ -966,7 +967,8 @@ class TestServerWiring:
             t = day["totals"]
             assert t["real_wear"] == pytest.approx(0.60)
             assert t["uncontrolled_wear"] == pytest.approx(1.20)
-            # Part of what the batteries saved, not a component of its own.
+            # Part of what the batteries saved, not a component of its own;
+            # the slot carries its wear, so none is added on top.
             assert t["components"] == {"batteries": pytest.approx(0.60)}
             assert t["real"] == pytest.approx(0.60)
             assert [g["id"] for g in day["groups"]] == ["batteries"]
@@ -1031,7 +1033,118 @@ class TestBatteryWear:
 
         rows = [self._row(-1.0, -1.0, {"bat": 1.0}, {"bat": 1.0})]
         assert _with_battery_wear(rows, [self.SMA])[0]["real_wear_eur"] == 0.0
-        assert _with_battery_wear(rows, [BAT]) is rows
+        assert _with_battery_wear(rows, [BAT]) == rows
+
+    def test_slots_carrying_their_wear_get_none_added(self) -> None:
+        """Slots of the current baseline carry the wear they expensed; older
+        ones still get the wear of their charge when read."""
+        from nornwatt.server import _savings_totals, _with_battery_wear
+
+        old = self._row(1.0, 0.0, {"sma": 1.9}, {"sma": 1.0})
+        new = {**self._row(1.0, 0.0, {"sma": 2.8}, {"sma": 1.0}),
+               "real_cost": 0.10, "uncontrolled_cost": 0.0, "saving": -0.10, "components": {"batteries": -0.10},
+               "detail": {"wear": {"real": 0.10, "uncontrolled": 0.02}}}
+        out = _with_battery_wear([old, new], [self.SMA])
+        sma = self.SMA.degradation_cost_per_kwh
+        assert out[0]["real_wear_eur"] == pytest.approx(0.9 * sma)
+        assert out[0]["real_cost"] == pytest.approx(0.9 * sma)
+        assert out[1]["real_cost"] == 0.10 and out[1]["components"] == {"batteries": -0.10}
+        assert (out[1]["real_wear_eur"], out[1]["uncontrolled_wear_eur"]) == (0.10, 0.02)
+        totals = _savings_totals([{**r, "real_bill": 0.0, "uncontrolled_bill": 0.0, "ev_saving": 0.0,
+                                   "hours": 0.25} for r in out])
+        assert totals["real_wear"] == pytest.approx(0.9 * sma + 0.10)
+        assert totals["uncontrolled_wear"] == pytest.approx(0.02)
+
+
+class TestWearInTheLedger:
+    """Battery wear goes into the savings ledger with the stored energy and
+    is a cost of the slot that uses it, in both houses."""
+
+    # 500 € / (1000 cycles × 10 kWh) = 0.05 € per kWh stored; empty at 0 %.
+    WORN = BAT.model_copy(update={"purchase_price_eur": 500.0, "cycle_life": 1000, "min_soc_pct": 0.0})
+
+    @staticmethod
+    def _charge_then_use() -> list[LiveSample]:
+        # Day 1 at 0.20: 1 kW load, the real battery charges 4 kWh from the grid.
+        night = [_sample(m, 5.0, storage_kw=4.0, stored=4.0 * m / 60, price=0.20) for m in range(61)]
+        # Day 2 at 0.40: the real battery covers the 1 kW load for 4 hours.
+        day = [_sample(60 + m, 0.0, storage_kw=-1.0, stored=4.0 - m / 60, price=0.40)
+               for m in range(1, 242)]
+        return night + day
+
+    def test_wear_is_booked_when_the_stored_energy_is_used(self) -> None:
+        worn = _run(SavingsTracker([self.WORN], step_minutes=60), self._charge_then_use())
+        unworn = _run(SavingsTracker([self.WORN.model_copy(update={"purchase_price_eur": None})],
+                                     step_minutes=60), self._charge_then_use())
+        rate = self.WORN.degradation_cost_per_kwh
+        assert rate == pytest.approx(0.05)
+        first, *later = worn
+        # Day 1: the charge moves its cost and wear into the ledger, nothing is booked.
+        assert first.real_wear == 0.0 and first.uncontrolled_wear == 0.0
+        assert first.saving == pytest.approx(0.0, abs=1e-9)
+        assert first.components.get("batteries", 0.0) == pytest.approx(0.0, abs=1e-9)
+        assert first.real_stored_value["bat"] == pytest.approx(0.80 + 4.0 * rate)
+        # Day 2: each used kWh carries its wear.
+        assert sum(s.real_wear for s in later) == pytest.approx(4.0 * rate)
+        assert sum(s.saving for s in worn) == pytest.approx(
+            sum(s.saving for s in unworn) - 4.0 * rate)
+        # The same total as the wear added when the slots are read, in the charging slot.
+        from nornwatt.server import _with_battery_wear
+
+        rows = [{"real_cost": s.real_cost, "uncontrolled_cost": s.uncontrolled_cost, "saving": s.saving,
+                 "components": dict(s.components), "real_battery_kwh": s.real_battery_kwh,
+                 "uncontrolled_battery_kwh": s.uncontrolled_battery_kwh,
+                 "stored_detail": {"real": s.real_stored, "uncontrolled": s.uncontrolled_stored}}
+                for s in unworn]
+        read_time = _with_battery_wear(rows, [self.WORN])
+        assert read_time[0]["real_wear_eur"] == pytest.approx(4.0 * rate)   # on the charging day
+        assert sum(r["saving"] for r in read_time) == pytest.approx(sum(s.saving for s in worn))
+
+    def test_battery_energy_used_by_a_car_leaves_its_wear_with_the_batteries(self) -> None:
+        tracker = SavingsTracker([BAT], step_minutes=60)
+        car = EvLive(plugged=True, power_kw=2.0, max_kw=11.0)
+        samples = [_sample(m, 2.0, stored=5.0, price=0.40, ev=car) for m in range(62)]
+        tracker.tick(samples[0])
+        # Both ledgers: 5 kWh at 0.20 plus 0.05 €/kWh wear.
+        for house in (tracker.state.real, tracker.state.unc):
+            house["bat"] = Ledger(5.0, 1.25, wear_eur=0.25)
+        (slot,) = _run(tracker, samples[1:])[:1]
+        # The uncontrolled battery covers the car: the car pays the energy cost …
+        assert slot.ev_saving == pytest.approx(-0.40)
+        # … and the wear of those 2 kWh stays with the batteries.
+        assert slot.uncontrolled_wear == pytest.approx(0.10)
+        assert slot.components["batteries"] == pytest.approx(0.10)   # the real battery rests
+        assert tracker.state.unc["bat"].wear_eur == pytest.approx(0.15, abs=0.005)  # + the next minute
+
+    def test_self_consumption_takes_its_share_of_wear(self) -> None:
+        drained = BAT.model_copy(update={"self_consumption_w": 50.0})
+        tracker = SavingsTracker([drained], step_minutes=60)
+        samples = [_sample(m, 0.0, stored=5.0 - 0.05 * m / 60) for m in range(62)]
+        tracker.tick(samples[0])
+        for house in (tracker.state.real, tracker.state.unc):
+            house["bat"] = Ledger(5.0, 1.25, wear_eur=0.25)
+        (slot,) = _run(tracker, samples[1:])[:1]
+        # 0.05 kWh of 5 at 0.05 €/kWh wear, in both houses.
+        assert slot.real_wear == pytest.approx(0.0025, rel=0.05)
+        assert slot.uncontrolled_wear == pytest.approx(slot.real_wear)
+
+    def test_wear_follows_the_ledger(self) -> None:
+        led = Ledger(5.0, 1.25, wear_eur=0.25)
+        assert led.take_split(1.0) == (pytest.approx(0.25), pytest.approx(0.05))
+        assert led.follow(3.0, band_kwh=0.2) == pytest.approx(-0.25)   # a drift correction
+        assert led.wear_eur == pytest.approx(0.15)                     # same average wear
+        led.resize(6.0)
+        assert led.wear_eur == pytest.approx(0.30)
+        other = Ledger()
+        other.match(led, stored_kwh=2.0)
+        assert other.wear_eur == pytest.approx(0.10)
+        other.match(led)
+        assert other.wear_eur == pytest.approx(0.30)
+
+    def test_state_saved_before_wear_was_in_the_ledger_is_read(self) -> None:
+        data = json.loads(json.dumps(SavingsState(real={"bat": Ledger(2.0, 0.5)}).to_dict()))
+        del data["real"]["bat"]["wear_eur"]
+        assert SavingsState.from_dict(data).real["bat"] == Ledger(2.0, 0.5)
 
 
 class TestPowerCharges:
