@@ -174,7 +174,6 @@ from ..core.savings import (
     SavingsState,
     SavingsTracker,
     day_ahead_window_end,
-    forecast_wear,
     held_expected,
     planned_saving,
     saved_series,
@@ -353,24 +352,38 @@ def _fold_wear(components: Mapping[str, float] | None) -> dict[str, float] | Non
 
 
 def _with_battery_wear(rows: list[dict], batteries: list[StorageConstraints]) -> list[dict]:
-    """Add battery wear to both houses of every savings slot.
+    """Battery wear of both houses on every savings slot.
 
     Each kWh stored costs ``degradation_cost_per_kwh`` (purchase price ÷
-    (cycle life × capacity)), as in the planner.  Per slot and house the
-    charged energy is the positive part of the measured (real) or simulated
-    battery energy; it is split over the batteries whose stored energy rose
-    in the slot (else by charge power) and stored with each battery's charge
-    efficiency.  The wear is added to each house's cost; the difference is
-    part of the ``batteries`` component of the saving (what the batteries
-    saved, net of what cycling them cost), and each row says how much of it
-    (``real_wear_eur`` / ``uncontrolled_wear_eur``).  Rows are returned as
-    new dicts; slots are unchanged when no battery has a wear cost."""
+    (cycle life × capacity)), as in the planner.  Slots recorded now carry it
+    already (``detail["wear"]``): the wear goes into the battery's savings
+    ledger with the energy and is in the cost of the slot that uses that
+    energy (``core/savings``).  For those the row only says how much of its
+    cost is wear (``real_wear_eur`` / ``uncontrolled_wear_eur``).
+
+    Older slots (an older ``BASELINE_VERSION``, beyond the 5-minute history
+    a recompute reaches) have no ledger to rebuild: their wear is added here,
+    in the slot that charged.  Per slot and house the charged energy is the
+    positive part of the measured (real) or simulated battery energy; it is
+    split over the batteries whose stored energy rose in the slot (else by
+    charge power) and stored with each battery's charge efficiency.  The wear
+    is added to each house's cost; the difference is part of the
+    ``batteries`` component of the saving (what the batteries saved, net of
+    what cycling them cost).  Rows are returned as new dicts."""
     wear_of = {sc.device_id: sc for sc in batteries if sc.degradation_cost_per_kwh > 0}
-    if not wear_of:
-        return rows
     out: list[dict] = []
     prev: dict | None = None
     for row in rows:
+        booked = (row.get("detail") or {}).get("wear")
+        if isinstance(booked, Mapping):
+            out.append({**row, "real_wear_eur": float(booked.get("real") or 0.0),
+                        "uncontrolled_wear_eur": float(booked.get("uncontrolled") or 0.0)})
+            prev = row
+            continue
+        if not wear_of:
+            out.append(row)
+            prev = row
+            continue
         detail = row.get("stored_detail") or {}
         prev_detail = (prev or {}).get("stored_detail") or {}
         wear: dict[str, float] = {}
@@ -3831,20 +3844,15 @@ class Application:
         }
         for tracker in self._savings_trackers():
             tracker.set_held_values(**held_values)
-        stored_at_start = self._savings.stored()
         slots = self._savings.forecast(flows[0].timestep, steps)
         step = timedelta(minutes=self._savings._step_minutes)
-        self._plan_points = []
-        for slot, wear in zip(slots, forecast_wear(slots, self._savings.batteries, stored_at_start), strict=True):
-            components = dict(slot.components)
-            if wear:
-                components[BATTERIES] = components.get(BATTERIES, 0.0) + wear
-            self._plan_points.append({
-                "slot_start": slot.start, "end": slot.start + step, "saving": slot.saving + wear,
-                "components": components, "held": slot.held, "import_price": slot.import_price,
-            })
+        self._plan_points = [
+            {"slot_start": slot.start, "end": slot.start + step, "saving": slot.saving,
+             "components": dict(slot.components), "held": slot.held, "import_price": slot.import_price}
+            for slot in slots
+        ]
         return {"created_at": plan.created_at.isoformat(),
-                **planned_saving(slots, self._savings.batteries, value, stored_at_start,
+                **planned_saving(slots, self._savings.batteries, value,
                                  ev_ahead=self._savings.forecast_ev_ahead, ev_values=ev_values)}
 
     def _savings_trackers(self) -> list[SavingsTracker]:
@@ -3987,6 +3995,7 @@ class Application:
                     row["vehicle_id"], plugged, ended, ZoneInfo)
                 sessions.append(RebuildSession(row["charger_id"], plugged, ended))
             sessions = session_goals(sessions, energy, deadlines)
+            goals = await self._recorded_ev_goals(sessions, begin, end)
 
             tracker = SavingsTracker(
                 batteries, step_minutes=step, devices=self._threshold_constraints,
@@ -3995,6 +4004,7 @@ class Application:
             slots = rebuild_slots(
                 tracker, buckets, sessions, bucket,
                 {cid: contrib.asset.max_charge_kw for cid, contrib in self._fleet.contributors.items()},
+                goals=goals,
             )
             before = after = 0.0
             fixed = {"batteries", WEAR_COMPONENT, POWER_COMPONENT, *chargers}
@@ -4016,6 +4026,10 @@ class Application:
                 await self._storage.save_savings_slot(slot)
             if not slots:
                 return
+            # Cars unplugged before their deadline, recalculated backwards.
+            for corr in tracker.pop_corrections():
+                if await self._storage.apply_savings_correction(corr):
+                    after += corr.ev_saving
 
             # The rebuilt energy queues go on; the thermostat itself (its
             # value and on/off state) runs on where the live one stands.
@@ -4027,6 +4041,13 @@ class Application:
                 sim.value, sim.running, sim.since = live_sim.value, live_sim.running, live_sim.since
                 sim.last_resync = live_sim.last_resync
             tracker.state.power = old_state.power      # the month's peaks as metered live
+            # What a car charged ahead: as rebuilt for the cars whose goals
+            # were replayed from the plans, as live for the others.
+            replayed = {args.get("vehicle_id") for g in goals.values() for _, args in g}
+            tracker.state.ev_carry = {
+                **{v: q for v, q in old_state.ev_carry.items() if v not in replayed},
+                **tracker.state.ev_carry,
+            }
             tracker.state.baseline = BASELINE_VERSION
             tracker.state.rebuilt = {
                 "from": slots[0].start.isoformat(),
@@ -4046,6 +4067,37 @@ class Application:
             _log.warning("Savings: could not recompute the recorded slots: %s", exc, exc_info=True)
         finally:
             await self._storage.save_savings_state(self._savings.state.to_dict())
+
+    async def _recorded_ev_goals(
+        self, sessions: list[Any], begin: datetime, end: datetime,
+    ) -> dict[str, list[tuple[datetime, dict[str, Any]]]]:
+        """Per charger the goals the recorded plans of ``[begin, end)`` gave
+        its car while it was plugged in (``rebuild_slots``' *goals*): the
+        time each plan was made and the arguments of ``set_ev_goal``, as
+        live.  Plans without recorded inputs (older ones) give none."""
+        from ..replay.inputs import load_inputs
+
+        out: dict[str, list[tuple[datetime, dict[str, Any]]]] = {}
+        for snap in await self._storage.list_plan_snapshots(begin, end):
+            if not snap["inputs"]:
+                continue
+            created = _as_utc(datetime.fromisoformat(snap["created_at"]))
+            plugged = {s.charger_id for s in sessions if s.covers(created)}
+            if not plugged:
+                continue
+            try:
+                blob = await self._storage.load_plan_inputs(created)
+                if blob is None:
+                    continue
+                ctx, _site = load_inputs(decompress_inputs(blob))
+            except Exception as exc:  # noqa: BLE001 — an unreadable plan gives no goal
+                _log.debug("Savings: no goals from the plan of %s: %s", snap["created_at"], exc)
+                continue
+            for cid in plugged:
+                goal = next((g for g in ctx.ev_charging_goals
+                             if g.device_id == cid and not g.predicted), None)
+                out.setdefault(cid, []).append((created, self._ev_goal_args(goal)))
+        return out
 
     def _session_deadline(
         self, vehicle_id: str | None, plugged: datetime, ended: datetime | None, zone: Any,
@@ -4356,19 +4408,30 @@ class Application:
         return out
 
     @staticmethod
-    def _set_ev_goal(tracker: SavingsTracker, cid: str, goal: EvChargingGoal | None) -> None:
+    def _ev_goal_args(goal: EvChargingGoal | None) -> dict[str, Any]:
+        """Keyword arguments of ``SavingsTracker.set_ev_goal`` for a car's
+        charge plan (None: no plan)."""
         if goal is None or not goal.connected:
-            tracker.set_ev_goal(cid, None, None)
-        elif goal.pv_only:
-            tracker.set_ev_goal(cid, None, None, pv_only=True, vehicle_id=goal.asset_id)
-        else:
-            remaining = goal.phase1_required_kwh + goal.phase2_required_kwh
-            if remaining <= 0.01:
-                # At or above the target (kept to charge ahead): how far above,
-                # so the uncontrolled car does not copy what is charged ahead.
-                remaining = -compute_wall_kwh(goal.target_soc_pct, goal.current_soc_pct,
-                                              goal.capacity_kwh, goal.charge_curve)
-            tracker.set_ev_goal(cid, remaining, goal.target_by, vehicle_id=goal.asset_id)
+            return {"remaining_kwh": None, "deadline": None}
+        if goal.pv_only:
+            return {"remaining_kwh": None, "deadline": None, "pv_only": True,
+                    "vehicle_id": goal.asset_id}
+        remaining = goal.phase1_required_kwh + goal.phase2_required_kwh
+        if remaining <= 0.01:
+            # At or above the target (kept to charge ahead): how far above,
+            # so the uncontrolled car does not copy what is charged ahead.
+            remaining = -compute_wall_kwh(goal.target_soc_pct, goal.current_soc_pct,
+                                          goal.capacity_kwh, goal.charge_curve)
+        return {
+            "remaining_kwh": remaining, "deadline": goal.target_by, "vehicle_id": goal.asset_id,
+            # What the car holds: it cannot be ahead by more.
+            "held_kwh": compute_wall_kwh(0.0, goal.current_soc_pct, goal.capacity_kwh,
+                                         goal.charge_curve),
+        }
+
+    @classmethod
+    def _set_ev_goal(cls, tracker: SavingsTracker, cid: str, goal: EvChargingGoal | None) -> None:
+        tracker.set_ev_goal(cid, **cls._ev_goal_args(goal))
 
     async def _virtual_history(
         self, device_id: str, begin: datetime, end: datetime, *, hourly: bool,
@@ -4524,7 +4587,8 @@ class Application:
 
     def _ledger_rows(self) -> list[dict[str, Any]]:
         """Per battery: stored energy, the planner's value of a stored kWh and
-        what the energy in it cost to store (see ``/api/ledger``)."""
+        what the energy in it cost to store, its wear included (see
+        ``/api/ledger``)."""
         paid = self._savings.state.real
         return [
             {
@@ -5292,7 +5356,8 @@ class Application:
             what was paid and follows the cheapest price the battery could be
             refilled at, ``core/ledger``) and what the energy in it really
             cost to store (``paid_eur_per_kwh``: the savings accounting's
-            ledger, which is what a used kWh is charged with there)."""
+            ledger, which is what a used kWh is charged with there, battery
+            wear included)."""
             self._sync_ledger_stored_energy_from_soc()
             return self._ledger_rows()
 

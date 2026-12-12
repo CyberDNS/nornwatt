@@ -175,7 +175,7 @@ const noLearned = computed(() => {
             <template v-if="ledger">
               <div><dt>Stored</dt><dd>{{ fmt(ledger.stored_energy_kwh, 1) }} of {{ fmt(ledger.capacity_kwh, 1) }} kWh</dd></div>
               <div>
-                <dt>Paid for the stored energy</dt>
+                <dt title="What the energy in the battery cost to store, including the battery's wear for each stored kWh">Paid for the stored energy, incl. wear</dt>
                 <dd>{{ ledger.paid_eur_per_kwh == null ? '—' : fmt(ledger.paid_eur_per_kwh * 100, 1) + ' ct/kWh' }}
                   <span class="link-row-sub">· value for planning {{ fmt(ledger.cost_basis_eur_per_kwh * 100, 1) }} ct/kWh</span>
                   <RouterLink class="section-link" to="/batteries#ledger">Ledger ›</RouterLink></dd>

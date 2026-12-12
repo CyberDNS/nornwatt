@@ -71,7 +71,8 @@ for later does not read as a loss on the day it is bought. Use 'saved' to
 judge a window; 'real' alone dips on days the house charges for later.
 Battery wear is a cost in both houses:
 each kWh stored costs purchase price / (cycle life x capacity), booked when
-charged; it is part of component 'batteries' (their saving is net of wear),
+the stored energy is used (with its energy cost; wear on energy still stored
+waits); it is part of component 'batteries' (their saving is net of wear),
 and the totals carry 'real_wear' / 'uncontrolled_wear' (their difference is
 the wear part). With power charges on the
 default tariff (15-minute import above a threshold, the month's peak), both
@@ -221,7 +222,8 @@ def build_mcp_server(api: FastAPI) -> MCPServer:
         ('cost_basis_eur_per_kwh': starts from what was paid and follows the
         cheapest price the battery could be refilled at; the plan discharges
         only above it) and what the energy in it really cost to store
-        ('paid_eur_per_kwh': what get_savings charges a used kWh with).  The
+        ('paid_eur_per_kwh': what get_savings charges a used kWh with,
+        battery wear included).  The
         two differ; compare savings with 'paid', plans with 'cost_basis'."""
         return await get("/api/ledger")
 

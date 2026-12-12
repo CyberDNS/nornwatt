@@ -21,6 +21,8 @@ from nornwatt.core.models import (
 )
 from nornwatt.core.power_charge import MonthlyPeak, PowerCharges, PowerThreshold
 from nornwatt.core.savings import (
+    PLUG_IN,
+    ChargerBaseline,
     DeviceLive,
     EvLive,
     Ledger,
@@ -943,8 +945,8 @@ class TestServerWiring:
             await app._storage.stop()
 
     async def test_api_counts_battery_wear_in_both_houses(self, tmp_path: Path) -> None:
-        """6000 € / (1000 cycles × 10 kWh) = 0.60 € per kWh stored (η_c = 1):
-        the real house charges 1 kWh, the uncontrolled one 2 kWh."""
+        """A slot that used stored energy carrying 0.60 € wear in the real
+        house and 1.20 € in the uncontrolled one (part of their costs)."""
         import httpx
 
         worn = BAT.model_copy(update={"purchase_price_eur": 6000.0, "cycle_life": 1000})
@@ -954,9 +956,10 @@ class TestServerWiring:
         try:
             now = datetime.now(UTC)
             await app._storage.save_savings_slot(SavingsSlot(
-                now - timedelta(hours=2), 0.25, 0.30, 0.30, 0.30, 0.30, 0.0,
+                now - timedelta(hours=2), 0.25, 0.90, 1.50, 0.30, 0.30, 0.0,
                 real_battery_kwh=1.0, uncontrolled_battery_kwh=2.0,
                 real_stored={"bat": 2.0}, uncontrolled_stored={"bat": 3.0},
+                components={"batteries": 0.60}, real_wear=0.60, uncontrolled_wear=1.20,
             ))
             transport = httpx.ASGITransport(app=app._build_api(), client=("127.0.0.1", 1))
             async with httpx.AsyncClient(transport=transport, base_url="http://ea") as c:
@@ -966,7 +969,8 @@ class TestServerWiring:
             t = day["totals"]
             assert t["real_wear"] == pytest.approx(0.60)
             assert t["uncontrolled_wear"] == pytest.approx(1.20)
-            # Part of what the batteries saved, not a component of its own.
+            # Part of what the batteries saved, not a component of its own;
+            # the slot carries its wear, so none is added on top.
             assert t["components"] == {"batteries": pytest.approx(0.60)}
             assert t["real"] == pytest.approx(0.60)
             assert [g["id"] for g in day["groups"]] == ["batteries"]
@@ -1031,7 +1035,118 @@ class TestBatteryWear:
 
         rows = [self._row(-1.0, -1.0, {"bat": 1.0}, {"bat": 1.0})]
         assert _with_battery_wear(rows, [self.SMA])[0]["real_wear_eur"] == 0.0
-        assert _with_battery_wear(rows, [BAT]) is rows
+        assert _with_battery_wear(rows, [BAT]) == rows
+
+    def test_slots_carrying_their_wear_get_none_added(self) -> None:
+        """Slots of the current baseline carry the wear they expensed; older
+        ones still get the wear of their charge when read."""
+        from nornwatt.server import _savings_totals, _with_battery_wear
+
+        old = self._row(1.0, 0.0, {"sma": 1.9}, {"sma": 1.0})
+        new = {**self._row(1.0, 0.0, {"sma": 2.8}, {"sma": 1.0}),
+               "real_cost": 0.10, "uncontrolled_cost": 0.0, "saving": -0.10, "components": {"batteries": -0.10},
+               "detail": {"wear": {"real": 0.10, "uncontrolled": 0.02}}}
+        out = _with_battery_wear([old, new], [self.SMA])
+        sma = self.SMA.degradation_cost_per_kwh
+        assert out[0]["real_wear_eur"] == pytest.approx(0.9 * sma)
+        assert out[0]["real_cost"] == pytest.approx(0.9 * sma)
+        assert out[1]["real_cost"] == 0.10 and out[1]["components"] == {"batteries": -0.10}
+        assert (out[1]["real_wear_eur"], out[1]["uncontrolled_wear_eur"]) == (0.10, 0.02)
+        totals = _savings_totals([{**r, "real_bill": 0.0, "uncontrolled_bill": 0.0, "ev_saving": 0.0,
+                                   "hours": 0.25} for r in out])
+        assert totals["real_wear"] == pytest.approx(0.9 * sma + 0.10)
+        assert totals["uncontrolled_wear"] == pytest.approx(0.02)
+
+
+class TestWearInTheLedger:
+    """Battery wear goes into the savings ledger with the stored energy and
+    is a cost of the slot that uses it, in both houses."""
+
+    # 500 € / (1000 cycles × 10 kWh) = 0.05 € per kWh stored; empty at 0 %.
+    WORN = BAT.model_copy(update={"purchase_price_eur": 500.0, "cycle_life": 1000, "min_soc_pct": 0.0})
+
+    @staticmethod
+    def _charge_then_use() -> list[LiveSample]:
+        # Day 1 at 0.20: 1 kW load, the real battery charges 4 kWh from the grid.
+        night = [_sample(m, 5.0, storage_kw=4.0, stored=4.0 * m / 60, price=0.20) for m in range(61)]
+        # Day 2 at 0.40: the real battery covers the 1 kW load for 4 hours.
+        day = [_sample(60 + m, 0.0, storage_kw=-1.0, stored=4.0 - m / 60, price=0.40)
+               for m in range(1, 242)]
+        return night + day
+
+    def test_wear_is_booked_when_the_stored_energy_is_used(self) -> None:
+        worn = _run(SavingsTracker([self.WORN], step_minutes=60), self._charge_then_use())
+        unworn = _run(SavingsTracker([self.WORN.model_copy(update={"purchase_price_eur": None})],
+                                     step_minutes=60), self._charge_then_use())
+        rate = self.WORN.degradation_cost_per_kwh
+        assert rate == pytest.approx(0.05)
+        first, *later = worn
+        # Day 1: the charge moves its cost and wear into the ledger, nothing is booked.
+        assert first.real_wear == 0.0 and first.uncontrolled_wear == 0.0
+        assert first.saving == pytest.approx(0.0, abs=1e-9)
+        assert first.components.get("batteries", 0.0) == pytest.approx(0.0, abs=1e-9)
+        assert first.real_stored_value["bat"] == pytest.approx(0.80 + 4.0 * rate)
+        # Day 2: each used kWh carries its wear.
+        assert sum(s.real_wear for s in later) == pytest.approx(4.0 * rate)
+        assert sum(s.saving for s in worn) == pytest.approx(
+            sum(s.saving for s in unworn) - 4.0 * rate)
+        # The same total as the wear added when the slots are read, in the charging slot.
+        from nornwatt.server import _with_battery_wear
+
+        rows = [{"real_cost": s.real_cost, "uncontrolled_cost": s.uncontrolled_cost, "saving": s.saving,
+                 "components": dict(s.components), "real_battery_kwh": s.real_battery_kwh,
+                 "uncontrolled_battery_kwh": s.uncontrolled_battery_kwh,
+                 "stored_detail": {"real": s.real_stored, "uncontrolled": s.uncontrolled_stored}}
+                for s in unworn]
+        read_time = _with_battery_wear(rows, [self.WORN])
+        assert read_time[0]["real_wear_eur"] == pytest.approx(4.0 * rate)   # on the charging day
+        assert sum(r["saving"] for r in read_time) == pytest.approx(sum(s.saving for s in worn))
+
+    def test_battery_energy_used_by_a_car_leaves_its_wear_with_the_batteries(self) -> None:
+        tracker = SavingsTracker([BAT], step_minutes=60)
+        car = EvLive(plugged=True, power_kw=2.0, max_kw=11.0)
+        samples = [_sample(m, 2.0, stored=5.0, price=0.40, ev=car) for m in range(62)]
+        tracker.tick(samples[0])
+        # Both ledgers: 5 kWh at 0.20 plus 0.05 €/kWh wear.
+        for house in (tracker.state.real, tracker.state.unc):
+            house["bat"] = Ledger(5.0, 1.25, wear_eur=0.25)
+        (slot,) = _run(tracker, samples[1:])[:1]
+        # The uncontrolled battery covers the car: the car pays the energy cost …
+        assert slot.ev_saving == pytest.approx(-0.40)
+        # … and the wear of those 2 kWh stays with the batteries.
+        assert slot.uncontrolled_wear == pytest.approx(0.10)
+        assert slot.components["batteries"] == pytest.approx(0.10)   # the real battery rests
+        assert tracker.state.unc["bat"].wear_eur == pytest.approx(0.15, abs=0.005)  # + the next minute
+
+    def test_self_consumption_takes_its_share_of_wear(self) -> None:
+        drained = BAT.model_copy(update={"self_consumption_w": 50.0})
+        tracker = SavingsTracker([drained], step_minutes=60)
+        samples = [_sample(m, 0.0, stored=5.0 - 0.05 * m / 60) for m in range(62)]
+        tracker.tick(samples[0])
+        for house in (tracker.state.real, tracker.state.unc):
+            house["bat"] = Ledger(5.0, 1.25, wear_eur=0.25)
+        (slot,) = _run(tracker, samples[1:])[:1]
+        # 0.05 kWh of 5 at 0.05 €/kWh wear, in both houses.
+        assert slot.real_wear == pytest.approx(0.0025, rel=0.05)
+        assert slot.uncontrolled_wear == pytest.approx(slot.real_wear)
+
+    def test_wear_follows_the_ledger(self) -> None:
+        led = Ledger(5.0, 1.25, wear_eur=0.25)
+        assert led.take_split(1.0) == (pytest.approx(0.25), pytest.approx(0.05))
+        assert led.follow(3.0, band_kwh=0.2) == pytest.approx(-0.25)   # a drift correction
+        assert led.wear_eur == pytest.approx(0.15)                     # same average wear
+        led.resize(6.0)
+        assert led.wear_eur == pytest.approx(0.30)
+        other = Ledger()
+        other.match(led, stored_kwh=2.0)
+        assert other.wear_eur == pytest.approx(0.10)
+        other.match(led)
+        assert other.wear_eur == pytest.approx(0.30)
+
+    def test_state_saved_before_wear_was_in_the_ledger_is_read(self) -> None:
+        data = json.loads(json.dumps(SavingsState(real={"bat": Ledger(2.0, 0.5)}).to_dict()))
+        del data["real"]["bat"]["wear_eur"]
+        assert SavingsState.from_dict(data).real["bat"] == Ledger(2.0, 0.5)
 
 
 class TestPowerCharges:
@@ -1143,6 +1258,98 @@ class TestChargingAhead:
         assert sum(s.uncontrolled_ev_kwh for s in slots) == pytest.approx(4.0)
         (carry,) = tracker.state.ev_carry["ev1"]
         assert carry[0] == pytest.approx(2.0)
+
+    def _past_the_deadline(
+        self, tracker: SavingsTracker, last: int = 195
+    ) -> list[SavingsSlot]:
+        """Target needs 5 kWh by 03:00, the real car charges 11 in the first
+        hour, stays plugged past the deadline and the next target (8 kWh more,
+        a day later) takes over at 03:10."""
+        tracker.tick(_sample(0, 0.0, ev=self._ev(0.0)))
+        deadline = T0 + timedelta(hours=3)
+        tracker.set_ev_goal("cp", 5.0, deadline, vehicle_id="ev1")
+        slots = []
+        for m in range(1, last + 1):
+            if m == 61:
+                tracker.set_ev_goal("cp", -6.0, deadline, vehicle_id="ev1")   # 6 kWh above the target
+            if m == 190:
+                tracker.set_ev_goal("cp", 8.0, deadline + timedelta(hours=24), vehicle_id="ev1")
+            kw = 11.0 if m <= 60 else 0.0
+            slots += tracker.tick(_sample(m, kw, ev=self._ev(kw)))
+        return slots
+
+    def test_leaving_after_the_deadline_keeps_what_was_charged_ahead(self) -> None:
+        """The car stays plugged past its deadline, the next day's target takes
+        over (the plan made just after the deadline), and the car leaves on
+        time, long before that next deadline.  What the real car charged ahead
+        is not what the uncontrolled car would have charged that night: it
+        charged its 5 kWh for the target and nothing else."""
+        tracker = SavingsTracker([BAT], step_minutes=60)
+        slots = self._past_the_deadline(tracker)
+        slots += _run(tracker, [_sample(195 + m, 0.0, ev=self._ev(0.0, plugged=False)) for m in range(1, 61)])
+        corrected = sum(c.uncontrolled_ev_kwh for c in tracker.pop_corrections())
+        assert sum(s.uncontrolled_ev_kwh for s in slots) + corrected == pytest.approx(5.0)
+        (carry,) = tracker.state.ev_carry["ev1"]
+        assert carry[0] == pytest.approx(6.0)
+
+    def test_the_deadline_is_marked_by_the_samples_too(self) -> None:
+        tracker = SavingsTracker([BAT], step_minutes=60)
+        self._past_the_deadline(tracker, last=185)   # past 03:00, no new goal yet
+        assert tracker.state.evs["cp"].deadline_passed
+
+    def test_after_the_deadline_a_charger_that_charges_at_once_matches_the_rest(self) -> None:
+        """``plug_in``: after the deadline the uncontrolled car charges for the
+        next target at once; that energy is matched against what the real car
+        charged ahead, which shrinks by it."""
+        tracker = SavingsTracker([BAT], step_minutes=60,
+                                 chargers={"cp": ChargerBaseline(PLUG_IN)})
+        slots = self._past_the_deadline(tracker, last=191)
+        slots += _run(tracker, [_sample(191 + m, 0.0, ev=self._ev(0.0)) for m in range(1, 5)])
+        slots += _run(tracker, [_sample(195 + m, 0.0, ev=self._ev(0.0, plugged=False)) for m in range(1, 61)])
+        assert tracker.pop_corrections() == []
+        unc = sum(s.uncontrolled_ev_kwh for s in slots)
+        assert 5.0 < unc < 5.0 + 6.0
+        (carry,) = tracker.state.ev_carry["ev1"]
+        assert carry[0] == pytest.approx(11.0 - unc)
+
+    def test_leaving_before_the_deadline_is_still_recalculated(self) -> None:
+        tracker = SavingsTracker([BAT], step_minutes=60)
+        tracker.tick(_sample(0, 0.0, ev=self._ev(0.0)))
+        tracker.set_ev_goal("cp", 5.0, T0 + timedelta(hours=3), vehicle_id="ev1")
+        slots = _run(tracker, [_sample(m, 11.0, ev=self._ev(11.0)) for m in range(1, 31)])
+        slots += _run(tracker, [_sample(30 + m, 0.0, ev=self._ev(0.0, plugged=False)) for m in range(1, 62)])
+        corrected = sum(c.uncontrolled_ev_kwh for c in tracker.pop_corrections())
+        # 5.5 kWh charged, 5 for the target: matched at the unplug.
+        assert sum(s.uncontrolled_ev_kwh for s in slots) + corrected == pytest.approx(5.0)
+        (carry,) = tracker.state.ev_carry["ev1"]
+        assert carry[0] == pytest.approx(0.5)
+
+    def test_the_passed_deadline_survives_a_restart(self) -> None:
+        tracker = SavingsTracker([BAT], step_minutes=60)
+        self._past_the_deadline(tracker)
+        state = SavingsState.from_dict(json.loads(json.dumps(tracker.state.to_dict())))
+        assert state is not None and state.evs["cp"].deadline_passed
+        # A state saved before the flag existed still loads.
+        data = tracker.state.to_dict()
+        del data["evs"]["cp"]["deadline_passed"]
+        old = SavingsState.from_dict(json.loads(json.dumps(data)))
+        assert old is not None and not old.evs["cp"].deadline_passed
+
+    def test_held_ahead_is_never_more_than_the_battery_holds(self) -> None:
+        """30 kWh carried over, but the car holds only 10: the uncontrolled
+        car owes at most 10 + what the target needs; the oldest energy goes,
+        its cost pro rata."""
+        tracker = SavingsTracker([BAT], step_minutes=60)
+        tracker.state.ev_carry["ev1"] = [[20.0, 2.0], [10.0, 3.0]]
+        tracker.tick(_sample(0, 0.0, ev=self._ev(0.0)))
+        tracker.set_ev_goal("cp", 4.0, T0 + timedelta(hours=3), vehicle_id="ev1", held_kwh=10.0)
+        ev = tracker.state.evs["cp"]
+        assert ev.need_kwh == pytest.approx(14.0)
+        assert ev.real_kwh == pytest.approx(10.0) and ev.carry_kwh == pytest.approx(10.0)
+        assert ev.real_queue == [[pytest.approx(10.0), pytest.approx(3.0)]]
+        # Within the bound nothing changes.
+        tracker.set_ev_goal("cp", 4.0, T0 + timedelta(hours=3), vehicle_id="ev1", held_kwh=12.0)
+        assert ev.need_kwh == pytest.approx(14.0)
 
     def test_a_session_without_a_plan_leaves_the_carry_alone(self) -> None:
         tracker, _ = self._session_one()

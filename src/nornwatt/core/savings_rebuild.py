@@ -11,9 +11,15 @@ What differs from the live accounting (which books every control tick):
 
 * 5-minute means: import and export within a bucket are netted, and a
   battery or car that ran for part of a bucket counts with its mean power.
-* A car's charge plan of that day is not stored.  Its goal is taken from
-  what happened: the energy the car charged in the session, due at the
-  plan's time of the day it left (``RebuildSession``).
+* A car's goals come from the recorded plans where they reach (``goals``:
+  each plan's goal, given at the time the plan was made, as live).  For an
+  older session the goal is taken from what happened: the energy the car
+  charged in the session, due at the plan's time of the day it left
+  (``RebuildSession``); without a vehicle such a session has no energy
+  charged ahead.  A session that ends is closed as live
+  (``SavingsTracker.close_ev_session``): an early unplug is recalculated
+  (corrections to the rebuilt slots, ``SavingsTracker.pop_corrections``),
+  what the car charged ahead stays with it.
 * What a regulating battery leaves at its meter (``core/regulation``) counts
   with its net only: import and export at the same time are netted in the
   real house's means, so the uncontrolled house is not charged for them.
@@ -165,6 +171,7 @@ def rebuild_slots(
     sessions: Sequence[RebuildSession],
     bucket: timedelta,
     max_kw: Mapping[str, float],
+    goals: Mapping[str, Sequence[tuple[datetime, Mapping[str, Any]]]] | None = None,
 ) -> list[SavingsSlot]:
     """Run *tracker* (fresh, with the baseline to apply) over *buckets*,
     oldest first; returns the closed slots.  The tracker is left as the
@@ -172,12 +179,22 @@ def rebuild_slots(
 
     *max_kw*: charging power limit per charger.  A missing bucket is a gap:
     nothing is booked for it, as for a pause in the live accounting.
+
+    *goals*: per charger ``(time, keyword arguments of set_ev_goal)``, oldest
+    first, from the recorded plans.  Each is given once the replay reaches
+    its time, if a session of that charger covers it; a session with such
+    goals does without its own (``RebuildSession.need_kwh``).
     """
     tracker._max_gap_s = bucket.total_seconds() * 1.5
     live_regulation, tracker.regulation_error = tracker.regulation_error, "net"
     active: dict[str, RebuildSession | None] = {}
     slots: list[SavingsSlot] = []
     previous_end: datetime | None = None
+    goals = goals or {}
+    pending = {cid: sorted(g, key=lambda x: x[0]) for cid, g in goals.items()}
+
+    def planned(session: RebuildSession) -> bool:
+        return any(session.covers(at) for at, _ in goals.get(session.charger_id, ()))
 
     def sample(b: HistoryBucket, at: datetime) -> LiveSample:
         middle = b.start + bucket / 2
@@ -186,10 +203,16 @@ def rebuild_slots(
             session = next((s for s in sessions if s.charger_id == charger_id and s.covers(middle)), None)
             if session is not active.get(charger_id):
                 # Another session than in the bucket before (or none any more).
-                tracker.state.evs.pop(charger_id, None)
+                tracker.close_ev_session(charger_id, tracker._last_ts or at, limit, b.import_price)
                 active[charger_id] = session
-                if session is not None and session.need_kwh is not None and session.deadline is not None:
+                if (session is not None and session.need_kwh is not None
+                        and session.deadline is not None and not planned(session)):
                     tracker.set_ev_goal(charger_id, session.need_kwh, session.deadline)
+            queue = pending.get(charger_id)
+            while queue and queue[0][0] <= at:
+                goal_at, args = queue.pop(0)
+                if session is not None and session.covers(goal_at):
+                    tracker.set_ev_goal(charger_id, **args)
             ev[charger_id] = EvLive(
                 plugged=session is not None,
                 power_kw=max(0.0, b.ev_kw.get(charger_id, 0.0)) if session is not None else 0.0,
