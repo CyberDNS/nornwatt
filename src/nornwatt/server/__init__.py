@@ -228,7 +228,9 @@ from .timeline import (
     build_group_timeline,
     build_house_timeline,
     build_timeline,
+    next_change,
     plan_steps,
+    planned_soc_at,
 )
 
 _log = logging.getLogger(__name__)
@@ -5749,6 +5751,8 @@ class Application:
                 keep_met={vid for vid, lr in getattr(self, "_habits_learners", {}).items()
                           if lr.in_use},
             )
+            loop = getattr(self, "_control_loop", None)
+            vehicles_plan = self._display_plan or (loop._active_plan if loop is not None else None)
             result = []
             for asset in self._ev_assets:
                 # At a charger: the charger's state with the vehicle's SoC;
@@ -5797,6 +5801,10 @@ class Application:
                         "phase1_kwh":       round(planned.phase1_required_kwh, 2) if planned else 0.0,
                         "phase2_kwh":       round(planned.phase2_required_kwh, 2) if planned else 0.0,
                         "phase2_start":     planned.phase2_start_time.isoformat() if planned else goal.target_by.isoformat(),
+                        # What the plan expects the car to have at target_by
+                        # (None: the plan does not reach it yet).
+                        "expected_soc_pct": planned_soc_at(
+                            vehicles_plan, asset.device_id, goal.target_by),
                     } if goal else None,
                     "force_charge": {"target_soc_pct": force} if force is not None else None,
                     # What the learned driving habits add to the last plan:
@@ -5827,26 +5835,6 @@ class Application:
                     [i for i in plan.intents if i.device_id == device_id],
                     key=lambda i: i.timestep,
                 )
-
-            def _next_change(steps_from_active: list) -> dict | None:
-                """First upcoming mode different from the ACTIVE slot's mode.
-
-                ``steps_from_active[0]`` must be the currently active slot
-                (greatest timestamp ≤ now) so the comparison is anchored to
-                what the device is doing right now, not to the next slot.
-                Works with both ControlIntent objects and plain step dicts.
-                """
-                if not steps_from_active:
-                    return None
-                def _mode(s):  return s["mode"] if isinstance(s, dict) else s.mode
-                def _ts(s):    return datetime.fromisoformat(s["ts"]) if isinstance(s, dict) else s.timestep
-                current = _mode(steps_from_active[0])
-                for step in steps_from_active[1:]:
-                    m = _mode(step)
-                    if m != current:
-                        delta_min = int((_ts(step) - now).total_seconds() / 60)
-                        return {"mode": m, "in_minutes": max(0, delta_min)}
-                return None
 
             def _split_active(steps: list[dict]) -> tuple[dict | None, list[dict]]:
                 """Return (active_step, steps_from_active) for plain step dicts.
@@ -5929,7 +5917,7 @@ class Application:
                         # Why the plan does this now (the active slot's reason).
                         "current_reason": active["reason"] if active else None,
                         "steps": steps,
-                        "next_change": _next_change(from_active),
+                        "next_change": next_change(from_active, now),
                     },
                     "expected": _expected_json(expected) if expected else None,
                 })
@@ -5963,7 +5951,7 @@ class Application:
                         # Why the plan does this now (the active slot's reason).
                         "current_reason": active["reason"] if active else None,
                         "steps": steps,
-                        "next_change": _next_change(from_active),
+                        "next_change": next_change(from_active, now),
                     },
                 })
 
@@ -6000,7 +5988,7 @@ class Application:
                         # Why the plan does this now (the active slot's reason).
                         "current_reason": active["reason"] if active else None,
                         "steps": steps,
-                        "next_change": _next_change(from_active),
+                        "next_change": next_change(from_active, now),
                     },
                 })
 

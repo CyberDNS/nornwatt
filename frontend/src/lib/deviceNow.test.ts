@@ -77,4 +77,31 @@ describe('deviceNow', () => {
     expect(badges(r)).toEqual(['Charging', 'Garage'])
     expect(carNow({ vehicle_id: 'c', connected: false, power_w: null })).toMatchObject({ active: false, powerW: 0 })
   })
+
+  it('does not say a charging car "starts charging", it says when charging stops', () => {
+    const charging = (mode: string, minutes: number) => ({ plan: { current_mode: 'charge_from_grid', next_change: { mode, in_minutes: minutes } } })
+    const car = { vehicle_id: 'c', label: 'Car', connected: true, charger_label: 'Garage', soc_pct: 74, power_w: 10440, max_charge_kw: 11,
+      goal: { target_soc_pct: 100, target_by: new Date(2026, 11, 10, 8, 35).toISOString() } }
+    // charges straight through to the goal (ends 08:30, goal 08:35): the end of charging
+    expect(carNow(car, charging('idle', 20.5 * 60), NOW).next).toBe('stops charging tomorrow 08:30 · in 21 h')
+    // a pause hours before the deadline still shows
+    expect(carNow(car, charging('idle', 3 * 60), NOW).next).toBe('stops charging 15:00 · in 3 h')
+  })
+
+  it('says a battery that charges then goes off stops charging or discharging', () => {
+    const e = (cur: string) => ({ plan: { current_mode: cur, next_change: { mode: 'idle', in_minutes: 60 } } })
+    expect(nextChange(e('charge_from_pv'), NOW)).toBe('stops charging 13:00 · in 1 h')
+    expect(nextChange(e('grid_feed_in'), NOW)).toBe('stops discharging 13:00 · in 1 h')
+  })
+
+  it('warns when the plan cannot bring a car to its goal', () => {
+    const by = new Date(2026, 11, 10, 8, 35).toISOString()
+    const car = { vehicle_id: 'c', label: 'Car', connected: true, soc_pct: 40, power_w: 11000, max_charge_kw: 11 }
+    const e = plan('idle', 60)
+    const miss = carNow({ ...car, goal: { target_soc_pct: 100, target_by: by, expected_soc_pct: 91.6 } }, e, NOW)
+    expect(miss.warning).toBe('will miss its goal: 92 % at tomorrow 08:35 (8 % short)')
+    expect(carNow({ ...car, goal: { target_soc_pct: 100, target_by: by, expected_soc_pct: 100 } }, e, NOW).warning).toBeNull()
+    expect(carNow({ ...car, goal: { target_soc_pct: 100, target_by: by, expected_soc_pct: null } }, e, NOW).warning).toBeNull()
+    expect(carNow({ ...car, connected: false, goal: { target_soc_pct: 100, target_by: by, expected_soc_pct: 50 } }, e, NOW).warning).toBeNull()
+  })
 })

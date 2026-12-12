@@ -1062,3 +1062,65 @@ def _finish_house(out: dict[str, Any], columns: Sequence[str]) -> dict[str, Any]
             row.pop("price", None)
             row.pop("price_source", None)
     return out
+
+
+_ACTIVITY = {
+    "charge_from_grid": "charging",
+    "charge_from_pv": "charging",
+    "charge_phase2": "charging",
+    "force_charging": "charging",
+    "discharge": "giving",
+    "grid_feed_in": "giving",
+    "run": "running",
+}
+
+
+def display_activity(mode: str) -> str:
+    """What a device does in a display mode: ``charging``, ``giving``
+    (discharging or feeding in), ``running`` or ``off`` (idle, standby, no plan,
+    disabled)."""
+    return _ACTIVITY.get(mode, "off")
+
+
+def next_change(steps_from_active: Sequence[Any], now: datetime) -> dict[str, Any] | None:
+    """First upcoming step in which the device does something else than in the
+    ACTIVE slot; a change of mode within one activity (grid to top-off, solar
+    to grid) is not a change.
+
+    ``steps_from_active[0]`` must be the currently active slot (greatest
+    timestamp <= now), so the comparison is anchored to what the device does
+    right now. Works with ControlIntent objects and plain step dicts (``mode``,
+    ``ts``). Returns the mode of that step and the minutes until it starts.
+    """
+    if not steps_from_active:
+        return None
+
+    def mode(s: Any) -> str:
+        return s["mode"] if isinstance(s, dict) else s.mode
+
+    def ts(s: Any) -> datetime:
+        return datetime.fromisoformat(s["ts"]) if isinstance(s, dict) else s.timestep
+
+    current = display_activity(mode(steps_from_active[0]))
+    for step in steps_from_active[1:]:
+        if display_activity(mode(step)) != current:
+            delta_min = int((ts(step) - now).total_seconds() / 60)
+            return {"mode": mode(step), "in_minutes": max(0, delta_min)}
+    return None
+
+
+def planned_soc_at(plan: EnergyPlan | None, device_id: str | None, at: datetime) -> float | None:
+    """The car's planned state of charge (%) at *at*: its level at the end of
+    the plan slot that contains *at* (a deadline off the slot grid, 08:35 in
+    quarter-hour slots, takes the level of the slot ending 08:45: the top-off
+    stops at the deadline, so that is the level it reaches). ``None`` without a
+    plan, a car or car levels, or when the plan ends before *at*."""
+    if plan is None or not device_id:
+        return None
+    step = timedelta(minutes=plan.step_minutes)
+    for f in plan.flows:
+        end = f.timestep + (timedelta(hours=f.hours) if f.hours else step)
+        if f.timestep < at <= end:
+            level = f.ev_soc_pct.get(device_id)
+            return None if level is None else round(level, 1)
+    return None
