@@ -436,7 +436,9 @@ async def test_two_batteries_share_the_expected_power(monkeypatch) -> None:
                        "b": DeviceState(device_id="b", soc_pct=10.0)},
         storage_constraints=[bat("a"), bat("b")],
         forecasts={
-            ForecastQuantity.PRICE: _hours(now, [0.35] * 2 + [0.15] * 30),
+            # The first hour dearer than the second: "a" cannot cover both, and
+            # with equal prices how it splits them would be a tie.
+            ForecastQuantity.PRICE: _hours(now, [0.40, 0.35] + [0.15] * 30),
             ForecastQuantity.CONSUMPTION: _hours(now, [2.0] * 2 + [0.3] * 30),
         },
         horizon=timedelta(hours=32),

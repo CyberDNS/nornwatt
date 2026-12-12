@@ -270,7 +270,7 @@ def test_quantile_interpolates() -> None:
 
 
 def _now() -> datetime:
-    return datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
+    return datetime(2026, 12, 10, 0, 0, tzinfo=UTC)
 
 
 def _goal(now: datetime, *, soc: float = 40.0, target: float = 50.0, value: float = 0.0, extra: float = 0.0):

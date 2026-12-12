@@ -20,7 +20,8 @@ from nornwatt.plugins.milp_highs import optimizer as optimizer_module
 
 
 def _now() -> datetime:
-    return datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
+    """A fixed clock on the hour: the plan does not depend on when the suite runs."""
+    return datetime(2026, 12, 10, 0, 0, tzinfo=UTC)
 
 
 def _series(now: datetime, values: list[float]) -> list[ForecastPoint]:
@@ -49,6 +50,7 @@ def _ctx(now: datetime, prices=PRICES, **kw) -> OptimizationContext:
             ForecastQuantity.CONSUMPTION: _series(now, [1.0] * 24),
         },
         "horizon": timedelta(hours=24),
+        "now": now,
     }
     args.update(kw)
     return OptimizationContext(**args)

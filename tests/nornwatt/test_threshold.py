@@ -20,6 +20,11 @@ from nornwatt.core.models import (
 from nornwatt.core.optimizer import OptimizationContext
 from nornwatt.plugins.milp_highs import MilpHigsOptimizer
 
+# A fixed clock on the hour: slot 0 is a full hour and the plan does not
+# depend on when the suite runs.
+NOW = datetime(2026, 12, 10, 0, 0, tzinfo=UTC)
+
+
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
 
@@ -86,6 +91,20 @@ def _battery(
     )
 
 
+def _idle_battery(device_id: str = "bat") -> StorageConstraints:
+    """A battery that can neither charge nor discharge (the planner needs one):
+    every kWh a device uses is bought at the grid price, so a plan has no free
+    energy to spend and equal-cost alternatives do not arise from it."""
+    return StorageConstraints(
+        device_id=device_id,
+        capacity_kwh=10.0,
+        max_charge_kw=0.0,
+        max_discharge_kw=0.0,
+        min_soc_pct=10.0,
+        max_soc_pct=95.0,
+    )
+
+
 def _live(
     device_id: str,
     measured_value: float | None = None,
@@ -121,7 +140,7 @@ class TestThresholdMilp:
     async def test_returns_run_and_standby_intents(self) -> None:
         """Optimizer produces both 'run' and 'standby' intents for a threshold device."""
         optimizer = MilpHigsOptimizer(step_minutes=60)
-        now = datetime.now(UTC).replace(second=0, microsecond=0)
+        now = NOW
         tc = _cooler()
         ctx = OptimizationContext(
             device_states={
@@ -135,6 +154,7 @@ class TestThresholdMilp:
             threshold_constraints=[tc],
             forecasts={ForecastQuantity.PRICE: _prices(now, [0.25] * 24)},
             horizon=timedelta(hours=24),
+            now=now,
         )
         plan = await optimizer.optimize(ctx)
         threshold_intents = [i for i in plan.intents if i.device_id == "cooler"]
@@ -143,53 +163,74 @@ class TestThresholdMilp:
         assert any(i.power_kw > 0 for i in threshold_intents)
         assert any(i.power_kw == 0 for i in threshold_intents)
 
-    async def test_near_top_threshold_forces_more_running(self) -> None:
-        """Value near top threshold causes optimizer to schedule more runtime than mid-range."""
-        optimizer = MilpHigsOptimizer(step_minutes=60)
-        now = datetime.now(UTC).replace(second=0, microsecond=0)
-        tc = _cooler(active_rate=2.0, drift_rate=1.0)
+    async def test_near_top_threshold_forces_running_at_once(self) -> None:
+        """Near the top threshold the cooler must run in the first slot; in the
+        middle of the band it need not, and the cheapest plan waits.
 
-        def _ctx(measured: float) -> OptimizationContext:
-            return OptimizationContext(
+        Every run slot costs grid energy (the battery can neither charge nor
+        discharge), so the plan with the fewest runs, none of them in the
+        expensive first hour unless forced, is the only optimum: no solver tie.
+        """
+        optimizer = MilpHigsOptimizer(step_minutes=60)
+        tc = _cooler(active_rate=2.0, drift_rate=1.0)
+        prices = [0.40] + [0.25] * 23
+
+        async def _plan(measured: float) -> list[ControlIntent]:
+            ctx = OptimizationContext(
                 device_states={
-                    "bat": DeviceState(device_id="bat", soc_pct=50.0),
+                    "bat": DeviceState(device_id="bat", soc_pct=10.0),
                     "cooler": DeviceState(device_id="cooler", extra={"measured_value": measured}),
                 },
-                storage_constraints=[_battery()],
+                storage_constraints=[_idle_battery()],
                 threshold_constraints=[tc],
-                forecasts={ForecastQuantity.PRICE: _prices(now, [0.25] * 24)},
+                forecasts={ForecastQuantity.PRICE: _prices(NOW, prices)},
                 horizon=timedelta(hours=24),
+                now=NOW,
             )
+            plan = await optimizer.optimize(ctx)
+            return sorted((i for i in plan.intents if i.device_id == "cooler"),
+                          key=lambda i: i.timestep)
 
-        plan_mid = await optimizer.optimize(_ctx(26.0))   # mid-range
-        plan_hot = await optimizer.optimize(_ctx(27.5))   # near top (28)
+        mid = await _plan(26.0)
+        hot = await _plan(27.5)
+        assert len(mid) == len(hot) == 24
 
-        run_mid = sum(1 for i in plan_mid.intents if i.device_id == "cooler" and i.power_kw > 0)
-        run_hot = sum(1 for i in plan_hot.intents if i.device_id == "cooler" and i.power_kw > 0)
+        # 27.5 + 1 °C drift in the first hour would pass 28: it must run now.
+        assert hot[0].power_kw > 0
+        # From 26.0 it can wait, and any later hour is cheaper.
+        assert mid[0].power_kw == 0
 
-        assert run_hot >= run_mid, (
-            f"Near-top should need ≥ as many run slots as mid-range ({run_hot} vs {run_mid})"
-        )
+        # Staying in the band needs at least 8 runs from either start
+        # (26 + (24 - n) - 2n <= 28 and 27.5 + (24 - n) - 2n <= 28); a ninth
+        # would cost 0.05 € more.
+        assert sum(i.power_kw > 0 for i in mid) == 8
+        assert sum(i.power_kw > 0 for i in hot) == 8
+
+        for intent in mid + hot:
+            assert 24.0 - 1e-6 <= intent.stored_energy_kwh <= 28.0 + 1e-6
 
     async def test_cheap_hours_preferred_for_runtime(self) -> None:
         """Optimizer schedules runtime in cheap hours when value is in the safe zone."""
         optimizer = MilpHigsOptimizer(step_minutes=60)
-        now = datetime.now(UTC).replace(second=0, microsecond=0)
+        now = NOW
         # 24 hours: hours 0-11 expensive (0.40), hours 12-23 cheap (0.10)
         prices = [0.40] * 12 + [0.10] * 12
         # Active rate 4 /h, drift 1 /h — needs to run ≈ 1/5 of the time to stay level.
-        # Starting at midpoint 26 gives margin to shift all runtime to cheap hours.
+        # Starting at midpoint 26 it must run 2 h in the expensive half (26 + 12 - 5k <= 30)
+        # and 4 h in all; each run costs 0.2 kWh at the grid price (no battery energy, which
+        # could be refilled in the cheap hours for about the same cost), so the cheapest plan
+        # runs exactly the 2 forced expensive hours.
         tc = _cooler(active_rate=4.0, drift_rate=1.0, bottom=22.0, top=30.0)
         ctx = OptimizationContext(
             device_states={
-                "bat": DeviceState(device_id="bat", soc_pct=50.0),
+                "bat": DeviceState(device_id="bat", soc_pct=10.0),
                 "cooler": DeviceState(device_id="cooler", extra={"measured_value": 26.0}),
             },
-            storage_constraints=[_battery()],
+            storage_constraints=[_idle_battery()],
             threshold_constraints=[tc],
             forecasts={ForecastQuantity.PRICE: _prices(now, prices)},
             horizon=timedelta(hours=24),
-            battery_cost_basis={"bat": 0.40},  # stored at the current import price
+            now=now,
         )
         plan = await optimizer.optimize(ctx)
         cooler_intents = {i.timestep: i for i in plan.intents if i.device_id == "cooler"}
@@ -201,6 +242,7 @@ class TestThresholdMilp:
             1 for t, i in cooler_intents.items()
             if i.power_kw > 0 and t >= now + timedelta(hours=12)
         )
+        assert expensive_runs == 2
         assert cheap_runs >= expensive_runs, (
             f"Optimizer should prefer cheap hours: cheap={cheap_runs}, expensive={expensive_runs}"
         )
@@ -209,7 +251,7 @@ class TestThresholdMilp:
         """With 15-min steps and 0.5 h min run/off time, every planned run and
         off block spans at least two steps — no single-slot blips in the plan."""
         optimizer = MilpHigsOptimizer(step_minutes=15)
-        now = datetime.now(UTC).replace(second=0, microsecond=0)
+        now = NOW
         # Aquarium-cooler-like physics: ~31% duty cycle, must cycle repeatedly.
         tc = _cooler(
             bottom=18.0, top=20.5,
@@ -235,6 +277,7 @@ class TestThresholdMilp:
             threshold_constraints=[tc],
             forecasts={ForecastQuantity.PRICE: prices},
             horizon=timedelta(hours=24),
+            now=now,
         )
         plan = await optimizer.optimize(ctx)
         states = [
@@ -302,7 +345,7 @@ class TestThresholdMilp:
         for the 25 min left (as the contributor will), even when it would
         rather stop at once, and says why."""
         optimizer = MilpHigsOptimizer(step_minutes=15)
-        now = datetime.now(UTC)
+        now = NOW
         tc = _cooler(bottom=18.0, top=20.5, active_rate=0.417, drift_rate=0.185,
                      rated_power_kw=0.15, min_runtime_h=0.5, min_offtime_h=0.5)
         prices = [ForecastPoint(timestamp=now.replace(minute=0, second=0, microsecond=0)
@@ -319,6 +362,7 @@ class TestThresholdMilp:
             threshold_state_since={"cooler": (True, now - timedelta(minutes=5))},
             forecasts={ForecastQuantity.PRICE: prices},
             horizon=timedelta(hours=6),
+            now=now,
         )
         plan = await optimizer.optimize(ctx)
         intents = sorted((i for i in plan.intents if i.device_id == "cooler"),
@@ -335,7 +379,7 @@ class TestThresholdMilp:
         stop ends the hold there, so the plan must not force it (and stays
         feasible)."""
         optimizer = MilpHigsOptimizer(step_minutes=15)
-        now = datetime.now(UTC)
+        now = NOW
         tc = _cooler(bottom=18.0, top=20.5, active_rate=0.417, drift_rate=0.185,
                      rated_power_kw=0.15, min_runtime_h=1.0)
         ctx = OptimizationContext(
@@ -350,6 +394,7 @@ class TestThresholdMilp:
             forecasts={ForecastQuantity.PRICE: _prices(now.replace(minute=0, second=0, microsecond=0),
                                                        [0.3] * 8)},
             horizon=timedelta(hours=6),
+            now=now,
         )
         plan = await optimizer.optimize(ctx)
         cooler = [i for i in plan.intents if i.device_id == "cooler"]
@@ -360,7 +405,7 @@ class TestThresholdMilp:
         """A stale 'running since' (device is off now) adds no hold."""
         from nornwatt.plugins.milp_highs.optimizer import MilpHigsOptimizer as M
         tc = _cooler(min_runtime_h=0.5)
-        now = datetime.now(UTC)
+        now = NOW
         ctx = OptimizationContext(
             device_states={}, threshold_constraints=[tc],
             threshold_state_since={"cooler": (True, now - timedelta(minutes=5))},
@@ -373,7 +418,7 @@ class TestThresholdMilp:
         """A live value past the top threshold is clamped for planning instead
         of making the MILP infeasible (which would return an empty plan)."""
         optimizer = MilpHigsOptimizer(step_minutes=60)
-        now = datetime.now(UTC).replace(second=0, microsecond=0)
+        now = NOW
         tc = _cooler(bottom=24.0, top=28.0)
         ctx = OptimizationContext(
             device_states={
@@ -384,6 +429,7 @@ class TestThresholdMilp:
             threshold_constraints=[tc],
             forecasts={ForecastQuantity.PRICE: _prices(now, [0.25] * 24)},
             horizon=timedelta(hours=24),
+            now=now,
         )
         plan = await optimizer.optimize(ctx)
         cooler_intents = sorted(
@@ -397,12 +443,13 @@ class TestThresholdMilp:
     async def test_no_threshold_devices_still_works(self) -> None:
         """Plan succeeds when no threshold constraints are passed (backward compat)."""
         optimizer = MilpHigsOptimizer(step_minutes=60)
-        now = datetime.now(UTC).replace(second=0, microsecond=0)
+        now = NOW
         ctx = OptimizationContext(
             device_states={"bat": DeviceState(device_id="bat", soc_pct=50.0)},
             storage_constraints=[_battery()],
             forecasts={ForecastQuantity.PRICE: _prices(now, [0.25] * 24)},
             horizon=timedelta(hours=24),
+            now=now,
         )
         plan = await optimizer.optimize(ctx)
         assert plan is not None
@@ -411,7 +458,7 @@ class TestThresholdMilp:
     async def test_two_threshold_devices_independent(self) -> None:
         """Cooler and dehumidifier each get their own intents with correct device_id."""
         optimizer = MilpHigsOptimizer(step_minutes=60)
-        now = datetime.now(UTC).replace(second=0, microsecond=0)
+        now = NOW
         ctx = OptimizationContext(
             device_states={
                 "bat": DeviceState(device_id="bat", soc_pct=50.0),
@@ -422,6 +469,7 @@ class TestThresholdMilp:
             threshold_constraints=[_cooler(), _dehumidifier()],
             forecasts={ForecastQuantity.PRICE: _prices(now, [0.25] * 24)},
             horizon=timedelta(hours=24),
+            now=now,
         )
         plan = await optimizer.optimize(ctx)
         cooler_intents = [i for i in plan.intents if i.device_id == "cooler"]

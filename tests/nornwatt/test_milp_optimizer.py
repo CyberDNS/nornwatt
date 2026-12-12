@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 
 import pytest
@@ -19,6 +19,30 @@ from nornwatt.core.optimizer import OptimizationContext
 from nornwatt.plugins.milp_highs import MilpHigsOptimizer
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
+
+# A fixed clock on the hour: slot 0 is a full step and no plan depends on
+# when the suite runs.
+NOW = datetime(2026, 12, 10, 0, 0, tzinfo=UTC)
+
+
+def _freeze_optimizer_clock(monkeypatch, at: datetime) -> None:
+    """Pin the optimizer's datetime.now() — slot 0 is clipped at real now."""
+    import nornwatt.plugins.milp_highs.optimizer as om
+
+    class _Frozen(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return at
+
+    monkeypatch.setattr(om, "datetime", _Frozen)
+
+
+@pytest.fixture(autouse=True)
+def _fixed_clock(monkeypatch) -> None:
+    """Contexts without ``now`` plan from NOW too (tests may pin another time)."""
+    _freeze_optimizer_clock(monkeypatch, NOW)
+
+
 
 def _hourly_prices(
     start: datetime,
@@ -61,7 +85,7 @@ class TestMilpHigsOptimizerBasic:
 
     async def test_returns_energy_plan(self) -> None:
         optimizer = MilpHigsOptimizer(step_minutes=60)
-        now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+        now = NOW
         ctx = OptimizationContext(
             device_states={"bat": _state("bat", soc_pct=50.0)},
             storage_constraints=[_battery("bat")],
@@ -76,7 +100,7 @@ class TestMilpHigsOptimizerBasic:
 
     async def test_intent_count_matches_timesteps(self) -> None:
         optimizer = MilpHigsOptimizer(step_minutes=60)
-        now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+        now = NOW
         ctx = OptimizationContext(
             device_states={"bat": _state("bat", soc_pct=50.0)},
             storage_constraints=[_battery("bat")],
@@ -92,7 +116,7 @@ class TestMilpHigsOptimizerBasic:
 
     async def test_two_batteries_produce_correct_intent_count(self) -> None:
         optimizer = MilpHigsOptimizer(step_minutes=60)
-        now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+        now = NOW
         ctx = OptimizationContext(
             device_states={
                 "bat1": _state("bat1", soc_pct=50.0),
@@ -132,7 +156,7 @@ class TestMilpHigsOptimizerEconomics:
         """
         optimizer = MilpHigsOptimizer(step_minutes=60)
         # Floor to the hour so price boundaries align with the plan's step grid
-        now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+        now = NOW
         # Hours 0–2: cheap (0.10 €), hours 3–23: expensive (0.40 €)
         prices = [0.10, 0.10, 0.10] + [0.40] * 21
         consumption = [
@@ -161,7 +185,7 @@ class TestMilpHigsOptimizerEconomics:
     async def test_discharges_at_expensive_hours(self) -> None:
         """With a full battery and expensive afternoon prices, expect discharge."""
         optimizer = MilpHigsOptimizer(step_minutes=60)
-        now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+        now = NOW
         # All hours expensive; battery starts full; consumption keeps the load positive
         prices = [0.40] * 24
         consumption = [ForecastPoint(timestamp=now + timedelta(hours=h), value=1.0)
@@ -181,7 +205,7 @@ class TestMilpHigsOptimizerEconomics:
     async def test_idle_when_soc_pinned(self) -> None:
         """When min_soc_pct == max_soc_pct == initial SoC the battery cannot move."""
         optimizer = MilpHigsOptimizer(step_minutes=60)
-        now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+        now = NOW
         prices = [0.30] * 24
         ctx = OptimizationContext(
             device_states={"bat": _state("bat", soc_pct=50.0)},
@@ -204,7 +228,7 @@ class TestMilpHigsOptimizerEconomics:
         price ratio which more than compensates for efficiency losses.
         """
         optimizer = MilpHigsOptimizer(step_minutes=60)
-        now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+        now = NOW
         # Cheap midday (8-16), expensive evening (16-23)
         prices = (
             [0.25] * 8          # night/morning
@@ -250,7 +274,7 @@ class TestMilpHigsOptimizerIntentValues:
 
     async def test_charge_intent_has_positive_max_power(self) -> None:
         optimizer = MilpHigsOptimizer(step_minutes=60)
-        now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+        now = NOW
         # Very cheap first hour — battery charges to serve load at expensive rate later
         prices = [0.05] + [0.35] * 23
         consumption = [
@@ -274,7 +298,7 @@ class TestMilpHigsOptimizerIntentValues:
 
     async def test_discharge_intent_has_negative_min_power(self) -> None:
         optimizer = MilpHigsOptimizer(step_minutes=60)
-        now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+        now = NOW
         # Very expensive first hour with small load — full battery will discharge
         prices = [0.50] + [0.10] * 23
         consumption = [ForecastPoint(timestamp=now + timedelta(hours=h), value=0.5)
@@ -296,7 +320,7 @@ class TestMilpHigsOptimizerIntentValues:
 
     async def test_grid_fill_policy_defaults_to_grid_allowed(self) -> None:
         optimizer = MilpHigsOptimizer(step_minutes=60)
-        now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+        now = NOW
         prices = [0.05] + [0.35] * 23
         consumption = [
             ForecastPoint(timestamp=now + timedelta(hours=h), value=1.0)
@@ -318,7 +342,7 @@ class TestMilpHigsOptimizerIntentValues:
 
     async def test_grid_fill_policy_is_pv_only_for_no_grid_charge(self) -> None:
         optimizer = MilpHigsOptimizer(step_minutes=60)
-        now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+        now = NOW
         prices = [0.25] * 24
         consumption = [
             ForecastPoint(timestamp=now + timedelta(hours=h), value=1.0)
@@ -339,6 +363,9 @@ class TestMilpHigsOptimizerIntentValues:
                 ForecastQuantity.PV_GENERATION: pv,
             },
             horizon=timedelta(hours=24),
+            # Stored energy is worth something at the end, so storing the PV
+            # surplus beats exporting it for nothing (else charging is a tie).
+            battery_cost_basis={"bat": 0.25},
         )
         plan = await optimizer.optimize(ctx)
         charge_intents = [i for i in plan.intents if i.power_kw > 0 and not i.grid_allowed]
@@ -352,9 +379,12 @@ class TestMilpHigsOptimizerIntentValues:
         Early hours have limited PV surplus (only enough for one battery at full
         rate). The long-horizon model should allocate more of that surplus to SMA,
         preserving Zendure's flexibility to grid-charge later if needed.
+
+        Only the PV-first tiebreak (well below 0.01 €) tells the two apart, so
+        this solves exactly: at the default gap either split is optimal.
         """
-        optimizer = MilpHigsOptimizer(step_minutes=60)
-        now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+        optimizer = MilpHigsOptimizer(step_minutes=60, precision=1.0)
+        now = NOW
 
         prices = [0.20] * 24
         pv = [
@@ -407,7 +437,7 @@ class TestMilpHigsOptimizerTimeResolution:
     async def test_fifteen_minute_steps_produce_96_intents(self) -> None:
         """24 h ÷ 15 min = 96 steps → 96 intents per battery."""
         optimizer = MilpHigsOptimizer(step_minutes=15)
-        now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+        now = NOW
         prices = [
             ForecastPoint(timestamp=now + timedelta(minutes=15 * i), value=0.25)
             for i in range(96)
@@ -425,7 +455,7 @@ class TestMilpHigsOptimizerTimeResolution:
     async def test_fifteen_minute_steps_respect_power_limits(self) -> None:
         """With 15-min steps, max_charge_kw × 0.25h = max kWh per step."""
         optimizer = MilpHigsOptimizer(step_minutes=15)
-        now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+        now = NOW
         # Very cheap first hour → battery charges at full rate for all 4 steps
         prices = [0.05] * 4 + [0.50] * 92
         prices_fc = [
@@ -451,7 +481,7 @@ class TestMilpHigsOptimizerTimeResolution:
     async def test_hourly_pv_upsampled_to_fifteen_min(self) -> None:
         """Hourly PV data is correctly nearest-neighbour aligned to 15-min steps."""
         optimizer = MilpHigsOptimizer(step_minutes=15)
-        now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+        now = NOW
         # Hourly prices
         prices_fc = [
             ForecastPoint(timestamp=now + timedelta(minutes=15 * i), value=0.30)
@@ -489,7 +519,7 @@ class TestMilpHigsOptimizerExportPrice:
         Round-trip: 0.25 × 0.95 = 0.2375 break-even >> 0.08, so charging wins.
         """
         optimizer = MilpHigsOptimizer(step_minutes=60)
-        now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+        now = NOW
         prices = [0.25] * 24
         # PV only in the first 12 hours
         pv = [
@@ -530,7 +560,7 @@ class TestMilpHigsOptimizerExportPrice:
         The optimizer must still run correctly and handle PV surplus without error.
         """
         optimizer = MilpHigsOptimizer(step_minutes=60)
-        now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+        now = NOW
         # 5 kW PV, no load, small battery → most PV must be exported
         pv = [ForecastPoint(timestamp=now + timedelta(hours=h), value=5.0) for h in range(24)]
         ctx = OptimizationContext(
@@ -560,7 +590,7 @@ class TestMilpHigsOptimizerTerminalValue:
                                 only 0.082 from export → net loss → optimizer holds.
         """
         optimizer = MilpHigsOptimizer(step_minutes=60)
-        now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+        now = NOW
         grid_tariffs = site_tariffs(0.0, 0.082)
         ctx = OptimizationContext(
             device_states={"bat": _state("bat", soc_pct=80.0)},
@@ -584,7 +614,7 @@ class TestMilpHigsOptimizerTerminalValue:
     async def test_zero_cost_basis_allows_export(self) -> None:
         """With cost_basis = 0 (e.g. free PV charge), exporting at 0.082 is profitable."""
         optimizer = MilpHigsOptimizer(step_minutes=60)
-        now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+        now = NOW
         grid_tariffs = site_tariffs(0.0, 0.082)
         # Provide consumption so the battery has something to serve before exporting
         consumption = [ForecastPoint(timestamp=now + timedelta(hours=h), value=0.5)
@@ -621,7 +651,7 @@ class TestEvPvSourceConstraint:
 
     @staticmethod
     def _now() -> datetime:
-        return datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+        return NOW
 
     @staticmethod
     def _goal(now: datetime, deadline_h: int = 20):
@@ -715,7 +745,7 @@ class TestLivePvBlend:
 
     @staticmethod
     async def _flows(live_pv_w: float, forecast_kw: float):
-        now = datetime.now(timezone.utc)
+        now = NOW
         pv = [ForecastPoint(timestamp=now.replace(minute=0, second=0, microsecond=0) + timedelta(hours=h),
                             value=forecast_kw) for h in range(24)]
         ctx = OptimizationContext(
@@ -746,7 +776,7 @@ class TestLivePvBlend:
         # Monotonically approaching the forecast, never leaving [2, 5].
         vals = [f.pv_kw for f in in_hour]
         assert all(2.0 - 1e-6 <= v <= 5.0 + 1e-6 for v in vals)
-        assert all(a >= b - 1e-6 for a, b in zip(vals, vals[1:]))
+        assert all(a >= b - 1e-6 for a, b in pairwise(vals))
         # Beyond the hour: pure forecast.
         assert all(abs(f.pv_kw - 2.0) < 1e-6 for f in after[:8])
 
@@ -756,7 +786,7 @@ class TestLivePvBlend:
         assert in_hour[0].pv_kw <= 2.0   # anchored near the live 1 kW
         vals = [f.pv_kw for f in in_hour]
         assert all(1.0 - 1e-6 <= v <= 4.0 + 1e-6 for v in vals)
-        assert all(a <= b + 1e-6 for a, b in zip(vals, vals[1:]))
+        assert all(a <= b + 1e-6 for a, b in pairwise(vals))
         assert all(abs(f.pv_kw - 4.0) < 1e-6 for f in after[:8])
 
 
@@ -772,7 +802,7 @@ class TestInfeasibleSolveRaises:
     async def test_unreachable_ev_deadline_raises(self) -> None:
         from nornwatt.assets.ev import EvChargingGoal
 
-        now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+        now = NOW
         # Needs 50 kWh but only 1 kW is available for the 2 phase1 hours
         # before the deadline (max 2 kWh deliverable) — genuinely infeasible.
         goal = EvChargingGoal(
@@ -804,7 +834,7 @@ class TestEvSchedulingLogs:
     sure they actually fire with the right severity."""
 
     async def test_phase2_mandatory_block_is_logged(self, caplog: pytest.LogCaptureFixture) -> None:
-        now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+        now = NOW
         from nornwatt.assets.ev import build_goal_from_parts
         # charge_limit well below current_soc so phase1 is 0 and phase2 spans
         # a wide enough SoC range (50% -> 90%) that its ~2 h duration at
@@ -838,7 +868,7 @@ class TestEvSchedulingLogs:
     async def test_overdue_goal_does_not_log_false_under_scheduled(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
-        now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+        now = NOW
         from nornwatt.assets.ev import build_goal_from_parts
         goal = build_goal_from_parts(
             asset_id="ev1", device_id="cp", capacity_kwh=40.0,
@@ -861,18 +891,6 @@ class TestEvSchedulingLogs:
         assert not any("UNDER-SCHEDULED" in r.message for r in caplog.records)
 
 
-def _freeze_optimizer_clock(monkeypatch, at: datetime) -> None:
-    """Pin the optimizer's datetime.now() — slot 0 is clipped at real now."""
-    import nornwatt.plugins.milp_highs.optimizer as om
-
-    class _Frozen(datetime):
-        @classmethod
-        def now(cls, tz=None):
-            return at
-
-    monkeypatch.setattr(om, "datetime", _Frozen)
-
-
 class TestMandatoryBlockMidSlot:
     """Regression (2026-09-27): a forced window starting mid-slot (override set
     at 10:07, deadline 11:00) dropped the current 10:00-10:15 slot because
@@ -884,7 +902,7 @@ class TestMandatoryBlockMidSlot:
     async def test_current_slot_is_included_when_forcing_starts_mid_slot(self, monkeypatch) -> None:
         from nornwatt.assets.ev import EvChargingGoal
 
-        _now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+        _now = NOW
         t0 = _now - timedelta(minutes=_now.minute % 15)   # optimizer's first slot
         start = t0 + timedelta(minutes=7)
         _freeze_optimizer_clock(monkeypatch, start)        # forcing starts "now"
@@ -929,7 +947,7 @@ class TestEvDeadlineBeyondHorizon:
 
     @staticmethod
     def _now() -> datetime:
-        return datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+        return NOW
 
     @staticmethod
     def _goal(now: datetime, target_by: datetime, *, soc: float = 20.0, pv_only: bool = False):
@@ -999,7 +1017,7 @@ class TestPartialFirstSlot:
 
     @staticmethod
     def _setup(monkeypatch, ev_goal=None):
-        now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+        now = NOW
         t0 = now - timedelta(minutes=now.minute % 15)
         _freeze_optimizer_clock(monkeypatch, t0 + timedelta(minutes=10))   # 5 min left
         prices = [ForecastPoint(timestamp=t0 + timedelta(minutes=15 * k), value=0.05 if k == 0 else 0.40)
@@ -1024,7 +1042,7 @@ class TestPartialFirstSlot:
 
     async def test_ev_first_slot_energy_is_capped_to_remaining_time(self, monkeypatch) -> None:
         from nornwatt.assets.ev import build_goal_from_parts
-        now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+        now = NOW
         t0 = now - timedelta(minutes=now.minute % 15)
         goal = build_goal_from_parts(
             asset_id="ev1", device_id="cp", capacity_kwh=40.0, max_charge_kw=11.0,
@@ -1051,7 +1069,7 @@ class TestEvPvSlotSharesRealSurplus:
     async def test_no_grid_import_in_pv_labelled_ev_slots(self) -> None:
         from nornwatt.assets.ev import build_goal_from_parts
 
-        now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+        now = NOW
         # Midday: 6 kW PV, cheap; evening: expensive → battery wants to fill up
         # at midday, exactly when the car wants the same surplus. Car (32 kWh)
         # + battery (9 kWh) exceed the 33.6 kWh midday surplus.
@@ -1090,13 +1108,16 @@ class TestEvUrgencyTiebreak:
     arbitrary, often late slots (+18.5 h for a +30 h deadline in this very
     setup), and each 15-minute replan could pick different ones — deferring
     charging towards the deadline. The earliest slots must win, while a
-    genuinely cheaper source (PV) must still be preferred."""
+    genuinely cheaper source (PV) must still be preferred.
+
+    Moving one slot of charging a few hours later costs well below the
+    default 0.01 € gap, so these tests solve exactly (precision 1.0)."""
 
     @staticmethod
     def _run(pv: bool):
         from nornwatt.assets.ev import build_goal_from_parts
 
-        now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+        now = NOW
         goal = build_goal_from_parts(
             asset_id="ev1", device_id="cp", capacity_kwh=77.0, max_charge_kw=11.0,
             min_charge_kw=4.14, charge_limit_soc_pct=90.0, target_soc_pct=90.0,
@@ -1125,14 +1146,14 @@ class TestEvUrgencyTiebreak:
 
     async def test_flat_prices_charge_as_early_as_possible(self) -> None:
         now, goal, ctx = self._run(pv=False)
-        plan = await MilpHigsOptimizer(step_minutes=15, precision=0.25).optimize(ctx)
+        plan = await MilpHigsOptimizer(step_minutes=15, precision=1.0).optimize(ctx)
         ev = [i for i in plan.intents if i.device_id == "cp"]
         assert sum(i.reserved_kwh for i in ev) >= goal.phase1_required_kwh - 0.01
         assert max(i.timestep for i in ev) <= now + timedelta(hours=4)
 
     async def test_cheaper_pv_later_still_wins_over_earliness(self) -> None:
         now, goal, ctx = self._run(pv=True)
-        plan = await MilpHigsOptimizer(step_minutes=15, precision=0.25).optimize(ctx)
+        plan = await MilpHigsOptimizer(step_minutes=15, precision=1.0).optimize(ctx)
         ev = [i for i in plan.intents if i.device_id == "cp"]
         assert sum(i.reserved_kwh for i in ev) >= goal.phase1_required_kwh - 0.01
         assert min(i.timestep for i in ev) >= now + timedelta(hours=20)
@@ -1150,7 +1171,7 @@ class TestSecondaryTariffLoad:
 
     @staticmethod
     def _now() -> datetime:
-        return datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+        return NOW
 
     @staticmethod
     def _series(now: datetime, values: list[float]) -> list[ForecastPoint]:
@@ -1315,7 +1336,7 @@ class TestChargeIntentGridLabel:
         ]
 
     async def test_pv_covered_charge_is_pv_only_and_grid_charge_is_grid_allowed(self) -> None:
-        now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+        now = NOW
         # Hours 1–2: cheap grid, no PV.  Hours 4–7: 3 kW PV over a 0.5 kW load.
         # Evening expensive, so the battery fills from both.
         prices = [0.30, 0.05, 0.05, 0.30, 0.30, 0.30, 0.30, 0.30] + [0.60] * 16
@@ -1359,21 +1380,21 @@ class TestTerminalValueAbovePvRefill:
         )
 
     async def test_holds_for_the_peak_without_refill(self) -> None:
-        now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
+        now = NOW
         plan = await MilpHigsOptimizer(step_minutes=60).optimize(self._ctx(now, {}))
         intents = sorted(plan.intents, key=lambda i: i.timestep)
         assert all(i.power_kw >= -1e-6 for i in intents[:8]), "cheap night hours are held"
         assert intents[-1].stored_energy_kwh > 5.0
 
     async def test_uses_the_night_when_pv_refills_the_battery(self) -> None:
-        now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
+        now = NOW
         plan = await MilpHigsOptimizer(step_minutes=60).optimize(self._ctx(now, {"bat": 9.5}))
         intents = sorted(plan.intents, key=lambda i: i.timestep)
         assert sum(-i.power_kw for i in intents[:8] if i.power_kw < 0) > 3.0
         assert intents[-1].stored_energy_kwh < 3.5
 
     async def test_small_refill_keeps_what_the_pv_cannot_replace(self) -> None:
-        now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
+        now = NOW
         plan = await MilpHigsOptimizer(step_minutes=60).optimize(self._ctx(now, {"bat": 4.0}))
         intents = sorted(plan.intents, key=lambda i: i.timestep)
         # Without a refill the plan ends at ~6.9 kWh.  Above 9.5 − 4 = 5.5 kWh
@@ -1389,7 +1410,7 @@ class TestEndValueIsCostBasisPlusWear:
 
     @staticmethod
     def _now() -> datetime:
-        return datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
+        return NOW
 
     @staticmethod
     def _ctx(now: datetime, prices: list[float], bat: StorageConstraints, *,
@@ -1441,7 +1462,7 @@ class TestSelfConsumption:
 
     async def test_idle_battery_loses_its_self_consumption(self) -> None:
         optimizer = MilpHigsOptimizer(step_minutes=60)
-        now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
+        now = NOW
         bat = _battery("bat", capacity_kwh=10.0).model_copy(update={"self_consumption_w": 100.0})
         ctx = OptimizationContext(
             device_states={"bat": _state("bat", soc_pct=50.0)},
@@ -1462,7 +1483,7 @@ class TestSelfConsumption:
         """Pinned at its minimum the battery cannot supply the draw: the plan
         stays feasible and the stored energy stays at the minimum."""
         optimizer = MilpHigsOptimizer(step_minutes=60)
-        now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
+        now = NOW
         bat = _battery("bat", capacity_kwh=10.0, min_soc_pct=50.0, max_soc_pct=50.0).model_copy(
             update={"self_consumption_w": 100.0})
         ctx = OptimizationContext(
