@@ -12,6 +12,7 @@ from helpers.fake_ha_client import FakeHAClient
 
 from nornwatt.core.alerts import Alert, AlertDef, AlertRegistry, Finding, Severity
 from nornwatt.core.health import (
+    CarChargeHealth,
     ConnectionHealth,
     ControlHealth,
     DeviceHealth,
@@ -264,6 +265,52 @@ def test_a_car_may_take_less_than_offered_but_not_charge_against_a_stop() -> Non
     assert "charges although it was told to stop" in finding.message
 
 
+def _car(**kw) -> CarChargeHealth:
+    """A car plugged in at its wallbox that must charge now for its goal and draws nothing."""
+    base = {"vehicle_id": "car", "label": "Car", "charger_id": "wallbox", "charger_label": "Garage",
+            "plugged": True, "soc_pct": 64.0, "target_soc_pct": 100.0,
+            "target_by": datetime(2026, 12, 12, 8, 35), "setpoint_w": 11000.0, "behaviour": "charge",
+            "measured_w": 0.0}
+    return CarChargeHealth(**{**base, **kw})
+
+
+def test_a_car_that_must_charge_for_its_goal_and_draws_nothing_is_critical() -> None:
+    [finding] = HealthChecks().run(_snapshot(cars=(_car(),)))
+    assert finding.key == "car_not_charging.car"
+    assert finding.severity == Severity.CRITICAL
+    assert finding.title == "Car is not charging"
+    assert "11000 W to Garage for the goal 100 % by 08:35" in finding.message
+    assert "measures 0 W" in finding.message and "plug" in finding.message
+    assert finding.link == "/cars/car"
+    assert finding.raise_after_s == 600.0
+    # A force charge without a departure time.
+    [forced] = HealthChecks().run(_snapshot(cars=(_car(target_by=None, target_soc_pct=90.0),)))
+    assert "for the goal 90 %, it measures" in forced.message
+
+
+@pytest.mark.parametrize("car", [
+    pytest.param({"soc_pct": 100.0}, id="full"),
+    pytest.param({"soc_pct": 99.5, "target_soc_pct": 100.0}, id="nearly-full"),
+    pytest.param({"soc_pct": 80.0, "target_soc_pct": 80.0}, id="at-target"),
+    pytest.param({"soc_pct": 90.0, "target_soc_pct": 90.0}, id="at-its-own-limit"),
+    pytest.param({"behaviour": "absorb_surplus", "setpoint_w": 4000.0}, id="pv-surplus"),
+    pytest.param({"setpoint_w": 0.0, "behaviour": "stop"}, id="stopped"),
+    pytest.param({"setpoint_w": 1.0}, id="pv-sentinel"),
+    pytest.param({"target_soc_pct": None, "target_by": None}, id="no-goal"),
+    pytest.param({"plugged": False, "measured_w": None}, id="not-plugged"),
+    pytest.param({"charger_id": None, "plugged": False}, id="away"),
+    pytest.param({"measured_w": 10300.0}, id="charging"),
+    pytest.param({"soc_pct": None}, id="soc-unknown"),
+])
+def test_a_car_that_needs_nothing_now_raises_nothing(car: dict) -> None:
+    assert HealthChecks().run(_snapshot(cars=(_car(**car),))) == []
+
+
+def test_a_car_raises_nothing_under_self_test_or_while_nothing_is_sent() -> None:
+    assert HealthChecks().run(_snapshot(cars=(_car(),), under_test=frozenset({"wallbox"}))) == []
+    assert HealthChecks().run(_snapshot(cars=(_car(),), commanding=False)) == []
+
+
 def test_an_entity_that_shows_another_value_is_not_following() -> None:
     device = _device("cooler_plug", "switch", actuators=(
         {"entity_id": "switch.cooler", "desired": True, "current": False, "followed": False},))
@@ -349,12 +396,14 @@ def test_catalog_lists_what_can_be_raised() -> None:
         devices=(_device("meter", "meter"), _device(controlled=True), _device("wallbox", "charger", controlled=True),
                  _device("rest", "consumer", derived=True), _device("plug", "consumer")),
         connections=(ConnectionHealth("mqtt", "The MQTT broker", True),),
+        cars=(CarChargeHealth("car", "Car"),),
     )
     keys = {d.key for d in catalog(snapshot, HealthSettings(ignore_devices=frozenset({"plug"})))}
 
     assert {"configuration_needed", "control_released", "planning", "prices_missing", "connection.mqtt",
             "device_unavailable.meter", "device_unavailable.battery", "not_following.battery",
-            "soc_jump.battery", "not_following.wallbox", "negative_load.rest"} <= keys
+            "soc_jump.battery", "not_following.wallbox", "negative_load.rest",
+            "car_not_charging.car"} <= keys
     assert "device_unavailable.wallbox" not in keys       # no car, no answer: by design
     assert not any(k.endswith(".plug") for k in keys)
 

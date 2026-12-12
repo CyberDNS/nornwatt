@@ -216,7 +216,9 @@ def build_mcp_server(api: FastAPI) -> MCPServer:
     async def get_vehicles() -> dict[str, Any]:
         """Vehicles: where each one is (charger and since when, or away), its
         SoC (the car's last report, or estimated from the charger's energy
-        since then), charging goal and its status."""
+        since then), the power it charges with (``power_w``: its charger's
+        measured power while it has its session there, null while away),
+        charging goal and its status."""
         return await get("/api/vehicles")
 
     @mcp.tool(annotations=_READ_ONLY)

@@ -391,3 +391,20 @@ async def test_no_journey_without_learned_habits_or_for_a_pv_only_car() -> None:
     assert (await _applied(_app(_habits(weekend=True), every_day, in_use=False), goal)).journey is None
     pv_only, _now = _future_goal(pv_only=True)
     assert (await _applied(_app(_habits(weekend=True), every_day), pv_only)).journey is None
+
+
+async def test_a_journey_soc_reaches_the_target_when_all_of_it_is_mandatory() -> None:
+    """A late start merges both phases; the journey's SoC model counts the
+    mandatory energy from the current SoC, not only above the charge limit."""
+    by = NOW + timedelta(hours=2, minutes=30)
+    goal = build_goal_from_parts(
+        asset_id="ev1", device_id="cp", capacity_kwh=CAPACITY,
+        max_charge_kw=11.0, min_charge_kw=4.14, charge_limit_soc_pct=90.0,
+        target_soc_pct=100.0, target_by=by, charge_curve=[],
+        current_soc_pct=65.0, connected=True, now=NOW,
+    )
+    assert goal.phase1_required_kwh == 0.0
+    goal = replace(goal, journey=_journey(_weekly({1: 50, 2: 50})))
+    plan = await _plan(goal, CHEAP_NOW, step=15)
+    at = next(f for f in plan.flows if f.timestep + timedelta(hours=f.hours) >= by)
+    assert at.ev_soc_pct["cp"] == pytest.approx(100.0, abs=1.0)

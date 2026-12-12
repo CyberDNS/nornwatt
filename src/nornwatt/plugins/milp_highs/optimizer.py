@@ -760,8 +760,7 @@ class MilpHigsOptimizer:
                 continue
             cap_wh = goal.capacity_kwh * _WH
             eta = _ev_efficiency(goal)
-            top_wh = max(0.0, goal.target_soc_pct
-                         - max(goal.charge_limit_soc_pct, goal.current_soc_pct)) / 100.0 * cap_wh
+            top_wh = _mandatory_battery_wh(goal)
             stored = cap_wh * goal.current_soc_pct / 100.0
             series: list[float] = []
             for t in range(len(timestamps)):
@@ -1392,8 +1391,7 @@ class MilpHigsOptimizer:
             limit_wh = cap_wh * goal.journey.charge_limit_soc_pct / 100.0
             s0 = cap_wh * goal.current_soc_pct / 100.0
             eta = _ev_efficiency(goal)
-            top_wh = max(0.0, goal.target_soc_pct
-                         - max(goal.charge_limit_soc_pct, goal.current_soc_pct)) / 100.0 * cap_wh
+            top_wh = _mandatory_battery_wh(goal)
             ceiling: list[float] = []
             prev: Any = s0
             prev_ceiling = max(limit_wh, s0)
@@ -2480,6 +2478,19 @@ def _journey_steps(
                 home[t], use[t] = dur[t], 0.0
             use_before = 0.0
     return _JourneySteps(home_h=home, use_wh=use, use_before_deadline=use_before > 0)
+
+
+def _mandatory_battery_wh(goal: EvChargingGoal) -> float:
+    """Battery energy (Wh) the mandatory phase of *goal* charges: the SoC span
+    its ``phase2_required_kwh`` was computed for.  Normally that is the part
+    above the car's charge limit; when the phases were merged (late start,
+    instant charging: no phase 1 left), it is everything from the current
+    SoC up to the target."""
+    if goal.phase1_required_kwh > 0.01:
+        start = max(goal.charge_limit_soc_pct, goal.current_soc_pct)
+    else:
+        start = goal.current_soc_pct
+    return max(0.0, goal.target_soc_pct - start) / 100.0 * goal.capacity_kwh * _WH
 
 
 def _ev_efficiency(goal: EvChargingGoal) -> float:

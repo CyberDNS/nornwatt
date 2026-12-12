@@ -5444,6 +5444,11 @@ class Application:
                     "session_since":  vx.get("session_since"),
                     "label":          asset.label,
                     "connected":      charger_state.available if charger_state else False,
+                    # The charger's measured power while the car has its
+                    # session there; None while away.
+                    "power_w":        (charger_state.power_w
+                                       if charger_state is not None and charger_state.available
+                                       else None),
                     "soc_pct":        state.soc_pct if state else None,
                     "soc_estimated":  bool(vx.get("soc_estimated")),
                     "soc_reported_pct": vx.get("soc_reported_pct"),

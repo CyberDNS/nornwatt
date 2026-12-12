@@ -68,4 +68,13 @@ describe('deviceNow', () => {
     expect(away).toMatchObject({ next: null })
     expect(away.badges).toEqual([{ text: 'Not plugged in', tone: 'muted', icon: 'unplug' }])
   })
+
+  it('shows a car charging with its charger\'s power from /api/vehicles', () => {
+    const r = carNow({ vehicle_id: 'c', label: 'Car', connected: true, charger_label: 'Garage', soc_pct: 64,
+      power_w: 10300, max_charge_kw: 11, goal: { target_soc_pct: 100, target_by: new Date(2026, 11, 10, 8, 35).toISOString() } },
+    plan('charge_phase2', 0), NOW)
+    expect(r).toMatchObject({ active: true, powerW: 10300 })
+    expect(badges(r)).toEqual(['Charging', 'Garage'])
+    expect(carNow({ vehicle_id: 'c', connected: false, power_w: null })).toMatchObject({ active: false, powerW: 0 })
+  })
 })

@@ -9,6 +9,8 @@ export interface Vehicle {
   label: string
   /** The charger the car is plugged in at right now. */
   charger_id?: string | null
+  /** Its charger's measured power (W) while it has its session there; null while away. */
+  power_w?: number | null
   [key: string]: unknown
 }
 
