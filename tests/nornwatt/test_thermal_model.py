@@ -16,6 +16,7 @@ from nornwatt.core.models import (
     DeviceState,
     ForecastPoint,
     ForecastQuantity,
+    StorageConstraints,
     ThresholdConstraints,
 )
 from nornwatt.core.optimizer import OptimizationContext
@@ -313,13 +314,19 @@ class TestLearner:
 class TestPlanner:
     async def test_planner_steps_the_ambient_model(self) -> None:
         optimizer = MilpHigsOptimizer(step_minutes=60)
-        now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+        now = T0
         tc = _cooler(bottom_threshold=24.0, top_threshold=28.0, active_rate_per_h=2.0,
                      drift_rate_per_h=1.0)
         model = ThermalModel(offset=0.0, gains={COOL: -2.0}, a=0.2, form="ambient")
         ctx = OptimizationContext(
             device_states={"aquarium": DeviceState(device_id="aquarium",
-                                                    extra={"measured_value": 26.0})},
+                                                    extra={"measured_value": 26.0}),
+                           "bat": DeviceState(device_id="bat", soc_pct=10.0)},
+            # The planner needs a battery (it returns no plan without one);
+            # this one can neither charge nor discharge.
+            storage_constraints=[StorageConstraints(
+                device_id="bat", capacity_kwh=10.0, max_charge_kw=0.0, max_discharge_kw=0.0,
+                min_soc_pct=10.0, max_soc_pct=95.0)],
             threshold_constraints=[tc],
             thermal_models={"aquarium": model},
             ambient_forecasts={"aquarium": [ForecastPoint(timestamp=now, value=30.0)]},
@@ -327,10 +334,12 @@ class TestPlanner:
                 ForecastPoint(timestamp=now + timedelta(hours=h), value=0.2 + 0.01 * (h % 5))
                 for h in range(24)]},
             horizon=timedelta(hours=12),
+            now=now,
         )
         plan = await optimizer.optimize(ctx)
         intents = sorted((i for i in plan.intents if i.device_id == "aquarium"),
                          key=lambda i: i.timestep)
+        assert len(intents) == 12
         v, dur = 26.0, [f.hours for f in plan.flows]
         for intent, h in zip(intents, dur):
             run = 1.0 if intent.power_kw > 0 else 0.0

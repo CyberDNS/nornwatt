@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 
@@ -240,7 +240,7 @@ def test_real_ev_contributor_curtailment() -> None:
 
 
 async def _plan_peak_import_kw(max_import_kw: float | None) -> float:
-    now = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+    now = datetime(2026, 12, 10, 0, 0, tzinfo=UTC)
     batteries = [
         StorageConstraints(device_id=did, capacity_kwh=10.0, max_charge_kw=3.0,
                            max_discharge_kw=3.0, min_soc_pct=10.0, max_soc_pct=95.0)
@@ -262,6 +262,7 @@ async def _plan_peak_import_kw(max_import_kw: float | None) -> float:
         },
         horizon=timedelta(hours=24),
         max_import_kw=max_import_kw,
+        now=now,
     )
     plan = await MilpHigsOptimizer(step_minutes=60).optimize(ctx)
     return max(f.grid_import_kw for f in plan.flows)
