@@ -60,6 +60,10 @@ _log = logging.getLogger(__name__)
 _STOP = Behaviour.STOP
 _PV = Behaviour.ABSORB_SURPLUS
 
+_FULL_STEP_TOLERANCE_KW = 0.05
+"""A plan step within this of the car's most power at its SoC wants its
+maximum: the charger is sent its full request."""
+
 # Default safety buffer applied to the feasibility check in
 # build_goal_from_parts: require 20% more time than the bare mathematical
 # minimum before declaring a deadline reachable. Without this, the MILP can
@@ -134,6 +138,14 @@ class EvChargingAsset:
     # the top-off takes as long as it says, and ``charge_curve`` then only
     # carries the efficiency (see learned_charge_curve).
     power_curve: PowerCurve | None = None
+
+    def charge_limit_kw(self, soc_pct: float) -> float:
+        """The most the car takes at *soc_pct* here: ``max_charge_kw`` (the
+        lower of the charger's and the car's limit), capped by the learned
+        curve when the plan uses it."""
+        if self.power_curve is None:
+            return self.max_charge_kw
+        return min(self.max_charge_kw, self.power_curve.limit_kw(soc_pct))
 
 
 def default_weekly_target(
@@ -623,12 +635,16 @@ class EvChargerContributor:
 
     def _estimate_surplus_w(self, live: LiveSituation) -> float:
         """PV surplus this charger could take: its own power plus the export
-        at the grid meter (minus any import), within its power range."""
+        at the grid meter (minus any import), within its power range (the
+        car's learned power at its SoC, when the plan uses it)."""
         state = live.device_states.get(self.device_id)
         own_w = max(0.0, (state.power_w or 0.0) if state is not None else 0.0)
         grid_w = (live.default_zone_grid_power_w
                   if live.default_zone_grid_power_w is not None else live.grid_power_w)
-        return max(0.0, min(self._asset.max_charge_kw * 1000.0, own_w - grid_w))
+        soc = state.soc_pct if state is not None else None
+        cap_kw = (self._asset.charge_limit_kw(soc) if soc is not None
+                  else self._asset.max_charge_kw)
+        return max(0.0, min(cap_kw * 1000.0, own_w - grid_w))
 
     def desired_setpoint_w(
         self,
@@ -731,7 +747,16 @@ class EvChargerContributor:
                     current_soc=current_soc, goal=goal,
                 )
             planned = intent.power_kw
-            setpoint = max(self._asset.min_charge_kw, min(self._asset.max_charge_kw, planned)) * 1000.0
+            # The plan knows the car's power (its learned curve): a step at
+            # the car's most power at this SoC asks the charger for its full
+            # request (the car limits itself, and the learner keeps seeing
+            # it); a smaller step is capped by the curve.
+            limit = self._asset.charge_limit_kw(current_soc)
+            if planned >= limit - _FULL_STEP_TOLERANCE_KW:
+                planned_kw = self._asset.max_charge_kw
+            else:
+                planned_kw = min(limit, planned)
+            setpoint = max(self._asset.min_charge_kw, planned_kw) * 1000.0
             return self._decide(
                 setpoint, f"plan: grid-sourced {planned:.1f} kW",
                 current_soc=current_soc, goal=goal,

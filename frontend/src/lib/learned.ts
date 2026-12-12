@@ -1,6 +1,8 @@
 // What the UI says about a learned model (an entry of /api/learned),
 // shared by the Learning overview and the device pages.
 
+import { curveSubline } from './powerCurve'
+
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export interface LearnedKind {
   id: 'consumption' | 'pv' | 'thermal' | 'storage' | 'habits' | 'power' | 'price'
@@ -47,9 +49,10 @@ export function learnedStatus(item: any): { cls: string, text: string } {
     return { cls: 'pill-off', text: 'Not enough data yet' }
   }
   if (item?.kind === 'power_curve') {
+    const car = item.device_kind === 'vehicle'
     if (s === 'learned') return { cls: 'pill-ok', text: 'Learned curve in plan' }
-    if (s === 'observing') return { cls: 'pill-warn', text: 'Learned, plan uses max power' }
-    if (s === 'collecting') return { cls: 'pill-warn', text: 'Collecting, no slowing down seen yet' }
+    if (s === 'observing') return { cls: 'pill-warn', text: car ? 'Learned, plan uses the car limit' : 'Learned, plan uses max power' }
+    if (s === 'collecting') return { cls: 'pill-warn', text: car ? 'Collecting, nothing learned yet' : 'Collecting, no slowing down seen yet' }
     return { cls: 'pill-off', text: 'Not enough data yet' }
   }
   if (item?.kind === 'price') {
@@ -114,6 +117,10 @@ export function learnedHeadline(item: any): string {
     return `~${typical.toFixed(0)} kWh per workday · ${item.model.days} days`
   }
   if (item.kind === 'power_curve') {
+    if (item.device_kind === 'vehicle') {
+      const charge = (item.directions ?? []).find((d: any) => d.direction === 'charge')
+      return charge ? curveSubline(charge, 'vehicle') : 'nothing learned yet'
+    }
     const slows = (item.directions ?? []).filter((d: any) => d.tapers).map((d: any) => d.direction)
     return slows.length ? `slows down ${slows.join(' and ')}` : 'no slowing down seen'
   }

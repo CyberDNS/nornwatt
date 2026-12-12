@@ -25,6 +25,13 @@ you switch it to ``learned``.  In use:
   most the learned power at the SoC the car has by then.  The configured
   ``charge_curve`` then no longer stands in for the taper: only its
   efficiency below the first point is used.
+
+A car's curve is the car's, learned against its own ``max_charge_kw`` (the
+reference), independent of the charger: a flat limit a little below it
+(10.4 kW at 11 kW) is its real power and is used too.  At a charger, the
+plan and the control loop take the lower of the charger's limit and the
+curve.  A car without ``max_charge_kw`` is learned against the highest limit
+of the chargers (and an alert asks for the setting).
 """
 
 from __future__ import annotations
@@ -55,9 +62,6 @@ _SAVE_EVERY = timedelta(minutes=15)
 _CAR_STOP_W = 300.0
 """A car below this has stopped charging (its own limit, or done)."""
 
-_CAR_RATED_KW = 22.0
-"""Reference for a car without its own ``max_charge_kw``: limits are kept in
-kW, and the charger's limit caps them when used."""
 
 MODES = ("configured", "learned")
 
@@ -76,14 +80,16 @@ class PowerCurveLearner:
         label: str = "",
         stop_w: float = 50.0,
         model_path: Path | None = None,
+        reference_source: str = "configured",
     ) -> None:
         self.device_id = device_id
         self.kind = kind   # "battery" | "vehicle"
         self.rated = {CHARGE: rated_charge_kw, DISCHARGE: rated_discharge_kw}
         self.mode = mode if mode in MODES else "configured"
         self.label = label or device_id.replace("_", " ").title()
+        self.reference_source = reference_source   # "configured" (battery) | "car" | "charger"
         self._model_path = model_path
-        self._measurement = PowerCurveMeasurement(stop_w=stop_w)
+        self._measurement = PowerCurveMeasurement(stop_w=stop_w, drop_stop_minute=kind == "vehicle")
         self._curves: dict[str, PowerCurve] = {}
         self._last_save: datetime | None = None
         self._updated_at: datetime | None = None
@@ -103,9 +109,16 @@ class PowerCurveLearner:
         return self._curves.get(direction) or PowerCurve(rated_kw=self.rated[direction] or 0.0)
 
     @property
+    def _any_limit(self) -> bool:
+        """A car: every learned limit below its rated power counts, a
+        battery: only a taper."""
+        return self.kind == "vehicle"
+
+    @property
     def learned(self) -> bool:
-        """True when some direction tapers below its rated power."""
-        return any(self.curve(d).tapers for d in self.directions)
+        """True when some direction is shaped by what was learned (a car: any
+        learned limit below its rated power; a battery: a taper)."""
+        return any(self.curve(d).shaped for d in self.directions)
 
     @property
     def in_use(self) -> bool:
@@ -116,10 +129,12 @@ class PowerCurveLearner:
 
     def observe(
         self, ts: datetime, requested_w: float | None, measured_w: float | None,
-        soc_pct: float | None, *, confirmed: bool = True,
+        soc_pct: float | None, *, confirmed: bool = True, full_request: bool = False,
     ) -> None:
         """One control tick (see ``PowerCurveMeasurement.observe``)."""
-        self._measurement.observe(ts, requested_w, measured_w, soc_pct, confirmed=confirmed)
+        self._measurement.observe(
+            ts, requested_w, measured_w, soc_pct, confirmed=confirmed, full_request=full_request,
+        )
         if self._last_save is None:
             self._last_save = ts
         elif ts - self._last_save >= _SAVE_EVERY:
@@ -131,7 +146,8 @@ class PowerCurveLearner:
 
     def _refit(self) -> None:
         self._curves = {
-            d: self._measurement.fit(d, self.rated[d] or 0.0) for d in self.directions
+            d: self._measurement.fit(d, self.rated[d] or 0.0, any_limit=self._any_limit)
+            for d in self.directions
         }
 
     def refit(self) -> None:
@@ -153,11 +169,13 @@ class PowerCurveLearner:
 
     def vehicle_curve(self, rated_kw: float) -> PowerCurve | None:
         """A car's learned charge curve against *rated_kw* (its limit at the
-        charger it is at), or None when not in use."""
+        charger it is at: the lower of the charger's and the car's), or None
+        when not in use.  A learned limit at or above *rated_kw* (a charger
+        with a lower limit) leaves the charger's limit."""
         if not self.in_use:
             return None
-        curve = self._measurement.fit(CHARGE, rated_kw)
-        return curve if curve.tapers else None
+        curve = self._measurement.fit(CHARGE, rated_kw, any_limit=True)
+        return curve if curve.limited else None
 
     # ── diagnostics ────────────────────────────────────────────────────
 
@@ -188,16 +206,22 @@ class PowerCurveLearner:
             directions.append({
                 "direction": d,
                 "rated_kw": curve.rated_kw,
+                # The reference line: the device's configured limit, or for
+                # a car without one the highest limit of the chargers.
+                "reference_kw": curve.rated_kw,
+                "reference_source": self.reference_source,
                 "tapers": curve.tapers,
+                "learned_any": curve.limited,
                 "bins": [
                     {
                         "soc_pct": bin_centre(i),
-                        "limit_kw": round(v, 3),
-                        "learned": curve.limits[i] is not None,
+                        # None: nothing learned, the reference applies.
+                        "limit_kw": None if v is None else round(min(v, curve.rated_kw), 3),
+                        "learned": v is not None,
                         "limited_minutes": minutes[d][i]["limited"],
                         "followed_minutes": minutes[d][i]["followed"],
                     }
-                    for i, v in enumerate(curve.values())
+                    for i, v in enumerate(curve.limits)
                 ],
             })
         return {
@@ -260,7 +284,10 @@ def build_power_curve_learners(
     devices: Mapping[str, DeviceSpec],
     data_dir: Path | None,
 ) -> dict[str, PowerCurveLearner]:
-    """One learner per battery and per vehicle."""
+    """One learner per battery and per vehicle.  A vehicle's reference is its
+    own ``max_charge_kw``; without one, the highest limit of the chargers
+    (none invented: without a charger there is nothing to learn against)."""
+    from ...assets.loader import charger_limits
     out: dict[str, PowerCurveLearner] = {}
 
     def path(device_id: str) -> Path | None:
@@ -275,13 +302,21 @@ def build_power_curve_learners(
             rated_charge_kw=sc.max_charge_kw, rated_discharge_kw=sc.max_discharge_kw,
             stop_w=max(sc.standby_w, 1.0), model_path=path(sc.device_id),
         )
+    chargers = [charger_limits(s)[1] for s in devices.values()
+                if s.category is DeviceCategory.CHARGER]
     for spec in devices.values():
         if spec.category is not DeviceCategory.VEHICLE:
             continue
         rated = spec.params.get("max_charge_kw")
+        if rated:
+            reference, source = float(rated), "car"
+        elif chargers:
+            reference, source = max(chargers), "charger"
+        else:
+            continue
         out[spec.id] = PowerCurveLearner(
             spec.id, kind="vehicle", mode=_mode(spec), label=spec.label or "",
-            rated_charge_kw=float(rated) if rated else _CAR_RATED_KW,
-            stop_w=_CAR_STOP_W, model_path=path(spec.id),
+            rated_charge_kw=reference, stop_w=_CAR_STOP_W, model_path=path(spec.id),
+            reference_source=source,
         )
     return out

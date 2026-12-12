@@ -369,3 +369,17 @@ def test_conditional_setting_is_only_required_while_it_applies() -> None:
     assert check_fields({"connection": "local"}, specs) == []
     assert check_fields({"connection": "local", "token": "t"}, specs) == ["key 'home_id' is required"]
     assert specs["cloud_key"].to_dict("cloud_key")["when"] == {"connection": "cloud"}
+
+
+def test_a_new_car_needs_its_max_charge_power_but_an_old_config_loads() -> None:
+    """The config UI requires a vehicle's max charge power; a config written
+    before that keeps loading (an alert asks for it)."""
+    spec = CATEGORY_SCHEMAS[DeviceCategory.VEHICLE].params["max_charge_kw"]
+    assert spec.to_dict("max_charge_kw")["required"] is True
+    assert not spec.required
+    devices = parse_devices({"car": {
+        "category": "vehicle", "type": "homeassistant_vehicle",
+        "capabilities": {"soc_pct": {"entity": "sensor.car_soc"}},
+        "params": {"capacity_kwh": 77},
+    }})
+    assert "max_charge_kw" not in devices["car"].params

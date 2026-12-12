@@ -27,6 +27,8 @@ pv_forecast_missing    the PV forecast delivers nothing
 soc_jump               a battery's state of charge jumped
 negative_load          a calculated consumer reports negative consumption
 car_not_charging       a car that must charge now for its goal draws nothing
+vehicle_max_power      a car has no max charge power of its own: its power
+                       curve is learned against the chargers' limit (info)
 =====================  ====================================================
 
 A charger without a car is unavailable by design and never reported; a car
@@ -55,6 +57,7 @@ PV_FORECAST_MISSING = "pv_forecast_missing"
 SOC_JUMP = "soc_jump"
 NEGATIVE_LOAD = "negative_load"
 CAR_NOT_CHARGING = "car_not_charging"
+VEHICLE_MAX_POWER_MISSING = "vehicle_max_power"
 
 #: Behaviours with a power the device itself must reach (``core.models.Behaviour``);
 #: with the others the device follows surplus and load on its own.
@@ -166,6 +169,8 @@ class CarChargeHealth:
     setpoint_w: float | None = None
     behaviour: str | None = None
     measured_w: float | None = None
+    max_charge_kw_set: bool = True
+    """The car has its own max charge power in the config."""
 
 
 @dataclass(frozen=True)
@@ -247,6 +252,9 @@ def catalog(snapshot: HealthSnapshot, settings: HealthSettings) -> list[AlertDef
             defs.append(one(NEGATIVE_LOAD, f"{device.label} negative consumption", device.device_id))
     defs += [one(CAR_NOT_CHARGING, f"{car.label} does not charge", car.vehicle_id)
              for car in snapshot.cars if car.vehicle_id not in settings.ignore_devices]
+    defs += [one(VEHICLE_MAX_POWER_MISSING, f"{car.label} has no max charge power", car.vehicle_id)
+             for car in snapshot.cars
+             if not car.max_charge_kw_set and car.vehicle_id not in settings.ignore_devices]
     return defs
 
 
@@ -268,6 +276,7 @@ class HealthChecks:
         findings += self._connections(snapshot)
         findings += self._not_following(snapshot)
         findings += self._car_not_charging(snapshot)
+        findings += self._vehicle_max_power(snapshot)
         findings += self._devices(snapshot)
         findings += self._planning(snapshot)
         findings += self._plausibility(snapshot)
@@ -420,6 +429,24 @@ class HealthChecks:
                 link=f"/cars/{car.vehicle_id}",
             ))
         return findings
+
+    @staticmethod
+    def _vehicle_max_power(snapshot: HealthSnapshot) -> list[Finding]:
+        """A car without its own max charge power: an older config.  Its
+        power curve is then learned against the highest limit of the
+        chargers, which is not the car's."""
+        return [
+            Finding(
+                VEHICLE_MAX_POWER_MISSING, Severity.INFO,
+                f"Set the max charge power of {car.label}",
+                f"{car.label} has no max charge power in its settings. Enter its on-board "
+                "charger's AC power from the car's data sheet: the power the car takes is "
+                "learned against it. Until then, the highest limit of the chargers stands in.",
+                device_id=car.vehicle_id,
+                link=f"/settings/devices?device={car.vehicle_id}",
+            )
+            for car in snapshot.cars if not car.max_charge_kw_set
+        ]
 
     def _power_deviation(self, c: ControlHealth) -> str | None:
         """Why *c* counts as not following its setpoint (None: it follows)."""

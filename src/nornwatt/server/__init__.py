@@ -4688,10 +4688,35 @@ class Application:
                     or behaviour is not Behaviour.CHARGE):
                 learner.observe(now, None, None, None)
                 continue
+            setpoint = loop.last_setpoints.get(cid)
             learner.observe(
-                now, loop.last_setpoints.get(cid), state.power_w,
+                now, setpoint, state.power_w,
                 self._fleet.estimators[vid].state.soc_pct,
+                full_request=self._full_car_request(cid, vid, setpoint, learner),
             )
+
+    def _full_car_request(
+        self, charger_id: str, vehicle_id: str, setpoint_w: float | None, learner: Any,
+    ) -> bool:
+        """True when *charger_id* was sent the most *vehicle_id* may take
+        there (the lower of the charger's and the car's limit) and the
+        charger is not the bottleneck (its limit reaches the car's
+        reference).  Then a car that takes a little less is limited
+        (core/power_curve); at a charger with a lower limit the car follows
+        the charger, which says nothing about the car."""
+        from ..assets.loader import charger_limits
+        from ..core.power_curve import CHARGE
+
+        charger = self._fleet.chargers.get(charger_id)
+        if setpoint_w is None or charger is None:
+            return False
+        charger_kw = charger_limits(charger)[1]
+        reference_kw = learner.rated.get(CHARGE) or 0.0
+        if reference_kw <= 0 or charger_kw < reference_kw - 1e-6:
+            return False
+        car_kw = self._fleet.vehicles[vehicle_id].params.get("max_charge_kw")
+        full_kw = min(charger_kw, float(car_kw)) if car_kw else charger_kw
+        return setpoint_w >= full_kw * 1000.0 - 1.0
 
     def _regulation_of(self, sc: StorageConstraints) -> Any:
         """What *sc*'s battery leaves at the meter, as measured so far."""

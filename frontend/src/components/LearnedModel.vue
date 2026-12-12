@@ -4,6 +4,7 @@ import { RouterLink } from 'vue-router'
 import { refitLearned } from '../api.js'
 import PlotlyChart from './PlotlyChart.js'
 import { learnedStatus } from '../lib/learned'
+import { curveHeadline, curveSubline, curveTraces as powerCurveTraces, curveWhere } from '../lib/powerCurve'
 import { fmtDateTime } from '../lib/format.ts'
 
 // Everything learned about one device (one entry of /api/learned), ordered
@@ -412,20 +413,11 @@ export default defineComponent({
       yaxis: { title: 'kWh per day' },
     }
 
-    // Power curve: learned vs. rated power per 5 % SoC bin, with the minutes behind it.
+    // Power curve: the learned limits per 5 % SoC bin against the configured
+    // limit (a car's own; lib/powerCurve), with the minutes behind it.
     const curveDirections = computed(() => item.value?.directions ?? [])
     const curveName = d => (d.direction === 'charge' ? 'Charging' : 'Discharging')
-    const curveTraces = d => [
-      { type: 'bar', name: 'Minutes giving less than asked', x: d.bins.map(b => b.soc_pct),
-        y: d.bins.map(b => b.limited_minutes), yaxis: 'y2', marker: { color: C.limited },
-        hovertemplate: '%{y} min at %{x} %<extra></extra>' },
-      { type: 'scatter', mode: 'lines', name: 'Max power', x: [0, 100], y: [d.rated_kw, d.rated_kw],
-        line: { color: C.configured, dash: 'dot' }, hoverinfo: 'skip' },
-      { type: 'scatter', mode: 'lines+markers', name: 'Learned', x: d.bins.map(b => b.soc_pct),
-        y: d.bins.map(b => b.limit_kw), line: { color: C.model, shape: 'linear' },
-        marker: { size: d.bins.map(b => (b.learned ? 6 : 0)) },
-        hovertemplate: '%{y:.2f} kW at %{x} %<extra></extra>' },
-    ]
+    const curveTraces = d => powerCurveTraces(d, item.value?.device_kind, C)
     const curveLayout = {
       xaxis: { title: 'SoC %', range: [0, 100] },
       yaxis: { title: 'kW', rangemode: 'tozero' },
@@ -433,24 +425,15 @@ export default defineComponent({
       legend: { orientation: 'h', y: -0.25 },
       bargap: 0.1,
     }
-    // Where the power starts to drop: the first learned bin from the end the taper is at.
-    const taperText = d => {
-      const learned = d.bins.filter(b => b.learned)
-      if (!learned.length) return 'no slowing down seen'
-      if (d.direction === 'charge') {
-        const b = learned[0]
-        return `from ${b.soc_pct - 2.5} %: ${fmt(b.limit_kw, 1)} kW, ${fmt(learned[learned.length - 1].limit_kw, 1)} kW near full`
-      }
-      const b = learned[learned.length - 1]
-      return `below ${b.soc_pct + 2.5} %: ${fmt(b.limit_kw, 1)} kW, ${fmt(learned[0].limit_kw, 1)} kW near empty`
-    }
+    const curveValue = d => curveHeadline(d, item.value?.device_kind)
+    const curveSub = d => curveSubline(d, item.value?.device_kind)
 
     const excludedDays = computed(() =>
       (item.value?.days ?? []).filter(d => d.status === 'excluded' || d.status === 'outlier').reverse())
 
     return {
       item, model, isTemp, isThermal, isEfficiency, isPv, isHabits, isPowerCurve, showForecast, showLearned, error, busy, refit,
-      curveDirections, curveName, curveTraces, curveLayout, taperText,
+      curveDirections, curveName, curveTraces, curveLayout, curveValue, curveSub, curveWhere,
       habitRows, habitTraces, habitLayout, share, quantileText,
       pvForecastTraces, azimuthText, shadedBins,
       pct, bal, measured, lossText, windowsNewestFirst, socTraces, socLayout,
@@ -773,8 +756,8 @@ export default defineComponent({
       <div class="kpis">
         <div class="card" v-for="d in curveDirections" :key="d.direction">
           <div class="k">{{ curveName(d) }}</div>
-          <div class="v">{{ d.tapers ? 'Slows down' : 'Full power' }}</div>
-          <div class="savings-sub">{{ taperText(d) }} · max {{ fmt(d.rated_kw, 1) }} kW</div>
+          <div class="v">{{ curveValue(d) }}</div>
+          <div class="savings-sub" :data-testid="'power-curve-sub-' + d.direction">{{ curveSub(d) }}</div>
         </div>
       </div>
 
@@ -782,11 +765,20 @@ export default defineComponent({
         :data-testid="'power-curve-' + d.direction">
         <h3>{{ curveName(d) }} power by SoC</h3>
         <PlotlyChart :traces="curveTraces(d)" :layout="curveLayout" height="280px" />
-        <div class="footnote">
-          Learned from the minutes the {{ item.device_kind === 'vehicle' ? 'car' : 'battery' }} gave clearly
-          less than Nornwatt asked for: the median of them per 5 % of SoC, once a step has
-          {{ item.min_limited_minutes }} minutes. Near full, a lower charging power carries on to the steps
-          above it; near empty, a lower discharging power to the steps below.
+        <div class="footnote" :data-testid="'power-curve-note-' + d.direction">
+          <b>{{ curveWhere(d) }}</b>
+          <template v-if="item.device_kind === 'vehicle'">
+            The car's own power: learned from the minutes it took less than its full request (the most the
+            charger is sent), the median of them per 5 % of SoC, once a step has
+            {{ item.min_limited_minutes }} minutes. Minutes at a charger with a lower limit do not count.
+            Near full, a lower power carries on to the steps above it. At a charger, the plan and the
+            control use the lower of the charger's limit and this curve.
+          </template>
+          <template v-else>
+            Learned from the minutes the battery gave clearly less than Nornwatt asked for: the median of them
+            per 5 % of SoC, once a step has {{ item.min_limited_minutes }} minutes. Near full, a lower charging
+            power carries on to the steps above it; near empty, a lower discharging power to the steps below.
+          </template>
         </div>
       </div>
 
@@ -803,7 +795,7 @@ export default defineComponent({
           <b>Not used by the plan.</b> Set <i>{{ item.device_kind === 'vehicle' ? 'Charge power' : 'Power' }} used
           for planning</i> to <i>Learned power curve</i> in the
           <RouterLink class="section-link" :to="{ path: '/settings/devices', query: { device: item.device_id } }">{{ item.device_kind === 'vehicle' ? "car's" : "battery's" }} settings ›</RouterLink>
-          <template v-if="item.status === 'no_model' || item.status === 'collecting'"> once it has learned how it slows down.</template>
+          <template v-if="item.status === 'no_model' || item.status === 'collecting'"> once it has learned {{ item.device_kind === 'vehicle' ? 'what the car takes' : 'how it slows down' }}.</template>
         </template>
       </p>
     </template></template>

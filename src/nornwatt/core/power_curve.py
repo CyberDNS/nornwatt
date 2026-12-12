@@ -8,12 +8,22 @@ Measurement
 Every control tick, per device: the power the control loop asked for, the
 measured power and the SoC.  A tick is **limited** when the device was
 asked for clearly more than it gives (``requested ≥ measured × 1.1 + 100 W``,
-same direction) and **followed** otherwise.  Ticks are averaged per minute;
-a minute counts when it is one kind of tick throughout, and a limited
-minute only once the device has been limited for ``_SETTLE`` (the ramp
-after a new command is no limit).  A device that stops by itself (power
-under ``stop_w``) gives no sample: a battery at its highest SoC or a car at
-its own charge limit is not slowing down, it is done.
+same direction) and **followed** otherwise.  A car asked for its full
+power (the most the charger is sent, at a charger that is not the
+bottleneck) counts as limited already when it takes a little less
+(``measured ≤ requested × 0.98 − 50 W``): a car that takes 10.4 kW at an
+11 kW request does so steadily, and the full request is the charger's
+highest current, never rounded down to a lower current step.  A car that
+follows a lower request (a charger with a lower limit, a partial step of
+the plan) keeps the coarse rule, so following never lowers its curve.
+
+Ticks are averaged per minute; a minute counts when it is one kind of tick
+throughout, and a limited minute only once the device has been limited for
+``_SETTLE`` (the ramp after a new command is no limit).  A device that
+stops by itself (power under ``stop_w``) gives no sample, and for a car
+the minute it stopped in is dropped: a battery at its highest SoC or a car at its own
+charge limit is not slowing down, it is done, and the ramp down to the
+stop is no taper.
 
 The minutes go into 5 % SoC bins per direction: limited samples (what the
 device gave when asked for more) and followed samples (what it delivered on
@@ -28,7 +38,7 @@ followed power proves the device can do more there).  Taper is monotone:
 above 50 % SoC a charge limit carries on to the bins above it (a battery
 that takes 2 kW at 90 % does not take 5 kW at 95 %), below 50 % a
 discharge limit carries on to the bins below.  Bins without data take the
-rated power otherwise.
+rated power otherwise (the configured limit: nothing learned there).
 
 Use
 ---
@@ -81,6 +91,13 @@ _MIN_REQUEST_W = 300.0
 _LIMITED_FACTOR = 1.1
 _LIMITED_MARGIN_W = 100.0
 
+_FULL_FACTOR = 0.98
+_FULL_MARGIN_W = 50.0
+"""A full request is limited below ``requested × 0.98 − 50 W`` (10.73 kW at
+11 kW): above meter noise, below a car that steadily takes less."""
+
+_STOPPED = "stopped"
+
 _MIN_COVERAGE = 0.5
 """Share of a minute its ticks must cover to make a sample."""
 
@@ -100,9 +117,12 @@ def bin_centre(i: int) -> float:
     return (i + 0.5) * BIN_PCT
 
 
-def is_limited(requested_w: float, measured_w: float) -> bool:
+def is_limited(requested_w: float, measured_w: float, *, full: bool = False) -> bool:
     """True when the device gives clearly less than it was asked for
-    (magnitudes, same direction)."""
+    (magnitudes, same direction).  *full*: the request is the device's full
+    power (see module docstring), where a smaller shortfall counts."""
+    if full:
+        return measured_w <= requested_w * _FULL_FACTOR - _FULL_MARGIN_W
     return requested_w >= measured_w * _LIMITED_FACTOR + _LIMITED_MARGIN_W
 
 
@@ -115,15 +135,31 @@ def is_limited(requested_w: float, measured_w: float) -> bool:
 class PowerCurve:
     """The most power (kW, magnitude) per 5 % SoC bin, for one direction.
 
-    ``limits[i]`` is ``None`` where the rated power applies."""
+    ``limits[i]`` is ``None`` where the rated power applies.
+
+    *any_limit*: every learned limit below the rated power shapes the curve
+    (a car, whose flat limit a little under its rated power is its real
+    power); otherwise only a taper does (a battery)."""
 
     rated_kw: float
     limits: tuple[float | None, ...] = (None,) * N_BINS
+    any_limit: bool = False
 
     @property
     def tapers(self) -> bool:
-        """True when some bin is limited below the rated power."""
+        """True when some bin is limited clearly below the rated power."""
         return any(v is not None and v < self.rated_kw * _TAPER_FROM for v in self.limits)
+
+    @property
+    def limited(self) -> bool:
+        """True when some bin has a learned limit below the rated power."""
+        return any(v is not None and v < self.rated_kw for v in self.limits)
+
+    @property
+    def shaped(self) -> bool:
+        """True when the curve differs from the rated power for the planner:
+        ``limited`` with *any_limit*, else ``tapers``."""
+        return self.limited if self.any_limit else self.tapers
 
     def values(self) -> list[float]:
         """The limit of every bin (kW), the rated power where none is learned."""
@@ -142,9 +178,9 @@ class PowerCurve:
         moves the stored energy, as ``(a, b)``: up for ``CHARGE`` (stored =
         *efficiency* × power drawn), down for ``DISCHARGE`` (stored taken =
         power given / *efficiency*).  Without the line of the rated power
-        (the planner's power bound has it).  Empty when the curve does not
-        taper."""
-        if not self.tapers or hours <= 0 or capacity_kwh <= 0:
+        (the planner's power bound has it).  Empty when the curve is not
+        ``shaped``."""
+        if not self.shaped or hours <= 0 or capacity_kwh <= 0:
             return []
         vals = self.values()
         pts = [(float(x), self._reach(vals, x, hours, capacity_kwh, efficiency, direction))
@@ -236,15 +272,17 @@ def flat(rated_kw: float) -> PowerCurve:
 def _simplify(hull: list[tuple[float, float]], tol: float) -> list[tuple[float, float]]:
     """*hull* with the vertices left out whose removal lowers it by at most
     *tol* (a chord of a concave hull lies below it: the bound only gets a
-    little tighter), so the planner gets few lines per step."""
-    if len(hull) <= 2:
+    little tighter), so the planner gets few lines per step.  The first and
+    the last segment stay exact: they end where the device is full or empty,
+    and a chord there would never let it get all the way."""
+    if len(hull) <= 3:
         return hull
-    out = [hull[0]]
-    i = 0
-    while i < len(hull) - 1:
+    out = [hull[0], hull[1]]
+    i = 1
+    while i < len(hull) - 2:
         j = i + 1
         # Extend the chord from hull[i] as far as every vertex under it stays within tol.
-        while j + 1 < len(hull):
+        while j + 2 < len(hull):
             (x0, y0), (x1, y1) = hull[i], hull[j + 1]
             ok = all(
                 y - (y0 + (y1 - y0) * (x - x0) / (x1 - x0)) <= tol
@@ -255,6 +293,8 @@ def _simplify(hull: list[tuple[float, float]], tol: float) -> list[tuple[float, 
             j += 1
         out.append(hull[j])
         i = j
+    if out[-1] != hull[-1]:
+        out.append(hull[-1])
     return out
 
 
@@ -308,8 +348,13 @@ class PowerCurveMeasurement:
     """Collects limited and followed minutes per SoC bin and direction, and
     fits a ``PowerCurve`` per direction from them (see module docstring)."""
 
-    def __init__(self, stop_w: float = 50.0) -> None:
+    def __init__(self, stop_w: float = 50.0, *, drop_stop_minute: bool = False) -> None:
         self.stop_w = stop_w
+        self.drop_stop_minute = drop_stop_minute
+        """Drop the minute a device stopped in and the one before (a car: its
+        ramp down to the stop is no taper, and may begin in the minute
+        before).  The last closed minute waits for the next one."""
+        self._pending: list[_Minute] = []
         self.bins: dict[str, list[_Bin]] = {d: [_Bin() for _ in range(N_BINS)] for d in DIRECTIONS}
         self._last: datetime | None = None
         self._run: tuple[str, str] | None = None     # (direction, kind) of the running streak
@@ -320,7 +365,7 @@ class PowerCurveMeasurement:
 
     def observe(
         self, ts: datetime, requested_w: float | None, measured_w: float | None,
-        soc_pct: float | None, *, confirmed: bool = True,
+        soc_pct: float | None, *, confirmed: bool = True, full_request: bool = False,
     ) -> None:
         """One control tick: what the device was asked for (W, + charge),
         what it does (W, same sign convention) and its SoC.
@@ -328,16 +373,27 @@ class PowerCurveMeasurement:
         *confirmed*: for a device that follows the surplus or the load by
         itself, whether the meter shows what it left (export while it
         charges, import while it discharges); a shortfall without that is
-        less to do, not a limit."""
+        less to do, not a limit.
+
+        *full_request*: the request is the device's full power (a car at a
+        charger that is not its bottleneck, sent the most it may take)."""
         last, self._last = self._last, ts
         if last is not None and (ts <= last or ts - last > _MAX_GAP):
             self._reset()
             return
-        state = self._classify(requested_w, measured_w, soc_pct, confirmed)
+        state = self._classify(requested_w, measured_w, soc_pct, confirmed, full_request)
+        if state == _STOPPED:
+            # Stopped by itself.  For a car the minute it stopped in holds
+            # the ramp down, which is no limit.
+            if self.drop_stop_minute:
+                self._minute = None
+                self._pending.clear()
+            self._reset()
+            return
         if state is None or last is None:
             self._reset()
             return
-        direction, kind, kw = state
+        direction, kind, kw = state  # type: ignore[misc]
         if self._run != (direction, kind):
             self._close_minute()
             self._run, self._run_since = (direction, kind), last
@@ -357,8 +413,8 @@ class PowerCurveMeasurement:
 
     def _classify(
         self, requested_w: float | None, measured_w: float | None,
-        soc_pct: float | None, confirmed: bool,
-    ) -> tuple[str, str, float] | None:
+        soc_pct: float | None, confirmed: bool, full_request: bool = False,
+    ) -> tuple[str, str, float] | str | None:
         if requested_w is None or measured_w is None or soc_pct is None:
             return None
         if not (0.0 <= soc_pct <= 100.0) or abs(requested_w) < _MIN_REQUEST_W:
@@ -366,22 +422,25 @@ class PowerCurveMeasurement:
         direction = CHARGE if requested_w > 0 else DISCHARGE
         req, meas = abs(requested_w), measured_w if direction == CHARGE else -measured_w
         if meas < self.stop_w:
-            return None   # stopped by itself, or the other way round
-        if is_limited(req, meas):
+            return _STOPPED   # stopped by itself, or the other way round
+        if is_limited(req, meas, full=full_request and direction == CHARGE):
             if not confirmed:
                 return None
             return direction, "limited", meas / 1000.0
         return direction, "followed", meas / 1000.0
 
-    def _close_minute(self) -> None:
+    def _close_minute(self, *, flush: bool = False) -> None:
         m, self._minute = self._minute, None
-        if m is None or m.seconds < 60.0 * _MIN_COVERAGE:
-            return
-        soc = m.soc_s / m.seconds
-        self.bins[m.direction][bin_of(soc)].add(m.kind, m.start.timestamp(), m.kw_s / m.seconds)
+        if m is not None and m.seconds >= 60.0 * _MIN_COVERAGE:
+            self._pending.append(m)
+        keep = 1 if self.drop_stop_minute and not flush else 0
+        while len(self._pending) > keep:
+            m = self._pending.pop(0)
+            soc = m.soc_s / m.seconds
+            self.bins[m.direction][bin_of(soc)].add(m.kind, m.start.timestamp(), m.kw_s / m.seconds)
 
     def _reset(self) -> None:
-        self._close_minute()
+        self._close_minute(flush=True)
         self._run = self._run_since = None
 
     def prune(self, now: datetime) -> None:
@@ -392,8 +451,9 @@ class PowerCurveMeasurement:
 
     # ── fitting ────────────────────────────────────────────────────────
 
-    def fit(self, direction: str, rated_kw: float) -> PowerCurve:
-        """The learned curve of *direction* against *rated_kw*."""
+    def fit(self, direction: str, rated_kw: float, *, any_limit: bool = False) -> PowerCurve:
+        """The learned curve of *direction* against *rated_kw* (*any_limit*:
+        see ``PowerCurve``)."""
         bins = self.bins[direction]
         raw: list[float | None] = []
         for b in bins:
@@ -419,6 +479,7 @@ class PowerCurveMeasurement:
         return PowerCurve(
             rated_kw=rated_kw,
             limits=tuple(None if v is None or v >= rated_kw else round(v, 3) for v in out),
+            any_limit=any_limit,
         )
 
     def minutes(self, direction: str) -> list[dict[str, int]]:
