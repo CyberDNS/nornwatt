@@ -1,10 +1,10 @@
 // Today in the house, for the Home page: the energy since midnight and its
-// grid energy per tariff, today's cost, the saving of the last 3, 7 and 30
-// days, and the controllable devices with their plan (what changes next).
+// grid energy per tariff, today's cost, the saved figure of today and the
+// last 3 and 7 days (as on the Savings page), and the controllable devices with their plan (what changes next).
 import type { Ref } from 'vue'
 import type { Status } from './usePowerFlow'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { fetchControllable, fetchEnergy, fetchSavings, fetchSavingsSince } from '../api.js'
+import { fetchControllable, fetchEnergy, fetchSavingsDays, fetchSavingsSince } from '../api.js'
 import { startOfToday } from '../lib/plotTime'
 import { planVersion } from './useStatus.js'
 
@@ -21,24 +21,19 @@ export interface TariffUse {
   cost_eur: number | null
 }
 
-/** The realized saving over the last days (€): today and the days before it. */
+/** The saved figure of a window of local days, today included (€). */
 export interface SavingWindow { days: number, saving: number | null }
 
-/** The windows "Saved by planning" shows. */
-export const SAVING_WINDOWS = [3, 7, 30] as const
+/** The windows "Saved by planning" shows: today, 3 and 7 days. */
+export const SAVING_WINDOWS = [1, 3, 7] as const
 
-/** The realized saving of each window of *days* local days, today included,
- *  from day buckets (``/api/savings`` ``buckets``, each with its ``start``
- *  and ``real``).  A window that reaches before the first bucket counts
- *  what there is; ``null`` when no bucket falls in it. */
+/** The windows from the server's figures (``/api/savings`` ``figures``,
+ *  each with its ``days`` and ``saved``): the same numbers as the Savings
+ *  page.  A window without a figure has ``null``. */
 export function savingWindows(
-  buckets: { start: string, real: number }[], today: Date, windows: readonly number[] = SAVING_WINDOWS,
+  figures: { days: number, saved: number }[], windows: readonly number[] = SAVING_WINDOWS,
 ): SavingWindow[] {
-  return windows.map((days) => {
-    const from = new Date(today.getFullYear(), today.getMonth(), today.getDate() - (days - 1)).getTime()
-    const mine = buckets.filter(b => new Date(b.start).getTime() >= from)
-    return { days, saving: mine.length ? mine.reduce((a, b) => a + (b.real ?? 0), 0) : null }
-  })
+  return windows.map(days => ({ days, saving: figures.find(f => f.days === days)?.saved ?? null }))
 }
 
 /** How a tariff's row is named: "<label> tariff", and under it "for
@@ -58,7 +53,7 @@ export function useToday(_status: Ref<Status | null>) {
   const tariffs = ref<TariffUse[]>([])
   /** Today's cost so far (€). */
   const cost = ref<number | null>(null)
-  /** The realized saving over the last 3, 7 and 30 days. */
+  /** The saved figure of today, the last 3 and the last 7 days. */
   const savings = ref<SavingWindow[]>([])
   const controllable = ref<any[]>([])
   const loaded = ref(false)
@@ -79,10 +74,10 @@ export function useToday(_status: Ref<Status | null>) {
   }
 
   async function loadSavings() {
-    const [today, month] = await Promise.allSettled([fetchSavingsSince(startOfToday()), fetchSavings(30 * 24)])
+    const [today, week] = await Promise.allSettled([fetchSavingsSince(startOfToday()), fetchSavingsDays(7)])
     cost.value = today.status === 'fulfilled' ? today.value?.totals?.real_cost ?? null : null
-    savings.value = month.status === 'fulfilled' && month.value?.bucket === 'day'
-      ? savingWindows(month.value.buckets ?? [], new Date())
+    savings.value = week.status === 'fulfilled' && week.value?.figures?.length
+      ? savingWindows(week.value.figures)
       : []
   }
 

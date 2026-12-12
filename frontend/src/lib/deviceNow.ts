@@ -49,6 +49,8 @@ export interface DeviceNowRow {
   goal: string | null
   /** What the plan changes next: "starts charging from the grid 23:29 · in 6 h". */
   next: string | null
+  /** A car that will miss its goal: "will miss its goal: 92 % at 08:35 (8 % short)". */
+  warning: string | null
 }
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -60,14 +62,24 @@ export function inText(minutes: number): string {
   return `in ${h < 10 && Math.round(h * 2) % 2 ? fmt(Math.round(h * 2) / 2, 1) : fmt(Math.round(h), 0)} h`
 }
 
+const CHARGING = ['charge_from_grid', 'charge_from_pv', 'charge_phase2', 'force_charging']
+const GIVING = ['discharge', 'grid_feed_in']
+
+function stopVerb(current: string | null | undefined): string {
+  if (current && CHARGING.includes(current)) return 'stops charging'
+  if (current && GIVING.includes(current)) return 'stops discharging'
+  return 'goes idle'
+}
+
 /** The plan's next change of a controllable entry: "starts charging from
- *  the grid 23:29 · in 6 h", "goes idle 20:29 · in 3 h". */
+ *  the grid 23:29 · in 6 h", "stops charging 20:29 · in 3 h", "goes idle
+ *  20:29 · in 3 h" (a device that was not charging or discharging). */
 export function nextChange(entry: any, now: Date = new Date()): string | null {
   const n = entry?.plan?.next_change
   if (!n || n.in_minutes == null) return null
   const at = fmtWhen(new Date(now.getTime() + n.in_minutes * 60_000), now)
   const what = modeText(n.mode)
-  const verb = what === 'idle' ? 'goes idle' : `starts ${what}`
+  const verb = what === 'idle' ? stopVerb(entry?.plan?.current_mode) : `starts ${what}`
   return `${verb} ${at} · ${inText(n.in_minutes)}`
 }
 
@@ -79,7 +91,7 @@ function row(d: any, kind: NowKind, extra: Partial<DeviceNowRow>): DeviceNowRow 
   return {
     id: d.device_id, label: d.label ?? d.device_id, kind, badges: [], active: false,
     powerW: d.power_w ?? 0, estimated: false, maxW: null, maxOutW: null,
-    socPct: null, targetPct: null, value: null, goal: null, next: null, ...extra,
+    socPct: null, targetPct: null, value: null, goal: null, next: null, warning: null, ...extra,
   }
 }
 
@@ -142,10 +154,16 @@ export function carNow(ev: any, entry?: any, now: Date = new Date()): DeviceNowR
     : ev.goal?.target_soc_pct != null && ev.goal?.target_by
       ? `${fmt(ev.goal.target_soc_pct, 0)} % by ${fmtWhen(ev.goal.target_by, now)}`
       : null
+  // The plan cannot bring the car to its goal by the deadline.
+  const expected = ev.goal?.expected_soc_pct
+  const short = ev.goal?.target_soc_pct != null && typeof expected === 'number' ? ev.goal.target_soc_pct - expected : 0
+  const warning = ev.connected && !ev.force_charge && short >= 1
+    ? `will miss its goal: ${fmt(expected, 0)} % at ${fmtWhen(ev.goal.target_by, now)} (${fmt(short, 0)} % short)`
+    : null
   return {
     id: ev.vehicle_id, label: ev.label ?? ev.vehicle_id, kind: 'car', badges, active: charging,
     powerW: w, estimated: false, maxW: kw(ev.max_charge_kw), maxOutW: null,
-    socPct: ev.soc_pct ?? null, targetPct: force ?? ev.goal?.target_soc_pct ?? null, value: null, goal,
+    socPct: ev.soc_pct ?? null, targetPct: force ?? ev.goal?.target_soc_pct ?? null, value: null, goal, warning,
     next: ev.connected && !ev.force_charge ? nextChange(entry, now) : null,
   }
 }

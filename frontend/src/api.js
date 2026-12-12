@@ -53,6 +53,12 @@ export const fetchLearned  = ({ summary = false, deviceId = null } = {}) => {
   return call(q.size ? `/api/learned?${q}` : '/api/learned')
 }
 export const fetchSavings  = (hours)      => call(`/api/savings?hours=${hours}`)
+// The last *days* local calendar days, today included.
+export const fetchSavingsDays = (days)   => call(`/api/savings?days=${days}`)
+// The savings timeline (server: _savings_timeline); *groups*: ids, or all.
+/** @param {number} days @param {string[] | null} [groups] */
+export const fetchSavingsTimeline = (days, groups = null) =>
+  call(`/api/savings/timeline?days=${days}${groups ? `&groups=${encodeURIComponent(groups.join(','))}` : ''}`)
 export const refitLearned  = (id)         => call(`/api/learned/${encodeURIComponent(id)}/refit`, { method: 'POST' })
 // Past data from Home Assistant (core/history_import).
 export const fetchHistoryImport  = (id) => call(`/api/history/import/${encodeURIComponent(id)}`)

@@ -59,7 +59,17 @@ plan's value of stored energy), and 'days' sets realized next to planned per
 day ('day_ahead': what the plan made as the day began expected of it;
 'components': the same per group, ids as in 'groups'). A
 planned saving is a forecast of hours the next plan forecasts again: never
-add it to a total. Battery wear is a cost in both houses:
+add it to a total. Held for later: every slot records ('held', per group:
+batteries, each car by vehicle, each heating/cooling device) what the real
+house holds beyond the uncontrolled one at its end: 'kwh' (negative = behind;
+for a device the energy its thermostat needs to catch up, 'delta' the value
+difference in the device's unit), 'cost_eur' (real minus uncontrolled),
+'value_eur_per_kwh' (what the plan active then expects of a held kWh) and
+'expected_eur' = kwh x value - cost. 'saved' (the figure the UI shows) =
+'real' (booked) + the change of expected_eur over the window: energy bought
+for later does not read as a loss on the day it is bought. Use 'saved' to
+judge a window; 'real' alone dips on days the house charges for later.
+Battery wear is a cost in both houses:
 each kWh stored costs purchase price / (cycle life x capacity), booked when
 charged; it is part of component 'batteries' (their saving is net of wear),
 and the totals carry 'real_wear' / 'uncontrolled_wear' (their difference is
@@ -130,21 +140,30 @@ def build_mcp_server(api: FastAPI) -> MCPServer:
         return await get("/api/forecast")
 
     @mcp.tool(annotations=_READ_ONLY)
-    async def get_savings(hours: float = 720.0, bucket: str | None = None) -> dict[str, Any]:
-        """Savings over the rolling window of the last *hours*: totals, one row
-        per *bucket* ('hour', 'day' or 'week', local time; default by window
-        length) and all-time totals; 'real' is the realized saving
-        (uncontrolled cost - real cost). 'days': realized and planned per
-        local day for the last week and the days the plan reaches; 'planned':
-        the active plan's expected saving in detail."""
-        return await get("/api/savings", hours=hours, bucket=bucket)
+    async def get_savings(
+        hours: float = 720.0, bucket: str | None = None, days: int | None = None,
+    ) -> dict[str, Any]:
+        """Savings over the last *days* local calendar days (today included;
+        what the UI shows) or else the rolling window of the last *hours*:
+        totals, one row per *bucket* ('hour', 'day' or 'week', local time;
+        default by window length) and all-time totals. 'real' is the booked
+        saving (uncontrolled cost - real cost); 'saved' adds the change of
+        what the energy held for later is expected to bring ('expected', and
+        'held_kwh' per kind, held at the end). 'figures': saved for today,
+        the last 3 and 7 days, per group in 'by_group'. 'days': realized,
+        saved, held and planned per local day for the last week and the days
+        the plan reaches; 'planned': the active plan's expected saving in
+        detail."""
+        return await get("/api/savings", hours=hours, bucket=bucket, days=days)
 
     @mcp.tool(annotations=_READ_ONLY)
     async def get_savings_slots(start: str, end: str | None = None) -> dict[str, Any]:
         """Per accounting slot in [start, end) (max 31 days): ledger-based
         cost of the real and the uncontrolled house, both plain grid bills,
-        the saving and the part booked for cars. Use it to find *when*
-        savings were made or lost."""
+        the saving and the part booked for cars, and 'held': what the real
+        house held beyond the uncontrolled one at the slot's end and what it
+        was expected to bring. Use it to find *when* savings were made or
+        lost."""
         return await get("/api/savings/slots", start=start, end=end)
 
     @mcp.tool(annotations=_READ_ONLY)
