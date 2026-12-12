@@ -35,6 +35,8 @@ from nornwatt.server.timeline import (
     build_group_timeline,
     build_house_timeline,
     build_timeline,
+    next_change,
+    planned_soc_at,
 )
 from nornwatt.storage.sqlite import HistoryRow, SqliteStorageBackend
 
@@ -686,3 +688,52 @@ async def test_the_house_endpoint_answers_each_view(app) -> None:
             assert r.status_code == 200, r.text
             assert r.json()["view"] == view
         assert (await c.get("/api/timeline/house", params={"view": "year"})).status_code == 400
+
+
+def _steps(*modes: str) -> tuple[list[dict], datetime]:
+    """Quarter-hour steps with these modes; the first one is active now."""
+    now = PLAN_START + timedelta(minutes=5)
+    steps = [
+        {"ts": (PLAN_START + timedelta(minutes=15 * i)).isoformat(), "mode": m}
+        for i, m in enumerate(modes)
+    ]
+    return steps, now
+
+
+def test_next_change_ignores_a_switch_between_charging_modes() -> None:
+    steps, now = _steps("charge_from_grid", "charge_phase2", "charge_phase2", "idle", "idle")
+    assert next_change(steps, now) == {"mode": "idle", "in_minutes": 40}
+    steps, now = _steps("charge_from_pv", "charge_from_grid", "idle")
+    assert next_change(steps, now) == {"mode": "idle", "in_minutes": 25}
+
+
+def test_next_change_names_the_start_of_charging() -> None:
+    steps, now = _steps("idle", "charge_from_grid", "charge_phase2")
+    assert next_change(steps, now) == {"mode": "charge_from_grid", "in_minutes": 10}
+
+
+def test_next_change_is_none_when_charging_runs_to_the_end() -> None:
+    steps, now = _steps("charge_from_grid", "charge_phase2", "charge_phase2")
+    assert next_change(steps, now) is None
+    assert next_change([], now) is None
+
+
+def test_next_change_ignores_a_switch_between_discharge_and_feed_in() -> None:
+    steps, now = _steps("discharge", "grid_feed_in", "idle")
+    assert next_change(steps, now) == {"mode": "idle", "in_minutes": 25}
+
+
+def test_planned_soc_at_the_deadline() -> None:
+    flows = [
+        PlanFlow(timestep=PLAN_START + timedelta(minutes=15 * i), pv_kw=0, grid_import_kw=0,
+                 grid_export_kw=0, ev_soc_pct={"wb": 50.0 + i})
+        for i in range(8)
+    ]
+    plan = EnergyPlan(step_minutes=15, flows=flows)
+    at = PLAN_START + timedelta(minutes=60)
+    assert planned_soc_at(plan, "wb", at) == 53.0  # end of the 4th slot
+    # a deadline inside a slot: the level at the end of that slot
+    assert planned_soc_at(plan, "wb", at + timedelta(minutes=5)) == 54.0
+    assert planned_soc_at(plan, "other", at) is None
+    assert planned_soc_at(plan, "wb", PLAN_START + timedelta(hours=9)) is None  # plan ends before
+    assert planned_soc_at(None, "wb", at) is None
