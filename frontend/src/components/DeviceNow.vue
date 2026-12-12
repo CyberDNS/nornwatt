@@ -6,7 +6,7 @@
 // and, below, what the plan changes next.
 import type { Component } from 'vue'
 import type { BadgeIcon, DeviceNowRow, NowKind } from '../lib/deviceNow'
-import { ArrowDownLeft, CirclePause, Clock, Flame, Plug, Power, Snowflake, Target, Unplug, Zap } from '@lucide/vue'
+import { ArrowDownLeft, CirclePause, Clock, Flame, Plug, Power, Snowflake, Target, TriangleAlert, Unplug, Zap } from '@lucide/vue'
 import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
 import { powerBar } from '../lib/deviceNow'
@@ -60,8 +60,9 @@ const power = computed(() => (props.row.estimated ? `≈ ${fmtPower(props.row.po
     </template>
     <span v-else-if="row.value" class="now-figure now-value">{{ row.value }}</span>
 
-    <span v-if="row.goal || row.next" class="now-next">
+    <span v-if="row.goal || row.next || row.warning" class="now-next">
       <span v-if="row.goal"><Target :size="12" aria-hidden="true" />{{ row.goal }}</span>
+      <span v-if="row.warning" class="now-warning"><TriangleAlert :size="12" aria-hidden="true" />{{ row.warning }}</span>
       <span v-if="row.next"><Clock :size="12" aria-hidden="true" />{{ row.next }}</span>
     </span>
   </RouterLink>
@@ -113,5 +114,6 @@ const power = computed(() => (props.row.estimated ? `≈ ${fmtPower(props.row.po
 .now-figure:not(.now-power) { grid-area: second-v; }
 .now-value { grid-column: second-start / second-v-end; }
 .now-next { grid-area: next; display: flex; flex-wrap: wrap; gap: 2px 12px; color: var(--muted-foreground); font-size: .76rem; }
+.now-warning { color: var(--destructive); }
 .now-next > span { display: inline-flex; align-items: center; gap: 4px; }
 </style>

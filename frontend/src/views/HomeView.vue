@@ -59,7 +59,7 @@ const guest = computed<DeviceNowRow | null>(() => {
   return { id: 'guest', label: 'Guest car', kind: 'car', active: w > 50, powerW: w, estimated: false,
     badges: [...(w > 50 ? [{ text: 'Charging', tone: 'on' as const, icon: 'charge' as const }] : []),
       { text: at.label, tone: 'info', icon: 'plug' }],
-    maxW: null, maxOutW: null, socPct: null, targetPct: null, value: null, goal: null, next: null }
+    maxW: null, maxOutW: null, socPct: null, targetPct: null, value: null, goal: null, next: null, warning: null }
 })
 /** The power a card's devices are drawn against when one has no maximum of
  *  its own: the largest of them, at least 1 kW. */
