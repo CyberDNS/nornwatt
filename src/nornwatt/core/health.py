@@ -26,6 +26,7 @@ prices_missing         tomorrow's prices are not there after the usual
 pv_forecast_missing    the PV forecast delivers nothing
 soc_jump               a battery's state of charge jumped
 negative_load          a calculated consumer reports negative consumption
+car_not_charging       a car that must charge now for its goal draws nothing
 =====================  ====================================================
 
 A charger without a car is unavailable by design and never reported; a car
@@ -53,6 +54,7 @@ PRICES_MISSING = "prices_missing"
 PV_FORECAST_MISSING = "pv_forecast_missing"
 SOC_JUMP = "soc_jump"
 NEGATIVE_LOAD = "negative_load"
+CAR_NOT_CHARGING = "car_not_charging"
 
 #: Behaviours with a power the device itself must reach (``core.models.Behaviour``);
 #: with the others the device follows surplus and load on its own.
@@ -71,6 +73,12 @@ _SOC_JUMP_PCT = 10.0
 _SOC_JUMP_WINDOW_S = 180.0
 _SOC_JUMP_SHOWN_S = 3600.0
 _NEGATIVE_LOAD_W = -100.0
+# A car that must charge: a setpoint of at least this (not the 1 W sentinel
+# of PV charging), at most this measured, this far below its target.
+_CAR_SETPOINT_MIN_W = 1000.0
+_CAR_IDLE_W = 100.0
+_CAR_SOC_MARGIN_PCT = 2.0
+_CAR_FULL_PCT = 99.0
 
 
 @dataclass(frozen=True)
@@ -140,6 +148,27 @@ class ControlHealth:
 
 
 @dataclass(frozen=True)
+class CarChargeHealth:
+    """A configured car, its goal and what its charger is sent and does."""
+
+    vehicle_id: str
+    label: str
+    charger_id: str | None = None
+    """The charger it has its session at; ``None``: away."""
+    charger_label: str | None = None
+    plugged: bool = False
+    soc_pct: float | None = None
+    target_soc_pct: float | None = None
+    """The goal's target (a departure goal of the last plan, or a force
+    charge); ``None``: no goal, nothing to check."""
+    target_by: datetime | None = None
+    """When the goal is due (local time of the car); ``None``: a force charge."""
+    setpoint_w: float | None = None
+    behaviour: str | None = None
+    measured_w: float | None = None
+
+
+@dataclass(frozen=True)
 class ConnectionHealth:
     connection_id: str
     label: str
@@ -178,6 +207,7 @@ class HealthSnapshot:
     failsafe: dict[str, Any] | None = None
     planning: PlanningHealth | None = None
     """``None``: nothing is planned (configuration needed)."""
+    cars: tuple[CarChargeHealth, ...] = ()
     under_test: frozenset[str] = frozenset()
     """Devices under a self-test (``core/self_test.py``): the test judges
     them, not the "does not follow" check."""
@@ -215,6 +245,8 @@ def catalog(snapshot: HealthSnapshot, settings: HealthSettings) -> list[AlertDef
             defs.append(one(SOC_JUMP, f"{device.label} state of charge jumped", device.device_id))
         if device.derived and device.category == "consumer":
             defs.append(one(NEGATIVE_LOAD, f"{device.label} negative consumption", device.device_id))
+    defs += [one(CAR_NOT_CHARGING, f"{car.label} does not charge", car.vehicle_id)
+             for car in snapshot.cars if car.vehicle_id not in settings.ignore_devices]
     return defs
 
 
@@ -235,6 +267,7 @@ class HealthChecks:
         findings += self._failsafe(snapshot)
         findings += self._connections(snapshot)
         findings += self._not_following(snapshot)
+        findings += self._car_not_charging(snapshot)
         findings += self._devices(snapshot)
         findings += self._planning(snapshot)
         findings += self._plausibility(snapshot)
@@ -350,6 +383,42 @@ class HealthChecks:
             text = self._power_deviation(c)
             if text:
                 findings.append(finding(c.device_id, c.label, text))
+        return findings
+
+    def _car_not_charging(self, snapshot: HealthSnapshot) -> list[Finding]:
+        """A car that must charge now for its goal and draws nothing.  A car
+        may take less than it is sent (full, cold, its own limit), so this
+        only judges the case where its goal needs the energy: a missed
+        departure target cannot be made up later, hence critical.  A guest
+        car has no goal and is not checked."""
+        if not snapshot.commanding:
+            return []
+        findings = []
+        for car in snapshot.cars:
+            if (not car.plugged or car.charger_id is None
+                    or car.charger_id in snapshot.under_test
+                    or car.target_soc_pct is None or car.soc_pct is None
+                    or car.behaviour != "charge"
+                    or car.setpoint_w is None or car.setpoint_w < _CAR_SETPOINT_MIN_W
+                    or car.measured_w is None or abs(car.measured_w) > _CAR_IDLE_W
+                    or car.soc_pct >= car.target_soc_pct - _CAR_SOC_MARGIN_PCT
+                    or car.soc_pct >= _CAR_FULL_PCT):
+                continue
+            goal = f"the goal {car.target_soc_pct:.0f} %"
+            if car.target_by is not None:
+                goal += f" by {car.target_by:%H:%M}"
+            charger = car.charger_label or car.charger_id
+            findings.append(Finding(
+                CAR_NOT_CHARGING, Severity.CRITICAL, f"{car.label} is not charging",
+                f"Nornwatt sends {car.setpoint_w:.0f} W to {charger} for {goal}, it measures "
+                f"{car.measured_w:.0f} W (the car is at {car.soc_pct:.0f} %). Check that the plug "
+                "is seated at both ends, the car's own charge limit and charging schedule, "
+                "and the wallbox's state.",
+                device_id=car.vehicle_id,
+                raise_after_s=self.settings.not_following_after_s,
+                clear_after_s=120.0,
+                link=f"/cars/{car.vehicle_id}",
+            ))
         return findings
 
     def _power_deviation(self, c: ControlHealth) -> str | None:

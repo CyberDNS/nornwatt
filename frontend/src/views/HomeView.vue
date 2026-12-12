@@ -43,8 +43,15 @@ const batteries = computed(() => live.value.filter(d => purposeOf(d) === 'storag
   .map(d => ({ row: batteryNow(d, entry(d.device_id)), to: deviceLink(d) })))
 const heating = computed(() => live.value.filter(d => purposeOf(d) === 'heating_cooling')
   .map(d => ({ row: heatingNow(d, entry(d.device_id)), to: deviceLink(d) })))
+// A car's power is its charger's: taken from the live status (streamed), so
+// it is as fresh as the rest of the page, else what /api/vehicles said.
+const chargerPowerW = (id: string | null | undefined) =>
+  id ? live.value.find(d => d.device_id === id)?.power_w : undefined
 const carRows = computed(() => cars.value.map((ev: any) => ({
-  row: carNow(ev, entry(ev.vehicle_id)), to: '/cars/' + encodeURIComponent(ev.vehicle_id) })))
+  row: carNow(ev.charger_id && ev.connected
+    ? { ...ev, power_w: chargerPowerW(ev.charger_id) ?? ev.power_w }
+    : ev, entry(ev.vehicle_id)),
+  to: '/cars/' + encodeURIComponent(ev.vehicle_id) })))
 const guest = computed<DeviceNowRow | null>(() => {
   const at = chargers.value.find((c: any) => c.session?.guest)
   if (!at) return null

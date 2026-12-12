@@ -265,6 +265,46 @@ async def test_every_flow_carries_the_cars_planned_soc() -> None:
     assert by.ev_soc_pct["cp"] == pytest.approx(90.0, abs=1.0)
 
 
+def _topoff_goal(target_by: datetime, soc: float = 65.0):
+    """A car at 65 % with its own charge limit at 90 % and a target of 100 %."""
+    return build_goal_from_parts(
+        asset_id="ev1", device_id="cp", capacity_kwh=77.0, max_charge_kw=11.0,
+        min_charge_kw=4.14, charge_limit_soc_pct=90.0, target_soc_pct=100.0,
+        target_by=target_by, charge_curve=[], current_soc_pct=soc, connected=True, now=NOW,
+    )
+
+
+async def test_the_cars_soc_reaches_the_target_when_all_of_it_is_mandatory() -> None:
+    """A late start merges both phases: the mandatory phase charges from the
+    current SoC, below the charge limit too, and the SoC curve shows it."""
+    target_by = NOW + timedelta(hours=2, minutes=30)
+    goal = _topoff_goal(target_by)
+    assert goal.phase1_required_kwh == 0.0 and goal.phase2_required_kwh > 25.0
+    plan = await MilpHigsOptimizer(step_minutes=15).optimize(_ctx([0.30] * 72, goal=goal))
+    flows = plan.flows + plan.outlook
+    socs = [f.ev_soc_pct["cp"] for f in flows]
+    assert all(b >= a for a, b in pairwise(socs))
+    by = next(f for f in flows if f.timestep + timedelta(hours=f.hours) >= target_by)
+    assert by.ev_soc_pct["cp"] == pytest.approx(100.0, abs=1.0)
+    assert socs[-1] == pytest.approx(100.0, abs=1.0)
+
+
+async def test_the_cars_soc_holds_at_the_limit_before_the_top_off() -> None:
+    """Phase 1 up to the charge limit, the top-off above it before the
+    deadline: the curve stays at the limit in between and ends at the target."""
+    target_by = NOW + timedelta(hours=14)
+    goal = _topoff_goal(target_by)
+    assert goal.phase1_required_kwh > 0.01
+    plan = await MilpHigsOptimizer(step_minutes=15).optimize(
+        _ctx([0.10] * 4 + [0.40] * 68, goal=goal))
+    flows = plan.flows + plan.outlook
+    soc_at = {f.timestep: f.ev_soc_pct["cp"] for f in flows}
+    before_topoff = max(t for t in soc_at if t + timedelta(minutes=15) <= goal.phase2_start_time)
+    assert soc_at[before_topoff] == pytest.approx(90.0, abs=1.0)
+    by = next(f for f in flows if f.timestep + timedelta(hours=f.hours) >= target_by)
+    assert by.ev_soc_pct["cp"] == pytest.approx(100.0, abs=1.0)
+
+
 # ── server: how far the outlook reaches ──────────────────────────────────────
 
 def test_outlook_reaches_to_the_shorter_of_price_and_pv() -> None:

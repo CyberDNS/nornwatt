@@ -27,6 +27,7 @@ import logging
 import time
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ..core.alerts import AlertDef, AlertRegistry
 from ..core.baseline import is_baseline
@@ -34,6 +35,7 @@ from ..core.device_model import DeviceCategory
 from ..core.forecast import ForecastQuantity
 from ..core.health import (
     CONFIGURATION_NEEDED,
+    CarChargeHealth,
     ConnectionHealth,
     ControlHealth,
     DeviceHealth,
@@ -171,6 +173,7 @@ class AlertService:
             devices=tuple(self._devices(now, static)),
             controls=() if static else tuple(self._controls()),
             connections=tuple(self._connections()),
+            cars=tuple(self._cars(static)),
             failsafe=None if static else app._failsafe.to_dict(),
             planning=None if static else self._planning(now),
             under_test=frozenset() if static else frozenset(app._under_test()),
@@ -237,6 +240,51 @@ class AlertService:
                 controls_charge=bool(getattr(device, "controls_charge", True)),
                 forced_charge=state is not None and state.forced_charge_w is not None,
                 grid_power_w=grid.power_w if grid is not None and grid.available else None,
+            ))
+        return out
+
+    def _cars(self, static: bool) -> list[CarChargeHealth]:
+        """Each configured car with its goal and its charger's setpoint and
+        power.  A guest car has no goal and is not listed."""
+        app = self._app
+        assets = list(getattr(app, "_ev_assets", ()))
+        if static:
+            return [CarChargeHealth(vehicle_id=a.asset_id, label=a.label) for a in assets]
+        loop = app._control_loop
+        goals = {g.asset_id: g for g in getattr(app, "_last_ev_goals", ()) if g.connected}
+        force = getattr(app, "_ev_force_charge", {})
+        out = []
+        for asset in assets:
+            charger_id = asset.device_id or None  # set while it has a session
+            if charger_id is None or charger_id in app._observed:
+                out.append(CarChargeHealth(vehicle_id=asset.asset_id, label=asset.label))
+                continue
+            state = app._registry.latest_state(charger_id)
+            available = state is not None and state.available
+            goal = goals.get(asset.asset_id)
+            target: float | None = None
+            target_by: datetime | None = None
+            if asset.asset_id in force:
+                target = force[asset.asset_id]
+            elif goal is not None:
+                target = goal.target_soc_pct
+                try:
+                    target_by = goal.target_by.astimezone(ZoneInfo(asset.timezone))
+                except (ZoneInfoNotFoundError, ValueError):
+                    target_by = goal.target_by
+            behaviour = loop.last_behaviours.get(charger_id)
+            out.append(CarChargeHealth(
+                vehicle_id=asset.asset_id,
+                label=asset.label,
+                charger_id=charger_id,
+                charger_label=app._label(charger_id),
+                plugged=available,
+                soc_pct=state.soc_pct if state is not None else None,
+                target_soc_pct=target,
+                target_by=target_by,
+                setpoint_w=loop.last_setpoints.get(charger_id),
+                behaviour=behaviour.value if behaviour is not None else None,
+                measured_w=state.power_w if available else None,
             ))
         return out
 

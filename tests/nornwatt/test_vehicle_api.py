@@ -84,3 +84,78 @@ async def test_orphaned_stored_data_is_reported(tmp_path, caplog) -> None:
         "Stored data without a matching device: ev_weekly_plan: ev_old",
         "Stored data without a matching device: ledger_state: aquarium_cooler, wallbox",
     ]
+
+
+async def test_vehicles_carry_the_chargers_power_while_in_session() -> None:
+    from datetime import UTC, datetime
+
+    from nornwatt.core.models import DeviceState
+
+    app = _app()
+    now = datetime(2026, 12, 12, 3, 0, tzinfo=UTC)
+    states = {
+        "wallbox": DeviceState(device_id="wallbox", power_w=10300.0, available=True,
+                               extra={"plugged": True, "chargemode": "instant"}),
+        "ev1": DeviceState(device_id="ev1", soc_pct=64.0),
+    }
+    app._fleet.compose(states, now)
+    app._apply_sessions()
+    for state in states.values():
+        app._registry.update_state(state)
+    async with _client(app) as c:
+        (v,) = (await c.get("/api/vehicles")).json()
+        assert v["charger_id"] == "wallbox"
+        assert v["power_w"] == 10300.0
+
+    # Away: no session, no power.
+    states = {
+        "wallbox": DeviceState(device_id="wallbox", power_w=0.0, available=False,
+                               extra={"plugged": False}),
+        "ev1": DeviceState(device_id="ev1", soc_pct=64.0),
+    }
+    app._fleet.compose(states, now)
+    app._apply_sessions()
+    for state in states.values():
+        app._registry.update_state(state)
+    async with _client(app) as c:
+        (v,) = (await c.get("/api/vehicles")).json()
+        assert v["charger_id"] is None
+        assert v["power_w"] is None
+
+
+def test_the_alert_service_sees_the_car_its_goal_and_its_charger() -> None:
+    from datetime import UTC, datetime, timedelta
+    from types import SimpleNamespace
+
+    from nornwatt.assets.ev import build_goal_from_parts
+    from nornwatt.core.models import Behaviour, DeviceState
+    from nornwatt.server.alerting import AlertService
+
+    app = _app()
+    now = datetime(2026, 12, 12, 3, 0, tzinfo=UTC)
+    states = {
+        "wallbox": DeviceState(device_id="wallbox", power_w=0.0, available=True,
+                               extra={"plugged": True}),
+        "ev1": DeviceState(device_id="ev1", soc_pct=64.0),
+    }
+    app._fleet.compose(states, now)
+    app._apply_sessions()
+    for state in states.values():
+        app._registry.update_state(state)
+    app._observed = frozenset()
+    app._label = lambda did: {"wallbox": "Garage"}.get(did, did)  # type: ignore[method-assign]
+    app._control_loop = SimpleNamespace(  # type: ignore[assignment]
+        last_setpoints={"wallbox": 11000.0}, last_behaviours={"wallbox": Behaviour.CHARGE})
+    app._last_ev_goals = [build_goal_from_parts(
+        asset_id="ev1", device_id="wallbox", capacity_kwh=60.0, max_charge_kw=11.0, min_charge_kw=4.14,
+        charge_limit_soc_pct=90.0, target_soc_pct=100.0, target_by=now + timedelta(hours=5, minutes=35),
+        charge_curve=[], current_soc_pct=64.0, connected=True, now=now)]
+
+    service = AlertService(app)
+    (car,) = service._cars(static=False)
+    assert (car.vehicle_id, car.charger_id, car.charger_label, car.plugged) == ("ev1", "wallbox", "Garage", True)
+    assert (car.soc_pct, car.target_soc_pct, car.setpoint_w, car.behaviour, car.measured_w) == (
+        64.0, 100.0, 11000.0, "charge", 0.0)
+    assert car.target_by is not None and f"{car.target_by:%H:%M}" == "09:35"   # Europe/Berlin
+    (static,) = service._cars(static=True)
+    assert (static.vehicle_id, static.target_soc_pct) == ("ev1", None)
