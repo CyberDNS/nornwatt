@@ -66,6 +66,9 @@ it too; both are matched as usual, so the saving of charging ahead is booked
 when the uncontrolled car pays its later price.  Until then it is neutral.
 A session without a plan (or a guest) leaves it where it is.
 
+The energy the real car is ahead can never exceed what its battery holds
+(``set_ev_goal``'s *held_kwh*): a larger figure is cut back, oldest first.
+
 A car unplugged before its plan's deadline ends the session early.  The
 uncontrolled car is then recalculated backwards from the unplug moment: it
 charges the energy the real car got (up to the plan's target) as late as
@@ -73,7 +76,10 @@ possible before unplugging, at full power, in the slots it had not used yet.
 Those slots are priced at their measured import price and corrected
 afterwards (``SavingsTracker.pop_corrections``), so the saving shows where
 the uncontrolled car would have charged.  This ignores that the uncontrolled
-battery or PV might have covered part of that energy.
+battery or PV might have covered part of that energy.  Once a deadline has
+passed with the car still plugged in (the next target then takes over with a
+later deadline), leaving is a normal departure: nothing is recalculated, and
+what the real car holds beyond the target stays ahead.
 
 Device behaviour both houses share
 ----------------------------------
@@ -234,7 +240,7 @@ from .thermal_model import ThermalModel, device_mode
 
 STATE_VERSION = 2
 
-BASELINE_VERSION = 6
+BASELINE_VERSION = 7
 """Version of what the uncontrolled house does.  Slots recorded with an older
 one are recomputed from the history where it reaches (``savings_rebuild``):
 1 = every device on its own logic, baseline per device (#170);
@@ -247,7 +253,10 @@ one are recomputed from the history where it reaches (``savings_rebuild``):
     saving booked against the old baseline;
 6 = self-consumption is paid as it happens in both houses, what the real SoC
     readings show beyond the model is in neither, and a charge the device
-    does on its own is paid for in full by the uncontrolled house too."""
+    does on its own is paid for in full by the uncontrolled house too;
+7 = a car that leaves after its deadline keeps what it charged ahead (no
+    early-unplug recalculation), and a recompute replays the cars' goals from
+    the recorded plans where they reach."""
 
 # Live samples further apart than this are not bridged: the time in between
 # is left out of both houses instead of being priced with a stale reading.
@@ -414,6 +423,9 @@ class EvSession:
     carry_kwh: float = 0.0
     """Energy the real car held beyond the uncontrolled one when the session
     got its plan, put in front of ``real_queue`` (see the module docstring)."""
+    deadline_passed: bool = False
+    """A deadline of this session has come with the car still plugged in:
+    leaving is then a normal departure, not an early unplug."""
 
     @property
     def matched_kwh(self) -> float:
@@ -916,6 +928,7 @@ class SavingsTracker:
         deadline: datetime | None,
         pv_only: bool = False,
         vehicle_id: str | None = None,
+        held_kwh: float | None = None,
     ) -> None:
         """Tell the uncontrolled car what the real car's charge plan asks for.
 
@@ -927,10 +940,17 @@ class SavingsTracker:
         less, charges up to the target, never what the real car charges
         beyond it.  *vehicle_id* (None: a guest) brings the energy that car
         got beyond the uncontrolled one in earlier sessions into this one.
+        *held_kwh* (wall energy of the car's charge level) bounds what the
+        real car can be ahead of the uncontrolled one: more than that is
+        dropped, oldest first, without being booked.  A deadline that has
+        passed when a new goal comes marks the session (``deadline_passed``).
         """
         ev = self.state.evs.setdefault(device_id, EvSession())
         if vehicle_id is not None and ev.vehicle_id is None:
             ev.vehicle_id = vehicle_id
+        old_deadline = ev.deadline_dt() if ev.mode == "deadline" else None
+        if old_deadline is not None and self._last_ts is not None and old_deadline <= self._last_ts:
+            ev.deadline_passed = True
         if pv_only:
             ev.mode, ev.deadline = "pv_only", None
         elif remaining_kwh is None or deadline is None:
@@ -944,6 +964,12 @@ class SavingsTracker:
                 ev.real_queue[:0] = carry
                 ev.real_kwh += kwh
                 ev.carry_kwh += kwh
+            ahead = ev.real_kwh - ev.unc_kwh
+            if held_kwh is not None and ahead > max(0.0, held_kwh) + 1e-9:
+                excess = min(ahead - max(0.0, held_kwh), sum(q[0] for q in ev.real_queue))
+                _release(ev.real_queue, excess)
+                ev.real_kwh -= excess
+                ev.carry_kwh = max(0.0, ev.carry_kwh - excess)
             ev.need_kwh = max(ev.unc_kwh, ev.real_kwh + remaining_kwh)
 
     # -- live data ----------------------------------------------------------
@@ -1299,13 +1325,23 @@ class SavingsTracker:
                 session = self.state.evs.setdefault(device_id, EvSession())
                 if session.plugged_at is None:
                     session.plugged_at = previous.isoformat()
+                deadline = session.deadline_dt() if session.mode == "deadline" else None
+                if deadline is not None and sample.timestamp >= deadline:
+                    session.deadline_passed = True
             elif ev.plugged is False:
-                session = self.state.evs.pop(device_id, None)
-                if session is not None:
-                    settled = self._settle_early_unplug(
-                        device_id, session, previous, ev.max_kw, sample.import_price
-                    )
-                    self._keep_carry(session, settled)
+                self.close_ev_session(device_id, previous, ev.max_kw, sample.import_price)
+
+    def close_ev_session(
+        self, device_id: str, at: datetime, max_kw: float, price: float
+    ) -> None:
+        """End the session of charger *device_id*, the car left at *at*: an
+        early unplug is recalculated (*max_kw*: the charger's power, *price*:
+        the import price where no slot price is known), what the real car
+        holds beyond the uncontrolled one stays with the car."""
+        session = self.state.evs.pop(device_id, None)
+        if session is not None:
+            settled = self._settle_early_unplug(device_id, session, at, max_kw, price)
+            self._keep_carry(session, settled)
 
     def _keep_carry(self, ev: EvSession, settled_kwh: float) -> None:
         """At unplug: what the real car got beyond the uncontrolled one stays
@@ -1333,9 +1369,11 @@ class SavingsTracker:
         deadline: it charges the energy the real car got (up to the plan's
         target) as late as possible before *unplugged*.  Booked into the open
         slot or emitted as corrections for closed slots.  Returns the kWh
-        matched that way."""
+        matched that way.  Nothing once a deadline of the session has passed
+        (the next target only took over): leaving is a normal departure."""
         deadline = ev.deadline_dt()
-        if ev.mode != "deadline" or deadline is None or unplugged >= deadline or max_kw <= 0:
+        if (ev.mode != "deadline" or deadline is None or unplugged >= deadline or max_kw <= 0
+                or ev.deadline_passed):
             return 0.0
         unmatched_real = sum(q[0] for q in ev.real_queue)
         missing = min(ev.real_kwh, ev.need_kwh) - ev.unc_kwh
