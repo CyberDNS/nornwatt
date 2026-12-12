@@ -1,8 +1,10 @@
-"""Browser test: switching ranges on the Savings tab.
+"""Browser tests: the Savings tab — the timeline, the figures, the groups
+and the days, and switching the timeline's ranges.
 
-Serves the real frontend with a mocked ``/api/savings`` and clicks through all
-ranges in Chromium.  Guards against the slow range switch (Plotly.react with
-changed date-axis tick settings took 4–15 s even for a few points).
+Serves the real frontend with a mocked ``/api/savings`` and
+``/api/savings/timeline`` in Chromium.  Guards also against a slow range
+switch (Plotly.react with changed date-axis tick settings took 4–15 s even
+for a few points).
 
 Needs the built frontend, Playwright and its Chromium — the test skips itself
 without them (the Python CI job has none of the three).  Locally::
@@ -29,12 +31,12 @@ sync_api = pytest.importorskip("playwright.sync_api")
 
 # Where `npm run build` puts the UI (frontend/vite.config.ts).
 FRONTEND = Path(__file__).resolve().parents[2] / "src" / "nornwatt" / "frontend"
-RANGES = ["24 h", "3 d", "7 d", "30 d", "90 d", "1 y"]
+RANGES = ["Today", "3 d", "7 d", "30 d", "90 d", "1 y"]
 MAX_SWITCH_S = 2.0
 
 
 GROUPS = [
-    {"id": "batteries", "kind": "batteries", "label": "Batteries",
+    {"id": "batteries", "kind": "batteries", "label": "Batteries", "wear": True,
      "baseline": [{"device_id": "bat", "label": "Home battery",
                    "text": "stores the PV surplus and covers the load at the grid connection"}]},
     {"id": "cp", "kind": "car", "label": "Family car",
@@ -45,19 +47,33 @@ GROUPS = [
 ]
 
 
-def _totals(real_cost: float, unc_cost: float, hours: float) -> dict:
-    saving = unc_cost - real_cost
-    return {
-        "real": saving, "uncontrolled_cost": unc_cost, "real_cost": real_cost,
-        "uncontrolled_bill": unc_cost, "real_bill": real_cost, "ev_saving": 0.0, "hours": hours,
-        "components": {"batteries": saving * 0.6, "cp": saving * 0.3, "aq": saving * 0.1},
-    }
-
-
-def _savings(hours: float, n_slots: int) -> dict:
-    """A /api/savings response with *n_slots* recent 15-minute slots."""
+def _now() -> datetime:
     now = datetime.now().astimezone().replace(second=0, microsecond=0)
-    now -= timedelta(minutes=now.minute % 15)
+    return now - timedelta(minutes=now.minute % 15)
+
+
+def _figure(days: int, saved: float, by_group: dict) -> dict:
+    return {"days": days, "start": _now().isoformat(), "saved": saved, "booked": saved - 0.3,
+            "expected_change": 0.3, "expected": 0.9,
+            "held_kwh": {"batteries": 2.0, "car": 1.5, "device": 0.6},
+            "held_by_group": {"batteries": {"kwh": 2.0, "expected": 0.5},
+                              "cp": {"kwh": 1.5, "expected": 0.3},
+                              "aq": {"kwh": 0.6, "expected": 0.1, "delta": 0.8}},
+            "by_group": by_group}
+
+
+# Today about even, 3 days behind (mostly from the car), 7 days ahead.
+FIGURES = [
+    _figure(1, 0.04, {"batteries": 0.10, "cp": -0.06}),
+    _figure(3, -1.30, {"batteries": 0.40, "cp": -1.60, "aq": -0.10}),
+    _figure(7, 3.20, {"batteries": 2.50, "cp": 0.60, "aq": 0.10}),
+]
+
+
+def _savings(hours: float = 168, n_slots: int = 0) -> dict:
+    """A /api/savings response: the figures, the groups and the days, and
+    *n_slots* recent 15-minute slots for a window of up to 3 days (*hours*)."""
+    now = _now()
     slots = []
     for i in range(n_slots):
         start = now - timedelta(minutes=15 * (n_slots - i))
@@ -79,35 +95,60 @@ def _savings(hours: float, n_slots: int) -> dict:
                                    "unc_value": 19.2 + 0.01 * (i % 40)}},
             },
         })
-    bucket = "hour" if hours <= 72 else "day" if hours <= 24 * 31 else "week"
-    size = {"hour": timedelta(hours=1), "day": timedelta(days=1), "week": timedelta(days=7)}[bucket]
-    buckets, t = [], now - timedelta(hours=min(hours, n_slots / 4))
-    while t < now:
-        buckets.append({"start": t.isoformat(), **_totals(0.4, 0.45, size.total_seconds() / 3600)})
-        t += size
-    totals = _totals(0.4 * len(buckets), 0.45 * len(buckets), n_slots / 4)
+    totals = {"real": 3.2, "uncontrolled_cost": 10.0, "real_cost": 6.8, "real_wear": 0.05,
+              "uncontrolled_wear": 0.03, "hours": 168, "components": FIGURES[2]["by_group"]}
+    day = lambda d: (now + timedelta(days=d)).date().isoformat()
     return {
-        "bucket": bucket, "totals": totals, "buckets": buckets, "all_time": totals,
+        "bucket": "day", "totals": totals, "buckets": [], "all_time": totals,
+        "figures": FIGURES,
         # Yesterday is over, today is half realized and half planned, tomorrow is planned.
         "days": [
-            {"date": (now - timedelta(days=1)).date().isoformat(), "realized": 0.31,
-             "planned": None, "day_ahead": 0.40,
-             "components": {"batteries": {"realized": 0.21, "planned": None, "day_ahead": 0.33},
-                            "cp": {"realized": 0.10, "planned": None, "day_ahead": 0.07}}},
-            {"date": now.date().isoformat(), "realized": 0.12, "planned": 0.25, "day_ahead": 0.30,
-             "components": {"batteries": {"realized": 0.08, "planned": 0.19, "day_ahead": 0.24},
-                            "cp": {"realized": 0.04, "planned": 0.06, "day_ahead": 0.06}}},
-            {"date": (now + timedelta(days=1)).date().isoformat(), "realized": None,
-             "planned": 0.55, "day_ahead": None, "components": {}},
+            {"date": day(-1), "realized": 0.31, "planned": None, "day_ahead": 0.40,
+             "saved": 0.45, "held_kwh": 1.0, "expected": 0.20,
+             "components": {"batteries": {"realized": 0.21, "planned": None, "day_ahead": 0.33,
+                                          "saved": 0.35, "held_kwh": 1.0, "expected": 0.20}}},
+            {"date": day(0), "realized": 0.12, "planned": 0.25, "day_ahead": 0.30,
+             "saved": 0.62, "held_kwh": 4.1, "expected": 0.90,
+             "components": {"batteries": {"realized": 0.08, "planned": 0.19, "day_ahead": 0.24,
+                                          "saved": 0.42, "held_kwh": 2.0, "expected": 0.50},
+                            "aq": {"realized": 0.0, "planned": 0.0, "day_ahead": 0.0,
+                                   "saved": 0.11, "held_kwh": 0.6, "expected": 0.10,
+                                   "delta": 0.8}}},
+            {"date": day(1), "realized": None, "planned": 0.55, "day_ahead": None,
+             "saved": None, "held_kwh": None, "expected": None, "components": {}},
         ],
-        "planned": {"created_at": now.isoformat(), "total": 0.90, "stored_at_end": 0.10, "days": [
-            {"date": now.date().isoformat(), "planned": 0.25,
-             "components": {"batteries": 0.19, "cp": 0.06}},
-            {"date": (now + timedelta(days=1)).date().isoformat(), "planned": 0.55,
-             "components": {"batteries": 0.50, "cp": 0.05}},
-        ]},
+        "planned": {"created_at": now.isoformat(), "total": 0.80, "stored_at_end": 0.10,
+                    "days": [{"date": day(0), "planned": 0.25, "components": {}},
+                             {"date": day(1), "planned": 0.55, "components": {}}]},
         "slots": slots if hours <= 72 else None,
         "groups": GROUPS,
+    }
+
+
+def _timeline(days: int, n_slots: int) -> dict:
+    """A /api/savings/timeline response: *n_slots* recent 15-minute steps
+    (no more than the window holds) and a day of plan."""
+    now = _now()
+    n = max(1, min(n_slots, days * 96))
+    t = [(now - timedelta(minutes=15 * (n - 1 - i))).isoformat() for i in range(n)]
+    saved = [0.02 * i - 0.5 + 0.3 * ((i % 9) - 4) / 4 for i in range(n)]
+    plan_t = [(now + timedelta(minutes=15 * (i + 1))).isoformat() for i in range(96)]
+    plan_saved = [saved[-1] + 0.01 * (i + 1) for i in range(96)]
+    series = lambda sid, label, base, unit=None: {
+        "id": sid, "label": label, "unit": unit,
+        "kwh": [base + 0.01 * (i % 30) for i in range(n)],
+        "plan_kwh": [base * (1 - i / 96) for i in range(96)],
+        "delta": [0.8] * n if unit else None, "plan_delta": [0.5] * 96 if unit else None,
+    }
+    return {
+        "groups": GROUPS, "t": t, "saved": saved, "price": [0.30 + 0.05 * (i % 4) for i in range(n)],
+        "plan": {"t": plan_t, "saved": plan_saved, "price": [0.28] * 96},
+        "lanes": [
+            {"kind": "batteries", "series": [series("batteries", "Batteries", 2.0)]},
+            {"kind": "car", "series": [series("cp", "Family car", 1.5)]},
+            {"kind": "device", "series": [series("aq", "Aquarium", 0.6, "°C")]},
+        ],
+        "figures": FIGURES,
     }
 
 
@@ -126,8 +167,11 @@ def server(request):
             if url.path.startswith("/api/"):
                 body = b"{}"
                 if url.path == "/api/savings":
-                    hours = float(parse_qs(url.query).get("hours", ["720"])[0])
-                    body = json.dumps(_savings(hours, n_slots)).encode()
+                    days = int(parse_qs(url.query).get("days", ["7"])[0])
+                    body = json.dumps(_savings(24 * days, n_slots)).encode()
+                elif url.path == "/api/savings/timeline":
+                    days = int(parse_qs(url.query).get("days", ["7"])[0])
+                    body = json.dumps(_timeline(days, n_slots)).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
@@ -164,88 +208,92 @@ def page():
 # 3 slots: right after a (re)start — the case that was slowest live.
 # 96 × 3 slots: three full days.
 @pytest.mark.parametrize("server", [3, 288], indirect=True, ids=["fresh", "three_days"])
-def test_switching_ranges_is_fast_and_shows_the_right_panels(server, page) -> None:
+def test_switching_ranges_is_fast_and_draws_the_timeline(server, page) -> None:
     page.goto(f"{server}/#/savings")
-    page.wait_for_selector("text=Saving per")
+    timeline = page.get_by_test_id("savings-timeline")
+    timeline.locator(".main-svg").first.wait_for()
 
-    for label in RANGES + ["24 h", "3 d"]:
+    for label in RANGES + ["Today", "3 d"]:
         start = time.monotonic()
-        page.click(f'button.range-btn:text-is("{label}")')
+        timeline.locator(f'button.range-btn:text-is("{label}")').click()
         page.wait_for_function(
-            "label => document.querySelector('button.range-btn.active')?.textContent.trim() === label",
-            arg=label,
-        )
-        short = label in ("24 h", "3 d")
-        # Done when the view shows this range's data: the per-slot title only
-        # for the short ranges, the groups listed with their links, and
-        # every chart drawn.
-        page.wait_for_function(
-            """short => {
-                const titles = [...document.querySelectorAll('.panel h2')].map(h => h.textContent);
-                const saving = titles.find(t => t.startsWith('Saving per')) ?? '';
-                const rows = [...document.querySelectorAll('[data-testid="savings-breakdown"] .link-row-main')]
-                    .map(r => r.textContent);
-                const groups = ['Batteries', 'Family car', 'Aquarium'].every(g => rows.includes(g));
-                const drawn = [...document.querySelectorAll('.panel .js-plotly-plot')]
-                    .every(p => p.querySelector('.main-svg'));
-                // Saving, cumulative and cost; the groups' charts are on their device pages.
-                const charts = document.querySelectorAll('.panel .js-plotly-plot').length;
-                return saving.includes('15 min') === short && groups && drawn && charts === 3;
+            """label => {
+                const t = document.querySelector('[data-testid="savings-timeline"]');
+                return t.querySelector('button.range-btn.active')?.textContent.trim() === label
+                    && t.querySelector('.js-plotly-plot .main-svg');
             }""",
-            arg=short,
+            arg=label,
             timeout=30_000,
         )
         elapsed = time.monotonic() - start
         assert elapsed < MAX_SWITCH_S, f"switching to {label} took {elapsed:.1f} s"
 
+    # One chart on the page: the timeline; the groups' charts are on their pages.
+    assert page.locator(".panel .js-plotly-plot").count() == 1
     assert page.errors == []
 
 
-_X_RANGE = """() => {
-    const g = document.querySelector('.js-plotly-plot');
-    const a = g._fullLayout.xaxis;
-    return [a.r2l(a.range[0]), a.r2l(a.range[1]), ...g._fullLayout.yaxis.range];
-}"""
-
-
 @pytest.mark.parametrize("server", [288], indirect=True, ids=["three_days"])
-def test_realized_and_planned_are_shown_per_day(server, page) -> None:
-    """Today is realized plus planned; a coming day only planned; no
-    "still stored" figure any more (#171)."""
+def test_the_figures_the_sentence_and_the_lanes(server, page) -> None:
+    """Above the timeline: the sentence of the last 7 days, today / 3 / 7
+    days; a loss names where it came from; one lane per kind with its
+    explanation, the price below; no stored-at-end text."""
+    expect = sync_api.expect
     page.goto(f"{server}/#/savings")
-    panel = page.locator('[data-testid="savings-days"]')
-    panel.wait_for()
-    today = page.locator('[data-testid="savings-today"]').inner_text()
-    assert "0.37" in today and "0.12" in today and "0.25" in today
-    coming = panel.locator('[data-testid="savings-day-coming"]').inner_text()
-    assert "0.55" in coming
-    row = panel.locator('[data-testid="savings-day-today"]').inner_text()
-    assert "0.12" in row and "0.25" in row and "0.30" in row
-    past = panel.locator('[data-testid="savings-day-past"]').inner_text()
-    assert "0.31" in past and "0.40" in past
-    assert "0.10" in page.locator('[data-testid="savings-stored-at-end"]').inner_text()
-    assert page.locator('[data-testid="savings-stored"]').count() == 0
-    assert "Still stored" not in page.locator(".savings-kpis").inner_text()
+    expect(page.get_by_test_id("savings-sentence")).to_have_text(
+        "Ahead by 3.20 € over the last 7 days; 4.10 kWh held for later.")
+    expect(page.get_by_test_id("savings-cause")).to_have_count(0)  # the week is ahead
+    expect(page.get_by_test_id("savings-figure-1d")).to_contain_text("about even")
+    expect(page.get_by_test_id("savings-figure-3d")).to_contain_text("−1.30")
+    expect(page.get_by_test_id("savings-figure-7d")).to_contain_text("+3.20")
+    expect(page.get_by_test_id("savings-figure-7d")).to_contain_text("held for later")
+
+    timeline = page.get_by_test_id("savings-timeline")
+    timeline.locator(".main-svg").first.wait_for()
+    for kind, title in [("batteries", "Held for later: batteries"), ("car", "Held for later: cars"),
+                        ("device", "Held for later: heating & cooling"), ("price", "Import price")]:
+        expect(timeline.get_by_test_id(f"savings-lane-{kind}")).to_contain_text(title)
+    lane = timeline.get_by_test_id("savings-lane-car")
+    lane.get_by_test_id("info-hint").click()
+    expect(page.get_by_text("Below zero: the car is behind.").first).to_be_visible()
+    page.keyboard.press("Escape")
+    # The value of each lane at now is on the chart; for the one heating or
+    # cooling device also in its own unit.
+    expect(timeline.locator(".annotation-text", has_text="kWh")).to_have_count(3)
+    expect(timeline.locator(".annotation-text", has_text="+0.8 °C")).to_have_count(1)
+
+    body = page.locator("body").inner_text()
+    assert "pending" not in body.lower()
+    assert "still stored" not in body.lower()
+    assert page.locator('[data-testid="savings-stored-at-end"]').count() == 0
+    assert page.errors == []
 
 
 @pytest.mark.parametrize("server", [288], indirect=True, ids=["three_days"])
-def test_planned_per_device_in_the_breakdown_and_per_day(server, page) -> None:
-    """Where it comes from: realized and planned per group; a day row opens
-    to realized, planned and expected as the day began per group."""
+def test_groups_and_days_saved_held_and_expected(server, page) -> None:
+    """Where it comes from and per day: saved, held for later, expected; a
+    day row opens to its groups."""
     page.goto(f"{server}/#/savings")
     breakdown = page.get_by_test_id("savings-breakdown")
     breakdown.wait_for()
-    batteries = breakdown.locator(".link-row", has_text="Batteries")
-    assert "0.69" in batteries.get_by_test_id("savings-breakdown-planned").inner_text()
-    assert "0.80" in breakdown.locator(".savings-total").inner_text()  # days, not stored_at_end
+    batteries = breakdown.get_by_test_id("savings-group-batteries").inner_text()
+    assert "+2.50" in batteries and "2.00 kWh" in batteries and "0.50" in batteries
+    assert "of which wear" in batteries and "0.02" in batteries
+    aquarium = breakdown.get_by_test_id("savings-group-aq").inner_text()
+    assert "about even" in aquarium and "0.60 kWh" in aquarium and "+0.8 °C" in aquarium
 
     panel = page.get_by_test_id("savings-days")
+    row = panel.get_by_test_id("savings-day-today").inner_text()
+    assert "+0.62" in row and "4.10 kWh" in row and "0.90" in row
+    assert "0.55" in panel.get_by_test_id("savings-day-coming").inner_text()
+    past = panel.get_by_test_id("savings-day-past").inner_text()
+    assert "+0.45" in past and "1.00 kWh" in past
+
     assert panel.get_by_test_id("savings-day-components").count() == 0
     panel.get_by_test_id("savings-day-today").click()
-    detail = panel.get_by_test_id("savings-day-components")
-    rows = detail.locator("tr").all_inner_texts()
-    assert "Batteries" in rows[0] and "0.08" in rows[0] and "0.19" in rows[0] and "0.24" in rows[0]
-    assert "Family car" in rows[1] and "0.04" in rows[1]
+    rows = panel.get_by_test_id("savings-day-components").locator("tr").all_inner_texts()
+    assert "Batteries" in rows[0] and "+0.42" in rows[0] and "2.00 kWh" in rows[0]
+    assert "Aquarium" in rows[1] and "+0.8 °C" in rows[1]
     panel.get_by_test_id("savings-day-today").click()
     assert panel.get_by_test_id("savings-day-components").count() == 0
     assert page.errors == []
@@ -270,6 +318,13 @@ def test_the_baseline_of_each_device_is_named(server, page) -> None:
     assert "every device on its own" in panel.inner_text()
     page.keyboard.press("Escape")
     assert "every device on its own" not in panel.inner_text()
+
+
+_X_RANGE = """() => {
+    const g = document.querySelector('.js-plotly-plot');
+    const a = g._fullLayout.xaxis;
+    return [a.r2l(a.range[0]), a.r2l(a.range[1]), ...g._fullLayout.yaxis.range];
+}"""
 
 
 @pytest.mark.parametrize("server", [288], indirect=True, ids=["three_days"])

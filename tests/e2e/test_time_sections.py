@@ -82,7 +82,7 @@ def _answer(path: str, query: dict) -> object:
     if path == "/api/chargers":
         return CHARGERS
     if path == "/api/savings":
-        data = _savings(float(query.get("hours", ["24"])[0]), 96)
+        data = _savings(24 * float(query.get("days", ["1"])[0]), 96)
         data["groups"] = GROUPS
         for holder in [data["totals"], data["all_time"]]:
             holder["real_wear"], holder["uncontrolled_wear"] = 0.05, 0.03

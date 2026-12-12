@@ -172,6 +172,28 @@ the end of the plan is valued at the plan's own value of stored energy.
 A planned saving is a forecast of hours that the next plan forecasts again:
 it is shown per day next to the realized saving and never added to a total.
 
+Held for later
+--------------
+What the real house holds beyond the uncontrolled one at the end of each slot
+(``SavingsTracker.held``, recorded with the slot): energy already paid for
+that the uncontrolled house still has to buy, per group —
+
+* batteries: usable energy (above the minimum SoC) at its ledger cost;
+* cars: what the real car charged beyond the uncontrolled one (the open
+  session's unmatched energy and what it carries from earlier sessions);
+* threshold devices: how far the measured value is ahead of the simulated
+  thermostat, as the energy the thermostat needs to catch up (value
+  difference ÷ the model's gain × rated power), less the cost of the energy
+  one house used beyond the other.
+
+Negative where the real house is behind.  Each is valued at what the plan
+active at that time expects of it (``set_held_values``): ``expected = kWh ×
+value − cost``.  The **saved** figure of a window is the booked saving plus
+the change of that expected value over the window (``saved_series``): energy
+bought for later no longer reads as a loss on the day it is bought, and once
+it is used its expected value gives way to the booked result.  Only energy
+already held counts; actions the plan has not taken yet are a forecast.
+
 Housekeeping
 ------------
 The uncontrolled batteries are set to the real battery's ledger — its stored
@@ -203,7 +225,7 @@ from __future__ import annotations
 
 from collections.abc import Set as AbstractSet
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 from typing import Any, Mapping, Sequence
 
 from .models import StorageConstraints, ThresholdConstraints
@@ -504,6 +526,9 @@ class SavingsState:
     ev_carry: dict[str, list[list[float]]] = field(default_factory=dict)
     """Per car: ``[kWh, €]`` the real car charged beyond the uncontrolled one
     in past sessions and that is not matched yet (FIFO)."""
+    held_values: dict[str, dict[str, float]] = field(default_factory=dict)
+    """What the active plan expects a held kWh to bring (€/kWh), per kind
+    (``batteries`` / ``cars`` / ``devices``) and id; see ``held``."""
 
     def to_dict(self) -> dict[str, Any]:
         return {"version": STATE_VERSION, **asdict(self)}
@@ -523,6 +548,7 @@ class SavingsState:
             baseline=int(data.get("baseline") or 0),
             rebuilt=data.get("rebuilt"),
             ev_carry={k: [list(q) for q in v] for k, v in (data.get("ev_carry") or {}).items()},
+            held_values={k: dict(v) for k, v in (data.get("held_values") or {}).items()},
         )
 
 
@@ -629,6 +655,9 @@ class SavingsSlot:
     """Per battery: energy it moved under a device self-test in the slot (AC
     kWh charged plus discharged, see ``LiveSample.mirrored``), done the same
     by the uncontrolled battery."""
+    held: dict[str, dict[str, Any]] = field(default_factory=dict)
+    """What the real house holds beyond the uncontrolled one at the end of
+    the slot, per group (``SavingsTracker.held``)."""
 
     @property
     def saving(self) -> float:
@@ -798,6 +827,11 @@ class SavingsTracker:
         self.forecast_ev_ahead: dict[str, tuple[float, float]] = {}
         """After ``forecast``: per car ``(kWh, €)`` the real car got beyond
         the uncontrolled one by the end of the steps."""
+        # Last measured value per threshold device (for ``held``).
+        self._dev_values: dict[str, float] = {}
+        # A forecast: held entries kept as they are (threshold devices, which
+        # a forecast does not simulate).
+        self._held_fixed: dict[str, dict[str, Any]] = {}
 
     @property
     def batteries(self) -> list[StorageConstraints]:
@@ -840,6 +874,7 @@ class SavingsTracker:
             power_charges=self._power, chargers=self._chargers,
         )
         twin.state.devices = {}
+        twin._held_fixed = {k: v for k, v in self.held().items() if v["kind"] == "device"}
         twin.regulation_error = "off"
         twin._max_gap_s = float("inf")
         twin._last_ts = start
@@ -922,6 +957,102 @@ class SavingsTracker:
             }
             for house, ledgers in (("real", self.state.real), ("uncontrolled", self.state.unc))
         }
+
+    def set_held_values(
+        self,
+        batteries: Mapping[str, float] | None = None,
+        cars: Mapping[str, float] | None = None,
+        devices: Mapping[str, float] | None = None,
+    ) -> None:
+        """What the active plan expects a held kWh to bring (€/kWh): per
+        battery the plan's value of a stored kWh, per car (vehicle id) what
+        charging later costs, per threshold device the price its thermostat
+        would pay.  Kinds not given keep their values."""
+        for kind, values in (("batteries", batteries), ("cars", cars), ("devices", devices)):
+            if values is not None:
+                self.state.held_values[kind] = {k: float(v) for k, v in values.items()}
+
+    def held(self) -> dict[str, dict[str, Any]]:
+        """What the real house holds beyond the uncontrolled one right now,
+        per group: ``batteries`` (together), each car (by vehicle id, a guest
+        by charger id) and each threshold device (by device id)::
+
+            {"kind": "batteries" | "car" | "device",
+             "kwh":   energy held beyond the uncontrolled house (− = behind),
+             "cost_eur": what that energy cost, real minus uncontrolled,
+             "value_eur_per_kwh": what the plan expects a kWh to bring (None: no plan yet),
+             "expected_eur": kwh × value − cost (0 without a value),
+             # cars: "vehicle_id", "charger_id" (None between sessions)
+             # devices: "delta", measured − simulated value (device unit)}
+
+        See the module docstring, *Held for later*."""
+        values = self.state.held_values
+        out: dict[str, dict[str, Any]] = {}
+
+        def entry(kind: str, kwh: float, cost: float, value: float | None, **extra: Any) -> dict[str, Any]:
+            expected = kwh * value - cost if value is not None else 0.0
+            return {"kind": kind, "kwh": round(kwh, 5), "cost_eur": round(cost, 5),
+                    "value_eur_per_kwh": round(value, 5) if value is not None else None,
+                    "expected_eur": round(expected, 5), **extra}
+
+        # Batteries: usable energy above the minimum SoC, at its ledger cost.
+        if self._batteries:
+            kwh = cost = expected = 0.0
+            valued: list[float] = []
+            for device_id, sc in self._batteries.items():
+                real, unc = self.state.real.get(device_id), self.state.unc.get(device_id)
+                if real is None or unc is None:
+                    continue
+                floor = sc.capacity_kwh * sc.min_soc_pct / 100.0
+                b_kwh = b_cost = 0.0
+                for led, sign in ((real, 1.0), (unc, -1.0)):
+                    usable = max(0.0, led.stored_kwh - floor)
+                    b_kwh += sign * usable
+                    b_cost += sign * usable * led.cost_per_kwh
+                kwh += b_kwh
+                cost += b_cost
+                value = (values.get("batteries") or {}).get(device_id)
+                if value is not None:
+                    valued.append(value)
+                    expected += b_kwh * value - b_cost
+            if self.state.real:
+                value = (expected + cost) / kwh if valued and abs(kwh) > 1e-6 else (
+                    sum(valued) / len(valued) if valued else None)
+                out[BATTERIES] = {**entry("batteries", kwh, cost, value),
+                                  "expected_eur": round(expected, 5)}
+
+        # Cars: the open sessions' unmatched energy and what each car carries.
+        cars: dict[str, list[Any]] = {}
+        for charger_id, ev in self.state.evs.items():
+            key = ev.vehicle_id or charger_id
+            acc = cars.setdefault(key, [0.0, 0.0, ev.vehicle_id, charger_id])
+            acc[0] += sum(q[0] for q in ev.real_queue) - sum(q[0] for q in ev.unc_queue)
+            acc[1] += sum(q[1] for q in ev.real_queue) - sum(q[1] for q in ev.unc_queue)
+        for vehicle_id, queue in self.state.ev_carry.items():
+            acc = cars.setdefault(vehicle_id, [0.0, 0.0, vehicle_id, None])
+            acc[0] += sum(q[0] for q in queue)
+            acc[1] += sum(q[1] for q in queue)
+        for key, (kwh, cost, vehicle_id, charger_id) in cars.items():
+            if abs(kwh) < 1e-6 and abs(cost) < 1e-6:
+                continue
+            value = (values.get("cars") or {}).get(vehicle_id) if vehicle_id else None
+            out[key] = entry("car", kwh, cost, value, vehicle_id=vehicle_id, charger_id=charger_id)
+
+        # Threshold devices: the value difference as the energy to catch up.
+        for device_id, tc in self._devices.items():
+            sim = self.state.devices.get(device_id)
+            real_value = self._dev_values.get(device_id)
+            if sim is None or sim.value is None or real_value is None:
+                continue
+            model, _ambient = self._thermal[device_id]
+            gain = model.gains.get(device_mode(tc), 0.0)
+            delta = real_value - sim.value
+            kwh = delta / gain * tc.rated_power_kw if abs(gain) > 1e-9 else 0.0
+            cost = sum(q[1] for q in sim.real_queue) - sum(q[1] for q in sim.unc_queue)
+            value = (values.get("devices") or {}).get(device_id)
+            out[device_id] = entry("device", kwh, cost, value, delta=round(delta, 4))
+        out.update(self._held_fixed)
+        return out
 
     def tick(self, sample: LiveSample) -> list[SavingsSlot]:
         """Book the time since the previous sample; return finished slots.
@@ -1114,6 +1245,10 @@ class SavingsTracker:
         slot.uncontrolled_stored = {d: led.stored_kwh for d, led in self.state.unc.items()}
         slot.real_stored_value = {d: led.value_eur for d, led in self.state.real.items()}
         slot.uncontrolled_stored_value = {d: led.value_eur for d, led in self.state.unc.items()}
+        for device_id, live in sample.devices.items():
+            if live.value is not None:
+                self._dev_values[device_id] = live.value
+        slot.held = self.held()
         return self._roll(sample.timestamp)
 
     # -- helpers ------------------------------------------------------------
@@ -1601,6 +1736,123 @@ class SavingsTracker:
         return [slot] if slot.hours > 0 else []
 
 
+def forecast_wear(
+    slots: Sequence[SavingsSlot],
+    batteries: Sequence[StorageConstraints],
+    stored_at_start: Mapping[str, Mapping[str, Mapping[str, float]]] | None = None,
+) -> list[float]:
+    """Battery wear per slot of ``SavingsTracker.forecast`` (uncontrolled
+    minus real, €): each kWh a battery's stored energy rises by costs its
+    ``degradation_cost_per_kwh``.  *stored_at_start*: the tracker's
+    ``stored()`` when the forecast began, for what the first slot stores."""
+    by_id = {sc.device_id: sc for sc in batteries}
+    previous: dict[str, dict[str, float]] = {
+        key: {device_id: led["kwh"] for device_id, led in (stored_at_start or {}).get(house, {}).items()}
+        for key, house in (("real", "real"), ("unc", "uncontrolled"))
+        if stored_at_start is not None
+    }
+    out: list[float] = []
+    for slot in slots:
+        wear = 0.0
+        for house, stored, sign in (("real", slot.real_stored, -1.0),
+                                    ("unc", slot.uncontrolled_stored, 1.0)):
+            before = previous.get(house)
+            if before is not None:
+                for device_id, kwh in stored.items():
+                    sc = by_id.get(device_id)
+                    rise = kwh - before.get(device_id, kwh)
+                    if sc is not None and rise > 0:
+                        wear += sign * rise * sc.degradation_cost_per_kwh
+            previous[house] = dict(stored)
+        out.append(wear)
+    return out
+
+
+def held_expected(
+    held: Mapping[str, Mapping[str, Any]] | None, groups: AbstractSet[str] | None = None,
+) -> float:
+    """Σ ``expected_eur`` of a slot's ``held`` (0 for a slot recorded before
+    it was), of the entries whose ``group`` (default: their key) is in
+    *groups* when given."""
+    if not held:
+        return 0.0
+    return sum(float(e.get("expected_eur") or 0.0) for k, e in held.items()
+               if groups is None or e.get("group", k) in groups)
+
+
+def _local_midnight(day: date) -> datetime:
+    # A naive datetime is read as local time (correct across DST changes).
+    return datetime(day.year, day.month, day.day).astimezone(UTC)
+
+
+def window_start(days: int, now: datetime) -> datetime:
+    """Start of the window of *days* local calendar days, today included."""
+    return _local_midnight(now.astimezone().date() - timedelta(days=max(1, days) - 1))
+
+
+def saved_series(
+    rows: Sequence[Mapping[str, Any]],
+    start: datetime,
+    step_minutes: int = 15,
+    groups: AbstractSet[str] | None = None,
+) -> dict[str, Any]:
+    """The **saved** figure of the window from *start* on, slot by slot.
+
+    *rows*: savings slots oldest first (``query_savings_slots``, wear added),
+    each with ``slot_start``, ``saving``, ``components`` and ``held`` (None
+    for a slot recorded before it was: counts as 0).  The slot before *start*
+    gives the expected value the window starts from.  *groups*: only these
+    groups (component keys, ``held`` entries by their ``group``).
+
+    ``saved(t) = booked(start..t) + expected(t) − expected(start)``, so a
+    day's change is its booked saving plus the change of what is held, and
+    the days add up to the window::
+
+        {"expected_start": €, "booked": €, "expected_end": €, "saved": €,
+         "points": [{"start", "end", "booked", "expected", "saved"}],
+         "days": [{"date", "booked", "change", "expected_end"}]}   # local days
+    """
+    step = timedelta(minutes=step_minutes)
+    e0 = 0.0
+    points: list[dict[str, Any]] = []
+    booked_total = 0.0
+    for row in rows:
+        held = row.get("held")
+        if row["slot_start"] < start:
+            e0 = held_expected(held, groups)
+            continue
+        if groups is None:
+            booked = float(row.get("saving", row["uncontrolled_cost"] - row["real_cost"]))
+        else:
+            booked = sum(v for k, v in (row.get("components") or {}).items() if k in groups)
+        booked_total += booked
+        expected = held_expected(held, groups)
+        points.append({"start": row["slot_start"], "end": row["slot_start"] + step,
+                       "booked": booked, "expected": expected,
+                       "saved": booked_total + expected - e0})
+    days: dict[str, dict[str, Any]] = {}
+    before = 0.0
+    for p in points:
+        key = p["start"].astimezone().date().isoformat()
+        day = days.get(key)
+        if day is None:
+            day = days[key] = {"date": key, "booked": 0.0, "change": 0.0, "before": before}
+        day["booked"] += p["booked"]
+        day["change"] = p["saved"] - day["before"]
+        day["expected_end"] = p["expected"]
+        before = p["saved"]
+    for day in days.values():
+        del day["before"]
+    return {
+        "expected_start": e0,
+        "booked": booked_total,
+        "expected_end": points[-1]["expected"] if points else e0,
+        "saved": points[-1]["saved"] if points else 0.0,
+        "points": points,
+        "days": list(days.values()),
+    }
+
+
 def planned_saving(
     slots: Sequence[SavingsSlot],
     batteries: Sequence[StorageConstraints],
@@ -1634,28 +1886,12 @@ def planned_saving(
     """
     by_id = {sc.device_id: sc for sc in batteries}
     days: dict[str, dict[str, Any]] = {}
-    previous: dict[str, dict[str, float]] = {
-        key: {device_id: led["kwh"] for device_id, led in (stored_at_start or {}).get(house, {}).items()}
-        for key, house in (("real", "real"), ("unc", "uncontrolled"))
-        if stored_at_start is not None
-    }
-    for slot in slots:
+    for slot, wear in zip(slots, forecast_wear(slots, batteries, stored_at_start), strict=True):
         day = days.setdefault(
             slot.start.astimezone().date().isoformat(),
             {"planned": 0.0, "hours": 0.0, "components": {}, "wear": 0.0},
         )
         components = dict(slot.components)
-        wear = 0.0
-        for house, stored, sign in (("real", slot.real_stored, -1.0),
-                                    ("unc", slot.uncontrolled_stored, 1.0)):
-            before = previous.get(house)
-            if before is not None:
-                for device_id, kwh in stored.items():
-                    sc = by_id.get(device_id)
-                    rise = kwh - before.get(device_id, kwh)
-                    if sc is not None and rise > 0:
-                        wear += sign * rise * sc.degradation_cost_per_kwh
-            previous[house] = dict(stored)
         if wear:
             components[BATTERIES] = components.get(BATTERIES, 0.0) + wear
             day["wear"] += wear

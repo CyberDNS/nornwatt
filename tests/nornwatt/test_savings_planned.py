@@ -184,8 +184,10 @@ async def test_planned_saving_of_a_plan_and_the_day_ahead_record(tmp_path: Path)
         row = next(d for d in days if d["date"] == today.isoformat())
         assert row == {"date": today.isoformat(), "realized": 0.0,
                        "planned": pytest.approx(0.20), "day_ahead": pytest.approx(0.20),
+                       "saved": 0.0, "held_kwh": None, "expected": None,
                        "components": {"batteries": {"realized": 0.0, "planned": pytest.approx(0.20),
-                                                    "day_ahead": pytest.approx(0.20)}}}
+                                                    "day_ahead": pytest.approx(0.20), "saved": 0.0,
+                                                    "held_kwh": None, "expected": None}}}
         # Days before without any record are left out.
         assert [d["date"] for d in days] == [today.isoformat()]
     finally:
@@ -212,14 +214,19 @@ async def test_savings_days_per_component(tmp_path: Path) -> None:
         past = days[yesterday.isoformat()]
         assert past["realized"] == pytest.approx(0.4)
         assert past["day_ahead"] == pytest.approx(0.5)
+        none = {"held_kwh": None, "expected": None}
         assert past["components"] == {
-            "batteries": {"realized": pytest.approx(0.3), "planned": None, "day_ahead": None},
-            "car": {"realized": pytest.approx(0.1), "planned": None, "day_ahead": None},
+            "batteries": {"realized": pytest.approx(0.3), "planned": None, "day_ahead": None,
+                          "saved": pytest.approx(0.3), **none},
+            "car": {"realized": pytest.approx(0.1), "planned": None, "day_ahead": None,
+                    "saved": pytest.approx(0.1), **none},
         }
         now = days[today.isoformat()]
         assert now["components"] == {
-            "batteries": {"realized": 0.0, "planned": pytest.approx(0.20), "day_ahead": None},
-            "car": {"realized": pytest.approx(0.05), "planned": 0.0, "day_ahead": None},
+            "batteries": {"realized": 0.0, "planned": pytest.approx(0.20), "day_ahead": None,
+                          "saved": 0.0, **none},
+            "car": {"realized": pytest.approx(0.05), "planned": 0.0, "day_ahead": None,
+                    "saved": pytest.approx(0.05), **none},
         }
     finally:
         await app._storage.stop()
