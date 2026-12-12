@@ -123,6 +123,54 @@ async def test_vehicles_carry_the_chargers_power_while_in_session() -> None:
         assert v["power_w"] is None
 
 
+async def test_charge_now_and_disable_routes() -> None:
+    from datetime import UTC, datetime
+
+    from nornwatt.core.models import DeviceState
+
+    async def _noop_plan() -> None:
+        return None
+
+    app = _app()
+    app._run_plan = _noop_plan
+    now = datetime(2026, 12, 12, 3, 0, tzinfo=UTC)
+
+    def _plug(plugged: bool) -> None:
+        states = {
+            "wallbox": DeviceState(device_id="wallbox", power_w=10300.0 if plugged else 0.0,
+                                   available=plugged,
+                                   extra={"plugged": plugged, "chargemode": "instant"}),
+            "ev1": DeviceState(device_id="ev1", soc_pct=64.0),
+        }
+        app._fleet.compose(states, now)
+        app._apply_sessions()
+        for state in states.values():
+            app._registry.update_state(state)
+
+    _plug(False)
+    async with _client(app) as c:
+        r = await c.post("/api/vehicles/ev1/force_charge", params={"target_soc_pct": 90})
+        assert r.status_code == 409, r.text
+
+        _plug(True)
+        r = await c.post("/api/vehicles/ev1/force_charge", params={"target_soc_pct": 90})
+        assert r.status_code == 200, r.text
+        assert app._ev_force_charge == {"ev1": 90.0}
+        assert any(getattr(x, "force_charge_target_soc", None) == 90.0
+                   for x in app._fleet.contributors.values())
+        (v,) = (await c.get("/api/vehicles")).json()
+        assert v["force_charge"] == {"target_soc_pct": 90.0}
+
+        assert (await c.delete("/api/vehicles/ev1/force_charge")).status_code == 200
+
+        assert (await c.post("/api/vehicles/nope/disable")).status_code == 404
+        assert (await c.delete("/api/vehicles/nope/disable")).status_code == 404
+        assert (await c.post("/api/vehicles/ev1/disable")).status_code == 200
+        r = await c.post("/api/vehicles/ev1/force_charge", params={"target_soc_pct": 90})
+        assert r.status_code == 409, r.text
+        assert (await c.delete("/api/vehicles/ev1/disable")).status_code == 200
+
+
 def test_the_alert_service_sees_the_car_its_goal_and_its_charger() -> None:
     from datetime import UTC, datetime, timedelta
     from types import SimpleNamespace

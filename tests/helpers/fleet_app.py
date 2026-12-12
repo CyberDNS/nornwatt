@@ -18,6 +18,15 @@ class FakeSessionStorage:
     async def clear_ev_force_charge(self, *_a) -> None:
         pass
 
+    async def set_ev_force_charge(self, *_a) -> None:
+        pass
+
+    async def set_ev_disabled(self, *_a) -> None:
+        pass
+
+    async def clear_ev_disabled(self, *_a) -> None:
+        pass
+
     async def save_next_vehicles(self, choices) -> None:
         self.next_vehicles = dict(choices)
 

@@ -6117,7 +6117,7 @@ class Application:
             """
             asset = _parse_ev_asset(vehicle_id)
             _validate_soc(target_soc_pct)
-            if asset.vehicle_id in self._disabled_chargepoints:
+            if asset.asset_id in self._disabled_chargepoints:
                 raise HTTPException(409, f"Chargepoint {vehicle_id!r} is disabled")
             state = self._registry.latest_state(asset.device_id)
             if state is None or not state.available:
@@ -6137,7 +6137,7 @@ class Application:
         @api.post("/api/vehicles/{vehicle_id}/disable")
         async def disable_chargepoint(vehicle_id: str) -> dict:
             """Exclude this chargepoint from optimizer and control."""
-            if not any(a.vehicle_id == vehicle_id for a in self._ev_assets):
+            if not any(a.asset_id == vehicle_id for a in self._ev_assets):
                 raise HTTPException(404, f"Unknown EV asset: {vehicle_id!r}")
             await self._storage.set_ev_disabled(vehicle_id)
             self._disabled_chargepoints.add(vehicle_id)
@@ -6149,7 +6149,7 @@ class Application:
         @api.delete("/api/vehicles/{vehicle_id}/disable")
         async def enable_chargepoint(vehicle_id: str) -> dict:
             """Re-include this chargepoint in optimizer and control."""
-            if not any(a.vehicle_id == vehicle_id for a in self._ev_assets):
+            if not any(a.asset_id == vehicle_id for a in self._ev_assets):
                 raise HTTPException(404, f"Unknown EV asset: {vehicle_id!r}")
             await self._storage.clear_ev_disabled(vehicle_id)
             self._disabled_chargepoints.discard(vehicle_id)
