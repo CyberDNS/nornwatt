@@ -3995,6 +3995,7 @@ class Application:
                     row["vehicle_id"], plugged, ended, ZoneInfo)
                 sessions.append(RebuildSession(row["charger_id"], plugged, ended))
             sessions = session_goals(sessions, energy, deadlines)
+            goals = await self._recorded_ev_goals(sessions, begin, end)
 
             tracker = SavingsTracker(
                 batteries, step_minutes=step, devices=self._threshold_constraints,
@@ -4003,6 +4004,7 @@ class Application:
             slots = rebuild_slots(
                 tracker, buckets, sessions, bucket,
                 {cid: contrib.asset.max_charge_kw for cid, contrib in self._fleet.contributors.items()},
+                goals=goals,
             )
             before = after = 0.0
             fixed = {"batteries", WEAR_COMPONENT, POWER_COMPONENT, *chargers}
@@ -4024,6 +4026,10 @@ class Application:
                 await self._storage.save_savings_slot(slot)
             if not slots:
                 return
+            # Cars unplugged before their deadline, recalculated backwards.
+            for corr in tracker.pop_corrections():
+                if await self._storage.apply_savings_correction(corr):
+                    after += corr.ev_saving
 
             # The rebuilt energy queues go on; the thermostat itself (its
             # value and on/off state) runs on where the live one stands.
@@ -4035,6 +4041,13 @@ class Application:
                 sim.value, sim.running, sim.since = live_sim.value, live_sim.running, live_sim.since
                 sim.last_resync = live_sim.last_resync
             tracker.state.power = old_state.power      # the month's peaks as metered live
+            # What a car charged ahead: as rebuilt for the cars whose goals
+            # were replayed from the plans, as live for the others.
+            replayed = {args.get("vehicle_id") for g in goals.values() for _, args in g}
+            tracker.state.ev_carry = {
+                **{v: q for v, q in old_state.ev_carry.items() if v not in replayed},
+                **tracker.state.ev_carry,
+            }
             tracker.state.baseline = BASELINE_VERSION
             tracker.state.rebuilt = {
                 "from": slots[0].start.isoformat(),
@@ -4054,6 +4067,37 @@ class Application:
             _log.warning("Savings: could not recompute the recorded slots: %s", exc, exc_info=True)
         finally:
             await self._storage.save_savings_state(self._savings.state.to_dict())
+
+    async def _recorded_ev_goals(
+        self, sessions: list[Any], begin: datetime, end: datetime,
+    ) -> dict[str, list[tuple[datetime, dict[str, Any]]]]:
+        """Per charger the goals the recorded plans of ``[begin, end)`` gave
+        its car while it was plugged in (``rebuild_slots``' *goals*): the
+        time each plan was made and the arguments of ``set_ev_goal``, as
+        live.  Plans without recorded inputs (older ones) give none."""
+        from ..replay.inputs import load_inputs
+
+        out: dict[str, list[tuple[datetime, dict[str, Any]]]] = {}
+        for snap in await self._storage.list_plan_snapshots(begin, end):
+            if not snap["inputs"]:
+                continue
+            created = _as_utc(datetime.fromisoformat(snap["created_at"]))
+            plugged = {s.charger_id for s in sessions if s.covers(created)}
+            if not plugged:
+                continue
+            try:
+                blob = await self._storage.load_plan_inputs(created)
+                if blob is None:
+                    continue
+                ctx, _site = load_inputs(decompress_inputs(blob))
+            except Exception as exc:  # noqa: BLE001 — an unreadable plan gives no goal
+                _log.debug("Savings: no goals from the plan of %s: %s", snap["created_at"], exc)
+                continue
+            for cid in plugged:
+                goal = next((g for g in ctx.ev_charging_goals
+                             if g.device_id == cid and not g.predicted), None)
+                out.setdefault(cid, []).append((created, self._ev_goal_args(goal)))
+        return out
 
     def _session_deadline(
         self, vehicle_id: str | None, plugged: datetime, ended: datetime | None, zone: Any,
@@ -4364,19 +4408,30 @@ class Application:
         return out
 
     @staticmethod
-    def _set_ev_goal(tracker: SavingsTracker, cid: str, goal: EvChargingGoal | None) -> None:
+    def _ev_goal_args(goal: EvChargingGoal | None) -> dict[str, Any]:
+        """Keyword arguments of ``SavingsTracker.set_ev_goal`` for a car's
+        charge plan (None: no plan)."""
         if goal is None or not goal.connected:
-            tracker.set_ev_goal(cid, None, None)
-        elif goal.pv_only:
-            tracker.set_ev_goal(cid, None, None, pv_only=True, vehicle_id=goal.asset_id)
-        else:
-            remaining = goal.phase1_required_kwh + goal.phase2_required_kwh
-            if remaining <= 0.01:
-                # At or above the target (kept to charge ahead): how far above,
-                # so the uncontrolled car does not copy what is charged ahead.
-                remaining = -compute_wall_kwh(goal.target_soc_pct, goal.current_soc_pct,
-                                              goal.capacity_kwh, goal.charge_curve)
-            tracker.set_ev_goal(cid, remaining, goal.target_by, vehicle_id=goal.asset_id)
+            return {"remaining_kwh": None, "deadline": None}
+        if goal.pv_only:
+            return {"remaining_kwh": None, "deadline": None, "pv_only": True,
+                    "vehicle_id": goal.asset_id}
+        remaining = goal.phase1_required_kwh + goal.phase2_required_kwh
+        if remaining <= 0.01:
+            # At or above the target (kept to charge ahead): how far above,
+            # so the uncontrolled car does not copy what is charged ahead.
+            remaining = -compute_wall_kwh(goal.target_soc_pct, goal.current_soc_pct,
+                                          goal.capacity_kwh, goal.charge_curve)
+        return {
+            "remaining_kwh": remaining, "deadline": goal.target_by, "vehicle_id": goal.asset_id,
+            # What the car holds: it cannot be ahead by more.
+            "held_kwh": compute_wall_kwh(0.0, goal.current_soc_pct, goal.capacity_kwh,
+                                         goal.charge_curve),
+        }
+
+    @classmethod
+    def _set_ev_goal(cls, tracker: SavingsTracker, cid: str, goal: EvChargingGoal | None) -> None:
+        tracker.set_ev_goal(cid, **cls._ev_goal_args(goal))
 
     async def _virtual_history(
         self, device_id: str, begin: datetime, end: datetime, *, hourly: bool,

@@ -21,6 +21,8 @@ from nornwatt.core.models import (
 )
 from nornwatt.core.power_charge import MonthlyPeak, PowerCharges, PowerThreshold
 from nornwatt.core.savings import (
+    PLUG_IN,
+    ChargerBaseline,
     DeviceLive,
     EvLive,
     Ledger,
@@ -1256,6 +1258,98 @@ class TestChargingAhead:
         assert sum(s.uncontrolled_ev_kwh for s in slots) == pytest.approx(4.0)
         (carry,) = tracker.state.ev_carry["ev1"]
         assert carry[0] == pytest.approx(2.0)
+
+    def _past_the_deadline(
+        self, tracker: SavingsTracker, last: int = 195
+    ) -> list[SavingsSlot]:
+        """Target needs 5 kWh by 03:00, the real car charges 11 in the first
+        hour, stays plugged past the deadline and the next target (8 kWh more,
+        a day later) takes over at 03:10."""
+        tracker.tick(_sample(0, 0.0, ev=self._ev(0.0)))
+        deadline = T0 + timedelta(hours=3)
+        tracker.set_ev_goal("cp", 5.0, deadline, vehicle_id="ev1")
+        slots = []
+        for m in range(1, last + 1):
+            if m == 61:
+                tracker.set_ev_goal("cp", -6.0, deadline, vehicle_id="ev1")   # 6 kWh above the target
+            if m == 190:
+                tracker.set_ev_goal("cp", 8.0, deadline + timedelta(hours=24), vehicle_id="ev1")
+            kw = 11.0 if m <= 60 else 0.0
+            slots += tracker.tick(_sample(m, kw, ev=self._ev(kw)))
+        return slots
+
+    def test_leaving_after_the_deadline_keeps_what_was_charged_ahead(self) -> None:
+        """The car stays plugged past its deadline, the next day's target takes
+        over (the plan made just after the deadline), and the car leaves on
+        time, long before that next deadline.  What the real car charged ahead
+        is not what the uncontrolled car would have charged that night: it
+        charged its 5 kWh for the target and nothing else."""
+        tracker = SavingsTracker([BAT], step_minutes=60)
+        slots = self._past_the_deadline(tracker)
+        slots += _run(tracker, [_sample(195 + m, 0.0, ev=self._ev(0.0, plugged=False)) for m in range(1, 61)])
+        corrected = sum(c.uncontrolled_ev_kwh for c in tracker.pop_corrections())
+        assert sum(s.uncontrolled_ev_kwh for s in slots) + corrected == pytest.approx(5.0)
+        (carry,) = tracker.state.ev_carry["ev1"]
+        assert carry[0] == pytest.approx(6.0)
+
+    def test_the_deadline_is_marked_by_the_samples_too(self) -> None:
+        tracker = SavingsTracker([BAT], step_minutes=60)
+        self._past_the_deadline(tracker, last=185)   # past 03:00, no new goal yet
+        assert tracker.state.evs["cp"].deadline_passed
+
+    def test_after_the_deadline_a_charger_that_charges_at_once_matches_the_rest(self) -> None:
+        """``plug_in``: after the deadline the uncontrolled car charges for the
+        next target at once; that energy is matched against what the real car
+        charged ahead, which shrinks by it."""
+        tracker = SavingsTracker([BAT], step_minutes=60,
+                                 chargers={"cp": ChargerBaseline(PLUG_IN)})
+        slots = self._past_the_deadline(tracker, last=191)
+        slots += _run(tracker, [_sample(191 + m, 0.0, ev=self._ev(0.0)) for m in range(1, 5)])
+        slots += _run(tracker, [_sample(195 + m, 0.0, ev=self._ev(0.0, plugged=False)) for m in range(1, 61)])
+        assert tracker.pop_corrections() == []
+        unc = sum(s.uncontrolled_ev_kwh for s in slots)
+        assert 5.0 < unc < 5.0 + 6.0
+        (carry,) = tracker.state.ev_carry["ev1"]
+        assert carry[0] == pytest.approx(11.0 - unc)
+
+    def test_leaving_before_the_deadline_is_still_recalculated(self) -> None:
+        tracker = SavingsTracker([BAT], step_minutes=60)
+        tracker.tick(_sample(0, 0.0, ev=self._ev(0.0)))
+        tracker.set_ev_goal("cp", 5.0, T0 + timedelta(hours=3), vehicle_id="ev1")
+        slots = _run(tracker, [_sample(m, 11.0, ev=self._ev(11.0)) for m in range(1, 31)])
+        slots += _run(tracker, [_sample(30 + m, 0.0, ev=self._ev(0.0, plugged=False)) for m in range(1, 62)])
+        corrected = sum(c.uncontrolled_ev_kwh for c in tracker.pop_corrections())
+        # 5.5 kWh charged, 5 for the target: matched at the unplug.
+        assert sum(s.uncontrolled_ev_kwh for s in slots) + corrected == pytest.approx(5.0)
+        (carry,) = tracker.state.ev_carry["ev1"]
+        assert carry[0] == pytest.approx(0.5)
+
+    def test_the_passed_deadline_survives_a_restart(self) -> None:
+        tracker = SavingsTracker([BAT], step_minutes=60)
+        self._past_the_deadline(tracker)
+        state = SavingsState.from_dict(json.loads(json.dumps(tracker.state.to_dict())))
+        assert state is not None and state.evs["cp"].deadline_passed
+        # A state saved before the flag existed still loads.
+        data = tracker.state.to_dict()
+        del data["evs"]["cp"]["deadline_passed"]
+        old = SavingsState.from_dict(json.loads(json.dumps(data)))
+        assert old is not None and not old.evs["cp"].deadline_passed
+
+    def test_held_ahead_is_never_more_than_the_battery_holds(self) -> None:
+        """30 kWh carried over, but the car holds only 10: the uncontrolled
+        car owes at most 10 + what the target needs; the oldest energy goes,
+        its cost pro rata."""
+        tracker = SavingsTracker([BAT], step_minutes=60)
+        tracker.state.ev_carry["ev1"] = [[20.0, 2.0], [10.0, 3.0]]
+        tracker.tick(_sample(0, 0.0, ev=self._ev(0.0)))
+        tracker.set_ev_goal("cp", 4.0, T0 + timedelta(hours=3), vehicle_id="ev1", held_kwh=10.0)
+        ev = tracker.state.evs["cp"]
+        assert ev.need_kwh == pytest.approx(14.0)
+        assert ev.real_kwh == pytest.approx(10.0) and ev.carry_kwh == pytest.approx(10.0)
+        assert ev.real_queue == [[pytest.approx(10.0), pytest.approx(3.0)]]
+        # Within the bound nothing changes.
+        tracker.set_ev_goal("cp", 4.0, T0 + timedelta(hours=3), vehicle_id="ev1", held_kwh=12.0)
+        assert ev.need_kwh == pytest.approx(14.0)
 
     def test_a_session_without_a_plan_leaves_the_carry_alone(self) -> None:
         tracker, _ = self._session_one()

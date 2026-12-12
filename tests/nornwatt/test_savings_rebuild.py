@@ -17,6 +17,8 @@ from nornwatt.core.savings import (
     PLUG_IN,
     ChargerBaseline,
     DeviceLive,
+    EvLive,
+    LiveSample,
     SavingsSlot,
     SavingsState,
     SavingsTracker,
@@ -125,6 +127,95 @@ def test_a_missing_bucket_is_a_gap_and_a_new_session_starts_fresh() -> None:
     assert [s.hours for s in slots] == pytest.approx([1.0, 1.0])
     assert [s.start for s in slots] == [T0, T0 + timedelta(hours=2)]
     assert tracker._max_gap_s == 120.0      # ready for live samples again
+
+
+def _car_night(n0: int, hours: int, charge: int, kw: float) -> list[HistoryBucket]:
+    """*hours* of 5-minute buckets from bucket *n0*: the car charges *kw* in
+    the first *charge* buckets."""
+    return [_bucket(n0 + n, site_kw=kw if n < charge else 0.0, car_kw=kw if n < charge else 0.0)
+            for n in range(hours * 12)]
+
+
+def _two_nights() -> tuple[list[HistoryBucket], list[RebuildSession], dict]:
+    """Night 1: the target needs 5 kWh by +3 h, the car charges 11 (6 ahead),
+    stays plugged past the deadline, the next target (8 kWh more, a day
+    later) takes over and it leaves at +4 h.  Night 2 (+6 h … +10 h): the
+    target needs 4 kWh by +9 h, the car charges 4."""
+    buckets = _car_night(0, 6, 12, 11.0) + _car_night(72, 5, 12, 4.0)
+    buckets.append(_bucket(132, site_kw=0.0))
+    sessions = [RebuildSession("cp", T0, T0 + timedelta(hours=4), need_kwh=11.0,
+                               deadline=T0 + timedelta(hours=3)),
+                RebuildSession("cp", T0 + timedelta(hours=6), T0 + timedelta(hours=10))]
+    due1, due2 = T0 + timedelta(hours=3), T0 + timedelta(hours=9)
+    goals = {"cp": [
+        (T0 + timedelta(minutes=1), {"remaining_kwh": 5.0, "deadline": due1, "vehicle_id": "ev1"}),
+        (T0 + timedelta(minutes=61), {"remaining_kwh": -6.0, "deadline": due1, "vehicle_id": "ev1"}),
+        (T0 + timedelta(minutes=190), {"remaining_kwh": 8.0, "deadline": due1 + timedelta(days=1),
+                                       "vehicle_id": "ev1"}),
+        (T0 + timedelta(minutes=361), {"remaining_kwh": 4.0, "deadline": due2, "vehicle_id": "ev1"}),
+    ]}
+    return buckets, sessions, goals
+
+
+def test_goals_from_the_plans_give_what_live_gives() -> None:
+    """The car's goals replayed from the recorded plans: it leaves after the
+    deadline and keeps the 6 kWh it charged ahead, which the uncontrolled
+    car buys the next night — the same as live (and not the session's own
+    goal, 11 kWh from what the car charged)."""
+    buckets, sessions, goals = _two_nights()
+    tracker = SavingsTracker([BAT], step_minutes=60)
+    slots = rebuild_slots(tracker, buckets, sessions, FIVE, {"cp": 11.0}, goals=goals)
+    assert tracker.pop_corrections() == []
+    unc = sum(s.uncontrolled_ev_kwh for s in slots)
+    assert unc == pytest.approx(5.0 + 4.0 + 6.0)
+    assert "ev1" not in tracker.state.ev_carry
+
+    live = SavingsTracker([BAT], step_minutes=60)
+    live._max_gap_s = FIVE.total_seconds() * 1.5      # samples every 5 minutes
+    live_slots: list[SavingsSlot] = []
+    pending = list(goals["cp"])
+    for b in [buckets[0]] + buckets:
+        at = b.start + FIVE if live._last_ts is not None else b.start
+        while pending and pending[0][0] <= at:
+            live.set_ev_goal("cp", **pending.pop(0)[1])
+        plugged = any(s.covers(b.start + FIVE / 2) for s in sessions)
+        live_slots += live.tick(LiveSample(
+            timestamp=at, site_net_kw=b.site_net_kw, storage_kw=dict(b.storage_kw),
+            stored_kwh=dict(b.stored_kwh), ev={"cp": EvLive(plugged, b.ev_kw["cp"] if plugged else 0.0, 11.0)},
+            secondary=[], import_price=b.import_price, export_price=b.export_price,
+            cost_basis=dict(b.cost_basis)))
+    assert sum(s.uncontrolled_ev_kwh for s in live_slots) == pytest.approx(unc)
+    assert live.state.ev_carry == tracker.state.ev_carry
+
+
+def test_a_session_change_closes_the_session_and_keeps_what_was_charged_ahead() -> None:
+    """The next session starts in the bucket the first one ends: the first is
+    closed as at an unplug, so the energy charged ahead stays with the car."""
+    buckets, sessions, goals = _two_nights()
+    sessions[1] = RebuildSession("cp", T0 + timedelta(hours=4), T0 + timedelta(hours=10))
+    goals["cp"] = goals["cp"][:3]
+    tracker = SavingsTracker([BAT], step_minutes=60)
+    rebuild_slots(tracker, buckets[:60], sessions, FIVE, {"cp": 11.0}, goals=goals)
+    (carry,) = tracker.state.ev_carry["ev1"]
+    assert carry[0] == pytest.approx(6.0)
+
+
+def test_an_early_unplug_is_recalculated_into_the_rebuilt_slots() -> None:
+    """The car leaves at +1.5 h, before its deadline: the uncontrolled car
+    charges its 5 kWh backwards from there, partly in the hour already closed
+    (a correction)."""
+    buckets = _car_night(0, 3, 6, 11.0)
+    sessions = [RebuildSession("cp", T0, T0 + timedelta(minutes=90))]
+    goals = {"cp": [(T0 + timedelta(minutes=1),
+                     {"remaining_kwh": 5.0, "deadline": T0 + timedelta(hours=3), "vehicle_id": "ev1"})]}
+    tracker = SavingsTracker([BAT], step_minutes=60)
+    slots = rebuild_slots(tracker, buckets, sessions, FIVE, {"cp": 4.0}, goals=goals)
+    corrections = tracker.pop_corrections()
+    assert corrections and corrections[0].start == T0
+    total = sum(s.uncontrolled_ev_kwh for s in slots) + sum(c.uncontrolled_ev_kwh for c in corrections)
+    assert total == pytest.approx(5.0)
+    (carry,) = tracker.state.ev_carry["ev1"]
+    assert carry[0] == pytest.approx(0.5)
 
 
 # ── Server ───────────────────────────────────────────────────────────────────
@@ -284,3 +375,46 @@ def test_a_charge_against_the_setpoint_is_found_in_the_execution_log() -> None:
         {"zen": 1.2, "sma": 3.0}, timedelta(minutes=15),
     )
     assert found == {T0: frozenset({"zen"}), T0 + timedelta(minutes=15): frozenset({"zen"})}
+
+
+async def test_the_recompute_takes_the_cars_goals_from_the_recorded_plans(tmp_path: Path) -> None:
+    """Each plan with recorded inputs made while the car was plugged in gives
+    its goal, as live (with what the car holds as the bound); plans outside
+    the session, predicted goals and plans without inputs give none."""
+    from nornwatt.assets.ev import EvChargingGoal
+    from nornwatt.core.models import EnergyPlan
+    from nornwatt.core.optimizer import OptimizationContext
+    from nornwatt.replay.inputs import compress, dump_inputs
+
+    app = await _app(tmp_path)
+    try:
+        due = T0 + timedelta(hours=10)
+
+        def goal(**kw) -> EvChargingGoal:
+            return EvChargingGoal(
+                asset_id="ev1", device_id="cp", capacity_kwh=60.0, max_charge_kw=11.0,
+                min_charge_kw=1.4, charge_limit_soc_pct=80.0, target_soc_pct=80.0,
+                target_by=due, charge_curve=[], current_soc_pct=50.0, connected=True,
+                phase1_required_kwh=18.0, phase2_required_kwh=0.0, phase2_duration_h=0.0,
+                phase2_start_time=due, **kw)
+
+        async def plan(at: datetime, goals: list[EvChargingGoal] | None) -> None:
+            ctx = OptimizationContext(device_states={}, storage_constraints=[], forecasts={},
+                                      horizon=timedelta(hours=24), ev_charging_goals=goals or [])
+            await app._storage.save_plan_snapshot(
+                EnergyPlan(created_at=at, step_minutes=15, intents=[], flows=[]),
+                inputs=compress(dump_inputs(ctx)) if goals is not None else None)
+
+        await plan(T0 - timedelta(hours=1), [goal()])                       # before the plug-in
+        await plan(T0 + timedelta(minutes=15), [goal()])
+        await plan(T0 + timedelta(minutes=30), None)                         # no inputs recorded
+        await plan(T0 + timedelta(minutes=45), [goal(predicted=True)])      # a goal of a car away
+        sessions = [RebuildSession("cp", T0, T0 + timedelta(hours=2))]
+        goals = await app._recorded_ev_goals(sessions, T0 - timedelta(hours=2), T0 + timedelta(hours=3))
+        assert [at for at, _ in goals["cp"]] == [T0 + timedelta(minutes=15), T0 + timedelta(minutes=45)]
+        (_, first), (_, second) = goals["cp"]
+        assert first["remaining_kwh"] == pytest.approx(18.0) and first["deadline"] == due
+        assert first["vehicle_id"] == "ev1" and first["held_kwh"] == pytest.approx(30.0)
+        assert second == {"remaining_kwh": None, "deadline": None}
+    finally:
+        await app._storage.stop()
