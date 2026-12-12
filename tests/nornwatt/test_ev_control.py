@@ -3,7 +3,7 @@ and the control-loop grid correction excluding EV consumption."""
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 from helpers.fake_ha_client import FakeHAClient
@@ -461,3 +461,56 @@ def test_grid_correction_excludes_ev_consumption() -> None:
     bat_w, _ = setpoints["bat"]
     assert bat_w is not None
     assert bat_w <= 0.0, f"battery must not charge from phantom surplus, got {bat_w} W"
+
+
+# ---------------------------------------------------------------------------
+# A car's learned power: plan steps and the surplus estimate take
+# min(charger limit, car curve); the car's maximum is the full request
+# ---------------------------------------------------------------------------
+
+
+def _flat_asset(max_kw: float = 11.0) -> EvChargingAsset:
+    from dataclasses import replace
+
+    from nornwatt.core.power_curve import N_BINS, PowerCurve
+    curve = PowerCurve(rated_kw=max_kw, limits=(10.4,) * N_BINS, any_limit=True)
+    return replace(_asset(), max_charge_kw=max_kw,
+                   power_curve=curve if curve.limited and max_kw > 10.4 else None)
+
+
+def _setpoint_for(asset: EvChargingAsset, power_kw: float) -> float | None:
+    now = datetime.now(UTC)
+    contrib = EvChargerContributor(asset)
+    contrib.update_goal(_scheduled_goal(now))
+    state = DeviceState(device_id="wallbox", power_w=0.0, soc_pct=40.0, available=True)
+    return contrib.desired_setpoint_w(
+        _ev_intent(now, power_kw, grid_allowed=True), _live(now, device_states={"wallbox": state}))
+
+
+def test_a_plan_step_at_the_cars_learned_maximum_sends_the_full_request() -> None:
+    asset = _flat_asset()
+    assert asset.charge_limit_kw(50.0) == pytest.approx(10.4)
+    assert _setpoint_for(asset, 10.4) == 11000.0
+    assert _setpoint_for(asset, 10.9) == 11000.0
+
+
+def test_a_partial_plan_step_is_capped_by_the_curve() -> None:
+    assert _setpoint_for(_flat_asset(), 6.0) == 6000.0
+    assert _setpoint_for(_flat_asset(), 10.3) == 10300.0
+
+
+def test_at_a_charger_with_a_lower_limit_the_charger_limits() -> None:
+    asset = _flat_asset(7.4)
+    assert asset.power_curve is None
+    assert _setpoint_for(asset, 7.4) == 7400.0
+    assert _setpoint_for(asset, 9.0) == 7400.0
+
+
+def test_the_surplus_estimate_is_capped_by_the_curve() -> None:
+    now = datetime.now(UTC)
+    contrib = EvChargerContributor(_flat_asset())
+    state = DeviceState(device_id="wallbox", power_w=10_400.0, soc_pct=50.0, available=True)
+    live = _live(now, grid_power_w=-3000.0, device_states={"wallbox": state})
+    assert contrib._estimate_surplus_w(live) == pytest.approx(10_400.0)
+    plain = EvChargerContributor(_asset())
+    assert plain._estimate_surplus_w(live) == pytest.approx(11_000.0)

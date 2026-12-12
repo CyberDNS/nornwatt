@@ -248,8 +248,16 @@ class AlertService:
         power.  A guest car has no goal and is not listed."""
         app = self._app
         assets = list(getattr(app, "_ev_assets", ()))
+        fleet = getattr(app, "_fleet", None)
+        vehicles = fleet.vehicles if fleet is not None else {}
+
+        def has_max(vid: str) -> bool:
+            spec = vehicles.get(vid)
+            return spec is None or bool(spec.params.get("max_charge_kw"))
+
         if static:
-            return [CarChargeHealth(vehicle_id=a.asset_id, label=a.label) for a in assets]
+            return [CarChargeHealth(vehicle_id=a.asset_id, label=a.label,
+                                    max_charge_kw_set=has_max(a.asset_id)) for a in assets]
         loop = app._control_loop
         goals = {g.asset_id: g for g in getattr(app, "_last_ev_goals", ()) if g.connected}
         force = getattr(app, "_ev_force_charge", {})
@@ -257,7 +265,8 @@ class AlertService:
         for asset in assets:
             charger_id = asset.device_id or None  # set while it has a session
             if charger_id is None or charger_id in app._observed:
-                out.append(CarChargeHealth(vehicle_id=asset.asset_id, label=asset.label))
+                out.append(CarChargeHealth(vehicle_id=asset.asset_id, label=asset.label,
+                                           max_charge_kw_set=has_max(asset.asset_id)))
                 continue
             state = app._registry.latest_state(charger_id)
             available = state is not None and state.available
@@ -285,6 +294,7 @@ class AlertService:
                 setpoint_w=loop.last_setpoints.get(charger_id),
                 behaviour=behaviour.value if behaviour is not None else None,
                 measured_w=state.power_w if available else None,
+                max_charge_kw_set=has_max(asset.asset_id),
             ))
         return out
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 from datetime import UTC, datetime, timedelta
 
 import pulp
@@ -298,7 +299,7 @@ class TestLearner:
         assert charge["bins"][-1]["learned"] and charge["bins"][-1]["limited_minutes"] > 0
 
     def test_a_car_curve_is_capped_by_its_charger(self) -> None:
-        learner = PowerCurveLearner("ev", kind="vehicle", rated_charge_kw=22.0, mode="learned")
+        learner = PowerCurveLearner("ev", kind="vehicle", rated_charge_kw=11.0, mode="learned")
         ts = T0
         for _ in range(30 * 60 // 5):
             learner.observe(ts, 11000.0, 4000.0, 92.0)
@@ -310,3 +311,276 @@ class TestLearner:
         assert curve.limit_kw(50.0) == pytest.approx(7.4)
         assert curve.limit_kw(92.5) == pytest.approx(4.0)
         assert learner.vehicle_curve(3.7) is None   # the charger is the limit anyway
+
+
+# ---------------------------------------------------------------------------
+# A car's own limit: learned at a full request (task: 10.4 kW, not 11 or 22)
+# ---------------------------------------------------------------------------
+
+
+def _car_charge(
+    learner: PowerCurveLearner, soc: float, until: float, *, kw_at, request_w: float = 11000.0,
+    full: bool = True, capacity_kwh: float = 77.0, tick_s: float = 5.0, start: datetime = T0,
+    noise=None,
+) -> datetime:
+    """Feed ticks of a car charging from *soc* to *until* at ``kw_at(soc)``,
+    asked for *request_w*."""
+    ts = start
+    i = 0
+    while soc < until:
+        kw = kw_at(soc)
+        if noise is not None:
+            kw *= 1.0 + noise[i % len(noise)]
+        learner.observe(ts, request_w, kw * 1000.0, soc, full_request=full)
+        soc += kw * tick_s / 3600.0 / capacity_kwh * 100.0
+        ts += timedelta(seconds=tick_s)
+        i += 1
+    return ts
+
+
+def _close(learner: PowerCurveLearner, ts: datetime) -> None:
+    learner.observe(ts + timedelta(hours=1), None, None, None)
+    learner.observe(ts + timedelta(hours=2), None, None, None)   # saves and refits
+
+
+def _car(mode: str = "learned", rated: float = 11.0) -> PowerCurveLearner:
+    return PowerCurveLearner("ev", kind="vehicle", rated_charge_kw=rated, mode=mode, stop_w=300.0)
+
+
+class TestCarFullRequest:
+    def test_a_car_that_takes_a_little_less_at_a_full_request_is_limited(self) -> None:
+        learner = _car()
+        ts = _car_charge(learner, 20.0, 80.0, kw_at=lambda _soc: 10.4)
+        _close(learner, ts)
+        minutes = learner._measurement.minutes(CHARGE)
+        assert all(minutes[i]["limited"] > 0 and minutes[i]["followed"] == 0
+                   for i in range(bin_of(21.0), bin_of(79.0) + 1))
+        curve = learner.curve(CHARGE)
+        assert curve.limit_kw(50.0) == pytest.approx(10.4)
+        assert curve.limited
+        assert learner.learned and learner.in_use
+        used = learner.vehicle_curve(11.0)
+        assert used is not None and used.limit_kw(50.0) == pytest.approx(10.4)
+
+    def test_a_car_three_percent_short_is_limited(self) -> None:
+        learner = _car()
+        _close(learner, _car_charge(learner, 20.0, 80.0, kw_at=lambda _soc: 10.65))
+        assert learner.curve(CHARGE).limit_kw(50.0) == pytest.approx(10.65)
+
+    def test_the_rule_against_the_history_of_a_real_charge(self) -> None:
+        """10.3-10.5 kW at a 16 A request (230 V, 3 phases = 11.04 kW) is
+        limited everywhere."""
+        from nornwatt.core.power_curve import is_limited
+        for kw in (10.3, 10.4, 10.5, 10.65):
+            assert is_limited(11040.0, kw * 1000.0, full=True)
+            assert is_limited(11000.0, kw * 1000.0, full=True)
+            assert not is_limited(11000.0, kw * 1000.0)   # the coarse rule misses it
+
+    def test_following_with_meter_noise_is_not_limited(self) -> None:
+        learner = _car(mode="configured")
+        noise = [0.01, -0.01, 0.005, -0.005, 0.0]
+        _close(learner, _car_charge(learner, 20.0, 80.0, kw_at=lambda _soc: 11.0, noise=noise))
+        minutes = learner._measurement.minutes(CHARGE)
+        assert sum(m["limited"] for m in minutes) == 0
+        assert sum(m["followed"] for m in minutes) > 0
+        assert not learner.learned
+
+    def test_partial_requests_on_ampere_steps_are_followed(self) -> None:
+        """A partial request is rounded to whole amperes (690 W steps on 3
+        phases): the car follows the step, which is no limit."""
+        learner = _car()
+        ts = T0
+        for request_w in (5000.0, 7500.0, 9000.0, 10500.0):
+            step_w = round(request_w / 690.0) * 690.0
+            ts = _car_charge(learner, 30.0, 34.0, kw_at=lambda _soc, w=step_w: w / 1000.0,
+                             request_w=request_w, full=False, start=ts)
+            ts += timedelta(seconds=5)
+        _close(learner, ts)
+        assert sum(m["limited"] for m in learner._measurement.minutes(CHARGE)) == 0
+        assert not learner.learned
+
+    def test_following_a_charger_with_a_lower_limit_does_not_lower_the_curve(self) -> None:
+        """At a 7.4 kW charger the request is the charger's limit (no full
+        request for the car), and the car follows it at 7.3 kW."""
+        learner = _car()
+        _close(learner, _car_charge(learner, 20.0, 80.0, kw_at=lambda _soc: 7.3,
+                                    request_w=7400.0, full=False))
+        minutes = learner._measurement.minutes(CHARGE)
+        assert sum(m["limited"] for m in minutes) == 0
+        assert learner.curve(CHARGE).limit_kw(50.0) == pytest.approx(11.0)
+        assert learner.vehicle_curve(7.4) is None
+
+    def test_a_flat_limit_with_a_taper_above_90_is_monotone(self) -> None:
+        learner = _car()
+        _close(learner, _car_charge(
+            learner, 10.0, 99.5,
+            kw_at=lambda soc: 10.4 if soc <= 90.0 else 10.4 - 6.0 * (soc - 90.0) / 10.0,
+            capacity_kwh=200.0,
+        ))
+        curve = learner.curve(CHARGE)
+        vals = [curve.limit_kw(x) for x in range(10, 101)]
+        assert all(b <= a + 1e-9 for a, b in itertools.pairwise(vals[40:]))   # from 50 %
+        assert curve.limit_kw(50.0) == pytest.approx(10.4)
+        assert curve.limit_kw(97.5) < 9.0
+
+    def test_a_charge_like_the_one_to_100_percent(self) -> None:
+        """10.4 kW flat up to 99 %, then the car stops by itself within a
+        minute: the bins 90-100 % learn 10.4 kW, the stop is no taper."""
+        learner = _car()
+        ts = _car_charge(learner, 64.0, 99.0, kw_at=lambda _soc: 10.4)
+        # The stop: a ramp down over the next minute boundary, then nothing.
+        while ts.second != 40:
+            learner.observe(ts, 11000.0, 10400.0, 99.0, full_request=True)
+            ts += timedelta(seconds=5)
+        for kw in (9.0, 7.0, 5.0, 3.0, 1.5, 0.8, 0.5, 0.2, 0.1, 0.0, 0.0, 0.0):
+            learner.observe(ts, 11000.0, kw * 1000.0, 99.0, full_request=True)
+            ts += timedelta(seconds=5)
+        for _ in range(60):
+            learner.observe(ts, 11000.0, 0.0, 99.0, full_request=True)
+            ts += timedelta(seconds=5)
+        _close(learner, ts)
+        curve = learner.curve(CHARGE)
+        for soc in (92.5, 97.5):
+            assert curve.limits[bin_of(soc)] == pytest.approx(10.4)
+        kws = [kw for _, kw in learner._measurement.bins[CHARGE][bin_of(99.0)].limited]
+        assert kws and min(kws) == pytest.approx(10.4)
+
+    def test_the_stop_minute_of_a_battery_is_kept(self) -> None:
+        """Batteries: unchanged; the minute they stop in still counts."""
+        m = PowerCurveMeasurement(stop_w=50.0)
+        ts = T0
+        for _ in range(30):
+            m.observe(ts, 3000.0, 1000.0, 95.0)
+            ts += timedelta(seconds=5)
+        before = m.minutes(CHARGE)[bin_of(95.0)]["limited"]
+        m.observe(ts, 3000.0, 0.0, 95.0)
+        assert m.minutes(CHARGE)[bin_of(95.0)]["limited"] == before + 1
+
+
+class TestCarReference:
+    def _devices(self, *, car_kw: float | None, chargers: tuple[float, ...] = (11.0, 7.4)):
+        from nornwatt.core.device_model import DeviceCategory, DeviceSpec
+        devices = {
+            f"cp{i}": DeviceSpec(id=f"cp{i}", category=DeviceCategory.CHARGER,
+                                 type="x", params={"max_power_kw": kw})
+            for i, kw in enumerate(chargers)
+        }
+        params = {"capacity_kwh": 77.0}
+        if car_kw is not None:
+            params["max_charge_kw"] = car_kw
+        devices["car"] = DeviceSpec(id="car", category=DeviceCategory.VEHICLE, type="vehicle",
+                                     params=params)
+        return devices
+
+    def test_the_reference_is_the_cars_limit(self) -> None:
+        from nornwatt.plugins.learned.power_curve import build_power_curve_learners
+        learner = build_power_curve_learners([], self._devices(car_kw=11.0), None)["car"]
+        assert learner.rated[CHARGE] == 11.0
+        assert learner.reference_source == "car"
+
+    def test_a_car_without_its_limit_never_gets_22_kw(self) -> None:
+        from nornwatt.plugins.learned.power_curve import build_power_curve_learners
+        learner = build_power_curve_learners([], self._devices(car_kw=None), None)["car"]
+        assert learner.rated[CHARGE] == 11.0   # the highest charger
+        assert learner.reference_source == "charger"
+        assert "car" not in build_power_curve_learners([], self._devices(car_kw=None, chargers=()),
+                                                       None)
+
+    async def test_diagnostics_report_no_rated_power_as_learned(self) -> None:
+        learner = _car()
+        diag = await learner.diagnostics()
+        charge = diag["directions"][0]
+        assert charge["reference_kw"] == 11.0 and not charge["learned_any"]
+        assert all(b["limit_kw"] is None and not b["learned"] for b in charge["bins"])
+        _close(learner, _car_charge(learner, 20.0, 80.0, kw_at=lambda _soc: 10.4))
+        charge = (await learner.diagnostics())["directions"][0]
+        assert charge["learned_any"]
+        assert charge["bins"][bin_of(50.0)]["limit_kw"] == pytest.approx(10.4)
+        assert charge["bins"][bin_of(2.0)]["limit_kw"] is None
+
+
+class TestCarPlan:
+    """With a learned flat 10.4 kW: the plan uses min(charger, curve)."""
+
+    FLAT = PowerCurve(rated_kw=11.0, limits=(10.4,) * N_BINS, any_limit=True)
+
+    def _goal(self, max_kw: float, curve: PowerCurve | None, current: float = 30.0,
+              limit: float = 100.0):
+        return build_goal_from_parts(
+            asset_id="ev", device_id="cp", capacity_kwh=77.0, max_charge_kw=max_kw,
+            min_charge_kw=1.4, charge_limit_soc_pct=limit, target_soc_pct=100.0,
+            target_by=T0 + timedelta(hours=10), charge_curve=[ChargeCurvePoint(100.0, 1.0)],
+            current_soc_pct=current, connected=True, now=T0, power_curve=curve,
+        )
+
+    def _max_slot_wh(self, goal) -> float:
+        n = 10
+        opt = MilpHigsOptimizer(step_minutes=60)
+        stamps = [T0 + timedelta(hours=h) for h in range(n)]
+        prob, v = opt._build_model(
+            n, 1.0, [], net_load=[0.5] * n, prices=[0.30] * n, export_prices=[0.0] * n,
+            initial_energy={}, ev_goals=[goal], timestamps=stamps, slot_starts=stamps,
+        )
+        assert pulp.LpStatus[prob.solve(pulp.HiGHS(msg=False))] == "Optimal"
+        return max(pulp.value(v["ev"][("ev", t)]) or 0.0 for t in range(n))
+
+    def test_a_flat_learned_limit_shapes_the_plan(self) -> None:
+        assert self.FLAT.step_lines(1.0, 77.0)   # non-empty: the plan is capped
+        # Without any_limit (a battery) a flat limit at 96 % is no taper.
+        assert not PowerCurve(rated_kw=11.0, limits=(10.55,) * N_BINS).step_lines(1.0, 77.0)
+        assert PowerCurve(rated_kw=11.0, limits=(10.55,) * N_BINS, any_limit=True).step_lines(
+            1.0, 77.0)
+        goal = self._goal(11.0, self.FLAT, current=40.0)
+        assert goal.charge_limit_kw(50.0) == pytest.approx(10.4)
+        assert self._max_slot_wh(goal) <= 10400.0 + 100.0
+
+    def test_top_off_takes_as_long_as_at_10_4_kw(self) -> None:
+        goal = self._goal(11.0, self.FLAT, current=80.0, limit=90.0)
+        assert goal.phase2_duration_h == pytest.approx(0.1 * 77.0 / 10.4, rel=0.02)
+        assert self._goal(11.0, None, current=80.0, limit=90.0).phase2_duration_h \
+            == pytest.approx(0.1 * 77.0 / 11.0, rel=0.02)
+
+    def test_at_a_lower_charger_the_charger_limits(self) -> None:
+        from nornwatt.plugins.learned.power_curve import PowerCurveLearner as L
+        learner = L("ev", kind="vehicle", rated_charge_kw=11.0, mode="learned", stop_w=300.0)
+        _close(learner, _car_charge(learner, 20.0, 80.0, kw_at=lambda _soc: 10.4))
+        assert learner.vehicle_curve(7.4) is None   # the charger's 7.4 kW applies
+        goal = self._goal(7.4, learner.vehicle_curve(7.4), current=40.0)
+        assert goal.charge_limit_kw(50.0) == pytest.approx(7.4)
+        assert self._max_slot_wh(goal) == pytest.approx(7400.0, abs=50.0)
+
+
+class TestFullRequest:
+    """``Application._full_car_request``: the charger is sent the most the
+    car may take there, and the charger is not the bottleneck."""
+
+    def _app(self, charger_kw: float, car_kw: float | None):
+        from types import SimpleNamespace
+
+        from nornwatt.core.device_model import DeviceCategory, DeviceSpec
+        params = {"max_charge_kw": car_kw} if car_kw else {}
+        return SimpleNamespace(_fleet=SimpleNamespace(
+            chargers={"cp": DeviceSpec(id="cp", category=DeviceCategory.CHARGER, type="x",
+                                       params={"max_power_kw": charger_kw})},
+            vehicles={"car": DeviceSpec(id="car", category=DeviceCategory.VEHICLE, type="x",
+                                        params=params)},
+        ))
+
+    def _full(self, charger_kw: float, car_kw: float | None, setpoint_w: float | None,
+              reference_kw: float = 11.0) -> bool:
+        from nornwatt.server import Application
+        return Application._full_car_request(
+            self._app(charger_kw, car_kw), "cp", "car", setpoint_w, _car(rated=reference_kw))
+
+    def test_full_request(self) -> None:
+        assert self._full(11.0, 11.0, 11000.0)
+        assert self._full(22.0, 11.0, 11000.0)       # the car's limit is the most
+        assert not self._full(11.0, 11.0, 10400.0)   # a partial step
+        assert not self._full(11.0, 11.0, None)
+
+    def test_a_charger_below_the_car_is_the_bottleneck(self) -> None:
+        assert not self._full(7.4, 11.0, 7400.0)
+
+    def test_a_car_without_its_limit_at_the_highest_charger(self) -> None:
+        assert self._full(11.0, None, 11000.0, reference_kw=11.0)
+        assert not self._full(7.4, None, 7400.0, reference_kw=11.0)

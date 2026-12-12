@@ -650,3 +650,15 @@ async def test_alerts_are_stored_and_purged_with_the_diagnostics(tmp_path: Path)
             "not_following.battery", "planning"]
     finally:
         await storage.stop()
+
+
+def test_a_car_without_its_max_charge_power_is_an_info() -> None:
+    car = CarChargeHealth("car", "Car", max_charge_kw_set=False)
+    [finding] = HealthChecks().run(_snapshot(cars=(car,)))
+    assert finding.key == "vehicle_max_power.car"
+    assert finding.severity == Severity.INFO
+    assert finding.link == "/settings/devices?device=car"
+    assert "data sheet" in finding.message
+    keys = {d.key for d in catalog(_snapshot(cars=(car,)), HealthSettings())}
+    assert "vehicle_max_power.car" in keys
+    assert HealthChecks().run(_snapshot(cars=(CarChargeHealth("car", "Car"),))) == []

@@ -124,6 +124,9 @@ class ParamSpec:
     """``float``, ``int``, ``bool``, ``str``, ``list``, ``dict`` or ``object``
     (any scalar or list)."""
     required: bool = False
+    ui_required: bool = False
+    """Required in the config UI (a new entry must have it), but not when the
+    config is loaded: an older config without it keeps working."""
     choices: tuple[str, ...] = ()
     choice_labels: Mapping[str, str] | None = None
     """Readable name per choice for the config UI (default: the value)."""
@@ -274,7 +277,9 @@ class ParamSpec:
     def to_dict(self, key: str = "") -> dict[str, Any]:
         """JSON form for the config UI (``GET /api/config/schema``).  *key* is
         the setting's name; it gives the label when none is set."""
-        out: dict[str, Any] = {"kind": self.kind.__name__, "required": self.required}
+        out: dict[str, Any] = {
+            "kind": self.kind.__name__, "required": self.required or self.ui_required,
+        }
         if key:
             out["label"] = self.label or humanize(key)
         if self.choices:
@@ -647,9 +652,10 @@ _VEHICLE_PARAMS = {
         float, default=100, label="Charge limit (%)", minimum=0, maximum=100,
         description="Nornwatt never charges the car above this SoC, whatever the target"),
     "max_charge_kw": ParamSpec(
-        float, label="Max charge power (kW)", minimum=0, exclusive_minimum=True,
-        description="The most the car's on-board charger takes. Left empty, the limit of "
-                    "the charger applies"),
+        float, label="Max charge power (kW)", ui_required=True, minimum=0, exclusive_minimum=True,
+        description="The on-board charger's AC power, from the car's data sheet (e.g. 11). "
+                    "The car's power curve is learned against it; a charger with a lower "
+                    "limit caps it there"),
     "charge_curve": ParamSpec(
         list, label="Charge curve", validator=_check_charge_curve, item_label="point",
         description="How charging slows down as the battery fills: the share of the energy "
