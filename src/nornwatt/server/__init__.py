@@ -174,7 +174,6 @@ from ..core.savings import (
     SavingsState,
     SavingsTracker,
     day_ahead_window_end,
-    forecast_wear,
     held_expected,
     planned_saving,
     saved_series,
@@ -353,24 +352,38 @@ def _fold_wear(components: Mapping[str, float] | None) -> dict[str, float] | Non
 
 
 def _with_battery_wear(rows: list[dict], batteries: list[StorageConstraints]) -> list[dict]:
-    """Add battery wear to both houses of every savings slot.
+    """Battery wear of both houses on every savings slot.
 
     Each kWh stored costs ``degradation_cost_per_kwh`` (purchase price ÷
-    (cycle life × capacity)), as in the planner.  Per slot and house the
-    charged energy is the positive part of the measured (real) or simulated
-    battery energy; it is split over the batteries whose stored energy rose
-    in the slot (else by charge power) and stored with each battery's charge
-    efficiency.  The wear is added to each house's cost; the difference is
-    part of the ``batteries`` component of the saving (what the batteries
-    saved, net of what cycling them cost), and each row says how much of it
-    (``real_wear_eur`` / ``uncontrolled_wear_eur``).  Rows are returned as
-    new dicts; slots are unchanged when no battery has a wear cost."""
+    (cycle life × capacity)), as in the planner.  Slots recorded now carry it
+    already (``detail["wear"]``): the wear goes into the battery's savings
+    ledger with the energy and is in the cost of the slot that uses that
+    energy (``core/savings``).  For those the row only says how much of its
+    cost is wear (``real_wear_eur`` / ``uncontrolled_wear_eur``).
+
+    Older slots (an older ``BASELINE_VERSION``, beyond the 5-minute history
+    a recompute reaches) have no ledger to rebuild: their wear is added here,
+    in the slot that charged.  Per slot and house the charged energy is the
+    positive part of the measured (real) or simulated battery energy; it is
+    split over the batteries whose stored energy rose in the slot (else by
+    charge power) and stored with each battery's charge efficiency.  The wear
+    is added to each house's cost; the difference is part of the
+    ``batteries`` component of the saving (what the batteries saved, net of
+    what cycling them cost).  Rows are returned as new dicts."""
     wear_of = {sc.device_id: sc for sc in batteries if sc.degradation_cost_per_kwh > 0}
-    if not wear_of:
-        return rows
     out: list[dict] = []
     prev: dict | None = None
     for row in rows:
+        booked = (row.get("detail") or {}).get("wear")
+        if isinstance(booked, Mapping):
+            out.append({**row, "real_wear_eur": float(booked.get("real") or 0.0),
+                        "uncontrolled_wear_eur": float(booked.get("uncontrolled") or 0.0)})
+            prev = row
+            continue
+        if not wear_of:
+            out.append(row)
+            prev = row
+            continue
         detail = row.get("stored_detail") or {}
         prev_detail = (prev or {}).get("stored_detail") or {}
         wear: dict[str, float] = {}
@@ -3831,20 +3844,15 @@ class Application:
         }
         for tracker in self._savings_trackers():
             tracker.set_held_values(**held_values)
-        stored_at_start = self._savings.stored()
         slots = self._savings.forecast(flows[0].timestep, steps)
         step = timedelta(minutes=self._savings._step_minutes)
-        self._plan_points = []
-        for slot, wear in zip(slots, forecast_wear(slots, self._savings.batteries, stored_at_start), strict=True):
-            components = dict(slot.components)
-            if wear:
-                components[BATTERIES] = components.get(BATTERIES, 0.0) + wear
-            self._plan_points.append({
-                "slot_start": slot.start, "end": slot.start + step, "saving": slot.saving + wear,
-                "components": components, "held": slot.held, "import_price": slot.import_price,
-            })
+        self._plan_points = [
+            {"slot_start": slot.start, "end": slot.start + step, "saving": slot.saving,
+             "components": dict(slot.components), "held": slot.held, "import_price": slot.import_price}
+            for slot in slots
+        ]
         return {"created_at": plan.created_at.isoformat(),
-                **planned_saving(slots, self._savings.batteries, value, stored_at_start,
+                **planned_saving(slots, self._savings.batteries, value,
                                  ev_ahead=self._savings.forecast_ev_ahead, ev_values=ev_values)}
 
     def _savings_trackers(self) -> list[SavingsTracker]:
@@ -4579,7 +4587,8 @@ class Application:
 
     def _ledger_rows(self) -> list[dict[str, Any]]:
         """Per battery: stored energy, the planner's value of a stored kWh and
-        what the energy in it cost to store (see ``/api/ledger``)."""
+        what the energy in it cost to store, its wear included (see
+        ``/api/ledger``)."""
         paid = self._savings.state.real
         return [
             {
@@ -5322,7 +5331,8 @@ class Application:
             what was paid and follows the cheapest price the battery could be
             refilled at, ``core/ledger``) and what the energy in it really
             cost to store (``paid_eur_per_kwh``: the savings accounting's
-            ledger, which is what a used kWh is charged with there)."""
+            ledger, which is what a used kWh is charged with there, battery
+            wear included)."""
             self._sync_ledger_stored_energy_from_soc()
             return self._ledger_rows()
 

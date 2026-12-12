@@ -108,8 +108,8 @@ const loading = computed(() => status.value == null)
       <h3>Stored energy and its cost</h3>
       <p class="panel-hint">
         Two prices per battery. <b>Paid</b> is what the energy in it cost to store (the grid price when charged
-        from the grid, the feed-in price given up when charged from PV): the savings count it when the energy
-        is used. <b>Value for planning</b> is what the planner holds a stored kWh to be worth: it starts from
+        from the grid, the feed-in price given up when charged from PV), including the battery's wear for each
+        stored kWh: the savings count it when the energy is used. <b>Value for planning</b> is what the planner holds a stored kWh to be worth: it starts from
         what was paid and follows the cheapest price the battery could be refilled at, and the plan only
         discharges when that pays off. The two differ whenever prices have moved since the battery charged.
       </p>
