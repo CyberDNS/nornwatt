@@ -1,7 +1,6 @@
 // The words and shapes of the saved figure (server: core/savings.saved_series,
 // /api/savings `figures`, /api/savings/timeline): how a figure reads, the
-// sentence above the timeline, the cause of a loss, what each held-for-later
-// lane means, and the change bars of the timeline.
+// what each held-for-later lane means, and the change bars of the timeline.
 import { fmtEur } from '../format'
 
 /** Within this much of zero (€) a figure reads "about even". */
@@ -41,66 +40,6 @@ export function windowName(days: number): string {
 
 /** A group of the savings accounting (`/api/savings` `groups`). */
 export interface Group { id: string, kind?: string, label: string }
-
-/** Below this much (kWh) a kind holds about nothing and is left out. */
-export const HELD_MIN_KWH = 0.05
-
-const oneDecimal = (kwh: number) => `${Math.abs(kwh).toFixed(1)} kWh`
-
-/** What is held for later now, named per group and never netted between
- *  them: ["6.0 kWh in the batteries", "0.4 kWh behind for Family car"].
- *  Groups that hold about nothing are left out.  *groups*: the page's
- *  groups, for the order and the names. */
-export function heldParts(fig: Pick<Figure, 'held_by_group'> | null | undefined, groups: Group[] = []): string[] {
-  const held = fig?.held_by_group ?? {}
-  const known = groups.filter(g => g.id in held)
-  const rest = Object.keys(held).filter(id => !known.some(g => g.id === id)).map(id => ({ id, label: id } as Group))
-  const out: string[] = []
-  for (const g of [...known, ...rest]) {
-    const kwh = held[g.id]?.kwh ?? 0
-    if (Math.abs(kwh) < HELD_MIN_KWH) continue
-    if (g.kind === 'batteries' || g.id === 'batteries')
-      out.push(`${oneDecimal(kwh)} ${kwh > 0 ? 'in' : 'less in'} the batteries`)
-    else
-      out.push(`${oneDecimal(kwh)} ${kwh > 0 ? 'ahead' : 'behind'} for ${g.label}`)
-  }
-  return out
-}
-
-/** The same in one line ("6.0 kWh in the batteries · 0.4 kWh behind for
- *  Family car"); null when nothing is held. */
-export function heldLine(fig: Pick<Figure, 'held_by_group'> | null | undefined, groups: Group[] = []): string | null {
-  const parts = heldParts(fig, groups)
-  return parts.length ? parts.join(' · ') : null
-}
-
-function overDays(days: number): string {
-  return days === 1 ? 'today' : `over the last ${days} days`
-}
-
-/** "Ahead by 3.20 € over the last 7 days. Held for later: 6.0 kWh in the
- *  batteries · 0.4 kWh behind for Family car." */
-export function sentence(fig: Figure | null | undefined, groups: Group[] = []): string | null {
-  if (!fig) return null
-  const over = overDays(fig.days)
-  const head = Math.abs(fig.saved) <= EVEN_EUR
-    ? `About even ${over}`
-    : `${fig.saved > 0 ? 'Ahead' : 'Behind'} by ${fmtEur(Math.abs(fig.saved))} ${over}`
-  const held = heldLine(fig, groups)
-  return held == null ? `${head}.` : `${head}. Held for later: ${held}.`
-}
-
-/** What a loss came from: the group with the largest negative share of the
- *  window, below −0.10 €; null otherwise. *labels*: group id → name. */
-export function causeLine(fig: Figure | null | undefined, labels: Record<string, string>): string | null {
-  if (!fig || fig.saved >= -EVEN_EUR) return null
-  let worst: [string, number] | null = null
-  for (const [id, v] of Object.entries(fig.by_group ?? {}))
-    if (v < -EVEN_EUR / 2 && (!worst || v < worst[1])) worst = [id, v]
-  if (!worst) return null
-  const name = worst[0] === 'power_charges' ? 'Power charges' : labels[worst[0]] ?? worst[0]
-  return `Mostly from ${name}: ${fmtEur(worst[1], true)}.`
-}
 
 // ── The held-for-later lanes ────────────────────────────────────────────────
 
