@@ -27,14 +27,20 @@ stop is no taper.
 
 The minutes go into 5 % SoC bins per direction: limited samples (what the
 device gave when asked for more) and followed samples (what it delivered on
-request).  Each bin keeps its ``_KEEP`` most recent samples, none older than
+request), each with the minute's mean SoC.  Each bin keeps its ``_KEEP`` most recent samples, none older than
 ``_MAX_AGE``, so the curve follows ageing and seasons.
 
 Fit
 ---
-Per bin with at least ``MIN_LIMITED_MINUTES`` limited minutes: the median of
-those, never below what the bin delivered when it followed (a higher
-followed power proves the device can do more there).  Taper is monotone:
+Per bin with at least ``MIN_LIMITED_MINUTES`` limited minutes: the mean of
+those (the minutes spent in a bin already weight its slow end, so the mean
+gives the time to cross it).  A limited minute counts never below what the
+device delivered when it followed at the same or a higher SoC (charge; the
+same or a lower SoC when discharging): a higher followed power there proves
+the device can do more.  Following below the knee proves nothing above it,
+and the knee often lies inside a bin.  Samples stored without a SoC (older
+model files) count at the bin centre when limited and are never used to
+overrule a limit.  Taper is monotone:
 above 50 % SoC a charge limit carries on to the bins above it (a battery
 that takes 2 kW at 90 % does not take 5 kW at 95 %), below 50 % a
 discharge limit carries on to the bins below.  Bins without data take the
@@ -59,7 +65,6 @@ from __future__ import annotations
 
 import itertools
 import math
-import statistics
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
@@ -107,6 +112,13 @@ to keep the number of lines per step small."""
 
 _TAPER_FROM = 1.0 - 0.05
 """A limit counts as taper below this share of the rated power."""
+
+_SAME_SOC = 1e-6
+"""SoC percentage points within which a followed minute counts as at the
+same SoC as a limited one (float noise of the per-minute mean)."""
+
+_FOLLOWED_QUANTILE = 0.9
+"""What the device delivered on request: a high quantile, not one outlier."""
 
 
 def bin_of(soc_pct: float) -> int:
@@ -319,14 +331,24 @@ def _upper_hull(points: list[tuple[float, float]]) -> list[tuple[float, float]]:
 # ---------------------------------------------------------------------------
 
 
+Sample = tuple[float, float, float | None]
+"""(epoch s, kW, mean SoC %); the SoC is ``None`` in older model files."""
+
+
+def _sample(row: Any) -> Sample:
+    """A stored sample: ``[t, kW, SoC]``, or ``[t, kW]`` from older files."""
+    soc = row[2] if len(row) > 2 else None
+    return float(row[0]), float(row[1]), None if soc is None else float(soc)
+
+
 @dataclass
 class _Bin:
-    limited: list[tuple[float, float]] = field(default_factory=list)   # (epoch s, kW)
-    followed: list[tuple[float, float]] = field(default_factory=list)
+    limited: list[Sample] = field(default_factory=list)
+    followed: list[Sample] = field(default_factory=list)
 
-    def add(self, kind: str, ts: float, kw: float) -> None:
+    def add(self, kind: str, ts: float, kw: float, soc: float) -> None:
         samples = self.limited if kind == "limited" else self.followed
-        samples.append((ts, round(kw, 3)))
+        samples.append((ts, round(kw, 3), round(soc, 2)))
         del samples[:-_KEEP]
 
     def prune(self, oldest: float) -> None:
@@ -437,7 +459,9 @@ class PowerCurveMeasurement:
         while len(self._pending) > keep:
             m = self._pending.pop(0)
             soc = m.soc_s / m.seconds
-            self.bins[m.direction][bin_of(soc)].add(m.kind, m.start.timestamp(), m.kw_s / m.seconds)
+            self.bins[m.direction][bin_of(soc)].add(
+                m.kind, m.start.timestamp(), m.kw_s / m.seconds, soc,
+            )
 
     def _reset(self) -> None:
         self._close_minute(flush=True)
@@ -456,16 +480,11 @@ class PowerCurveMeasurement:
         see ``PowerCurve``)."""
         bins = self.bins[direction]
         raw: list[float | None] = []
-        for b in bins:
+        for i, b in enumerate(bins):
             if len(b.limited) < MIN_LIMITED_MINUTES:
                 raw.append(None)
                 continue
-            limit = statistics.median(kw for _, kw in b.limited)
-            if b.followed:
-                followed = sorted(kw for _, kw in b.followed)
-                # What it delivered on request (a high quantile, not one outlier).
-                limit = max(limit, followed[int(0.9 * (len(followed) - 1))])
-            raw.append(limit)
+            raw.append(_bin_limit(b, direction, bin_centre(i)))
         out = list(raw)
         if direction == CHARGE:
             order = [i for i in range(N_BINS) if bin_centre(i) > 50.0]
@@ -501,8 +520,24 @@ class PowerCurveMeasurement:
                 continue
             self.bins[d] = [
                 _Bin(
-                    limited=[(float(t), float(v)) for t, v in row.get("limited", [])][-_KEEP:],
-                    followed=[(float(t), float(v)) for t, v in row.get("followed", [])][-_KEEP:],
+                    limited=[_sample(s) for s in row.get("limited", [])][-_KEEP:],
+                    followed=[_sample(s) for s in row.get("followed", [])][-_KEEP:],
                 )
                 for row in rows
             ]
+
+
+def _bin_limit(b: _Bin, direction: str, centre: float) -> float:
+    """The mean of the bin's limited minutes, each raised to what the device
+    delivered when it followed at the same SoC or one further on (higher when
+    charging, lower when discharging)."""
+    sign = 1.0 if direction == CHARGE else -1.0
+    followed = [(sign * soc, kw) for _, kw, soc in b.followed if soc is not None]
+    values = []
+    for _, kw, soc in b.limited:
+        at = sign * (centre if soc is None else soc) - _SAME_SOC
+        beyond = sorted(f_kw for f_soc, f_kw in followed if f_soc >= at)
+        if beyond:
+            kw = max(kw, beyond[int(_FOLLOWED_QUANTILE * (len(beyond) - 1))])
+        values.append(kw)
+    return sum(values) / len(values)

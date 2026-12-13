@@ -62,7 +62,7 @@ def _figure(days: int, saved: float, by_group: dict) -> dict:
             "by_group": by_group}
 
 
-# Today about even, 3 days behind (mostly from the car), 7 days ahead.
+# Today within 10 cents of zero, 3 days behind (mostly from the car), 7 days ahead.
 FIGURES = [
     _figure(1, 0.04, {"batteries": 0.10, "cp": -0.06}),
     _figure(3, -1.30, {"batteries": 0.40, "cp": -1.60, "aq": -0.10}),
@@ -235,21 +235,21 @@ def test_switching_ranges_is_fast_and_draws_the_timeline(server, page) -> None:
 
 
 @pytest.mark.parametrize("server", [288], indirect=True, ids=["three_days"])
-def test_the_figures_the_sentence_and_the_lanes(server, page) -> None:
-    """Above the timeline: the sentence of the last 7 days, today / 3 / 7
-    days; a loss names where it came from; one lane per kind with its
-    explanation, the price below; no stored-at-end text."""
+def test_the_figures_and_the_lanes(server, page) -> None:
+    """No sentence above the timeline, which comes first; today / 3 / 7 days
+    next to the groups; one lane per kind with its explanation, the price
+    below; no stored-at-end text."""
     expect = sync_api.expect
     page.goto(f"{server}/#/savings")
-    # What is held is named per group, never netted into one number.
-    expect(page.get_by_test_id("savings-sentence")).to_have_text(
-        "Ahead by 3.20 € over the last 7 days. Held for later: 2.0 kWh in the batteries"
-        " · 1.5 kWh ahead for Family car · 0.6 kWh ahead for Aquarium.")
-    expect(page.get_by_test_id("savings-cause")).to_have_count(0)  # the week is ahead
-    expect(page.get_by_test_id("savings-figure-1d")).to_contain_text("about even")
+    # The timeline shows the same: no sentence, no cause line, no held line.
+    expect(page.get_by_test_id("savings-timeline")).to_be_visible()
+    for gone in ("savings-sentence", "savings-cause"):
+        expect(page.get_by_test_id(gone)).to_have_count(0)
+    assert "Held for later" not in page.get_by_test_id("savings-summary").inner_text()
+    expect(page.get_by_test_id("savings-figure-1d")).to_contain_text("0.04 €")
+    assert "about even" not in page.locator("body").inner_text()
     expect(page.get_by_test_id("savings-figure-3d")).to_contain_text("−1.30")
     expect(page.get_by_test_id("savings-figure-7d")).to_contain_text("+3.20")
-    # What is held now is said once, in the sentence: not again per window.
     assert page.locator('[data-testid^="savings-held-"]').count() == 0
 
     timeline = page.get_by_test_id("savings-timeline")
@@ -283,7 +283,7 @@ def test_groups_saved_held_and_expected(server, page) -> None:
     assert "+2.50" in batteries and "2.00 kWh" in batteries and "0.50" in batteries
     assert "of which wear" in batteries and "0.02" in batteries
     aquarium = breakdown.get_by_test_id("savings-group-aq").inner_text()
-    assert "about even" in aquarium and "0.60 kWh" in aquarium and "+0.8 °C" in aquarium
+    assert "0.10 €" in aquarium and "about even" not in aquarium and "0.60 kWh" in aquarium and "+0.8 °C" in aquarium
 
     # No table per day: the timeline's bars show the days.
     assert page.get_by_test_id("savings-days").count() == 0
@@ -473,3 +473,28 @@ def test_on_a_phone_the_explanations_are_short(server, phone) -> None:
         assert note.evaluate("e => getComputedStyle(e).display") == "block"
         page.keyboard.press("Escape")
     assert page.errors == []
+
+
+def _box(page, testid: str) -> dict:
+    return page.get_by_test_id(testid).bounding_box()
+
+
+@pytest.mark.parametrize("server", [288], indirect=True, ids=["three_days"])
+def test_the_layout_follows_the_plan_page(server, page) -> None:
+    """Wide: the timeline across the top, the groups left and the figures
+    right below it.  Narrow: one column, no horizontal scrolling."""
+    page.goto(f"{server}/#/savings")
+    sync_api.expect(page.get_by_test_id("savings-breakdown")).to_be_visible()
+    timeline, table, figures = (_box(page, t) for t in
+                                ("savings-timeline-panel", "savings-breakdown", "savings-summary"))
+    assert timeline["y"] < table["y"] and timeline["y"] < figures["y"]
+    assert table["y"] < figures["y"] + 1 and figures["y"] < table["y"] + 1   # side by side
+    assert table["x"] < figures["x"] and table["width"] > figures["width"]
+    assert timeline["width"] >= table["width"] + figures["width"]
+    page.set_viewport_size({"width": 400, "height": 800})
+    page.wait_for_timeout(300)
+    timeline, table, figures = (_box(page, t) for t in
+                                ("savings-timeline-panel", "savings-breakdown", "savings-summary"))
+    assert timeline["y"] < table["y"] and timeline["y"] < figures["y"]
+    assert abs(table["x"] - figures["x"]) < 1 and figures["y"] < table["y"]  # stacked, figures first
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")

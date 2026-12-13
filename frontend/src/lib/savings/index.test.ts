@@ -1,11 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { Figure } from './index'
-import { causeLine, changeBars, eurTickFormat, heldLine, hourlyFor, LANES, nowLabel, savedWords, sentence, splitAtZero } from './index'
-
-const fig = (saved: number, extra: Partial<Figure> = {}): Figure => ({
-  days: 7, start: '', saved, booked: saved, expected_change: 0, expected: 0,
-  held_kwh: { batteries: 3.2, car: 1.0 }, by_group: {}, ...extra,
-})
+import { changeBars, eurTickFormat, hourlyFor, LANES, nowLabel, savedWords, splitAtZero } from './index'
 
 describe('the saved figure in words', () => {
   it('reads about even within 10 cents', () => {
@@ -16,44 +10,11 @@ describe('the saved figure in words', () => {
     expect(savedWords(null).text).toBe('—')
   })
 
-  const groups = [
-    { id: 'batteries', kind: 'batteries', label: 'Batteries' },
-    { id: 'cp', kind: 'car', label: 'Family car' },
-    { id: 'aq', kind: 'device', label: 'Aquarium' },
-  ]
-  const held = { batteries: { kwh: 6.04, expected: 1 }, cp: { kwh: -0.42, expected: -0.1 }, aq: { kwh: 0.03, expected: 0 } }
-
-  it('says ahead, behind or about even and what is held', () => {
-    expect(sentence(fig(3.2, { held_by_group: held }), groups))
-      .toBe('Ahead by 3.20 € over the last 7 days. Held for later: 6.0 kWh in the batteries · 0.4 kWh behind for Family car.')
-    expect(sentence(fig(-1.5, { days: 3 }))).toBe('Behind by 1.50 € over the last 3 days.')
-    expect(sentence(fig(0.04, { held_by_group: {} }))).toBe('About even over the last 7 days.')
-    expect(sentence(fig(0.5, { days: 1 }))).toBe('Ahead by 0.50 € today.')
-  })
-
-  it('names what is held per group and never nets one against another', () => {
-    expect(heldLine(fig(1, { held_by_group: held }), groups)).toBe('6.0 kWh in the batteries · 0.4 kWh behind for Family car')
-    expect(heldLine(fig(1, { held_by_group: { batteries: { kwh: -1.2, expected: 0 }, aq: { kwh: 0.36, expected: 0 } } }), groups))
-      .toBe('1.2 kWh less in the batteries · 0.4 kWh ahead for Aquarium')
-    // About nothing anywhere: no line at all.
-    expect(heldLine(fig(1, { held_by_group: { batteries: { kwh: 0.04, expected: 0 }, cp: { kwh: 0.04, expected: 0 } } }), groups)).toBeNull()
-    expect(heldLine(null)).toBeNull()
-  })
-
   it('shows whole euros on an axis that spans 2 € or more', () => {
     expect(eurTickFormat([0.1, 0.8, 1.9])).toBe('.2f')
     expect(eurTickFormat([-0.6, 1.4])).toBe(',.0f')
     expect(eurTickFormat([0, 12.5, null])).toBe(',.0f')
     expect(eurTickFormat([])).toBe('.2f')
-  })
-
-  it('names the largest negative share of a loss', () => {
-    const labels = { batteries: 'the batteries', cp: 'Car' }
-    expect(causeLine(fig(-2, { by_group: { batteries: -1.6, cp: -0.4, hp: 0.2 } }), labels))
-      .toBe('Mostly from the batteries: −1.60 €.')
-    expect(causeLine(fig(-0.5, { by_group: { power_charges: -0.5 } }), labels)).toBe('Mostly from Power charges: −0.50 €.')
-    expect(causeLine(fig(-0.05, { by_group: { batteries: -0.05 } }), labels)).toBeNull()  // about even
-    expect(causeLine(fig(1, { by_group: { batteries: -0.5 } }), labels)).toBeNull()      // ahead
   })
 })
 
