@@ -15,6 +15,11 @@ export type Look = 'measured' | 'intended' | 'plan' | 'outlook'
 /** Where a price comes from: paid, published day-ahead, or estimated. */
 export type PriceSource = 'actual' | 'day_ahead' | 'estimated'
 
+/** How the estimated prices were made: the learned price forecast, the mean
+ *  of the last week (until the forecast is fitted, or without one), or the
+ *  last day repeated. */
+export type PriceEstimate = 'spot_forecast' | 'spot_weekly_mean' | 'weekly_mean' | 'daily_repeat'
+
 /** The vertical axis a series is drawn on. */
 export type Axis = 'kw' | 'pct' | 'value' | 'price'
 
@@ -54,6 +59,10 @@ export interface Row {
   /** Import price (€/kWh). */
   price?: number | null
   price_source?: PriceSource | null
+  /** An estimated price of the learned price forecast: the range 8 of 10
+   *  real prices landed in (€/kWh). */
+  price_low?: number | null
+  price_high?: number | null
   /** The plan's reason and mode for the step. */
   reason?: string | null
   mode?: string | null
@@ -90,7 +99,7 @@ export interface TimelineData {
   /** The tariff the prices are of: the device's own when it is billed
    *  separately (a heat pump on its own tariff), else the default one;
    *  ``variable``: its price changes with time. */
-  tariff: { id: string | null, label: string | null, variable: boolean }
+  tariff: { id: string | null, label: string | null, variable: boolean, estimate?: PriceEstimate | null }
   /** A device kept between two thresholds: the band of its value. */
   band: { unit: string | null, bottom: number | null, top: number | null } | null
   /** The next charge target of the car (at the charger). */

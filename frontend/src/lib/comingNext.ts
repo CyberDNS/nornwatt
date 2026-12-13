@@ -1,0 +1,73 @@
+// What the plan changes next, across every device Nornwatt runs, in time
+// order: from the plan steps of /api/controllable, each change of what a
+// device does (a change of mode within charging or within discharging is
+// not one), in the same words as the next change on Home.
+import { deviceLink } from './deviceLinks'
+import { activity, changeText } from './deviceNow'
+import { fmt } from './format'
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+
+export interface Upcoming {
+  at: Date
+  deviceId: string
+  label: string
+  /** The device's page. */
+  to: string
+  /** What changes: "starts charging from the grid at 4 kW", "stops charging". */
+  text: string
+  /** Why the plan does it (the step's reason). */
+  reason: string | null
+}
+
+/** By default the next 24 hours, at most 10 changes. */
+export const COMING_HOURS = 24
+export const COMING_MAX = 10
+
+/** The power of a step in words: " at 4 kW" (nothing without power). */
+function atPower(kw: number | null | undefined): string {
+  const v = Math.abs(kw ?? 0)
+  if (v < 0.05) return ''
+  return ` at ${fmt(v, v < 10 ? 1 : 0)} kW`
+}
+
+/** Every change of one device's plan after *now* and before *until*. */
+function changesOf(d: any, now: Date, until: Date): Upcoming[] {
+  const steps: any[] = [...(d?.plan?.steps ?? [])]
+    .sort((a, b) => new Date(a.ts).getTime() - new Date(b.ts).getTime())
+  if (!steps.length) return []
+  const t = (s: any) => new Date(s.ts).getTime()
+  // The active step: the last one that has started; what the device does now.
+  let i = -1
+  while (i + 1 < steps.length && t(steps[i + 1]) <= now.getTime()) i++
+  let mode: string | null = i >= 0 ? steps[i].mode : (d.plan?.current_mode ?? null)
+  const out: Upcoming[] = []
+  for (i = Math.max(i + 1, 0); i < steps.length; i++) {
+    const s = steps[i]
+    if (t(s) >= until.getTime()) break
+    if (t(s) <= now.getTime() || activity(s.mode) === activity(mode)) continue
+    const starts = activity(s.mode) !== 'off'
+    out.push({
+      at: new Date(s.ts),
+      deviceId: d.vehicle_id ?? d.device_id,
+      label: d.label ?? d.device_id,
+      to: deviceLink({ device_id: d.vehicle_id ?? d.device_id, category: d.category }),
+      text: changeText(s.mode, mode) + (starts ? atPower(s.planned_kw) : ''),
+      reason: s.reason ?? null,
+    })
+    mode = s.mode
+  }
+  return out
+}
+
+/** The plan's changes of all *devices* (entries of /api/controllable) in
+ *  the next *hours*, in time order (devices by name within a step), the
+ *  first *max*; ``more``: how many more there are in that time. */
+export function comingNext(
+  devices: any[], now: Date = new Date(), hours = COMING_HOURS, max = COMING_MAX,
+): { items: Upcoming[], more: number } {
+  const until = new Date(now.getTime() + hours * 3_600_000)
+  const all = devices.flatMap(d => changesOf(d, now, until))
+    .sort((a, b) => a.at.getTime() - b.at.getTime() || a.label.localeCompare(b.label))
+  return { items: all.slice(0, max), more: Math.max(0, all.length - max) }
+}

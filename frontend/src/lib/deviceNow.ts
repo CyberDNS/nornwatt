@@ -71,6 +71,21 @@ function stopVerb(current: string | null | undefined): string {
   return 'goes idle'
 }
 
+/** What a device does in a plan mode (as the server's display_activity):
+ *  a change of mode within one of these is not a change. */
+export function activity(mode: string | null | undefined): 'charging' | 'giving' | 'running' | 'off' {
+  if (mode && CHARGING.includes(mode)) return 'charging'
+  if (mode && GIVING.includes(mode)) return 'giving'
+  return mode === 'run' ? 'running' : 'off'
+}
+
+/** A change of plan in words: "starts charging from the grid", "stops
+ *  charging", "goes idle" (from *before*, the mode it leaves). */
+export function changeText(mode: string | null | undefined, before: string | null | undefined): string {
+  const what = modeText(mode)
+  return what === 'idle' || activity(mode) === 'off' ? stopVerb(before) : `starts ${what}`
+}
+
 /** The plan's next change of a controllable entry: "starts charging from
  *  the grid 23:29 · in 6 h", "stops charging 20:29 · in 3 h", "goes idle
  *  20:29 · in 3 h" (a device that was not charging or discharging). */
@@ -78,9 +93,7 @@ export function nextChange(entry: any, now: Date = new Date()): string | null {
   const n = entry?.plan?.next_change
   if (!n || n.in_minutes == null) return null
   const at = fmtWhen(new Date(now.getTime() + n.in_minutes * 60_000), now)
-  const what = modeText(n.mode)
-  const verb = what === 'idle' ? stopVerb(entry?.plan?.current_mode) : `starts ${what}`
-  return `${verb} ${at} · ${inText(n.in_minutes)}`
+  return `${changeText(n.mode, entry?.plan?.current_mode)} ${at} · ${inText(n.in_minutes)}`
 }
 
 const W = 10

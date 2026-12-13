@@ -7,8 +7,12 @@ import { planVersion } from '../composables/useStatus.js'
 import { useTimelineView } from '../composables/useTimelineView'
 import { colorway, series } from '../lib/chartTheme'
 import { deviceLink } from '../lib/deviceLinks'
-import { buildLanes, laneChips, MAX_LANES, visibleLanes } from '../lib/timeline/build'
-import { COMBINED, houseLanes, housePrice, laneSeries, price, priceNote } from '../lib/timeline/series'
+import { buildLanes, isShown, laneChips, MAX_LANES, visibleLanes } from '../lib/timeline/build'
+import type { PlanGroup } from '../lib/timeline/series'
+import {
+  COMBINED, houseLanes, housePrice, laneSeries, planLanes, price, priceEstimateNote, priceNote, priceRange,
+} from '../lib/timeline/series'
+import { plotTime } from '../lib/plotTime'
 import PlotlyChart from './PlotlyChart.js'
 import InfoHint from './InfoHint.vue'
 import RangeButtons from './RangeButtons.vue'
@@ -20,17 +24,31 @@ import RangeButtons from './RangeButtons.vue'
 // device, the price once at the bottom.  The series come per device type
 // (lib/timeline/series); this is the frame around them.  `house`: the whole
 // house instead of devices (the Home page), its explanation behind an (i).
+// `plan`: the house split by group (the Plan page): the kinds of device the
+// installation has; it opens on the plan and its outlook, after a short
+// look back (its own range, not kept).
 interface Device { device_id: string, category?: string | null, label?: string | null }
-const props = withDefaults(defineProps<{ devices?: Device[], house?: boolean }>(), { devices: () => [], house: false })
+const props = withDefaults(defineProps<{ devices?: Device[], house?: boolean, plan?: PlanGroup[] | null }>(),
+  { devices: () => [], house: false, plan: null })
 
-interface Range { label: string, view: TimelineView, title: string }
+interface Range { label: string, view: TimelineView, title: string, focus?: boolean }
 const RANGES: Range[] = [
   { label: 'Short', view: 'short', title: 'The last 12 hours and the plan' },
   { label: 'Mid', view: 'mid', title: 'The last 7 days, the plan and the outlook' },
   { label: 'Long', view: 'long', title: 'Energy per day over the last 12 months' },
 ]
+/** The Plan page's own range first: the plan and its outlook after the last hours. */
+const PLAN_RANGE: Range = { label: 'Plan', view: 'mid', title: 'The last hours, the plan and the outlook', focus: true }
+const FOCUS_BACK_MS = 6 * 3_600_000
+const planMode = computed(() => props.plan != null)
+const ranges = computed(() => (planMode.value ? [PLAN_RANGE, ...RANGES] : RANGES))
+const houseMode = computed(() => props.house || planMode.value)
 
-const { view, setView } = useTimelineView()
+const shared = useTimelineView()
+// The Plan page keeps its range to itself; every other timeline shares one.
+const pageRange = ref<Range>(PLAN_RANGE)
+const view = computed<TimelineView>(() => (planMode.value ? pageRange.value.view : shared.view.value))
+const focus = computed(() => planMode.value && !!pageRange.value.focus)
 const ids = computed(() => props.devices.map(d => d.device_id))
 const isGroup = computed(() => ids.value.length > 1)
 const data = ref<GroupTimeline | null>(null)
@@ -45,11 +63,11 @@ let request = 0
 let timer: ReturnType<typeof setInterval> | undefined
 
 async function load(v: TimelineView = view.value) {
-  if (!ids.value.length && !props.house) return
+  if (!ids.value.length && !houseMode.value) return
   const mine = ++request
   pending.value = v
   try {
-    const resp = props.house
+    const resp = houseMode.value
       ? { group: null as unknown as TimelineData, devices: [await fetchHouseTimeline(v) as TimelineData] }
       : isGroup.value
       ? await fetchGroupTimeline(ids.value, v) as GroupTimeline
@@ -63,7 +81,8 @@ async function load(v: TimelineView = view.value) {
   loaded.value = true
 }
 function pick(r: Range) {
-  setView(r.view)
+  if (planMode.value) pageRange.value = r
+  else shared.setView(r.view)
 }
 onMounted(() => { load(); timer = setInterval(() => load(), 5 * 60_000) })
 onUnmounted(() => clearInterval(timer))
@@ -71,7 +90,9 @@ watch(view, v => load(v))
 watch(planVersion, () => load())
 watch(() => ids.value.join(','), () => { on.value = {}; data.value = null; loaded.value = false; load() })
 
-const active = computed(() => RANGES.find(r => r.view === (pending.value ?? view.value)) ?? RANGES[0])
+const active = computed(() => (planMode.value
+  ? pageRange.value
+  : RANGES.find(r => r.view === (pending.value ?? view.value)) ?? RANGES[0]))
 const shownView = computed(() => data.value?.devices[0]?.view ?? view.value)
 
 /** What the devices are together, when they are of one kind. */
@@ -87,16 +108,17 @@ const allLanes = computed<{ device: Lane[], combined: Lane | null, price: Price 
   const d = data.value
   if (!d) return { device: [], combined: null, price: null }
   const colors = series() as unknown as Record<string, string>
-  if (props.house) {
+  if (houseMode.value) {
     const t = d.devices[0]
     if (!t || t.device_id !== null) return { device: [], combined: null, price: null }
-    const lanes: Lane[] = houseLanes(t).map(l => ({
-      key: l.key, title: l.title, data: t, descriptors: l.descriptors, ctx: { category: null, colors, stack: true },
-      px: l.px[phone.value ? 1 : 0],
+    const specs = planMode.value ? planLanes(t, props.plan ?? []) : houseLanes(t)
+    const lanes: Lane[] = specs.map(l => ({
+      key: l.key, title: l.title, to: (l as { to?: string }).to ?? null, data: t, descriptors: l.descriptors,
+      ctx: { category: null, colors, stack: true }, px: l.px[phone.value ? 1 : 0],
     }))
     // The strip names the tariffs (a fixed one with its price).
     const priced = { ...t, tariff: { ...t.tariff, label: priceNote(t) || t.tariff.label } }
-    return { device: lanes, combined: null, price: { data: priced, descriptor: housePrice } }
+    return { device: lanes, combined: null, price: { data: priced, descriptor: housePrice, under: [priceRange] } }
   }
   const byId = new Map(d.devices.map(t => [t.device_id, t]))
   if (!isGroup.value) {
@@ -107,7 +129,7 @@ const allLanes = computed<{ device: Lane[], combined: Lane | null, price: Price 
       device: [{ key: dev.device_id, title: null, data: t, descriptors: laneSeries(dev.category),
         ctx: { category: dev.category ?? null, colors } }],
       combined: null,
-      price: { data: t, descriptor: price },
+      price: { data: t, descriptor: price, under: [priceRange] },
     }
   }
   // Each device keeps one colour, in the Combined lane and in its own.
@@ -124,28 +146,47 @@ const allLanes = computed<{ device: Lane[], combined: Lane | null, price: Price 
   // The devices stacked in their colours in the Combined lane.
   const combined: Lane = { key: 'combined', title: 'Combined', data: d.group, descriptors: COMBINED,
     ctx: { category: kind.value, colors, parts } }
-  return { device, combined, price: { data: d.group, descriptor: price } }
+  return { device, combined, price: { data: d.group, descriptor: price, under: [priceRange] } }
 })
-const lanes = computed<Lane[]>(() => {
+/** The lanes with their layers (for the chips); a lane none of whose series
+ *  is on is left out of the chart (the Plan page's solar and grid). */
+const chipLanes = computed<Lane[]>(() => {
   const { device, combined } = allLanes.value
-  if (props.house) return device
+  if (houseMode.value) return device
   const open = visibleLanes(device, showAll.value)
   return combined ? [combined, ...open] : open
 })
+const lanes = computed<Lane[]>(() => chipLanes.value.filter(l => l.descriptors.some(d => isShown(d, l.data, on.value))))
 const hidden = computed(() => allLanes.value.device.length - (lanes.value.length - (allLanes.value.combined ? 1 : 0)))
 
-const chart = computed(() => (lanes.value.length
-  ? buildLanes(lanes.value, allLanes.value.price, on.value, series() as unknown as Record<string, string>,
-      props.house && phone.value ? { stripPx: 50 } : {})
-  : null))
-const layerChips = computed(() => (lanes.value.length ? laneChips(lanes.value, allLanes.value.price, on.value) : []))
+const chart = computed(() => {
+  if (!lanes.value.length) return null
+  const built = buildLanes(lanes.value, allLanes.value.price, on.value, series() as unknown as Record<string, string>,
+    houseMode.value && phone.value ? { stripPx: 50 } : {})
+  const d = lanes.value[0].data
+  // The plan in focus: from a few hours back to the end of the outlook
+  // (double-click shows the whole week).
+  if (focus.value && d.view === 'mid') {
+    const from = Math.max(new Date(d.start).getTime(), new Date(d.now).getTime() - FOCUS_BACK_MS)
+    const xaxis = built.layout.xaxis as Record<string, unknown>
+    built.layout.xaxis = { ...xaxis, range: [plotTime(new Date(from).toISOString()), plotTime(d.end)] }
+    // The few hours back leave no room for "measured" and "now" next to the
+    // first lane's title: the line and "plan" after it say where now is.
+    const annotations = (built.layout.annotations ?? []) as { text?: string }[]
+    built.layout.annotations = annotations.filter(a => a.text !== 'now' && a.text !== 'measured')
+  }
+  return built
+})
+const layerChips = computed(() => (chipLanes.value.length ? laneChips(chipLanes.value, allLanes.value.price, on.value) : []))
 function toggle(key: string) {
   on.value = { ...on.value, [key]: !(layerChips.value.find(c => c.key === key)?.on) }
 }
 
 const hasPrice = computed(() => chart.value?.shown.some(d => d.axis === 'price') ?? false)
 const height = computed(() => `${chart.value?.height ?? 290}px`)
-const primary = computed<TimelineData | null>(() => (isGroup.value && !props.house ? data.value?.group : data.value?.devices[0]) ?? null)
+const primary = computed<TimelineData | null>(() => (isGroup.value && !houseMode.value ? data.value?.group : data.value?.devices[0]) ?? null)
+/** How the estimated prices were made, when the strip shows some. */
+const estimateNote = computed(() => (hasPrice.value && primary.value ? priceEstimateNote(primary.value) : ''))
 const hasOutlook = computed(() => primary.value?.segments.some(s => s.kind === 'outlook') ?? false)
 const derived = computed(() => data.value?.devices.some(t => t.derived) ?? false)
 /** A device only measured counts ahead with its expected consumption. */
@@ -162,12 +203,19 @@ const stepHint = computed(() => {
 
 <template>
   <div
-    class="full panel device-timeline" :data-testid="house ? 'house-timeline' : 'device-timeline'" :data-view="shownView"
+    class="full panel device-timeline" :data-testid="planMode ? 'plan-timeline' : houseMode ? 'house-timeline' : 'device-timeline'" :data-view="shownView"
     :data-lanes="lanes.map(l => l.key).join(',')" :data-price="hasPrice ? 'shown' : 'hidden'"
   >
     <div class="panel-head">
       <slot name="title"><h3>Timeline</h3></slot>
-      <InfoHint v-if="house" label="About this chart" data-testid="house-timeline-hint">
+      <InfoHint v-if="planMode" label="About this chart" data-testid="house-timeline-hint">
+        What the house does by group: the household with solar as a line over it, the batteries (charging up,
+        discharging down, the level on the right), the cars and heating and cooling, each in a lane of its own; a
+        lane's title opens its page. Full colour: measured · lighter: plan<template v-if="hasOutlook"> ·
+        lightest: outlook, on estimated prices</template>. {{ stepHint }} The price strip shows the import price.
+        Drag to move in time, pinch or Ctrl + scroll to zoom, double-click to see everything.
+      </InfoHint>
+      <InfoHint v-else-if="houseMode" label="About this chart" data-testid="house-timeline-hint">
         Consumption, stacked by what it is for, with solar as a line over it: the part under the line is what solar
         covers. The house takes solar first; what solar has left charges the batteries (the Battery lane, charging up,
         discharging down, the level on the right) or goes to the grid. Full colour: measured · lighter: plan<template v-if="hasOutlook"> ·
@@ -176,9 +224,9 @@ const stepHint = computed(() => {
         double-click to see everything.
       </InfoHint>
       <span class="ev-actions-spacer" />
-      <RangeButtons :ranges="RANGES" :active="active" @pick="pick" />
+      <RangeButtons :ranges="ranges" :active="active" @pick="pick" />
     </div>
-    <div v-if="layerChips.length || (!house && allLanes.device.length > MAX_LANES)" class="timeline-chips" role="group" aria-label="Layers">
+    <div v-if="layerChips.length || (!houseMode && allLanes.device.length > MAX_LANES)" class="timeline-chips" role="group" aria-label="Layers">
       <button
         v-for="c in layerChips" :key="c.key" type="button"
         :class="['timeline-chip', c.on ? 'on' : '']" :aria-pressed="c.on" :data-testid="'timeline-chip-' + c.key"
@@ -187,7 +235,7 @@ const stepHint = computed(() => {
         {{ c.label }}
       </button>
       <button
-        v-if="!house && allLanes.device.length > MAX_LANES" type="button" class="timeline-chip timeline-lanes"
+        v-if="!houseMode && allLanes.device.length > MAX_LANES" type="button" class="timeline-chip timeline-lanes"
         :aria-pressed="showAll" data-testid="timeline-show-all" @click="showAll = !showAll"
       >
         {{ showAll ? `Show the ${MAX_LANES} largest` : `Show all ${allLanes.device.length} devices` }}
@@ -211,7 +259,8 @@ const stepHint = computed(() => {
         consumers with their own meter, per hour, from Home Assistant.
       </template>
     </p>
-    <p v-if="!house" class="chart-hint">
+    <p v-if="estimateNote" class="chart-hint" data-testid="timeline-price-note">{{ estimateNote }}</p>
+    <p v-if="!houseMode" class="chart-hint">
       <template v-if="shownView !== 'long'">
         Full colour: measured · lighter: plan<template v-if="hasOutlook"> · lightest: outlook, on estimated prices</template>.
       </template>

@@ -55,11 +55,12 @@ const ref = (n: number) => (n === 1 ? 'y' : `y${n}`)
 const key = (n: number) => (n === 1 ? 'yaxis' : `yaxis${n}`)
 
 /** Whether a series is shown in a lane: it has data and is on. */
-function isShown(d: SeriesDescriptor, data: TimelineData, on: Record<string, boolean>): boolean {
+export function isShown(d: SeriesDescriptor, data: TimelineData, on: Record<string, boolean>): boolean {
   return d.available(data) && (d.always || (on[d.key] ?? d.defaultOn(data)))
 }
 
-export interface Price { data: TimelineData, descriptor: SeriesDescriptor }
+/** The price strip: its price and the layers drawn under it (its range). */
+export interface Price { data: TimelineData, descriptor: SeriesDescriptor, under?: SeriesDescriptor[] }
 
 export interface Chip { key: string, label: string, on: boolean }
 
@@ -72,7 +73,10 @@ export function laneChips(lanes: Lane[], price: Price | null, on: Record<string,
     out.set(d.key, { key: d.key, label: d.label, on: on[d.key] ?? d.defaultOn(data) })
   }
   for (const lane of lanes) for (const d of lane.descriptors) add(d, lane.data)
-  if (price) add(price.descriptor, price.data)
+  if (price) {
+    add(price.descriptor, price.data)
+    for (const d of price.under ?? []) add(d, price.data)
+  }
   return [...out.values()]
 }
 
@@ -92,7 +96,7 @@ const DAY_MS = 86_400_000
 const TICKS: Record<TimelineData['view'], Record<string, unknown>> = {
   short: { tickangle: 0, tickformat: '%H:%M<br>%a' },
   mid: { tickangle: 0, tickformatstops: [
-    { dtickrange: [null, DAY_MS], value: '%H:%M<br>%a %d.%m.' },
+    { dtickrange: [null, DAY_MS - 1], value: '%H:%M<br>%a %d.%m.' },
     { dtickrange: [DAY_MS, null], value: '%a<br>%d.%m.' },
   ] },
   long: { dtick: 'M1', tick0: '2000-01-01', tickformat: '%b<br>%Y', tickangle: 0 },
@@ -203,7 +207,12 @@ export function buildLanes(
   })
 
   if (hasPrice) {
-    for (const t of price!.descriptor.build(price!.data, { category: null, colors })) {
+    const ctx = { category: null, colors }
+    for (const d of (price!.under ?? []).filter(u => isShown(u, price!.data, on))) {
+      for (const t of d.build(price!.data, ctx)) traces.push({ ...t, yaxis: ref(priceAxis) })
+      shown.push(d)
+    }
+    for (const t of price!.descriptor.build(price!.data, ctx)) {
       traces.push({ ...t, yaxis: ref(priceAxis) })
     }
     shown.push(price!.descriptor)

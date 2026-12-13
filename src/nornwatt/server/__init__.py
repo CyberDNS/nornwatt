@@ -2493,6 +2493,13 @@ class Application:
         if primary_prices:
             forecasts[ForecastQuantity.PRICE] = primary_prices
         self._last_price_estimated_by_ts = price_estimated_by_ts
+        # How the plan's estimated prices were made and their range, per
+        # tariff, over plan and outlook (the timeline shows them; estimating
+        # again for a shorter horizon later must not cut them).
+        self._plan_price_estimates = (
+            dict(getattr(self, "_price_estimate_source", {})),
+            {k: dict(v) for k, v in getattr(self, "_price_estimate_band", {}).items()},
+        )
         # Only a spot price forecast says something about the days after the
         # plan; a repeated day or the last week's mean does not (no outlook).
         primary_key = self._cfg.default_tariff_id or ""

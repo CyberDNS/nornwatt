@@ -1,0 +1,50 @@
+import { describe, expect, it } from 'vitest'
+import { comingNext } from './comingNext'
+
+const NOW = new Date('2026-12-08T12:05:00Z')
+const at = (h: number) => new Date(Date.UTC(2026, 11, 8, 12) + h * 3_600_000).toISOString()
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+function device(id: string, steps: [number, string, number?, string?][], extra: Record<string, any> = {}) {
+  return { device_id: id, label: id, category: 'battery', ...extra,
+    plan: { current_mode: steps[0][1], steps: steps.map(([h, mode, kw, reason]) => ({ ts: at(h), mode, planned_kw: kw ?? 0, reason: reason ?? null })) } }
+}
+
+describe('coming next', () => {
+  it('lists every change of all devices in time order, with what changes and why', () => {
+    const { items, more } = comingNext([
+      device('Battery', [[0, 'idle'], [2, 'charge_from_pv', 3, 'Solar surplus'], [3, 'charge_from_pv', 2.5], [5, 'idle'], [8, 'discharge', -1.5]]),
+      device('Car', [[0, 'idle'], [4, 'charge_from_grid', 11, 'Cheapest hours']], { category: 'vehicle', vehicle_id: 'car1', device_id: 'car1' }),
+    ], NOW)
+    // A change of mode within charging is not a change.
+    expect(items.map(i => [i.label, i.text])).toEqual([
+      ['Battery', 'starts charging from solar at 3.0 kW'],
+      ['Car', 'starts charging from the grid at 11 kW'],
+      ['Battery', 'stops charging'],
+      ['Battery', 'starts discharging at 1.5 kW'],
+    ])
+    expect(items[0].reason).toBe('Solar surplus')
+    expect(items[0].at.toISOString()).toBe(at(2))
+    expect(items[1].to).toBe('/cars/car1')
+    expect(items[0].to).toBe('/devices/Battery')
+    expect(more).toBe(0)
+  })
+
+  it('leaves out what has started and what is beyond the hours', () => {
+    const { items } = comingNext([device('Battery', [[-1, 'charge_from_grid', 2], [1, 'idle'], [30, 'discharge', -1]])], NOW)
+    expect(items.map(i => i.text)).toEqual(['stops charging'])
+  })
+
+  it('keeps the first ones and counts the rest', () => {
+    const steps: [number, string, number?][] = [[0, 'idle']]
+    for (let h = 1; h < 20; h++) steps.push([h, h % 2 ? 'run' : 'idle', 1])
+    const { items, more } = comingNext([device('Heat pump', steps, { category: 'thermal_load' })], NOW, 24, 10)
+    expect(items).toHaveLength(10)
+    expect(more).toBe(9)
+  })
+
+  it('has nothing when nothing changes', () => {
+    expect(comingNext([device('Battery', [[0, 'idle'], [3, 'idle']])], NOW).items).toEqual([])
+    expect(comingNext([], NOW).items).toEqual([])
+  })
+})

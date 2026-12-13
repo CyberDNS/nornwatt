@@ -447,7 +447,7 @@ async def test_a_separately_billed_consumer_shows_its_own_tariffs_price(app) -> 
     ])
 
     t = await build_timeline(app, "tv", "short", NOW)
-    assert t["tariff"] == {"id": "hp", "label": "Heat pump", "variable": True}
+    assert t["tariff"] == {"id": "hp", "label": "Heat pump", "variable": True, "estimate": None}
     # Its own tariff's prices, not what the house paid on the default one.
     assert {r["price"] for r in seg(t, "past")["rows"] if r["price"] is not None} == {0.11}
     plan = seg(t, "plan")["rows"]
@@ -737,3 +737,61 @@ def test_planned_soc_at_the_deadline() -> None:
     assert planned_soc_at(plan, "other", at) is None
     assert planned_soc_at(plan, "wb", PLAN_START + timedelta(hours=9)) is None  # plan ends before
     assert planned_soc_at(None, "wb", at) is None
+
+
+def _learned_band(app, source: str = "spot_forecast") -> None:
+    """The plan's prices from 14:00 on estimated by *source*, with a band
+    0.05 below and above per hour (as the learned price forecast leaves it)."""
+    band = {PLAN_START + timedelta(hours=h): (0.10 + 0.01 * h, 0.20 + 0.01 * h) for h in range(2, 12)}
+    app._plan_price_estimates = ({"spot": source}, {"spot": band} if source == "spot_forecast" else {})
+
+
+async def test_the_band_only_where_the_learned_forecast_estimated_the_price(app) -> None:
+    _learned_band(app)
+    mid = await build_timeline(app, "bat", "mid", NOW)
+    assert mid["tariff"]["estimate"] == "spot_forecast"
+    plan = seg(mid, "plan")["rows"]
+    # Published prices have no band; estimated ones the band of their hour.
+    assert [("price_low" in r, "price_high" in r) for r in plan[:2]] == [(False, False)] * 2
+    assert (plan[2]["price_low"], plan[2]["price_high"]) == (0.12, 0.22)
+    assert all("price_low" in r for r in plan[2:])
+    first = seg(mid, "outlook")["rows"][0]
+    assert (first["price_low"], first["price_high"]) == (0.16, 0.26)    # 18:00
+    # No band in the past.
+    assert not any("price_low" in r for r in seg(mid, "past")["rows"])
+    # Short view: each 15-minute step in its hour's band.
+    short = seg(await build_timeline(app, "bat", "short", NOW), "plan")["rows"]
+    assert short[8]["price_low"] == 0.12 and "price_low" not in short[7]
+
+
+@pytest.mark.parametrize("source", ["weekly_mean", "daily_repeat", "spot_weekly_mean"])
+async def test_no_band_without_a_learned_forecast(app, source) -> None:
+    _learned_band(app, source)
+    mid = await build_timeline(app, "bat", "mid", NOW)
+    assert mid["tariff"]["estimate"] == source
+    assert not any("price_low" in r for s in mid["segments"] for r in s["rows"])
+
+
+async def test_no_estimate_named_without_estimated_prices(app) -> None:
+    _learned_band(app)
+    app._last_price_estimated_by_ts = {}
+    app._display_plan = EnergyPlan(created_at=PLAN_START, step_minutes=15, intents=_plan().intents,
+                                   flows=_plan().flows, outlook=[])
+    t = await build_timeline(app, "bat", "mid", NOW)
+    assert t["tariff"]["estimate"] is None
+    assert not any("price_low" in r for s in t["segments"] for r in s["rows"])
+
+
+async def test_the_group_and_the_house_carry_the_band(app) -> None:
+    _learned_band(app)
+    out = await build_group_timeline(app, ["bat", "aq"], "mid", NOW)
+    group = out["group"]
+    assert group["tariff"]["estimate"] == "spot_forecast"
+    assert seg(group, "plan")["rows"][2]["price_low"] == 0.12
+    # The devices of a group come without the price.
+    assert all(t["tariff"]["estimate"] is None for t in out["devices"])
+    assert not any("price_low" in r for t in out["devices"] for s in t["segments"] for r in s["rows"])
+    house = await _house(app, "mid")
+    assert house["tariff"]["estimate"] == "spot_forecast"
+    assert seg(house, "plan")["rows"][2]["price_high"] == 0.22
+    assert seg(house, "outlook")["rows"][0]["price_low"] == 0.16

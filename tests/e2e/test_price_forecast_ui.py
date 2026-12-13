@@ -5,11 +5,9 @@ Serves the real frontend with mocked API answers:
 * the Learning page lists the price forecast like every other model, with
   its accuracy and status, and the row opens its page: the estimates and how
   far off it was per day after the published ones, measured against the
-  prices published later and next to repeating the last day;
-* the plan's price chart says how the dotted prices were estimated and draws
-  the range most errors stayed in;
-* the plan shows its outlook (#110): what it expects to do in the days after
-  it, on the estimated prices.
+  prices published later and next to repeating the last day.
+
+The range on the timeline of the plan and the house: test_plan_page.
 
 Needs the built frontend and Playwright with Chromium (see test_savings_ranges).
 """
@@ -94,29 +92,7 @@ def forecast() -> dict:
     }
 
 
-def outlook() -> list[dict]:
-    """Three days after the plan in hourly steps: a car charging in the
-    cheap night of the second day, the battery filled before an expensive day."""
-    start = NOW + timedelta(hours=48)
-    flows = []
-    for h in range(72):
-        t = start + timedelta(hours=h)
-        night = t.hour < 5
-        car = 11.0 if night and 24 <= h < 48 else 0.0
-        battery = 2.0 if night else -0.8 if 17 <= t.hour < 21 else 0.0
-        load = 0.6
-        flows.append({
-            "timestep": t.isoformat(), "hours": 1.0, "pv_kw": 0.0,
-            "grid_import_kw": max(0.0, load + car + battery), "grid_export_kw": 0.0,
-            "load_kw": load, "storage_kw": battery, "stored_kwh": {"bat": 5.0},
-            "ev_kw": {"cp": car} if car else {}, "secondary_kw": [], "secondary_prices": [],
-            "import_price": 0.30 + _price(t.hour * 4) / 1000 * 0.9, "export_price": 0.08,
-            "marginal_price_eur_per_kwh": None,
-        })
-    return flows
-
-
-STATE: dict = {"learned": learned(), "refits": 0, "outlook": []}
+STATE: dict = {"learned": learned(), "refits": 0}
 
 
 def _answer(path: str, query: dict | None = None) -> object:
@@ -131,7 +107,7 @@ def _answer(path: str, query: dict | None = None) -> object:
     if path == "/api/forecast":
         return forecast()
     if path == "/api/plan":
-        return {"timestamps": [], "intents": [], "devices": {}, "outlook": STATE["outlook"]}
+        return {"timestamps": [], "intents": [], "devices": {}, "outlook": []}
     if path == "/api/controllable":
         return {"devices": []}
     if path in ("/api/vehicles", "/api/chargers", "/api/ledger"):
@@ -143,7 +119,7 @@ def _answer(path: str, query: dict | None = None) -> object:
 def server():
     if not (FRONTEND / "index.html").exists():
         pytest.skip("frontend not built (npm run build in frontend/)")
-    STATE.update(learned=learned(), refits=0, outlook=[])
+    STATE.update(learned=learned(), refits=0)
 
     class Handler(http.server.SimpleHTTPRequestHandler):
         def log_message(self, *args) -> None:  # quiet
@@ -242,40 +218,4 @@ def test_until_days_are_scored_it_shows_the_training_error_and_the_weekly_mean(s
     panel = page.get_by_test_id("price-learning")
     expect(panel.locator(".pill").first).to_have_text("Learning, history is being fetched")
     expect(panel).to_contain_text("Until the model is fitted")
-    assert page.errors == []
-
-
-def test_the_plan_says_how_prices_were_estimated_and_draws_the_band(server, page) -> None:  # noqa: F811
-    expect = sync_api.expect
-    page.goto(f"{server}/#/plan")
-    prices = page.locator(".panel", has_text="Electricity prices")
-    expect(prices).to_contain_text("estimated by the learned price forecast; 8 of 10 of its estimates "
-                                   "landed inside the shaded range")
-    expect(prices.locator(".legendtext")).to_have_count(3)
-    # The band: an area filled down to the low edge.
-    expect(prices.locator(".js-plotly-plot .fills path")).not_to_have_count(0)
-    assert page.errors == []
-
-
-def test_the_plan_shows_its_outlook(server, page) -> None:  # noqa: F811
-    expect = sync_api.expect
-    page.goto(f"{server}/#/plan")
-    # Without a price forecast that reaches further there is no outlook.
-    expect(page.locator(".panel", has_text="Electricity prices")).to_be_visible()
-    expect(page.get_by_test_id("plan-outlook")).to_have_count(0)
-
-    STATE["outlook"] = outlook()
-    page.reload()
-    panel = page.get_by_test_id("plan-outlook")
-    first = (NOW + timedelta(hours=48)).strftime("%A")
-    last = (NOW + timedelta(hours=119)).strftime("%A")
-    expect(panel.locator("h2")).to_have_text(f"Outlook: {first} to {last}")
-    expect(panel).to_contain_text("every new plan decides these days again")
-    legend = panel.locator(".legendtext")
-    assert sorted(legend.all_text_contents()) == [
-        "Cars", "From the batteries", "From the grid", "House", "Import price, estimated",
-        "Into the batteries", "Solar",
-    ]
-    # One bar per step and series that has a value: the car charges in 5 hours.
-    expect(panel.locator(".js-plotly-plot .trace.bars").nth(4).locator(".point path")).to_have_count(72)
     assert page.errors == []

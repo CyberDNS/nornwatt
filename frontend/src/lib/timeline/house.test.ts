@@ -1,7 +1,7 @@
 import type { Row, TimelineData } from './types'
 import { describe, expect, it } from 'vitest'
-import { buildLanes } from './build'
-import { houseLanes, housePrice, priceNote, stackTraces, housePart } from './series'
+import { buildLanes, laneChips } from './build'
+import { houseLanes, housePrice, planLanes, priceEstimateNote, priceNote, priceRange, stackTraces, housePart } from './series'
 
 const COLORS = {
   solar: '#b86e00', battery: '#2a78d6', import: '#e34948', export: '#e87ba4', home: '#6250d6',
@@ -76,5 +76,73 @@ describe('house lanes', () => {
     expect(housePrice.build(d, { category: null, colors: COLORS }).map(t => t.name)).not.toContain('Heat pump')
     const moving = house([{ prices: { hp: 0.1 } }, { prices: { hp: 0.3 } }], { tariffs: d.tariffs })
     expect(housePrice.build(moving, { category: null, colors: COLORS }).map(t => t.name)).toContain('Heat pump')
+  })
+})
+
+describe('plan lanes', () => {
+  const plain = house([{}, {}], { columns: ['household_kw', 'import_kw', 'price'] })
+  const keysOf = (d: TimelineData, groups: Parameters<typeof planLanes>[1] = []) =>
+    planLanes(d, groups).map(l => l.key)
+
+  it('has a lane per kind of device the house has, even when it does nothing', () => {
+    expect(keysOf(plain)).toEqual(['household'])
+    expect(keysOf(plain, ['battery', 'heating'])).toEqual(['household', 'battery', 'heating'])
+    expect(keysOf(plain, ['battery', 'cars', 'heating'])).toEqual(['household', 'battery', 'cars', 'heating'])
+  })
+
+  it('also has a lane for a kind that has data', () => {
+    const car = house([{ mobility_kw: 11 }, {}], { columns: ['household_kw', 'mobility_kw', 'import_kw', 'price'] })
+    expect(keysOf(car)).toEqual(['household', 'cars'])
+  })
+
+  it('counts nothing twice: the household lane has only the household', () => {
+    const d = house([{ household_kw: 1, heating_cooling_kw: 2, mobility_kw: 11, battery_kw: 3, solar_kw: 4 }, {}])
+    const [household] = planLanes(d, ['battery', 'cars', 'heating'])
+    const traces = household.descriptors.find(s => s.key === 'household')!.build(d, { category: null, colors: COLORS })
+    expect(traces.map(t => t.name)).toEqual(['Household'])
+  })
+
+  it('links a group lane to its page', () => {
+    expect(planLanes(plain, ['cars'])[1].to).toBe('/cars')
+  })
+})
+
+describe('price range', () => {
+  const estimated = (r: Partial<Row>) => ({ price_source: 'estimated' as const, ...r })
+  const ranged = house([{}, estimated({ price_low: 0.15, price_high: 0.25 }), estimated({ price_low: 0.16, price_high: 0.26 })],
+    { tariff: { id: 'spot', label: 'Spot', variable: true, estimate: 'spot_forecast' } })
+  const ctx = { category: null, colors: COLORS }
+
+  it('shades where the learned forecast estimated the price: low and high, filled between', () => {
+    expect(priceRange.available(ranged)).toBe(true)
+    const traces = priceRange.build(ranged, ctx)
+    expect(traces).toHaveLength(2)
+    // A step per row, in ct/kWh.
+    expect((traces[0].y as number[]).map(v => Math.round(v))).toEqual([15, 15, 16, 16])
+    expect(traces[1].fill).toBe('tonexty')
+  })
+
+  it('has nothing without a learned forecast', () => {
+    const plain = house([{}, estimated({}), estimated({})], { tariff: { id: 'spot', label: 'Spot', variable: true, estimate: 'weekly_mean' } })
+    expect(priceRange.available(plain)).toBe(false)
+    expect(laneChips([], { data: plain, descriptor: housePrice, under: [priceRange] }, {}).map(c => c.key)).not.toContain('price_range')
+  })
+
+  it('is a layer that switches off', () => {
+    const lanes = houseLanes(ranged).map(l => ({ key: l.key, title: l.title, data: ranged, descriptors: l.descriptors, ctx }))
+    const price = { data: ranged, descriptor: housePrice, under: [priceRange] }
+    expect(laneChips(lanes, price, {}).find(c => c.key === 'price_range')?.on).toBe(true)
+    const on = buildLanes(lanes, price, {}, COLORS).traces.filter(t => t.fill === 'tonexty')
+    const off = buildLanes(lanes, price, { price_range: false }, COLORS).traces.filter(t => t.fill === 'tonexty')
+    expect(on.length).toBeGreaterThan(off.length)
+  })
+
+  it('says how the dotted prices were estimated, in the words of the forecast', () => {
+    expect(priceEstimateNote(ranged)).toContain('8 of 10 of its estimates landed inside the shaded range')
+    const mean = house([{}, estimated({})], { tariff: { id: 'spot', label: 'Spot', variable: true, estimate: 'weekly_mean' } })
+    expect(priceEstimateNote(mean)).toContain('mean of the last week')
+    const unranged = house([{}, estimated({})], { tariff: { id: 'spot', label: 'Spot', variable: true, estimate: 'spot_forecast' } })
+    expect(priceEstimateNote(unranged)).toBe('Dotted: estimated by the learned price forecast.')
+    expect(priceEstimateNote(house([{}, {}]))).toBe('')
   })
 })
