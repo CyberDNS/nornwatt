@@ -35,6 +35,10 @@ const timelineDevices = computed(() => live.value.map(d => ({ device_id: d.devic
 /** The devices Nornwatt plans: only they can have saved something. */
 const run = computed(() => live.value.filter(d => controlLevel(d) !== 'measured'))
 
+const savedMembers = computed(() => run.value.map(d => ({
+  id: d.device_id, label: d.label ?? d.device_id, to: deviceLink(d) + '#saved', anchor: 'saved-' + d.device_id,
+})))
+
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const controllable = ref<any[]>([])
 const loaded = ref(false)
@@ -112,10 +116,7 @@ const empty = computed(() => loaded.value && status.value != null && !live.value
       </TimeSection>
 
       <TimeSection when="past" :hint="run.length ? words.past : 'what they consumed'">
-        <DeviceSavings
-          v-for="d in run" :key="d.device_id" :group="d.device_id" :anchor="'saved-' + d.device_id"
-          :title="(d.label ?? d.device_id) + ': what it saved'"
-        />
+        <DeviceSavings v-if="run.length" :members="savedMembers" />
         <p v-if="!run.length" class="section-note" data-testid="purpose-savings-none">
           <b>What they saved:</b> Nornwatt only measures these devices. It decides nothing here, so there is nothing it
           could have saved.

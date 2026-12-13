@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { changeBars, eurTickFormat, hourlyFor, LANES, nowLabel, savedWords, splitAtZero } from './index'
+import { changeBars, eurTickFormat, figureWords, hourlyFor, LANES, nowLabel, savedWords, splitAtZero } from './index'
 
 describe('the saved figure in words', () => {
   it('reads about even within 10 cents', () => {
@@ -53,5 +53,14 @@ describe('the change bars', () => {
   it('split the line at zero', () => {
     expect(splitAtZero([0, 10, 20], [1, -1, -2])).toEqual({
       x: [0, 5, 10, 20], above: [1, 0, null, null], below: [null, 0, -1, -2] })
+  })
+})
+
+describe('a figure in a table cell or a row of figures', () => {
+  it('shows the amount, not a phrase, within 10 cents', () => {
+    expect(figureWords(0.04)).toEqual({ text: '0.04 €', tone: 'even' })
+    expect(figureWords(-0.1).tone).toBe('even')
+    expect(figureWords(1.234)).toEqual(savedWords(1.234))
+    expect(figureWords(null).text).toBe('—')
   })
 })

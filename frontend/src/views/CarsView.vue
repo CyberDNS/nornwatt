@@ -22,8 +22,11 @@ const plans = computed(() => cars.value.map(c => planOf(c.vehicle_id)).filter(Bo
 const saved = computed(() => cars.value
   .map(c => ({ car: c, group: chargers.value.find((ch: any) => ch.default_vehicle === c.vehicle_id)?.charger_id ?? null }))
   .filter(s => s.group))
-const timelineDevices = computed(() => cars.value.map(c => ({ device_id: c.vehicle_id, category: 'vehicle', label: c.label })))
 const carLink = (id: string) => '/cars/' + encodeURIComponent(id)
+const savedMembers = computed(() => saved.value.map(s => ({
+  id: s.group, label: s.car.label ?? s.car.vehicle_id, to: carLink(s.car.vehicle_id) + '#saved', anchor: 'saved-' + s.car.vehicle_id,
+})))
+const timelineDevices = computed(() => cars.value.map(c => ({ device_id: c.vehicle_id, category: 'vehicle', label: c.label })))
 </script>
 
 <template>
@@ -51,10 +54,7 @@ const carLink = (id: string) => '/cars/' + encodeURIComponent(id)
       </TimeSection>
 
       <TimeSection when="past" hint="what charging at the right time saved">
-        <DeviceSavings
-          v-for="s in saved" :key="s.car.vehicle_id" :group="s.group" :title="(s.car.label ?? s.car.vehicle_id) + ': what it saved'"
-          :anchor="'saved-' + s.car.vehicle_id"
-        />
+        <DeviceSavings v-if="saved.length" :members="savedMembers" />
         <p v-if="!saved.length" class="section-note">
           Savings are kept per charger, under its default car. No charger has a default car yet.
         </p>
