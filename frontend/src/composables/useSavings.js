@@ -1,287 +1,49 @@
 import { ref, computed } from 'vue'
 import { fetchSavingsDays } from '../api.js'
-import { series } from '../lib/chartTheme.ts'
-import { fmtEur } from '../lib/format.ts'
 
-// Savings against a simulated uncontrolled house (see core/savings.py).
-// All values in €.
+// The saved figures against a simulated uncontrolled house (see
+// core/savings.py): today, the last 3 and 7 days in total and per group
+// (the batteries together, each car, each controlled device), the groups
+// themselves and the totals (battery wear).  Used by the Savings page and by
+// the "What it saved" section of a device page; the chart is SavingsTimeline.
 
-// Series colours of the theme (styles/main.css), read when a chart is built.
-function colors() {
-  const c = series()
-  return {
-    saving: c.saving, loss: c.import, uncontrolled: c.neutral, real: c.battery,
-    car: c.car, price: c.solar, device: c.home,
-  }
-}
-
-const HOUR_MS = 3600000
-const DAY_MS  = 24 * HOUR_MS
-
-// Local calendar days, today included; the server picks the bar size from
-// the length.
 const RANGES = [
-  { days: 1,   label: 'Today', tick: { dtick: 3 * HOUR_MS, tickformat: '%H:%M' } },
-  { days: 3,   label: '3 d',  tick: { dtick: 12 * HOUR_MS, tickformat: '%d.%m. %H:%M' } },
-  { days: 7,   label: '7 d',  tick: { dtick: DAY_MS, tickformat: '%d.%m.' } },
-  { days: 30,  label: '30 d', tick: { dtick: DAY_MS, tickformat: '%d.%m.' } },
-  { days: 90,  label: '90 d', tick: { dtick: 7 * DAY_MS, tickformat: '%d.%m.' } },
-  { days: 365, label: '1 y',  tick: { dtick: 'M1', tickformat: '%b %y' } },
+  { days: 1, label: 'Today' },
+  { days: 3, label: '3 d' },
+  { days: 7, label: '7 d' },
+  { days: 30, label: '30 d' },
+  { days: 90, label: '90 d' },
+  { days: 365, label: '1 y' },
 ]
 
-const BUCKET_LABEL = { hour: 'hour', day: 'day', week: 'week' }
-
-const eur = fmtEur
-
-function kwh(v) {
-  return v == null ? '—' : v.toFixed(1) + ' kWh'
-}
-
-// Plotly date axes ignore UTC offsets: give them local wall-clock time.
-function localX(iso) {
-  const d = new Date(iso)
-  const p = n => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
-}
-
-function cumulative(values) {
-  let acc = 0
-  return values.map(v => (acc += v))
-}
-
-// Everything the savings need for one range of days: the totals, the saved
-// figures (today, 3 and 7 days), the days, and one panel per controlled group
-// (the batteries together, each car, each controlled device).  Used by the
-// Savings page and by the "What it saved" section of a device page.  The
-// Savings page's chart is SavingsTimeline.
-export function useSavings(initial = RANGES[0]) {
-  const range  = ref(initial)
-  const data   = ref(null)
+export function useSavings(initial = RANGES[2]) {
+  const range = ref(initial)
+  const data = ref(null)
   const loaded = ref(false)
-  const error  = ref(null)
-
-  // Range and data change together, so the charts render once per switch
-  // (the new tick settings never meet the old data).
-  const pending = ref(null)   // range clicked, data still loading
+  const error = ref(null)
   let request = 0
-  async function load(r) {
+  async function load(r = range.value) {
     const mine = ++request
-    pending.value = r
     try {
       const resp = await fetchSavingsDays(r.days)
-      if (mine !== request) return  // a newer click won
+      if (mine !== request) return  // a newer call won
       data.value = resp
       range.value = r
       error.value = null
     } catch (e) {
       if (mine === request) error.value = String(e.message ?? e)
     }
-    if (mine === request) pending.value = null
-    loaded.value = true
+    if (mine === request) loaded.value = true
   }
 
-  const buckets = computed(() => data.value?.buckets ?? [])
-  const totals  = computed(() => data.value?.totals ?? null)
-  const allTime = computed(() => data.value?.all_time ?? null)
-  const pct = computed(() => {
-    const t = totals.value
-    return t && t.uncontrolled_cost > 0.005 ? t.real / t.uncontrolled_cost * 100 : null
-  })
-  // Realized and planned per local day (today, the days the plan reaches,
-  // the last week), and the active plan's planned saving in detail.  A
-  // planned saving is a forecast: shown per day, in no total.
-  const days = computed(() => data.value?.days ?? [])
-  const planned = computed(() => data.value?.planned ?? null)
+  const totals = computed(() => data.value?.totals ?? null)
   // The saved figure of today, the last 3 and the last 7 days.
   const figures = computed(() => data.value?.figures ?? [])
   // Slots recomputed after the baseline changed ({from, to, at, …}), or null.
   const recomputed = computed(() => data.value?.recomputed ?? null)
-  const bucketLabel = computed(() => BUCKET_LABEL[data.value?.bucket] ?? 'period')
-
-  const x = computed(() => buckets.value.map(b => localX(b.start)))
-  const HOVER = computed(() =>
-    `%{x|${range.value.tick.tickformat}}  %{y:.2f} €<extra>%{fullData.name}</extra>`)
-
-  // Per-slot detail (24 h / 3 d): what the batteries and cars did.
-  const slots = computed(() => data.value?.slots ?? null)
-  const slotX = computed(() => (slots.value ?? []).map(r => localX(r.slot_start)))
-
-  const storedText = house => (slots.value ?? []).map(r => {
-    const d = r.stored_detail?.[house] ?? {}
-    return Object.entries(d).map(([k, v]) => `${k}: ${v.toFixed(2)} kWh`).join('<br>')
-  })
-  const priceTrace = () => ({
-    name: 'Import price', mode: 'lines', x: slotX.value, yaxis: 'y2',
-    y: (slots.value ?? []).map(s => s.import_price),
-    line: { shape: 'hv', width: 1.3, color: colors().price, dash: 'dot' },
-    hovertemplate: '%{x|%H:%M}  %{y:.3f} €/kWh<extra>Import price</extra>',
-  })
-
-  // Batteries: stored energy of both houses; the gap between them is the
-  // energy the plan held back (or used earlier) — shaded.
-  const batteryTraces = computed(() => {
-    const r = slots.value ?? []
-    return [
-      { name: 'Uncontrolled', mode: 'lines', x: slotX.value, y: r.map(s => s.uncontrolled_stored_kwh),
-        line: { shape: 'hv', width: 2, color: colors().uncontrolled, dash: 'dash' }, customdata: storedText('uncontrolled'),
-        hovertemplate: '%{x|%H:%M}  %{y:.2f} kWh<br>%{customdata}<extra>Uncontrolled</extra>' },
-      { name: 'Real (shaded: difference)', mode: 'lines', x: slotX.value, y: r.map(s => s.real_stored_kwh),
-        fill: 'tonexty', fillcolor: 'rgba(107,123,181,.18)',
-        line: { shape: 'hv', width: 2.5, color: colors().real }, customdata: storedText('real'),
-        hovertemplate: '%{x|%H:%M}  %{y:.2f} kWh<br>%{customdata}<extra>Real</extra>' },
-      priceTrace(),
-    ]
-  })
-
-  // One panel per controlled group (batteries, each car, each threshold
-  // device), built from the groups the server reports.  Short windows show
-  // what the group did per slot; longer ones the group's saving per bar.
   const groups = computed(() => data.value?.groups ?? [])
-  const groupSaving = id => totals.value?.components?.[id] ?? 0
-  const carSlotTraces = g => {
-    const r = slots.value ?? []
-    const realK = r.map(s => s.detail?.evs?.[g.id]?.real_kwh ?? 0)
-    const uncK = r.map(s => s.detail?.evs?.[g.id]?.unc_kwh ?? 0)
-    if (![...realK, ...uncK].some(v => v > 0.01)) return []
-    return [
-      { name: 'Uncontrolled car', mode: 'lines', x: slotX.value, y: cumulative(uncK),
-        line: { shape: 'hv', width: 2, color: colors().car, dash: 'dash' },
-        hovertemplate: '%{x|%H:%M}  %{y:.1f} kWh<extra>Uncontrolled car</extra>' },
-      { name: 'Real car (shaded: difference)', mode: 'lines', x: slotX.value, y: cumulative(realK),
-        fill: 'tonexty', fillcolor: 'rgba(208,138,46,.18)',
-        line: { shape: 'hv', width: 2.5, color: colors().car },
-        hovertemplate: '%{x|%H:%M}  %{y:.1f} kWh<extra>Real car</extra>' },
-      priceTrace(),
-    ]
-  }
 
-  // A line with a gap before each flagged point: the thermostat's value is
-  // set to the measured one there (after a data gap), not cooled to it.
-  const brokenAt = (flags, ys) => {
-    const x = [], y = []
-    ys.forEach((v, i) => {
-      if (flags[i] && i > 0) { x.push(slotX.value[i]); y.push(null) }
-      x.push(slotX.value[i]); y.push(v)
-    })
-    return { x, y }
-  }
-
-  const deviceSlotTraces = g => {
-    const r = slots.value ?? []
-    const d = s => s.detail?.devices?.[g.id] ?? {}
-    if (!r.some(s => d(s).real_value != null || d(s).unc_value != null)) return []
-    const kw = (v, h) => (v == null || !h ? null : v / h)
-    return [
-      { name: 'Running, real', type: 'bar', x: slotX.value, yaxis: 'y2',
-        y: r.map(s => kw(d(s).real_kwh, s.hours)), marker: { color: 'rgba(107,123,181,.30)' },
-        width: 15 * 60000, offset: -15 * 60000,
-        hovertemplate: '%{x|%H:%M}  %{y:.2f} kW<extra>Running, real</extra>' },
-      { name: 'Running, thermostat', type: 'bar', x: slotX.value, yaxis: 'y2',
-        y: r.map(s => -(kw(d(s).unc_kwh, s.hours) ?? 0)), marker: { color: 'rgba(154,165,160,.35)' },
-        width: 15 * 60000, offset: -15 * 60000,
-        customdata: r.map(s => kw(d(s).unc_kwh, s.hours)),
-        hovertemplate: '%{x|%H:%M}  %{customdata:.2f} kW<extra>Running, thermostat</extra>' },
-      { name: 'Simulated thermostat', mode: 'lines', ...brokenAt(r.map(s => !!d(s).resync), r.map(s => d(s).unc_value)),
-        line: { shape: 'linear', width: 2, color: colors().uncontrolled, dash: 'dash' },
-        hovertemplate: '%{x|%H:%M}  %{y:.2f} ' + (g.unit ?? '') + '<extra>Thermostat</extra>' },
-      ...(r.some(s => d(s).resync) ? [{
-        name: 'Thermostat reset to measured', mode: 'markers',
-        x: slotX.value.filter((_, i) => d(r[i]).resync), y: r.filter(s => d(s).resync).map(s => d(s).unc_value),
-        marker: { symbol: 'circle-open', size: 8, color: colors().uncontrolled },
-        hovertemplate: '%{x|%H:%M}  reset to the measured value after a data gap<extra></extra>' }] : []),
-      { name: 'Measured', mode: 'lines', x: slotX.value, y: r.map(s => d(s).real_value),
-        line: { shape: 'linear', width: 2.5, color: colors().device },
-        hovertemplate: '%{x|%H:%M}  %{y:.2f} ' + (g.unit ?? '') + '<extra>Measured</extra>' },
-    ]
-  }
-
-  const barMax = traces => Math.max(0.01, ...traces.filter(t => t.type === 'bar')
-    .flatMap(t => t.y.map(v => Math.abs(v ?? 0))))
-
-  const groupBarTraces = g => {
-    const y = buckets.value.map(b => b.components?.[g.id] ?? 0)
-    return [{
-      name: 'Saving', type: 'bar', x: x.value, y,
-      marker: { color: y.map(v => (v >= 0 ? colors().saving : colors().loss)) }, hovertemplate: HOVER.value,
-    }]
-  }
-
-  const panels = computed(() => groups.value.map(g => {
-    const short = slots.value != null
-    let traces = [], layout_ = null, note = ''
-    if (!short) {
-      traces = groupBarTraces(g)
-      layout_ = layout({ showlegend: false })
-    } else if (g.kind === 'batteries') {
-      traces = batteryTraces.value
-      layout_ = slotLayout('kWh stored')
-      note = 'Shaded: the difference — energy the plan held back for later (real above) or used earlier (real below)'
-    } else if (g.kind === 'car') {
-      traces = carSlotTraces(g)
-      layout_ = slotLayout('kWh charged')
-      note = traces.length ? 'Same energy, different timing; shaded: energy one car got earlier'
-                           : 'Not charged in this window.'
-    } else {
-      traces = deviceSlotTraces(g)
-      const lim = y => ({ type: 'line', xref: 'paper', x0: 0, x1: 1, y0: y, y1: y,
-                          line: { color: colors().loss, width: 1, dash: 'dot' } })
-      layout_ = {
-        ...layout(),
-        yaxis: { title: g.unit || 'value' },
-        // Running bars in a strip along the bottom: real above its zero line,
-        // thermostat below, scaled to the device's power.
-        yaxis2: { overlaying: 'y', side: 'right', showgrid: false,
-                  range: [-1.2 * barMax(traces), 4 * barMax(traces)],
-                  showticklabels: false, zeroline: true, zerolinecolor: 'rgba(0,0,0,.08)' },
-        shapes: [lim(g.bottom_threshold), lim(g.top_threshold)],
-        barmode: 'overlay',
-        legend: { orientation: 'h', y: -0.22, font: { size: 10 } },
-        margin: { t: 10, r: 30, b: 60, l: 50 },
-      }
-      note = traces.length
-        ? 'Measured value vs. a plain thermostat between the thresholds (dotted). Bars: when each ran — real above, thermostat below.'
-        : 'No readings in this window.'
-    }
-    // The batteries' saving is net of their wear; `wear` is that part of it
-    // (+ = the real batteries were cycled less than the uncontrolled ones).
-    const wear = g.kind === 'batteries' && g.wear && totals.value
-      ? (totals.value.uncontrolled_wear ?? 0) - (totals.value.real_wear ?? 0) : null
-    return { ...g, saving: groupSaving(g.id), wear, traces, layout: layout_, note,
-             height: short ? (g.kind === 'car' ? '240px' : '280px') : '220px' }
-  }))
-
-  // One layout object per chart: Plotly writes the computed axis ranges
-  // back into the layout it is given, so charts must not share axes.
-  const layout = (extra = {}) => ({
-    xaxis: {
-      type: 'date', tickangle: 0, tickmode: 'linear',
-      tick0: '2000-01-03', ...range.value.tick,
-    },
-    yaxis: { title: '€', zeroline: true, zerolinecolor: colors().uncontrolled },
-    ...extra,
-  })
-  // Price on its own right axis, scaled to its range (not from 0) so the
-  // variation over the window stays visible.
-  const priceAxis = computed(() => {
-    const p = (slots.value ?? []).map(s => s.import_price).filter(v => v != null)
-    if (!p.length) return { overlaying: 'y', side: 'right', showgrid: false }
-    const lo = Math.min(...p), hi = Math.max(...p), pad = (hi - lo) * 0.6 || 0.02
-    return { title: '€/kWh', overlaying: 'y', side: 'right', showgrid: false,
-             tickformat: '.2f', range: [lo - 3 * pad, hi + pad] }
-  })
-  const slotLayout = yTitle => ({
-    ...layout(),
-    yaxis: { title: yTitle, rangemode: 'tozero' },
-    yaxis2: priceAxis.value,
-    legend: { orientation: 'h', y: -0.22, font: { size: 10 } },
-    margin: { t: 10, r: 60, b: 60, l: 50 },
-  })
-
-  return {
-    RANGES, range, groupSaving, pending, data, loaded, error, load, eur, kwh,
-    buckets, totals, allTime, pct, days, planned, recomputed, bucketLabel, figures,
-    panels, groups, slots,
-  }
+  return { RANGES, range, loaded, error, load, totals, figures, recomputed, groups }
 }
 
-export { RANGES, eur, kwh }
+export { RANGES }

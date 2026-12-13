@@ -30,7 +30,11 @@ import pytest
 
 sync_api = pytest.importorskip("playwright.sync_api")
 
-from test_savings_ranges import FRONTEND, _savings, page  # noqa: F401
+from test_savings_ranges import FIGURES, FRONTEND, _savings, page  # noqa: F401
+from test_savings_ranges import _timeline as _savings_timeline
+
+# The `groups` of every /api/savings/timeline request the fake server got.
+TIMELINE_GROUPS: list[str] = []
 
 
 def _device(device_id: str, label: str, category: str, purpose: str, **extra) -> dict:
@@ -86,6 +90,14 @@ def _answer(path: str, query: dict) -> object:
         data["groups"] = GROUPS
         for holder in [data["totals"], data["all_time"]]:
             holder["real_wear"], holder["uncontrolled_wear"] = 0.05, 0.03
+        return data
+    if path == "/api/savings/timeline":
+        wanted = [g for g in query.get("groups", [""])[0].split(",") if g]
+        TIMELINE_GROUPS.append(",".join(wanted))
+        data = _savings_timeline(float(query.get("days", ["7"])[0]), 96)
+        if wanted:  # as the endpoint: only these groups' lanes and series
+            lanes = [{**lane, "series": [x for x in lane["series"] if x["id"] in wanted]} for lane in data["lanes"]]
+            data["lanes"] = [lane for lane in lanes if lane["series"]]
         return data
     if path == "/api/savings/slots":
         return {"totals": None, "slots": []}
@@ -346,6 +358,37 @@ def test_savings_rows_open_the_page_that_shows_them(server, page) -> None:  # no
     assert page.errors == []
 
 
+def test_a_device_page_shows_the_savings_timeline_of_its_own_group(server, page) -> None:  # noqa: F811
+    """The same timeline and figures as the Savings page, for that group only."""
+    expect = sync_api.expect
+    page.goto(f"{server}/#/savings")
+    week = {g: FIGURES[2]["by_group"][g] for g in ("batteries", "cp")}
+    expect(page.get_by_test_id("savings-timeline").get_by_test_id("savings-lane-car")).to_be_visible()
+
+    TIMELINE_GROUPS.clear()
+    page.goto(f"{server}/#/batteries")
+    box = page.get_by_test_id("device-savings")
+    timeline = box.get_by_test_id("savings-timeline")
+    expect(timeline.get_by_test_id("savings-lane-batteries")).to_be_visible()
+    expect(timeline.get_by_test_id("savings-lane-car")).to_have_count(0)
+    expect(timeline.get_by_test_id("savings-lane-device")).to_have_count(0)
+    assert set(TIMELINE_GROUPS) == {"batteries"}
+    # The figures are the group's part of the Savings page's: today within 10 cents, 3 and 7 days.
+    expect(box.get_by_test_id("device-savings-figure-1d")).to_contain_text("0.10 €")
+    expect(box.get_by_test_id("device-savings-figure-3d")).to_contain_text("+0.40 €")
+    expect(box.get_by_test_id("device-savings-figure-7d")).to_contain_text(f"+{week['batteries']:.2f} €")
+
+    TIMELINE_GROUPS.clear()
+    page.goto(f"{server}/#/cars/car")
+    box = page.get_by_test_id("device-savings")
+    timeline = box.get_by_test_id("savings-timeline")
+    expect(timeline.get_by_test_id("savings-lane-car")).to_be_visible()
+    expect(timeline.get_by_test_id("savings-lane-batteries")).to_have_count(0)
+    assert set(TIMELINE_GROUPS) == {"cp"}
+    expect(box.get_by_test_id("device-savings-figure-3d")).to_contain_text("−1.60 €")
+    assert page.errors == []
+
+
 def test_a_car_and_the_charger_it_is_plugged_in_at_are_shown_together(server, page) -> None:  # noqa: F811
     """Plugged in, the charger moves under its car; the other chargers stay under Chargers."""
     expect = sync_api.expect
@@ -405,7 +448,9 @@ def test_the_heating_page_reads_now_future_past(server, page) -> None:  # noqa: 
     page.wait_for_url("**/#/devices/hp")
     page.go_back()
     # Past: the savings of the load Nornwatt runs.
-    expect(page.get_by_test_id("section-past").get_by_test_id("device-savings")).to_contain_text("Aquarium: what it saved")
+    savings = page.get_by_test_id("section-past").get_by_test_id("device-savings")
+    expect(savings.get_by_test_id("device-savings-row-aq")).to_contain_text("Aquarium")
+    expect(savings.get_by_test_id("savings-timeline")).to_be_visible()
     assert page.errors == []
 
 
@@ -450,6 +495,7 @@ def test_the_cars_page_reads_now_future_past(server, page) -> None:  # noqa: F81
     assert order == ["section-now", "section-future", "section-past"]
     past = page.get_by_test_id("section-past")
     expect(past.get_by_test_id("device-savings")).to_contain_text("Family car")
+    expect(past.get_by_test_id("savings-timeline")).to_have_count(1)  # one timeline for all cars
     _timeline_first(page)
     assert page.errors == []
 

@@ -15,6 +15,14 @@ export function savedWords(v: number | null | undefined): { text: string, tone: 
   return { text: fmtEur(v, true), tone: v > 0 ? 'gain' : 'loss' }
 }
 
+/** A saved figure for a figure or a table cell: within 10 cents of zero the
+ *  amount plainly in the neutral colour ("0.04 €"), as a phrase does not fit
+ *  a narrow column. */
+export function figureWords(v: number | null | undefined): { text: string, tone: Tone | null } {
+  const w = savedWords(v)
+  return w.tone === 'even' ? { text: fmtEur(v as number), tone: 'even' } : w
+}
+
 /** The CSS class of a figure's tone (`ok` / `bad`, as gainClass). */
 export function toneClass(tone: Tone | null): string {
   return tone === 'gain' ? 'ok' : tone === 'loss' ? 'bad' : ''

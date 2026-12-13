@@ -6,7 +6,7 @@ import InfoHint from '../components/InfoHint.vue'
 import SavingsTimeline from '../components/SavingsTimeline.vue'
 import { savingsLink } from '../lib/deviceLinks'
 import { fmtEur, fmtKwh } from '../lib/format'
-import { savedWords, toneClass, windowName } from '../lib/savings'
+import { figureWords, toneClass, windowName } from '../lib/savings'
 import { useSavings } from '../composables/useSavings.js'
 
 // What Nornwatt saved against a simulated house without it, on the same
@@ -43,10 +43,7 @@ function heldText(kwh, delta, unit) {
 
 // Within 10 cents of zero the amount is shown plainly in the neutral colour
 // ("0.04 €"), not as words: a phrase does not fit the narrow table columns.
-const words = v => {
-  const w = savedWords(v)
-  return w.tone === 'even' ? { text: fmtEur(v), tone: 'even' } : w
-}
+const words = figureWords
 const money = v => (v == null ? '—' : words(v).text)
 const dateTime = iso => new Date(iso).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
 </script>
