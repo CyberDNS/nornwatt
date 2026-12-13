@@ -197,11 +197,16 @@ async def test_planned_saving_of_a_plan_and_the_day_ahead_record(tmp_path: Path)
 
         days = await app._savings_days([], T0)
         row = next(d for d in days if d["date"] == today.isoformat())
+        # The rest of today as the plan's bars show it: the forecast saving
+        # and the change of what is held over the plan's steps.
+        first, last = (p["held"]["batteries"]["expected_eur"] for p in app._plan_points)
+        rest = 0.20 + last - first + first
         assert row == {"date": today.isoformat(), "realized": 0.0,
                        "planned": pytest.approx(0.20), "day_ahead": pytest.approx(0.20),
-                       "saved": 0.0, "held_kwh": None, "expected": None,
+                       "saved": 0.0, "saved_rest": pytest.approx(rest), "held_kwh": None, "expected": None,
                        "components": {"batteries": {"realized": 0.0, "planned": pytest.approx(0.20),
                                                     "day_ahead": pytest.approx(0.20), "saved": 0.0,
+                                                    "saved_rest": pytest.approx(rest),
                                                     "held_kwh": None, "expected": None}}}
         # Days before without any record are left out.
         assert [d["date"] for d in days] == [today.isoformat()]
@@ -239,9 +244,9 @@ async def test_savings_days_per_component(tmp_path: Path) -> None:
         now = days[today.isoformat()]
         assert now["components"] == {
             "batteries": {"realized": 0.0, "planned": pytest.approx(0.20), "day_ahead": None,
-                          "saved": 0.0, **none},
+                          "saved": 0.0, "saved_rest": pytest.approx(now["saved_rest"]), **none},
             "car": {"realized": pytest.approx(0.05), "planned": 0.0, "day_ahead": None,
-                    "saved": pytest.approx(0.05), **none},
+                    "saved": pytest.approx(0.05), "saved_rest": None, **none},
         }
     finally:
         await app._storage.stop()

@@ -48,6 +48,9 @@ export default defineComponent({
     let initialized = false
     let ro = null
     let axisKey = null
+    let touching = false   // the last pointer down was a finger
+    let tapTimer = null
+    const onPointer = (e) => { touching = e.pointerType === 'touch' }
     const zoom = useTimeZoom()
 
     function buildLayout() {
@@ -85,6 +88,20 @@ export default defineComponent({
       } else {
         Plotly.newPlot(el.value, props.traces, layout, STATIC_INTERACTION.config)
         initialized = true
+        // A tap: Plotly shows the point's label and takes it away again with
+        // the click that follows.  Show it again once the tap is over, so a
+        // finger reads a value as a pointer does.
+        el.value.on?.('plotly_click', (ev) => {
+          if (!touching || !ev?.points?.length || !ev.event) return
+          // Where the finger was, in the pixels of the lane it touched.
+          const p = ev.points[0]
+          const box = el.value.getBoundingClientRect()
+          const at = { xpx: ev.event.clientX - box.left - (p.xaxis?._offset ?? 0),
+                       ypx: ev.event.clientY - box.top - (p.yaxis?._offset ?? 0) }
+          const subplot = `${p.xaxis?._id ?? 'x'}${p.yaxis?._id ?? 'y'}`
+          clearTimeout(tapTimer)
+          tapTimer = setTimeout(() => { if (el.value) Plotly.Fx.hover(el.value, at, subplot) }, 120)
+        })
         el.value.on?.('plotly_relayout', () => {
           const a = el.value?._fullLayout?.xaxis
           if (a?.range) emit('xspan', Math.abs(a.r2l(a.range[1]) - a.r2l(a.range[0])))
@@ -99,6 +116,7 @@ export default defineComponent({
 
     onMounted(() => {
       zoom.attach(el.value)
+      el.value.addEventListener('pointerdown', onPointer, true)
       draw()
       ro = new ResizeObserver(entries => {
         const w = entries[0]?.contentRect.width
@@ -112,6 +130,8 @@ export default defineComponent({
     onUnmounted(() => {
       ro?.disconnect()
       zoom.detach()
+      clearTimeout(tapTimer)
+      el.value?.removeEventListener('pointerdown', onPointer, true)
       if (el.value) Plotly.purge(el.value)
     })
 

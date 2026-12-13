@@ -104,18 +104,19 @@ def _savings(hours: float = 168, n_slots: int = 0) -> dict:
         # Yesterday is over, today is half realized and half planned, tomorrow is planned.
         "days": [
             {"date": day(-1), "realized": 0.31, "planned": None, "day_ahead": 0.40,
-             "saved": 0.45, "held_kwh": 1.0, "expected": 0.20,
+             "saved": 0.45, "held_kwh": 1.0, "expected": 0.20, "held_by_kind": {"batteries": 1.0},
              "components": {"batteries": {"realized": 0.21, "planned": None, "day_ahead": 0.33,
                                           "saved": 0.35, "held_kwh": 1.0, "expected": 0.20}}},
             {"date": day(0), "realized": 0.12, "planned": 0.25, "day_ahead": 0.30,
-             "saved": 0.62, "held_kwh": 4.1, "expected": 0.90,
+             "saved": 0.62, "saved_rest": 0.21, "held_kwh": 4.1, "expected": 0.90,
+             "held_by_kind": {"batteries": 4.6, "car": -0.5, "device": 0.02},
              "components": {"batteries": {"realized": 0.08, "planned": 0.19, "day_ahead": 0.24,
                                           "saved": 0.42, "held_kwh": 2.0, "expected": 0.50},
                             "aq": {"realized": 0.0, "planned": 0.0, "day_ahead": 0.0,
                                    "saved": 0.11, "held_kwh": 0.6, "expected": 0.10,
                                    "delta": 0.8}}},
             {"date": day(1), "realized": None, "planned": 0.55, "day_ahead": None,
-             "saved": None, "held_kwh": None, "expected": None, "components": {}},
+             "saved": 0.37, "held_kwh": None, "expected": None, "components": {}},
         ],
         "planned": {"created_at": now.isoformat(), "total": 0.80, "stored_at_end": 0.10,
                     "days": [{"date": day(0), "planned": 0.25, "components": {}},
@@ -145,7 +146,7 @@ def _timeline(days: int, n_slots: int) -> dict:
         "plan": {"t": plan_t, "saved": plan_saved, "price": [0.28] * 96},
         "lanes": [
             {"kind": "batteries", "series": [series("batteries", "Batteries", 2.0)]},
-            {"kind": "car", "series": [series("cp", "Family car", 1.5)]},
+            {"kind": "car", "series": [series("cp", "Family car", 1.5), series("cp2", "Runabout", -0.4)]},
             {"kind": "device", "series": [series("aq", "Aquarium", 0.6, "°C")]},
         ],
         "figures": FIGURES,
@@ -240,13 +241,16 @@ def test_the_figures_the_sentence_and_the_lanes(server, page) -> None:
     explanation, the price below; no stored-at-end text."""
     expect = sync_api.expect
     page.goto(f"{server}/#/savings")
+    # What is held is named per group, never netted into one number.
     expect(page.get_by_test_id("savings-sentence")).to_have_text(
-        "Ahead by 3.20 € over the last 7 days; 4.10 kWh held for later.")
+        "Ahead by 3.20 € over the last 7 days. Held for later: 2.0 kWh in the batteries"
+        " · 1.5 kWh ahead for Family car · 0.6 kWh ahead for Aquarium.")
     expect(page.get_by_test_id("savings-cause")).to_have_count(0)  # the week is ahead
     expect(page.get_by_test_id("savings-figure-1d")).to_contain_text("about even")
     expect(page.get_by_test_id("savings-figure-3d")).to_contain_text("−1.30")
     expect(page.get_by_test_id("savings-figure-7d")).to_contain_text("+3.20")
-    expect(page.get_by_test_id("savings-figure-7d")).to_contain_text("held for later")
+    # What is held now is said once, in the sentence: not again per window.
+    assert page.locator('[data-testid^="savings-held-"]').count() == 0
 
     timeline = page.get_by_test_id("savings-timeline")
     timeline.locator(".main-svg").first.wait_for()
@@ -255,7 +259,7 @@ def test_the_figures_the_sentence_and_the_lanes(server, page) -> None:
         expect(timeline.get_by_test_id(f"savings-lane-{kind}")).to_contain_text(title)
     lane = timeline.get_by_test_id("savings-lane-car")
     lane.get_by_test_id("info-hint").click()
-    expect(page.get_by_text("Below zero: the car is behind.").first).to_be_visible()
+    expect(page.get_by_text("Below zero: the car is behind").first).to_be_visible()
     page.keyboard.press("Escape")
     # The value of each lane at now is on the chart; for the one heating or
     # cooling device also in its own unit.
@@ -270,9 +274,8 @@ def test_the_figures_the_sentence_and_the_lanes(server, page) -> None:
 
 
 @pytest.mark.parametrize("server", [288], indirect=True, ids=["three_days"])
-def test_groups_and_days_saved_held_and_expected(server, page) -> None:
-    """Where it comes from and per day: saved, held for later, expected; a
-    day row opens to its groups."""
+def test_groups_saved_held_and_expected(server, page) -> None:
+    """Where it comes from: saved, held for later, expected per group."""
     page.goto(f"{server}/#/savings")
     breakdown = page.get_by_test_id("savings-breakdown")
     breakdown.wait_for()
@@ -282,20 +285,8 @@ def test_groups_and_days_saved_held_and_expected(server, page) -> None:
     aquarium = breakdown.get_by_test_id("savings-group-aq").inner_text()
     assert "about even" in aquarium and "0.60 kWh" in aquarium and "+0.8 °C" in aquarium
 
-    panel = page.get_by_test_id("savings-days")
-    row = panel.get_by_test_id("savings-day-today").inner_text()
-    assert "+0.62" in row and "4.10 kWh" in row and "0.90" in row
-    assert "0.55" in panel.get_by_test_id("savings-day-coming").inner_text()
-    past = panel.get_by_test_id("savings-day-past").inner_text()
-    assert "+0.45" in past and "1.00 kWh" in past
-
-    assert panel.get_by_test_id("savings-day-components").count() == 0
-    panel.get_by_test_id("savings-day-today").click()
-    rows = panel.get_by_test_id("savings-day-components").locator("tr").all_inner_texts()
-    assert "Batteries" in rows[0] and "+0.42" in rows[0] and "2.00 kWh" in rows[0]
-    assert "Aquarium" in rows[1] and "+0.8 °C" in rows[1]
-    panel.get_by_test_id("savings-day-today").click()
-    assert panel.get_by_test_id("savings-day-components").count() == 0
+    # No table per day: the timeline's bars show the days.
+    assert page.get_by_test_id("savings-days").count() == 0
     assert page.errors == []
 
 
@@ -366,4 +357,119 @@ def test_charts_zoom_and_pan_in_time_only(server, page) -> None:
     page.click(".chart-reset")
     page.wait_for_function("!document.querySelector('.chart-reset')")
     assert page.evaluate(_X_RANGE)[:2] == pytest.approx(full[:2])
+    assert page.errors == []
+
+
+# ── On a phone ──────────────────────────────────────────────────────────────
+
+@pytest.fixture
+def phone():
+    with sync_api.sync_playwright() as pw:
+        try:
+            browser = pw.chromium.launch()
+        except Exception as exc:  # noqa: BLE001 — no browser installed
+            pytest.skip(f"Chromium not available: {exc}")
+        context = browser.new_context(viewport={"width": 400, "height": 800}, has_touch=True, is_mobile=True,
+                                      device_scale_factor=2)
+        pg = context.new_page()
+        errors: list[str] = []
+        pg.on("pageerror", lambda e: errors.append(str(e)))
+        pg.errors = errors
+        yield pg
+        browser.close()
+
+
+def _overlap(a: dict, b: dict) -> bool:
+    return (a["x"] < b["x"] + b["width"] and b["x"] < a["x"] + a["width"]
+            and a["y"] < b["y"] + b["height"] and b["y"] < a["y"] + a["height"])
+
+
+def _boxes(locator) -> list[dict]:
+    return [box for box in (item.bounding_box() for item in locator.all()) if box and box["width"] > 0]
+
+
+@pytest.mark.parametrize("server", [288], indirect=True, ids=["three_days"])
+def test_on_a_phone_titles_and_labels_keep_clear_of_each_other(server, phone) -> None:
+    """Every lane has a title row of its own: no title lies on an axis label
+    or on a value at "now"; the cars are named with their colours; the € axis
+    counts whole euros once it spans two."""
+    page = phone
+    page.goto(f"{server}/#/savings")
+    timeline = page.get_by_test_id("savings-timeline")
+    timeline.locator(".main-svg").first.wait_for()
+    titles = _boxes(timeline.locator(".lane-title-text"))
+    assert len(titles) == 6          # saved, its change as bars, three kinds, the price
+    sync_api.expect(timeline.get_by_test_id("savings-lane-change")).to_contain_text("Change per")
+    # Every bar, booked or planned, is in that lane; the saved lane has the line alone.
+    assert timeline.locator(".subplot.xy .barlayer .point").count() == 0
+    assert timeline.locator(".subplot.xy2 .barlayer .point").count() > 3
+    chart = timeline.locator(".savings-timeline-chart").bounding_box()
+    for title in titles:
+        assert title["x"] >= chart["x"] and title["x"] + title["width"] <= chart["x"] + chart["width"]
+    ticks = _boxes(timeline.locator('.cartesianlayer g[class$="tick"] text'))
+    labels = _boxes(timeline.locator(".annotation-text"))
+    assert len(ticks) > 8 and len(labels) == 4
+    for title in titles:
+        assert not any(_overlap(title, other) for other in ticks + labels), title
+    # The values at "now" are inside the plot.
+    plot = timeline.locator(".nsewdrag").first.bounding_box()
+    for label in labels:
+        assert label["x"] >= plot["x"] and label["x"] + label["width"] <= plot["x"] + plot["width"], label
+
+    legend = timeline.get_by_test_id("savings-car-legend")
+    sync_api.expect(legend).to_be_visible()
+    assert legend.locator(".lane-legend-item").all_inner_texts() == ["Family car", "Runabout"]
+    colours = legend.locator(".lane-legend-swatch").evaluate_all("els => els.map(e => getComputedStyle(e).backgroundColor)")
+    assert len(set(colours)) == 2
+
+    # The saved line spans more than 2 €: whole euros, no cents.
+    euros = timeline.locator("g.ytick text").evaluate_all("els => els.map(e => e.textContent)")
+    assert euros and all("." not in text for text in euros), euros
+    assert page.errors == []
+
+
+@pytest.mark.parametrize("server", [288], indirect=True, ids=["three_days"])
+def test_on_a_phone_a_tap_reads_a_rounded_value_on_an_opaque_label(server, phone) -> None:
+    page = phone
+    page.goto(f"{server}/#/savings")
+    timeline = page.get_by_test_id("savings-timeline")
+    timeline.locator(".main-svg").first.wait_for()
+    # Tap on the batteries' line: at "now", where the lane's line ends.
+    lane = timeline.locator(".nsewdrag").nth(2)
+    lane.evaluate("e => e.scrollIntoView({block: 'center'})")
+    box = lane.bounding_box()
+    page.touchscreen.tap(box["x"] + box["width"] * 0.5, box["y"] + box["height"] * 0.5)
+    hover = timeline.locator(".hoverlayer .hovertext")
+    hover.first.wait_for(timeout=5000)
+    assert hover.count() == 1                            # the nearest point, not a list of all lanes
+    text = hover.first.text_content()
+    import re
+    assert re.fullmatch(r"Batteries [+−]\d+\.\d kWh", text), text
+    assert not re.search(r"\d\.\d{3,}", text), text     # nothing with three decimals or more
+    fill = hover.first.locator("path").first.evaluate(
+        "e => [getComputedStyle(e).fill, getComputedStyle(e).fillOpacity]")
+    assert fill[0] in ("rgb(255, 255, 255)", "rgb(31, 36, 48)") and float(fill[1]) == 1.0, fill
+    assert page.errors == []
+
+
+@pytest.mark.parametrize("server", [288], indirect=True, ids=["three_days"])
+def test_on_a_phone_the_explanations_are_short(server, phone) -> None:
+    """Each (i) says two or three sentences about its own thing, in a block
+    that fits the screen."""
+    page = phone
+    page.goto(f"{server}/#/savings")
+    page.get_by_test_id("savings-timeline").locator(".main-svg").first.wait_for()
+    hints = page.get_by_test_id("info-hint")
+    assert hints.count() >= 6
+    for i in range(hints.count()):
+        hints.nth(i).scroll_into_view_if_needed()
+        hints.nth(i).click()
+        note = page.locator(".info-hint-text")
+        sync_api.expect(note).to_have_count(1)
+        text = note.inner_text()
+        assert 40 < len(text) <= 330, (i, len(text), text)
+        box = note.bounding_box()
+        assert box["x"] >= 0 and box["x"] + box["width"] <= 400, box
+        assert note.evaluate("e => getComputedStyle(e).display") == "block"
+        page.keyboard.press("Escape")
     assert page.errors == []

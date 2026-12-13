@@ -132,14 +132,64 @@ def test_a_device_gap_is_energy_by_its_gain_and_rated_power(
         tracker.tick(_sample(m, devices={device.device_id: DeviceLive(0.0, middle)}))
     tracker.tick(_sample(2, devices={device.device_id: DeviceLive(0.0, real_value)}))
     tracker.set_held_values(devices={device.device_id: 0.30})
+    sim = tracker.state.devices[device.device_id]
+    # The house that is ahead has paid for 2 kWh the other has not used yet.
+    (sim.real_queue if ahead else sim.unc_queue).append([2.0, 0.50])
     entry = tracker.held()[device.device_id]
-    sim = tracker.state.devices[device.device_id].value
     model = tracker._thermal[device.device_id][0]
     gain = model.gains["cool" if device.direction == "reduces" else "heat"]
+    kwh = (real_value - sim.value) / gain * device.rated_power_kw
     assert entry["kind"] == "device"
-    assert entry["delta"] == pytest.approx(real_value - sim, abs=1e-4)   # in the device's unit
-    assert entry["kwh"] == pytest.approx((real_value - sim) / gain * device.rated_power_kw, abs=1e-4)
+    assert entry["delta"] == pytest.approx(real_value - sim.value, abs=1e-4)   # in the device's unit
+    assert entry["kwh"] == pytest.approx(kwh, abs=1e-4)
     assert (entry["kwh"] > 0) is ahead
+    assert entry["cost_eur"] == pytest.approx(kwh * 0.25, abs=1e-4)     # its share of the 2 kWh
+    assert entry["expected_eur"] == pytest.approx(kwh * 0.30 - kwh * 0.25 if ahead else kwh * 0.05, abs=1e-4)
+
+
+def _cooler_behind(queue: list[list[float]], value: float = 0.30) -> dict:
+    """The cooler 1 °C warmer than its thermostat (0.33 kWh to catch up),
+    the thermostat's unmatched energy being *queue*."""
+    tracker = SavingsTracker([BAT], step_minutes=60, devices=[COOLER])
+    for m in (0, 1):
+        tracker.tick(_sample(m, devices={"cooler": DeviceLive(0.0, 19.0)}))
+    tracker.tick(_sample(2, devices={"cooler": DeviceLive(0.0, 20.0)}))
+    tracker.set_held_values(devices={"cooler": value})
+    tracker.state.devices["cooler"].unc_queue[:] = queue
+    return tracker.held()["cooler"]
+
+
+def test_a_device_that_is_behind_is_valued_like_one_that_is_ahead() -> None:
+    """The thermostat cooled at 0.60 €/kWh, catching up is expected to cost
+    0.30: running later is expected to bring the difference, as a battery
+    that holds less would."""
+    entry = _cooler_behind([[1.0, 0.60]])
+    assert entry["kwh"] < 0
+    assert entry["expected_eur"] == pytest.approx(entry["kwh"] * (0.30 - 0.60), abs=1e-4)
+    assert entry["expected_eur"] > 0
+    # Catching up at a dearer price than the thermostat paid is a loss.
+    dear = _cooler_behind([[1.0, 0.10]])
+    assert dear["expected_eur"] == pytest.approx(dear["kwh"] * (0.30 - 0.10), abs=1e-4)
+    assert dear["expected_eur"] < 0
+
+
+def test_a_device_is_charged_for_the_energy_it_holds_only() -> None:
+    """The thermostat has used 0.8 kWh more, the tank is 0.33 kWh behind:
+    the kWh are those of the value difference and the cost is theirs (the
+    oldest of the queue, matched first), not that of the whole queue."""
+    entry = _cooler_behind([[0.2, 0.02], [0.6, 0.30]])
+    kwh = -entry["kwh"]
+    assert kwh == pytest.approx(1 / 3, abs=0.02)
+    assert entry["cost_eur"] == pytest.approx(-(0.02 + (kwh - 0.2) * 0.5), abs=1e-4)
+    # The value difference counts as held whatever the queue holds: a
+    # shorter queue prices all of it as its own kWh, an empty one at nothing.
+    short = _cooler_behind([[0.1, 0.04]])
+    assert short["kwh"] == entry["kwh"]
+    assert short["cost_eur"] == pytest.approx(-kwh * 0.40, abs=1e-4)
+    none = _cooler_behind([])
+    assert none["kwh"] == entry["kwh"] and none["delta"] == entry["delta"]
+    assert none["cost_eur"] == 0.0
+    assert none["expected_eur"] == pytest.approx(none["kwh"] * 0.30, abs=1e-4)
 
 
 def test_slots_record_what_is_held() -> None:
@@ -197,15 +247,42 @@ def _rows() -> list[dict]:
              "components": {"batteries": 0.1 * (h + 1)}, "held": held[h]} for h in range(5)]
 
 
-def test_rows_without_held_count_as_nothing_held() -> None:
+def test_a_step_from_or_to_a_row_without_held_changes_nothing() -> None:
     rows = _rows()
     assert held_expected(None) == 0.0
-    # The window starts after the row without held: it starts from 0.
+    # The window starts after the row without held: what the next row holds
+    # was there before and is no change of the window.
     series = saved_series(rows, rows[1]["slot_start"], 60)
-    assert series["expected_start"] == 0.0
-    assert series["points"][0]["saved"] == pytest.approx(0.2 + 0.5)
-    # A row in the window without held: nothing held then.
+    assert series["points"][0]["saved"] == pytest.approx(0.2)
+    # 0.5 → 0.1 between two rows with held counts.
+    assert series["points"][1]["saved"] == pytest.approx(0.2 + 0.3 - 0.4)
+    # A row in the window without held, and the one after it: booked only.
     assert series["points"][2]["expected"] == 0.0
+    assert series["points"][3]["saved"] - series["points"][1]["saved"] == pytest.approx(0.4 + 0.5)
+    assert series["expected_change"] == pytest.approx(-0.4)
+    assert series["saved"] == pytest.approx(series["booked"] + series["expected_change"])
+
+
+def test_energy_without_a_value_does_not_jump_when_it_gets_one() -> None:
+    """Slots recomputed before the expected value was recorded carry the
+    kWh without a value: the first slot with one is no gain of its hour."""
+    t0 = datetime(2026, 11, 14, 8).astimezone().astimezone(UTC)
+
+    def row(h: int, value: float | None, kwh: float = 5.0, car: float | None = 0.3) -> dict:
+        held = {"batteries": {"kind": "batteries", "kwh": kwh, "value_eur_per_kwh": value,
+                              "expected_eur": kwh * value - 0.5 if value is not None else 0.0},
+                "ev1": {"kind": "car", "kwh": 2.0, "value_eur_per_kwh": car,
+                        "expected_eur": 2.0 * car if car is not None else 0.0}}
+        return {"slot_start": t0 + timedelta(hours=h), "saving": 0.0, "components": {}, "held": held,
+                "uncontrolled_cost": 0.0, "real_cost": 0.0}
+
+    rows = [row(0, None), row(1, None), row(2, 0.30), row(3, 0.30, kwh=6.0), row(4, 0.30, kwh=6.0, car=None)]
+    series = saved_series(rows, rows[1]["slot_start"], 60)
+    # Only the kWh added between two valued slots count: 1 kWh at 0.30; the
+    # car keeps its value up to the last slot, where losing it is no loss.
+    assert [p["saved"] for p in series["points"]] == pytest.approx([0.0, 0.0, 0.30, 0.30])
+    # A window that starts where the value is there counts from there.
+    assert saved_series(rows, rows[3]["slot_start"], 60)["points"][0]["saved"] == pytest.approx(0.30)
 
 
 def test_the_days_add_up_to_the_window() -> None:
@@ -217,7 +294,7 @@ def test_the_days_add_up_to_the_window() -> None:
     assert len(series["days"]) == 2
     assert sum(d["change"] for d in series["days"]) == pytest.approx(series["saved"])
     booked = sum(r["saving"] for r in rows)
-    assert series["saved"] == pytest.approx(booked + 0.3)
+    assert series["saved"] == pytest.approx(booked - 0.4)      # 0.5 → 0.1, the one step with held at both ends
     assert sum(d["booked"] for d in series["days"]) == pytest.approx(booked)
     assert series["days"][-1]["expected_end"] == pytest.approx(0.3)
 
