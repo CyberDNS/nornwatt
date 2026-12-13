@@ -9,6 +9,7 @@ Logo: three threads (past, present, future, after the Norns) running into one li
 | `nornwatt-mark-mono-dark.svg`, `nornwatt-mark-mono-white.svg` | Mark alone, one colour |
 | `nornwatt-logo-on-dark.svg`, `nornwatt-logo-on-light.svg` (+ PNG, 240 px high) | Mark with the name |
 | `nornwatt-logo-mono-dark.svg`, `nornwatt-logo-mono-white.svg` | Mark with the name, one colour |
+| `nornwatt-logo-badge.svg` | Mark with the name on a night-blue tile: where the background is not known (the add-on page in Home Assistant) |
 
 PNGs have a transparent background (except the icon).
 

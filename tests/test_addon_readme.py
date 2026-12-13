@@ -42,3 +42,19 @@ def test_relative_links_point_to_github_at_the_ref() -> None:
     assert "(https://nornwatt.com)" in text and "(#x)" in text
     assert "## Next" not in text
     assert not re.search(r'(src|srcset|href)="(?!https?:|#)', addon_readme.render("edge", "v1.2.3"))
+
+
+@pytest.mark.parametrize("channel", ["dev", "edge", "prod"])
+def test_logo_does_not_depend_on_the_colour_preference(channel: str) -> None:
+    """Home Assistant's theme is independent of prefers-color-scheme: one logo on its own tile."""
+    text = addon_readme.render(channel, "v1.2.3")
+    assert "nornwatt-logo-on-dark" not in text and "nornwatt-logo-on-light" not in text
+    assert text.count("https://raw.githubusercontent.com/CyberDNS/nornwatt/v1.2.3/branding/nornwatt-logo-badge.svg") == 1
+    assert (addon_readme.ROOT / "branding" / "nornwatt-logo-badge.svg").is_file()
+    # the screenshot keeps its light and dark variant
+    assert "docs/images/home-dark.png" in text and "docs/images/home-light.png" in text
+
+
+def test_repository_readme_keeps_the_logo_pair() -> None:
+    readme = (addon_readme.ROOT / "README.md").read_text(encoding="utf-8")
+    assert "branding/nornwatt-logo-on-dark.svg" in readme and "branding/nornwatt-logo-on-light.svg" in readme

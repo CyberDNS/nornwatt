@@ -62,6 +62,10 @@ _ABOUT_HEADING = "## What it is"
 # Markdown links/images "](target)" and HTML attributes src="…", srcset="…", href="…".
 _MD_LINK = re.compile(r"(\]\()([^)\s]+)(\))")
 _HTML_ATTR = re.compile(r'((?:src|srcset|href)=")([^"]+)(")')
+# The logo of README.md: a light and a dark variant chosen by the browser's colour preference. Home
+# Assistant's theme does not follow that preference, so the add-on page gets one logo on its own tile.
+_LOGO_PICTURE = re.compile(r"<picture>(?:(?!</picture>).)*?nornwatt-logo-on-(?:(?!</picture>).)*</picture>", re.DOTALL)
+_LOGO_BADGE = '<img alt="Nornwatt" src="branding/nornwatt-logo-badge.svg" height="72">'
 
 
 def _absolute(target: str, ref: str) -> str:
@@ -81,6 +85,7 @@ def about(readme: str, ref: str) -> str:
     end = readme.find("\n## ", start + len(_ABOUT_HEADING))
     text = readme[: end if end >= 0 else len(readme)].strip()
     text = text.replace(" This repository is the source code.", "")  # true of the repository only
+    text = _LOGO_PICTURE.sub(_LOGO_BADGE, text, count=1)
     text = _MD_LINK.sub(lambda m: m[1] + _absolute(m[2], ref) + m[3], text)
     return _HTML_ATTR.sub(lambda m: m[1] + _absolute(m[2], ref) + m[3], text)
 
