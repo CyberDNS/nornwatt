@@ -52,6 +52,8 @@ export const fetchLearned  = ({ summary = false, deviceId = null } = {}) => {
   if (deviceId != null) q.set('device_id', deviceId)
   return call(q.size ? `/api/learned?${q}` : '/api/learned')
 }
+// How well the forecasts the planner used worked, over the last *days* days.
+export const fetchForecastAccuracy = (days) => call(`/api/forecast/accuracy?days=${days}`)
 export const fetchSavings  = (hours)      => call(`/api/savings?hours=${hours}`)
 // The last *days* local calendar days, today included.
 export const fetchSavingsDays = (days)   => call(`/api/savings?days=${days}`)

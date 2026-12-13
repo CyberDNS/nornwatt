@@ -2,8 +2,10 @@
 
 Serves the real frontend with mocked API answers:
 
-* the Learning page lists the price forecast like every other model, with
-  its accuracy and status, and the row opens its page: the estimates and how
+* the Learning page compares the forecasts the plan used with what happened
+  (prices, solar, consumption), and lists the price forecast like every
+  other model under "Learned models", collapsed, with its accuracy and
+  status; the row opens its page: the estimates and how
   far off it was per day after the published ones, measured against the
   prices published later and next to repeating the last day.
 
@@ -92,6 +94,20 @@ def forecast() -> dict:
     }
 
 
+def accuracy() -> dict:
+    """/api/forecast/accuracy: two hours, forecasts made 0 and 1 day ahead."""
+    t = [(MIDNIGHT - timedelta(hours=2)).isoformat(), (MIDNIGHT - timedelta(hours=1)).isoformat()]
+
+    def metric(actual: list, fc: list, dev: float) -> dict:
+        return {"actual": actual, "forecast": {"0": fc, "1": fc},
+                "deviation": {"0": {"value": dev, "days": 3}, "1": {"value": dev * 2, "days": 3}}}
+
+    return {"start": t[0], "end": MIDNIGHT.isoformat(), "days": 7, "t": t, "leads": [0, 1],
+            "price": metric([0.2, 0.25], [0.21, None], 0.01),
+            "solar": metric([0.0, 0.0], [0.0, 0.0], 1.2),
+            "load": metric([0.4, 0.5], [0.45, 0.5], 0.8)}
+
+
 STATE: dict = {"learned": learned(), "refits": 0}
 
 
@@ -104,6 +120,8 @@ def _answer(path: str, query: dict | None = None) -> object:
         # As the server: a forecast is filed under its id without "_forecast".
         wanted = (query or {}).get("device_id", [None])[0]
         return [STATE["learned"]] if wanted in (None, "spot_price") else []
+    if path == "/api/forecast/accuracy":
+        return accuracy()
     if path == "/api/forecast":
         return forecast()
     if path == "/api/plan":
@@ -164,8 +182,25 @@ def server():
 def test_learning_shows_the_price_forecast_and_how_far_off_it_was(server, page) -> None:  # noqa: F811
     expect = sync_api.expect
     page.goto(f"{server}/#/learning")
+    # First the forecasts against what happened, one day ahead by default.
+    sections = page.locator("[data-testid^='accuracy-'].panel")
+    expect(sections).to_have_count(3)
+    assert [s.get_attribute("data-testid") for s in sections.all()] == [
+        "accuracy-price", "accuracy-solar", "accuracy-load"]
+    expect(page.get_by_test_id("lead-switch").locator(".active")).to_have_text("1 day ahead")
+    expect(page.get_by_test_id("accuracy-price").get_by_test_id("accuracy-figure")).to_have_text(
+        "Off by 2.0 ct/kWh on average · 3 days")
+    page.get_by_test_id("lead-switch").get_by_role("button", name="Same day").click()
+    expect(page.get_by_test_id("accuracy-load").get_by_test_id("accuracy-figure")).to_have_text(
+        "Off by 0.8 kWh per day on average · 3 days")
+    expect(page.get_by_test_id("accuracy-solar").locator(".js-plotly-plot")).to_be_visible()
+
+    # The models are under "Learned models", collapsed.
+    models = page.get_by_test_id("learned-models")
     group = page.get_by_test_id("learned-price")
-    expect(group.locator("h2")).to_have_text("Electricity prices")
+    expect(group).to_be_hidden()
+    models.locator("summary").click()
+    expect(group.locator("h3")).to_have_text("Electricity prices")
     # A row like every other model: what, how good, whether it is in use. No charts here.
     row = group.locator(".link-row")
     expect(row).to_have_count(1)
@@ -206,6 +241,7 @@ def test_until_days_are_scored_it_shows_the_training_error_and_the_weekly_mean(s
     expect = sync_api.expect
     STATE["learned"] = learned(scored_days=0)
     page.goto(f"{server}/#/learning")
+    page.get_by_test_id("learned-models").locator("summary").click()
     expect(page.get_by_test_id("learned-price").locator(".link-row")).to_contain_text(
         "±2.1 ct/kWh one day ahead")
     page.goto(f"{server}/#/learning/prices/spot_price_forecast")

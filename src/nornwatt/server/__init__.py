@@ -129,6 +129,11 @@ from ..core.failsafe import (
     default_plan_stale_after_s,
 )
 from ..core.forecast import ForecastProvider
+from ..core.forecast_archive import (
+    FORECAST_ARCHIVE_KEEP_DAYS,
+    forecast_hours,
+    origin_day,
+)
 from ..core.grid_limit import GridLimit
 from ..core.ledger import BatteryCostLedger
 from ..core.models import (
@@ -219,6 +224,7 @@ from ..version import version_info, version_label
 from .alerting import AlertService
 from .backup_api import mount_backup_api
 from .config_api import mount_config_api
+from .forecast_accuracy import build_forecast_accuracy
 from .mcp_tools import mount_mcp_server
 from .remote_access import DEFAULT_TRUSTED_HOSTS, MCP_PATH, ApiAccessMiddleware
 from .self_test_api import SelfTestRunner, mount_self_test_api
@@ -2062,6 +2068,8 @@ class Application:
         cutoff = datetime.now(timezone.utc) - self._history_retention
         deleted = await self._storage.purge_before(cutoff)
         deleted += await self._storage.purge_savings(datetime.now(timezone.utc))
+        deleted += await self._storage.purge_forecast_archive(
+            datetime.now().astimezone().date() - timedelta(days=FORECAST_ARCHIVE_KEEP_DAYS))
         deleted += await self._storage.maintain_history()
         if deleted:
             _log.info("Purged %d history rows older than %s", deleted, cutoff.isoformat())
@@ -2087,6 +2095,8 @@ class Application:
                     if migrated:
                         _log.info("Rolled %d raw measurements up into the compact history", migrated)
                     await self._storage.drop_redundant_index()
+                    if backfilled := await self._backfill_forecast_archive():
+                        _log.info("Archived the forecasts of %d days from the plan snapshots", backfilled)
                     if await self._storage.enable_incremental_vacuum():
                         _log.info("Compacted history DB (one-time VACUUM)")
                     first = False
@@ -2747,6 +2757,11 @@ class Application:
                 plan, day_ahead=day_ahead, inputs=self._recorded_inputs(recorder))
         except Exception as exc:  # noqa: BLE001 — reporting must never block planning
             _log.warning("Could not save plan snapshot: %s", exc)
+        if day_ahead:
+            try:
+                await self._archive_forecast(plan, price_band=self._plan_price_band())
+            except Exception as exc:  # noqa: BLE001 — reporting must never block planning
+                _log.warning("Could not archive the forecast: %s", exc)
         try:
             await self._update_planned_saving(plan, device_states, day_ahead)
         except Exception as exc:  # noqa: BLE001 — reporting must never block planning
@@ -4945,6 +4960,49 @@ class Application:
                 )
         return models, ambients
 
+    async def _archive_forecast(
+        self, plan: EnergyPlan, replace: bool = True,
+        price_band: dict[datetime, tuple[float, float]] | None = None,
+    ) -> None:
+        """Keep what a day-ahead plan expected of the price, the sun and the
+        consumption Nornwatt does not control (``core/forecast_archive``),
+        with the range of the prices the learned price forecast estimated
+        (*price_band*; plan snapshots do not keep it)."""
+        origin = origin_day(plan.created_at)
+        threshold_ids = {tc.device_id for tc in self._threshold_constraints}
+        await self._storage.save_forecast_archive(
+            origin, forecast_hours(plan, origin, threshold_ids, price_band), replace=replace)
+
+    def _plan_price_band(self) -> dict[datetime, tuple[float, float]] | None:
+        """The range of the default tariff's estimated prices the active plan
+        was made with, when the learned price forecast estimated them."""
+        sources, bands = getattr(self, "_plan_price_estimates", None) or ({}, {})
+        key = self._cfg.default_tariff_id or ""
+        return bands.get(key) if sources.get(key) == "spot_forecast" else None
+
+    async def _backfill_forecast_archive(self) -> int:
+        """Archive the day-ahead plans still among the plan snapshots whose
+        day is not archived yet (after an update, the days before it)."""
+        now = datetime.now(UTC)
+        snapshots = [s for s in await self._storage.list_plan_snapshots(now - timedelta(days=30), now)
+                     if s["day_ahead"]]
+        if not snapshots:
+            return 0
+        made = [datetime.fromisoformat(s["created_at"]) for s in snapshots]
+        have = await self._storage.forecast_archive_origins(
+            origin_day(made[0]), origin_day(made[-1]))
+        done = 0
+        for created_at in made:
+            if origin_day(created_at) in have:
+                continue
+            plan = await self._storage.load_plan_snapshot(created_at, day_ahead_only=True)
+            if plan is None:
+                continue
+            await self._archive_forecast(plan, replace=False)
+            have.add(origin_day(created_at))
+            done += 1
+        return done
+
     def _is_day_ahead_plan(self, plan: EnergyPlan) -> bool:
         """True for the first plan made shortly before local midnight — the
         plan the coming day starts with (flagged in the plan snapshots)."""
@@ -5511,6 +5569,26 @@ class Application:
         async def get_forecast() -> dict:
             """Last forecast snapshot aligned to the active plan timesteps."""
             return await self._aligned_forecast()
+
+        @api.get("/api/forecast/accuracy")
+        async def get_forecast_accuracy(days: int = 7) -> dict:
+            """How well the forecasts the planner used worked, over the last
+            *days* local days (today so far included), per hour (``t``):
+            ``price`` (import price of the default tariff, €/kWh), ``solar``
+            (production, kWh) and ``load`` (consumption Nornwatt does not
+            control: household, consumers and separately billed loads;
+            batteries, cars and the devices it schedules left out), each
+            with ``actual`` and per lead (days between the start of the day
+            the forecast was made and the day it is for; 0 = made as the
+            day began) ``forecast`` and ``deviation`` (``value``: price as
+            the mean difference per hour, solar and load as the mean
+            difference of the day's total over whole days; ``days``).
+            ``leads``: the leads recorded in the range.  The forecasts are
+            those of the day-ahead plan of each day and its outlook."""
+            try:
+                return await build_forecast_accuracy(self, days, datetime.now(UTC))
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from None
 
         @api.get("/api/energy")
         async def get_energy(start: datetime | None = None, end: datetime | None = None) -> dict:

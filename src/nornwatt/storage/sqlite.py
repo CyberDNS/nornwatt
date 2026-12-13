@@ -65,6 +65,7 @@ import aiosqlite
 from ..assets.ev import EvDayOverride, EvWeeklyTarget
 from ..core.alerts import Alert, Severity
 from ..core.execution_log import ExecutionSlot
+from ..core.forecast_archive import ForecastHour
 from ..core.models import EnergyPlan, Measurement
 from ..core.savings import SavingsSlot, SlotCorrection
 
@@ -362,6 +363,26 @@ CREATE TABLE IF NOT EXISTS planned_savings (
 )
 """
 
+# What the planner expected (core/forecast_archive.py): per local day of
+# origin and hour (UTC) the import price, solar and uncontrolled consumption
+# the plan in force at the start of the day used.  Kept
+# FORECAST_ARCHIVE_KEEP_DAYS, far longer than the plan snapshots.
+_CREATE_FORECAST_ARCHIVE_TABLE = """
+CREATE TABLE IF NOT EXISTS forecast_archive (
+    origin    TEXT NOT NULL,
+    hour      TEXT NOT NULL,
+    price     REAL,
+    solar_kwh REAL,
+    load_kwh  REAL,
+    price_low  REAL,
+    price_high REAL,
+    PRIMARY KEY (origin, hour)
+) WITHOUT ROWID
+"""
+_CREATE_FORECAST_ARCHIVE_INDEX = (
+    "CREATE INDEX IF NOT EXISTS idx_forecast_archive_hour ON forecast_archive (hour)"
+)
+
 # What the control loop did with the plan: one row per slot and device
 # (see core/execution_log.py).
 _CREATE_CONTROL_EXECUTION_TABLE = """
@@ -605,6 +626,8 @@ class SqliteStorageBackend:
         await self._db.execute(_CREATE_PLANNED_SAVINGS_TABLE)
         # Per component (batteries, each car and device), JSON.
         await self._add_missing_columns("planned_savings", {"components": "TEXT"})
+        await self._db.execute(_CREATE_FORECAST_ARCHIVE_TABLE)
+        await self._db.execute(_CREATE_FORECAST_ARCHIVE_INDEX)
         await self._db.execute(_CREATE_CONTROL_EXECUTION_TABLE)
         await self._add_missing_columns("control_execution", _CONTROL_EXECUTION_ADDED_COLUMNS)
         await self._db.execute(_CREATE_ALERTS_TABLE)
@@ -1610,6 +1633,58 @@ class SqliteStorageBackend:
         if row is None:
             return None
         return EnergyPlan.model_validate_json(zlib.decompress(row[0]))
+
+    async def save_forecast_archive(
+        self, origin: date, hours: list[ForecastHour], replace: bool = True
+    ) -> None:
+        """Store the forecast of the day *origin* (``replace=False``: keep a
+        day already stored, for the backfill from plan snapshots)."""
+        assert self._db is not None, "Call start() before save_forecast_archive()"
+        if replace:
+            await self._db.execute("DELETE FROM forecast_archive WHERE origin = ?", (origin.isoformat(),))
+        await self._db.executemany(
+            "INSERT OR IGNORE INTO forecast_archive"
+            " (origin, hour, price, solar_kwh, load_kwh, price_low, price_high)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [(origin.isoformat(), _utc_iso(h.hour), h.price, h.solar_kwh, h.load_kwh, h.price_low, h.price_high)
+             for h in hours],
+        )
+        await self._db.commit()
+
+    async def forecast_archive_origins(self, first: date, last: date) -> set[date]:
+        """The days of origin *first*..*last* the archive holds."""
+        assert self._db is not None, "Call start() before forecast_archive_origins()"
+        async with self._db.execute(
+            "SELECT DISTINCT origin FROM forecast_archive WHERE origin BETWEEN ? AND ?",
+            (first.isoformat(), last.isoformat()),
+        ) as cursor:
+            return {date.fromisoformat(r[0]) for r in await cursor.fetchall()}
+
+    async def query_forecast_archive(
+        self, start: datetime, end: datetime
+    ) -> list[tuple[date, ForecastHour]]:
+        """``(origin, hour)`` of every archived forecast hour in ``[start, end)``."""
+        assert self._db is not None, "Call start() before query_forecast_archive()"
+        async with self._db.execute(
+            "SELECT origin, hour, price, solar_kwh, load_kwh, price_low, price_high FROM forecast_archive"
+            " WHERE hour >= ? AND hour < ? ORDER BY hour, origin",
+            (_utc_iso(start), _utc_iso(end)),
+        ) as cursor:
+            rows = await cursor.fetchall()
+        return [
+            (date.fromisoformat(r[0]), ForecastHour(datetime.fromisoformat(r[1]), *r[2:7]))
+            for r in rows
+        ]
+
+    async def purge_forecast_archive(self, before: date) -> int:
+        """Delete the forecasts of days of origin before *before*."""
+        assert self._db is not None, "Call start() before purge_forecast_archive()"
+        async with self._db.execute(
+            "DELETE FROM forecast_archive WHERE origin < ?", (before.isoformat(),)
+        ) as cursor:
+            deleted = max(cursor.rowcount, 0)
+        await self._db.commit()
+        return deleted
 
     async def save_execution_slots(self, slots: "list[ExecutionSlot]") -> None:
         assert self._db is not None, "Call start() before save_execution_slots()"
