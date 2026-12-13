@@ -16,7 +16,10 @@ Three views:
 
 The import price of a row is marked by where it comes from: ``actual`` (what
 was paid), ``day_ahead`` (the published price the plan used) or
-``estimated`` (an estimate, as in the outlook).
+``estimated`` (an estimate, as in the outlook).  Where the learned price
+forecast made the estimate, the row also carries the range 8 of 10 real
+prices landed in (``price_low``, ``price_high``); ``tariff.estimate`` names
+how the estimated prices were made.
 """
 
 from __future__ import annotations
@@ -421,6 +424,7 @@ async def build_timeline(
         out["segments"].append({"kind": "outlook", "start": _iso(outlook[0].timestep),
                                 "end": _iso(outlook_end), "step_minutes": None,
                                 "rows": rows})
+    _with_price_band(app, out)
     return _finish(out)
 
 
@@ -453,7 +457,7 @@ async def build_group_timeline(app: Any, device_ids: Sequence[str], view: str, n
     priced = next((t for t, i in zip(devices, ids, strict=True) if shared_own or _own_tariff(app, i) is None), None)
     if priced is None:
         priced = await build_timeline(app, ids[0], view, now, default_price=True)
-    prices = {(s["kind"], r["t"]): (r.get("price"), r.get("price_source"))
+    prices = {(s["kind"], r["t"]): (r.get("price"), r.get("price_source"), r.get("price_low"), r.get("price_high"))
               for s in priced["segments"] for r in s["rows"]}
 
     capacity = {sc.device_id: sc.capacity_kwh for sc in getattr(app, "_storage_constraints", [])
@@ -521,8 +525,10 @@ async def build_group_timeline(app: Any, device_ids: Sequence[str], view: str, n
                         row["soc_pct"] = round(sum(socs[i] * capacity[i] for i in capacity) / total, 1)
                     else:
                         row["soc_pct"] = None
-            price, source = prices.get((kind, t), (None, None))
+            price, source, low, high = prices.get((kind, t), (None, None, None, None))
             row["price"], row["price_source"] = price, source if price is not None else None
+            if low is not None and high is not None:
+                row["price_low"], row["price_high"] = low, high
             rows.append(row)
         group["segments"].append({
             "kind": kind,
@@ -537,8 +543,9 @@ async def build_group_timeline(app: Any, device_ids: Sequence[str], view: str, n
         t["columns"] = [c for c in t["columns"] if c != "price"]
         for s in t["segments"]:
             for r in s["rows"]:
-                r.pop("price", None)
-                r.pop("price_source", None)
+                for k in ("price", *_PRICE_META):
+                    r.pop(k, None)
+        t["tariff"] = {**t["tariff"], "estimate": None}
     return {"group": group, "devices": devices}
 
 
@@ -548,14 +555,49 @@ def _finish(out: dict[str, Any]) -> dict[str, Any]:
     rows = [r for s in out["segments"] for r in s["rows"]]
     columns = [c for c in COLUMNS if any(r.get(c) is not None for r in rows)]
     out["columns"] = columns
-    meta = {"t", "hours", "reason", "mode", "price_source", "parts", "parts_out"}
+    meta = {"t", "hours", "reason", "mode", "parts", "parts_out", *_PRICE_META}
     for row in rows:
         for key in list(row):
             if key not in meta and key not in columns:
                 del row[key]
         if "price" not in columns:
-            row.pop("price_source", None)
+            for key in _PRICE_META:
+                row.pop(key, None)
     return out
+
+
+# What a row says about its price besides the price itself.
+_PRICE_META = ("price_source", "price_low", "price_high")
+
+
+def _with_price_band(app: Any, out: dict[str, Any]) -> None:
+    """How the estimated prices of *out* were made (``tariff.estimate``:
+    ``spot_forecast``, ``spot_weekly_mean``, ``weekly_mean``,
+    ``daily_repeat``), and on each row whose price the learned price
+    forecast estimated, the range 8 of 10 real prices landed in
+    (``price_low`` / ``price_high``, the mean over the tariff's slots the
+    row spans).  The estimates are those the active plan was made with."""
+    tariff = out["tariff"]
+    tariff["estimate"] = None
+    estimated = [(s, r) for s in out["segments"] if s["kind"] != "past"
+                 for r in s["rows"] if r.get("price_source") == "estimated"]
+    if not estimated:
+        return
+    sources, bands = getattr(app, "_plan_price_estimates", None) or ({}, {})
+    key = tariff.get("id") or ""
+    tariff["estimate"] = sources.get(key)
+    band: dict[datetime, tuple[float, float]] = bands.get(key) or {}
+    if tariff["estimate"] != "spot_forecast" or not band:
+        return
+    spans = _by_gaps(sorted(band.items()))
+    for s, r in estimated:
+        start = datetime.fromisoformat(r["t"])
+        stop = start + (timedelta(hours=r["hours"]) if r.get("hours") is not None
+                        else timedelta(minutes=s["step_minutes"] or 60))
+        low = _align([start], stop, [(a, b, v[0]) for a, b, v in spans], "mean")[0]
+        high = _align([start], stop, [(a, b, v[1]) for a, b, v in spans], "mean")[0]
+        if low is not None and high is not None:
+            r["price_low"], r["price_high"] = low, high
 
 
 def _slot(s: dict[str, Any], default: timedelta) -> timedelta:
@@ -957,6 +999,7 @@ async def build_house_timeline(app: Any, view: str, now: datetime) -> dict[str, 
             rows.append(row)
         out["segments"].append({"kind": "outlook", "start": _iso(outlook[0].timestep), "end": _iso(outlook_end),
                                 "step_minutes": None, "rows": rows})
+    _with_price_band(app, out)
     return _finish_house(out, HOUSE_COLUMNS)
 
 
@@ -1060,7 +1103,8 @@ def _finish_house(out: dict[str, Any], columns: Sequence[str]) -> dict[str, Any]
     if "price" not in out["columns"]:
         for row in rows:
             row.pop("price", None)
-            row.pop("price_source", None)
+            for key in _PRICE_META:
+                row.pop(key, None)
     return out
 
 

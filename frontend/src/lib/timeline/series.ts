@@ -8,7 +8,7 @@
 // mid view (per hour, the outlook's bars as wide as its steps) and in the
 // long view (per day).  Every value comes on its segment's steps
 // (server/timeline.py); a series only picks its column.
-import type { Column, Look, PriceSource, Row, Segment, SegmentKind, SeriesContext, SeriesDescriptor, TimelineData, Trace } from './types'
+import type { Column, Look, PriceEstimate, PriceSource, Row, Segment, SegmentKind, SeriesContext, SeriesDescriptor, TimelineData, Trace } from './types'
 import { withAlpha } from '../chartTheme'
 import { ENERGY_WORDS } from '../energy'
 import { wrapLines } from '../format'
@@ -352,10 +352,68 @@ export const price: SeriesDescriptor = {
     }
     return (Object.keys(lines) as PriceSource[]).filter(k => lines[k].x.length).map(k => ({
       name: PRICE_NAME[k], mode: 'lines', x: lines[k].x, y: lines[k].y,
-      line: { color: withAlpha(color, TINT[PRICE_LOOK[k]]), width: 1.6 },
+      // Estimated: dotted, so it reads apart from the published price.
+      line: { color: withAlpha(color, TINT[PRICE_LOOK[k]]), width: 1.6, ...(k === 'estimated' ? { dash: 'dot' } : {}) },
       hovertemplate: `%{x|${when(d)}}  %{y:.1f} ct/kWh<extra>${PRICE_NAME[k]}${tariff}</extra>`,
     }))
   },
+}
+
+/** Whether a row carries the range of a learned price estimate. */
+const ranged = (r: Row) => r.price_low != null && r.price_high != null
+
+/** The range 8 of 10 real prices landed in, where the learned price
+ *  forecast estimated the price: shaded under the price line, per run of
+ *  steps (a gap breaks it). */
+export const priceRange: SeriesDescriptor = {
+  key: 'price_range',
+  label: 'Price range',
+  axis: 'price',
+  defaultOn: () => true,
+  available: d => !isLong(d) && d.segments.some(s => s.rows.some(ranged)),
+  build(d, ctx) {
+    const runs: { x: string[], low: number[], high: number[] }[] = []
+    let end: number | null = null
+    for (const s of d.segments) {
+      for (const r of s.rows) {
+        if (!ranged(r)) { end = null; continue }
+        const from = new Date(r.t).getTime()
+        const to = from + rowMs(s, r)
+        if (end == null || end !== from) runs.push({ x: [], low: [], high: [] })
+        const run = runs.at(-1)!
+        run.x.push(plotTime(r.t), plotTime(new Date(to).toISOString()))
+        run.low.push(r.price_low! * 100, r.price_low! * 100)
+        run.high.push(r.price_high! * 100, r.price_high! * 100)
+        end = to
+      }
+    }
+    const fill = withAlpha(ctx.colors.import, 0.16)
+    return runs.flatMap(run => [
+      { name: 'Price range', mode: 'lines', x: run.x, y: run.low, line: { width: 0 }, hoverinfo: 'skip' },
+      { name: 'Where 8 of 10 prices landed', mode: 'lines', x: run.x, y: run.high, line: { width: 0 },
+        fill: 'tonexty', fillcolor: fill, hoverinfo: 'skip' },
+    ])
+  },
+}
+
+/** How the estimated prices were made, in a sentence (empty without any). */
+export const PRICE_ESTIMATE: Record<PriceEstimate, string> = {
+  spot_forecast: 'Dotted: estimated by the learned price forecast; 8 of 10 of its estimates landed inside the shaded range.',
+  spot_weekly_mean: 'Dotted: estimated from the mean of the last week, until the price forecast is fitted.',
+  weekly_mean: 'Dotted: estimated from the mean of the last week.',
+  daily_repeat: 'Dotted: estimated by repeating the last day, flattened.',
+}
+
+/** What the timeline says about its estimated prices: how they were made
+ *  (empty when no price shown is estimated). */
+export function priceEstimateNote(d: TimelineData): string {
+  if (isLong(d) || !d.segments.some(s => s.rows.some(r => r.price_source === 'estimated' && r.price != null))) return ''
+  const note = d.tariff.estimate ? PRICE_ESTIMATE[d.tariff.estimate] : undefined
+  if (!note) return 'Dotted: estimated, not published yet.'
+  // The range is only mentioned where it is drawn.
+  return d.tariff.estimate === 'spot_forecast' && !priceRange.available(d)
+    ? 'Dotted: estimated by the learned price forecast.'
+    : note
 }
 
 // ── a group: the Combined lane ──
@@ -640,6 +698,39 @@ export interface HouseLaneSpec {
   title: string
   descriptors: SeriesDescriptor[]
   px: [number, number]
+}
+
+/** The house split by group (the Plan page): the household and solar,
+ *  then the batteries, the cars and heating and cooling, each in a lane of
+ *  its own, so nothing is counted twice.  *groups*: the kinds of device the
+ *  installation has (a lane for each even when it does nothing in the
+ *  range); a kind with data counts too.  Solar is a line over the
+ *  household, the grid a layer. */
+export type PlanGroup = 'battery' | 'cars' | 'heating'
+
+export const householdConsumption = stacked('household', 'Household', c => [housePart.household(c)])
+export const carsPower = stacked('cars', 'Cars', c => [housePart.cars(c)])
+export const heatingPower = stacked('heating', 'Heating and cooling', c => [housePart.heating(c)])
+
+export const PLAN_GROUP_LINKS: Record<PlanGroup, string> = { battery: '/batteries', cars: '/cars', heating: '/heating' }
+
+export interface PlanLaneSpec extends HouseLaneSpec { to?: string }
+
+export function planLanes(d: TimelineData, groups: PlanGroup[] = []): PlanLaneSpec[] {
+  const has = (g: PlanGroup, s: SeriesDescriptor) => groups.includes(g) || s.available(d)
+  const out: PlanLaneSpec[] = [
+    { key: 'household', title: 'Household and solar', descriptors: [householdConsumption, houseSolarLine, houseGrid], px: [150, 110] },
+  ]
+  if (has('battery', houseBattery)) {
+    out.push({ key: 'battery', title: 'Batteries', to: PLAN_GROUP_LINKS.battery, descriptors: [houseBattery, houseSoc], px: [110, 80] })
+  }
+  if (has('cars', carsPower)) {
+    out.push({ key: 'cars', title: 'Cars', to: PLAN_GROUP_LINKS.cars, descriptors: [carsPower], px: [90, 70] })
+  }
+  if (has('heating', heatingPower)) {
+    out.push({ key: 'heating', title: 'Heating and cooling', to: PLAN_GROUP_LINKS.heating, descriptors: [heatingPower], px: [90, 70] })
+  }
+  return out
 }
 
 /** The lanes of the house that have something to show in *d*: the
