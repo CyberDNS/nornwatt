@@ -2744,7 +2744,10 @@ class Application:
             _log.error("Optimizer failed: %s", exc)
             self._alerts.plan_failed(exc)
             return
-        self._alerts.plan_made(hit_time_limit=plan.solve is not None and plan.solve.hit_time_limit)
+        self._alerts.plan_made(
+            hit_time_limit=plan.solve is not None and plan.solve.hit_time_limit,
+            dropped_car_goals=plan.solve.dropped_car_goals if plan.solve is not None else (),
+        )
 
         _log.info("New plan: %d intents  horizon=%s  (cap=%s)  outlook=%s (%d steps)",
                   len(plan.intents), effective_horizon, self._horizon, outlook, len(plan.outlook))

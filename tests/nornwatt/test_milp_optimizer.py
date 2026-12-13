@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 
+import pulp
 import pytest
 from helpers.tariffs import site_tariffs
 
@@ -797,23 +798,30 @@ class TestInfeasibleSolveRaises:
     intents for that cycle (batteries, EVs, thresholds alike) with only a
     warning log. Raising lets the caller (server._run_plan_inner) keep the
     previous plan in place instead of silently stopping all charging.
+
+    A car's goal never makes the plan fail: what it cannot get by its
+    deadline is soft, and a model a car goal still makes infeasible is
+    solved again without that goal.
     """
 
-    async def test_unreachable_ev_deadline_raises(self) -> None:
+    @staticmethod
+    def _goal(now: datetime, **kw):
         from nornwatt.assets.ev import EvChargingGoal
 
-        now = NOW
         # Needs 50 kWh but only 1 kW is available for the 2 phase1 hours
-        # before the deadline (max 2 kWh deliverable) — genuinely infeasible.
-        goal = EvChargingGoal(
-            asset_id="ev1", device_id="cp", capacity_kwh=60.0,
-            max_charge_kw=1.0, min_charge_kw=1.0, charge_limit_soc_pct=100.0,
-            target_soc_pct=100.0, target_by=now + timedelta(hours=2),
-            charge_curve=[], current_soc_pct=0.0, connected=True,
-            phase1_required_kwh=50.0, phase2_required_kwh=0.0,
-            phase2_duration_h=0.0, phase2_start_time=now + timedelta(hours=2),
-        )
-        ctx = OptimizationContext(
+        # before the deadline (max 2 kWh deliverable).
+        return EvChargingGoal(**{
+            "asset_id": "ev1", "device_id": "cp", "capacity_kwh": 60.0,
+            "max_charge_kw": 1.0, "min_charge_kw": 1.0, "charge_limit_soc_pct": 100.0,
+            "target_soc_pct": 100.0, "target_by": now + timedelta(hours=2),
+            "charge_curve": [], "current_soc_pct": 0.0, "connected": True,
+            "phase1_required_kwh": 50.0, "phase2_required_kwh": 0.0,
+            "phase2_duration_h": 0.0, "phase2_start_time": now + timedelta(hours=2), **kw,
+        })
+
+    @staticmethod
+    def _ctx(now: datetime, goals) -> OptimizationContext:
+        return OptimizationContext(
             device_states={
                 "cp": DeviceState(device_id="cp", soc_pct=0.0, available=True),
                 "bat": _state("bat", soc_pct=50.0),
@@ -821,11 +829,48 @@ class TestInfeasibleSolveRaises:
             storage_constraints=[_battery("bat")],
             forecasts={ForecastQuantity.PRICE: _hourly_prices(now, [0.25] * 24)},
             horizon=timedelta(hours=24),
-            ev_charging_goals=[goal],
+            ev_charging_goals=goals,
+            now=now,
         )
+
+    @staticmethod
+    def _infeasible_when(monkeypatch, broken) -> None:
+        """Make the model infeasible whenever *broken(ev_goals)* is true."""
+        build = MilpHigsOptimizer._build_model
+
+        def build_model(self, *args, **kwargs):
+            prob, variables = build(self, *args, **kwargs)
+            if broken(kwargs.get("ev_goals") or []):
+                x = pulp.LpVariable("broken", lowBound=0, upBound=1)
+                prob += x >= 2, "broken"
+            return prob, variables
+
+        monkeypatch.setattr(MilpHigsOptimizer, "_build_model", build_model)
+
+    async def test_an_unreachable_ev_deadline_charges_what_it_can(self) -> None:
+        plan = await MilpHigsOptimizer(step_minutes=60).optimize(self._ctx(NOW, [self._goal(NOW)]))
+        cp = sorted((i.timestep, i.power_kw) for i in plan.intents if i.device_id == "cp")
+        assert cp == [(NOW, 1.0), (NOW + timedelta(hours=1), 1.0)]
+        assert plan.solve is not None and plan.solve.dropped_car_goals == []
+
+    async def test_infeasible_without_a_car_raises(self, monkeypatch) -> None:
+        self._infeasible_when(monkeypatch, lambda goals: True)
         optimizer = MilpHigsOptimizer(step_minutes=60)
-        with pytest.raises(RuntimeError, match="solver returned"):
-            await optimizer.optimize(ctx)
+        with pytest.raises(RuntimeError, match="solver returned 'Infeasible'"):
+            await optimizer.optimize(self._ctx(NOW, [self._goal(NOW)]))
+
+    async def test_a_car_goal_that_makes_the_plan_infeasible_is_left_out(self, monkeypatch) -> None:
+        # Infeasible while ev2 has its goal; ev1 is fine.
+        self._infeasible_when(monkeypatch, lambda goals: any(
+            g.asset_id == "ev2" and g.phase1_required_kwh > 0 for g in goals))
+        ev1 = self._goal(NOW, phase1_required_kwh=1.0)
+        ev2 = self._goal(NOW, asset_id="ev2", device_id="cp2")
+        plan = await MilpHigsOptimizer(step_minutes=60).optimize(self._ctx(NOW, [ev1, ev2]))
+        assert plan.solve is not None and plan.solve.dropped_car_goals == ["ev2"]
+        # ev1 keeps its goal; ev2 is not charged for its target.
+        assert sum(i.reserved_kwh or 0.0 for i in plan.intents if i.device_id == "cp") == pytest.approx(1.0)
+        assert not [i for i in plan.intents if i.device_id == "cp2" and i.power_kw > 0]
+        assert [i for i in plan.intents if i.device_id == "bat"]
 
 
 class TestEvSchedulingLogs:

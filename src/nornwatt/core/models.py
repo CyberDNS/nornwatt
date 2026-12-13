@@ -569,6 +569,9 @@ class SolveStats(BaseModel):
     repair_rounds: int = 0
     """Solves repeated because a battery was planned to charge and discharge
     in the same step (see the optimizer's ``u`` relaxation)."""
+    dropped_car_goals: list[str] = Field(default_factory=list)
+    """Cars (asset ids) whose charging goal was left out: the plan with it
+    was infeasible, without it the plan solved."""
 
 
 class EnergyPlan(BaseModel):
