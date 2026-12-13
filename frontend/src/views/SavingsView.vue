@@ -6,7 +6,7 @@ import InfoHint from '../components/InfoHint.vue'
 import SavingsTimeline from '../components/SavingsTimeline.vue'
 import { savingsLink } from '../lib/deviceLinks'
 import { fmtEur, fmtKwh } from '../lib/format'
-import { causeLine, savedWords, sentence, toneClass, windowName } from '../lib/savings'
+import { savedWords, toneClass, windowName } from '../lib/savings'
 import { useSavings } from '../composables/useSavings.js'
 
 // What Nornwatt saved against a simulated house without it, on the same
@@ -18,10 +18,6 @@ const { RANGES, loaded, error, load, recomputed, groups, figures, totals } = use
 onMounted(() => load(RANGES[2]))   // the last 7 days: the figures and the groups
 
 const week = computed(() => figures.value.find(f => f.days === 7) ?? null)
-const labelOf = computed(() => Object.fromEntries(groups.value.map(g => [g.id, g.label])))
-const headline = computed(() => sentence(week.value, groups.value))
-
-const cause = computed(() => causeLine(week.value, labelOf.value))
 
 // What "without Nornwatt" means: each device on its own logic, as set per
 // device (its baseline behaviour) — one line per device.
@@ -45,7 +41,12 @@ function heldText(kwh, delta, unit) {
   return delta != null && unit ? `${text} · ${delta > 0 ? '+' : ''}${delta.toFixed(1)} ${unit}` : text
 }
 
-const words = v => savedWords(v)
+// Within 10 cents of zero the amount is shown plainly in the neutral colour
+// ("0.04 €"), not as words: a phrase does not fit the narrow table columns.
+const words = v => {
+  const w = savedWords(v)
+  return w.tone === 'even' ? { text: fmtEur(v), tone: 'even' } : w
+}
 const money = v => (v == null ? '—' : words(v).text)
 const dateTime = iso => new Date(iso).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
 </script>
@@ -54,30 +55,30 @@ const dateTime = iso => new Date(iso).toLocaleString(undefined, { day: 'numeric'
   <div>
     <div v-if="error" class="bad" style="margin-bottom:8px;font-size:.82rem">⚠ {{ error }}</div>
 
-    <div class="panel full" data-testid="savings-summary">
-      <p v-if="headline" class="savings-sentence" data-testid="savings-sentence">{{ headline }}</p>
-      <p v-if="cause" class="savings-cause" data-testid="savings-cause">{{ cause }}</p>
-      <div v-if="figures.length" class="kpis savings-kpis">
-        <div v-for="f in figures" :key="f.days" class="card" :data-testid="`savings-figure-${f.days}d`">
-          <div class="k">{{ windowName(f.days) === 'today' ? 'Today' : `Last ${windowName(f.days)}` }}</div>
-          <div class="v" :class="toneClass(words(f.saved).tone)">{{ words(f.saved).text }}</div>
-        </div>
+    <div class="savings-grid">
+      <div class="panel area-timeline" data-testid="savings-timeline-panel">
+        <h2>Saved over time <InfoHint>
+          <p>The line is what Nornwatt saved: solid up to now, dotted where the active plan continues it.</p>
+          <p>The bars below it are its change per day, or per hour over two days or less. Outlined bars are the plan: a forecast that every new plan replaces.</p>
+        </InfoHint></h2>
+        <SavingsTimeline />
       </div>
-      <p v-else-if="loaded" class="panel-hint">
-        Savings are booked per 15-minute slot by comparing the real house with the same house without
-        Nornwatt, on the same load, PV and prices. The first numbers appear a few minutes after start.
-      </p>
-    </div>
 
-    <div class="panel full" data-testid="savings-timeline-panel">
-      <h2>Saved over time <InfoHint>
-        <p>The line is what Nornwatt saved: solid up to now, dotted where the active plan continues it.</p>
-        <p>The bars below it are its change per day, or per hour over two days or less. Outlined bars are the plan: a forecast that every new plan replaces.</p>
-      </InfoHint></h2>
-      <SavingsTimeline />
-    </div>
+      <section class="panel area-figures" aria-label="Saved" data-testid="savings-summary">
+        <h2>Saved</h2>
+        <dl v-if="figures.length" class="figures">
+          <div v-for="f in figures" :key="f.days" :data-testid="`savings-figure-${f.days}d`">
+            <dt>{{ windowName(f.days) === 'today' ? 'Today' : `Last ${windowName(f.days)}` }}</dt>
+            <dd :class="toneClass(words(f.saved).tone)">{{ words(f.saved).text }}</dd>
+          </div>
+        </dl>
+        <p v-else-if="loaded" class="panel-hint" style="margin:0">
+          Savings are booked per 15-minute slot by comparing the real house with the same house without
+          Nornwatt, on the same load, PV and prices. The first numbers appear a few minutes after start.
+        </p>
+      </section>
 
-    <div v-if="byGroup.length" class="panel full" data-testid="savings-breakdown">
+    <div v-if="byGroup.length" class="panel area-table" data-testid="savings-breakdown">
       <h2>Where it comes from <InfoHint>
         <p>The last 7 days per group of devices.</p>
         <p>Held for later is energy a group holds now beyond the house without Nornwatt; Expected is what the active plan expects it to bring.</p>
@@ -99,6 +100,7 @@ const dateTime = iso => new Date(iso).toLocaleString(undefined, { day: 'numeric'
           <ChevronRight class="link-row-chevron" />
         </RouterLink>
       </div>
+    </div>
     </div>
 
       <div v-if="loaded && baseline.length" class="panel full" data-testid="savings-baseline">
@@ -127,8 +129,21 @@ const dateTime = iso => new Date(iso).toLocaleString(undefined, { day: 'numeric'
 <style scoped>
 .link-row-chevron:empty { width: 16px; flex: none; }
 .link-row .link-row-value { min-width: 5.5em; text-align: right; }
-.savings-sentence { font-size: 1.05rem; font-weight: 600; margin: 0 0 4px; }
-.savings-cause { font-size: .85rem; color: var(--muted-foreground); margin: 0 0 8px; }
 .savings-cols { border-top: none; padding-top: 0; padding-bottom: 2px; }
 .savings-cols .link-row-value { font-weight: 500; font-size: .78rem; color: var(--muted-foreground); }
+/* The same grid as the Plan page: the timeline across the top, the table
+   (needs room for four columns) and the figures side by side below it. */
+.savings-grid { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr);
+  grid-template-areas: "timeline" "figures" "table"; margin-bottom: 14px; }
+@media (min-width: 1000px) {
+  .savings-grid { grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
+    grid-template-areas: "timeline timeline" "table figures"; align-items: start; }
+}
+.savings-grid > * { min-width: 0; margin-bottom: 0; }
+.area-timeline { grid-area: timeline; }
+.area-table { grid-area: table; }
+.area-figures { grid-area: figures; }
+.figures { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 12px 18px; margin: 0; }
+.figures dt { color: var(--muted-foreground); font-size: .76rem; }
+.figures dd { font-size: 1.2rem; font-weight: 650; font-variant-numeric: tabular-nums; margin: 0; }
 </style>
