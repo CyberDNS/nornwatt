@@ -109,7 +109,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from dataclasses import dataclass
+from collections.abc import Iterator
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 
@@ -414,30 +415,8 @@ class MilpHigsOptimizer:
         # deadline at max_charge_kw.  Adding it to net_load lets the MILP
         # plan house batteries and grid around this known demand.
         ev_goals: list[EvChargingGoal] = context.ev_charging_goals
-        for goal in ev_goals:
-            if not goal.connected or goal.phase2_required_kwh <= 0.01:
-                continue
-            mandatory_slots = 0
-            for t in range(n_steps):
-                overlap_h = _mandatory_overlap_h(goal, slot_starts[t], dur_h[t])
-                if overlap_h > 0:
-                    net_load[t] += goal.phase2_power_kw * overlap_h
-                    mandatory_slots += 1
-            # overdue goals have phase2_start_time == now, target_by in the
-            # past — there's no sensible future window to inject, and the
-            # contributor forces full power regardless (see EvChargerContributor).
-            # A window narrower than one step can also legitimately land
-            # between two grid points and register 0 slots even though it's
-            # neither overdue nor infeasible — the continuous control loop
-            # still executes it correctly, only this coarse-grid MILP view
-            # can't represent it, so that case stays informational too.
-            _log.info(
-                "MilpHigsOptimizer: EV %r mandatory block %.1f kWh over %d slot(s) "
-                "from %s to %s (infeasible=%s overdue=%s)",
-                goal.asset_id, goal.phase2_required_kwh, mandatory_slots,
-                goal.phase2_start_time.isoformat(), goal.target_by.isoformat(),
-                goal.infeasible, goal.overdue,
-            )
+        base_net_load = net_load
+        net_load = _with_mandatory_load(base_net_load, ev_goals, slot_starts, dur_h)
 
         # ── Storage devices ────────────────────────────────────────────
         batteries = context.storage_constraints
@@ -507,88 +486,114 @@ class MilpHigsOptimizer:
         }
 
         # ── Build and solve the MILP model ─────────────────────────────
-        t_build = time.monotonic()
-        prob, variables = self._build_model(
-            n_steps, step_h, batteries, net_load, prices, export_prices,
-            initial_energy, context.battery_cost_basis, terminal_value_basis,
-            terminal_split=terminal_split,
-            ev_goals=ev_goals, timestamps=timestamps,
-            threshold_devices=threshold_devices,
-            initial_threshold_values=initial_threshold_values,
-            initial_threshold_running=initial_threshold_running,
-            initial_threshold_hold_h=initial_threshold_hold,
-            thermal_models=thermal_models, ambient_series=ambient_series,
-            dur_h=dur_h, slot_starts=slot_starts,
-            secondary_load=secondary_load, secondary_prices=secondary_prices,
-            max_import_w=(
-                context.max_import_kw * _WH if context.max_import_kw is not None else None
-            ),
-            power_charges=context.power_charges,
-            tail_from=n_fine if n_steps > n_fine else None,
-            forced_charge_w={
-                sc.device_id: st.forced_charge_w for sc in batteries
-                if (st := context.device_states.get(sc.device_id)) is not None
-                and st.forced_charge_w is not None and st.forced_charge_w > 0
-            },
-            relax_direction=self._relax_direction,
-        )
-        stats = _model_stats(prob)
-        stats.steps = n_steps
-        stats.build_s = round(time.monotonic() - t_build, 3)
-        # The gap is relative to the cost of the whole span: with an outlook
-        # the same share would leave more of the horizon's cost undecided.
-        gap_scale = sum(dur_h[:n_fine]) / sum(dur_h)
-        binaries = _binary_vars(variables, timestamps)
-        devices = _device_key(batteries, ev_goals, threshold_devices)
-        start = self._warm_values(binaries, devices) if self._warm_start else {}
-        relaxed: set[tuple[str, int]] = variables["u_relaxed"]
-        status = pulp.LpStatusNotSolved
-        t0 = time.monotonic()
-        # A battery charging and discharging in the same step (only possible
-        # where its direction is relaxed, see _build_model) is repaired by
-        # making those steps binary again and solving once more; the second
-        # repair makes every step binary (the exact model).
-        for repair in range(_MAX_REPAIR_ROUNDS + 1):
-            solver = self._get_solver(gap_scale, start=start)
-            stats.time_limit_s = solver.timeLimit
-            # Solve in a worker thread: prob.solve() blocks for up to the full
-            # time limit, and running it on the event loop would freeze every
-            # API endpoint (and the control loop) for the duration.
-            status = await asyncio.to_thread(prob.solve, solver)
-            if repair == 0 and start:
-                stats.warm_start = getattr(solver, "start_used", None)
-            _solve_info(prob, stats)
-            if pulp.LpStatus[status] not in ("Optimal", "Feasible") or not relaxed:
-                break
-            both = _charging_and_discharging(variables, relaxed)
-            if not both or repair == _MAX_REPAIR_ROUNDS:
-                break
-            stats.repair_rounds = repair + 1
-            to_fix = both if repair == 0 else set(relaxed)
-            _log.info("MilpHigsOptimizer: %d battery steps charge and discharge at once — "
-                      "solving again with them binary", len(both))
-            for key in to_fix:
-                variables["u"][key].cat = pulp.LpInteger
-            relaxed -= to_fix
-            # The plan just found, with the repaired steps one way or the
-            # other, is the next round's start.
-            start = _solution_start(variables, relaxed)
-        stats.solve_s = round(time.monotonic() - t0, 3)
-        stats.binaries = sum(1 for v in prob.variables() if v.cat == pulp.LpInteger)
-        _log.info(
-            "MilpHigsOptimizer: solved in %.2fs — %d steps, %d batteries, %d EVs, status=%s%s "
-            "(build %.2fs, %d variables, %d binaries, %d constraints%s%s)",
-            stats.solve_s,
-            n_steps,
-            len(batteries),
-            len([g for g in (ev_goals or []) if g.connected]),
-            pulp.LpStatus[status],
-            _quality_suffix(stats),
-            stats.build_s, stats.variables, stats.binaries, stats.constraints,
-            "" if stats.warm_start is None else
-            ", warm start used" if stats.warm_start else ", warm start rejected",
-            f", {stats.repair_rounds} repair rounds" if stats.repair_rounds else "",
-        )
+        # Solving again without a car's goal (see below) builds the model
+        # once more with the other goals.
+        async def solve(ev_goals: list[EvChargingGoal], net_load: list[float]) -> Any:
+            t_build = time.monotonic()
+            prob, variables = self._build_model(
+                n_steps, step_h, batteries, net_load, prices, export_prices,
+                initial_energy, context.battery_cost_basis, terminal_value_basis,
+                terminal_split=terminal_split,
+                ev_goals=ev_goals, timestamps=timestamps,
+                threshold_devices=threshold_devices,
+                initial_threshold_values=initial_threshold_values,
+                initial_threshold_running=initial_threshold_running,
+                initial_threshold_hold_h=initial_threshold_hold,
+                thermal_models=thermal_models, ambient_series=ambient_series,
+                dur_h=dur_h, slot_starts=slot_starts,
+                secondary_load=secondary_load, secondary_prices=secondary_prices,
+                max_import_w=(
+                    context.max_import_kw * _WH if context.max_import_kw is not None else None
+                ),
+                power_charges=context.power_charges,
+                tail_from=n_fine if n_steps > n_fine else None,
+                forced_charge_w={
+                    sc.device_id: st.forced_charge_w for sc in batteries
+                    if (st := context.device_states.get(sc.device_id)) is not None
+                    and st.forced_charge_w is not None and st.forced_charge_w > 0
+                },
+                relax_direction=self._relax_direction,
+            )
+            stats = _model_stats(prob)
+            stats.steps = n_steps
+            stats.build_s = round(time.monotonic() - t_build, 3)
+            # The gap is relative to the cost of the whole span: with an outlook
+            # the same share would leave more of the horizon's cost undecided.
+            gap_scale = sum(dur_h[:n_fine]) / sum(dur_h)
+            binaries = _binary_vars(variables, timestamps)
+            devices = _device_key(batteries, ev_goals, threshold_devices)
+            start = self._warm_values(binaries, devices) if self._warm_start else {}
+            relaxed: set[tuple[str, int]] = variables["u_relaxed"]
+            status = pulp.LpStatusNotSolved
+            t0 = time.monotonic()
+            # A battery charging and discharging in the same step (only possible
+            # where its direction is relaxed, see _build_model) is repaired by
+            # making those steps binary again and solving once more; the second
+            # repair makes every step binary (the exact model).
+            for repair in range(_MAX_REPAIR_ROUNDS + 1):
+                solver = self._get_solver(gap_scale, start=start)
+                stats.time_limit_s = solver.timeLimit
+                # Solve in a worker thread: prob.solve() blocks for up to the full
+                # time limit, and running it on the event loop would freeze every
+                # API endpoint (and the control loop) for the duration.
+                status = await asyncio.to_thread(prob.solve, solver)
+                if repair == 0 and start:
+                    stats.warm_start = getattr(solver, "start_used", None)
+                _solve_info(prob, stats)
+                if pulp.LpStatus[status] not in ("Optimal", "Feasible") or not relaxed:
+                    break
+                both = _charging_and_discharging(variables, relaxed)
+                if not both or repair == _MAX_REPAIR_ROUNDS:
+                    break
+                stats.repair_rounds = repair + 1
+                to_fix = both if repair == 0 else set(relaxed)
+                _log.info("MilpHigsOptimizer: %d battery steps charge and discharge at once — "
+                          "solving again with them binary", len(both))
+                for key in to_fix:
+                    variables["u"][key].cat = pulp.LpInteger
+                relaxed -= to_fix
+                # The plan just found, with the repaired steps one way or the
+                # other, is the next round's start.
+                start = _solution_start(variables, relaxed)
+            stats.solve_s = round(time.monotonic() - t0, 3)
+            stats.binaries = sum(1 for v in prob.variables() if v.cat == pulp.LpInteger)
+            _log.info(
+                "MilpHigsOptimizer: solved in %.2fs — %d steps, %d batteries, %d EVs, status=%s%s "
+                "(build %.2fs, %d variables, %d binaries, %d constraints%s%s)",
+                stats.solve_s,
+                n_steps,
+                len(batteries),
+                len([g for g in (ev_goals or []) if g.connected]),
+                pulp.LpStatus[status],
+                _quality_suffix(stats),
+                stats.build_s, stats.variables, stats.binaries, stats.constraints,
+                "" if stats.warm_start is None else
+                ", warm start used" if stats.warm_start else ", warm start rejected",
+                f", {stats.repair_rounds} repair rounds" if stats.repair_rounds else "",
+            )
+            return prob, variables, status, stats, binaries, devices, relaxed
+
+        prob, variables, status, stats, binaries, devices, relaxed = await solve(ev_goals, net_load)
+        dropped: list[str] = []
+        if pulp.LpStatus[status] not in ("Optimal", "Feasible"):
+            # No plan at all freezes every device: a car whose goal cannot
+            # be planned must not take the batteries and the rest with it.
+            # Planning again without one car's goal at a time (then without
+            # all of them) finds the car; a model that stays infeasible
+            # without any car goal fails as before.
+            for ids, goals in _without_car_goals(ev_goals):
+                _log.warning(
+                    "MilpHigsOptimizer: solver returned %r — planning again without the "
+                    "charging goal of %s", pulp.LpStatus[status], ", ".join(ids))
+                retry = await solve(goals, _with_mandatory_load(base_net_load, goals, slot_starts, dur_h))
+                if pulp.LpStatus[retry[2]] in ("Optimal", "Feasible"):
+                    prob, variables, status, stats, binaries, devices, relaxed = retry
+                    ev_goals, dropped = goals, list(ids)
+                    _log.warning(
+                        "MilpHigsOptimizer: planned without the charging goal of %s",
+                        ", ".join(ids))
+                    break
+        stats.dropped_car_goals = dropped
 
         if pulp.LpStatus[status] not in ("Optimal", "Feasible"):
             # Do NOT emit an empty plan here: the caller (server._run_plan_inner)
@@ -1356,6 +1361,23 @@ class MilpHigsOptimizer:
 
         # ── EV semi-continuous constraints (min current) ───────────────
         # ev is either 0 or ≥ ev_min_w × slot duration (no sub-minimum charging).
+        #
+        # The minimum is a power, not an energy the car must take: charging
+        # at the minimum, a car that reaches its limit (charge limit, the SoC
+        # its journey may hold, its learned curve) stops by itself part way
+        # through the step.  ``ev_stop`` is the part of a minimum step such a
+        # car does not take: ev ≥ minimum − ev_stop.  The charger is still
+        # told the minimum (_extract_ev_intents), and the grid only carries
+        # what the car takes (ev).  The plan pays for the stopped part as if
+        # it were drawn, plus a little: real charging is never dearer, so the
+        # stop only fills in where the car cannot take a whole minimum step —
+        # otherwise a car short of its target by less than one minimum step,
+        # with its target at its limit, could not be planned at all.  Not in
+        # a PV step (there the charger follows the real surplus), nor in a
+        # step the car is not there for a whole minimum step (it leaves or
+        # arrives, a top-off takes part of it): that is no stop by itself.
+        ev_stop: dict[tuple[str, int], pulp.LpVariable] = {}
+        stop_cost = []
         for goal in active_ev_goals:
             for t in T:
                 key = (goal.asset_id, t)
@@ -1364,8 +1386,17 @@ class MilpHigsOptimizer:
                 # No charger minimum in the outlook: a step there is not one session.
                 min_wh = ev_min_w[goal.asset_id] * dur[t] if t < n_plan else 0.0
                 max_wh = ev_max_w[goal.asset_id] * dur[t]
-                prob += ev[key] >= min_wh * ev_on[key], f"ev_min__{goal.asset_id}__{t}"
+                floor = min_wh * ev_on[key]
+                if min_wh > 0 and not goal.pv_only and (ev[key].upBound or 0.0) >= min_wh - 1e-6:
+                    stop = pulp.LpVariable(f"ev_stop__{goal.asset_id}__{t}", lowBound=0, upBound=min_wh)
+                    prob += stop <= min_wh * ev_grid[key], f"ev_stop_grid__{goal.asset_id}__{t}"
+                    ev_stop[key] = stop
+                    stop_cost.append((max(0.0, prices[t]) + _EV_STOP_EUR_PER_KWH) / _WH * stop)
+                    floor = floor - stop
+                prob += ev[key] >= floor, f"ev_min__{goal.asset_id}__{t}"
                 prob += ev[key] <= max_wh * ev_on[key], f"ev_max__{goal.asset_id}__{t}"
+        if stop_cost:
+            prob.setObjective(prob.objective + pulp.lpSum(stop_cost))
 
         # ── EV journey: the car's SoC over the plan ────────────────────
         # A car with a journey has a stored energy per step (battery Wh at
@@ -1498,8 +1529,11 @@ class MilpHigsOptimizer:
                 )
 
         # ── EV phase-1 deadline constraints ───────────────────────────
-        # Deadline inside the horizon: hard constraint, all of phase 1 must
-        # be delivered in time.
+        # Deadline inside the horizon: all of phase 1 must be delivered in
+        # time.  What cannot be delivered any more (``ev_late``) costs
+        # _EV_TARGET_MISS_EUR_PER_KWH, a price no tariff reaches: the plan
+        # still charges whatever it can, and one car's target never makes
+        # the whole plan infeasible (which would freeze every device).
         #
         # Deadline beyond the horizon (a far-off weekly target, or a
         # no-schedule pv_only goal whose target_by is ~7 days out): only the
@@ -1528,7 +1562,14 @@ class MilpHigsOptimizer:
         # to goal.learned_extra_kwh.  Only on hard deadlines: beyond the
         # horizon the soft phase-1 value above already covers the car.
         ev_ahead: dict[str, pulp.LpVariable] = {}
+        ev_late: dict[str, pulp.LpVariable] = {}
         ahead_value = []
+
+        def late(goal: EvChargingGoal) -> pulp.LpVariable:
+            var = pulp.LpVariable(f"ev_late__{goal.asset_id}", lowBound=0)
+            ev_late[goal.asset_id] = var
+            return var
+
         for goal in active_ev_goals:
             req_wh = ev_phase1_req_wh[goal.asset_id]
             phase1_slots = [
@@ -1543,7 +1584,8 @@ class MilpHigsOptimizer:
                     and not goal.pv_only and goal.asset_id not in journeys):
                 delivered = pulp.lpSum(ev[(goal.asset_id, t)] for t in phase1_slots)
                 ahead = pulp.LpVariable(f"ev_ahead__{goal.asset_id}", lowBound=0, upBound=ahead_wh)
-                prob += delivered >= max(0.0, req_wh) + ahead, f"ev_phase1_deadline__{goal.asset_id}"
+                prob += (delivered + late(goal) >= max(0.0, req_wh) + ahead,
+                         f"ev_phase1_deadline__{goal.asset_id}")
                 ev_ahead[goal.asset_id] = ahead
                 ahead_value.append(goal.learned_value_eur_per_kwh / _WH * ahead)
                 continue
@@ -1551,12 +1593,12 @@ class MilpHigsOptimizer:
                 continue
             delivered = pulp.lpSum(ev[(goal.asset_id, t)] for t in phase1_slots)
             if hard_deadline:
-                prob += delivered >= req_wh, f"ev_phase1_deadline__{goal.asset_id}"
+                prob += delivered + late(goal) >= req_wh, f"ev_phase1_deadline__{goal.asset_id}"
                 continue
             hours_after = (goal.phase2_start_time - horizon_end).total_seconds() / 3600.0
             hard_wh = req_wh - ev_max_w[goal.asset_id] * hours_after
             if hard_wh > 10.0:
-                prob += delivered >= hard_wh, f"ev_phase1_deadline__{goal.asset_id}"
+                prob += delivered + late(goal) >= hard_wh, f"ev_phase1_deadline__{goal.asset_id}"
             shortfall = pulp.LpVariable(f"ev_shortfall__{goal.asset_id}", lowBound=0)
             prob += delivered + shortfall >= req_wh, f"ev_phase1_soft__{goal.asset_id}"
             ev_shortfall[goal.asset_id] = shortfall
@@ -1566,6 +1608,10 @@ class MilpHigsOptimizer:
             )
         if ahead_value:
             prob.setObjective(prob.objective - pulp.lpSum(ahead_value))
+        if ev_late:
+            prob.setObjective(
+                prob.objective + _EV_TARGET_MISS_EUR_PER_KWH / _WH * pulp.lpSum(ev_late.values())
+            )
 
         # Tight per-step big-M (Wh): max possible grid import = consumption surplus
         # + max charge capacity of all batteries + max charge capacity of all EVs.
@@ -1787,7 +1833,7 @@ class MilpHigsOptimizer:
             if n_hold:
                 hold_steps[td_id] = n_hold
 
-        variables = {"c": c, "d": d, "u": u, "e": e, "g_imp": g_imp, "g_exp": g_exp, "s_imp": s_imp, "x": x, "ev": ev, "ev_on": ev_on, "ev_grid": ev_grid, "ev_ahead": ev_ahead, "ev_soc": ev_soc, "ev_miss": ev_miss, "run": run, "val": val,
+        variables = {"c": c, "d": d, "u": u, "e": e, "g_imp": g_imp, "g_exp": g_exp, "s_imp": s_imp, "x": x, "ev": ev, "ev_on": ev_on, "ev_grid": ev_grid, "ev_ahead": ev_ahead, "ev_soc": ev_soc, "ev_miss": ev_miss, "ev_late": ev_late, "ev_stop": ev_stop, "run": run, "val": val,
                      "zone_dir": zone_dir, "u_relaxed": u_relaxed,
                      "hold_steps": hold_steps,
                      "forced_steps": forced_steps,
@@ -2035,6 +2081,69 @@ class MilpHigsOptimizer:
 # ──────────────────────────────────────────────────────────────────────────────
 
 
+def _with_mandatory_load(
+    net_load: list[float], ev_goals: list[EvChargingGoal],
+    slot_starts: list[datetime], dur_h: list[float],
+) -> list[float]:
+    """*net_load* (kWh per step) with the cars' mandatory top-off blocks
+    (phase 2, at a fixed power just before the deadline) added."""
+    net_load = list(net_load)
+    for goal in ev_goals:
+        if not goal.connected or goal.phase2_required_kwh <= 0.01:
+            continue
+        mandatory_slots = 0
+        for t in range(len(net_load)):
+            overlap_h = _mandatory_overlap_h(goal, slot_starts[t], dur_h[t])
+            if overlap_h > 0:
+                net_load[t] += goal.phase2_power_kw * overlap_h
+                mandatory_slots += 1
+        # overdue goals have phase2_start_time == now, target_by in the
+        # past — there's no sensible future window to inject, and the
+        # contributor forces full power regardless (see EvChargerContributor).
+        # A window narrower than one step can also legitimately land
+        # between two grid points and register 0 slots even though it's
+        # neither overdue nor infeasible — the continuous control loop
+        # still executes it correctly, only this coarse-grid MILP view
+        # can't represent it, so that case stays informational too.
+        _log.info(
+            "MilpHigsOptimizer: EV %r mandatory block %.1f kWh over %d slot(s) "
+            "from %s to %s (infeasible=%s overdue=%s)",
+            goal.asset_id, goal.phase2_required_kwh, mandatory_slots,
+            goal.phase2_start_time.isoformat(), goal.target_by.isoformat(),
+            goal.infeasible, goal.overdue,
+        )
+    return net_load
+
+
+def _without_goal(goal: EvChargingGoal) -> EvChargingGoal:
+    """*goal* with nothing to reach: the car stays in the plan (and is told
+    not to charge where nothing pays for it), its target, top-off, journey
+    and learned extra energy are left out."""
+    return replace(
+        goal, target_soc_pct=min(goal.target_soc_pct, goal.current_soc_pct),
+        phase1_required_kwh=0.0, phase2_required_kwh=0.0, phase2_duration_h=0.0,
+        infeasible=False, overdue=False, learned_extra_kwh=0.0, learned_value_eur_per_kwh=0.0,
+        learned_soc_pct=None, learned_need_kwh=0.0, journey=None,
+    )
+
+
+def _without_car_goals(
+    ev_goals: list[EvChargingGoal],
+) -> Iterator[tuple[tuple[str, ...], list[EvChargingGoal]]]:
+    """The goals to plan with when the plan with all of them is infeasible:
+    without one car's goal at a time, then without every car's goal, each
+    with the ids of the cars left out."""
+    cars = [g.asset_id for g in ev_goals if g.connected]
+
+    def without(ids: tuple[str, ...]) -> list[EvChargingGoal]:
+        return [_without_goal(g) if g.connected and g.asset_id in ids else g for g in ev_goals]
+
+    for car in cars:
+        yield (car,), without((car,))
+    if len(cars) > 1:
+        yield tuple(cars), without(tuple(cars))
+
+
 def _steps_covering(dur: list[float], t: int, hours: float) -> int:
     """Number of steps from *t* on (at least 1) whose real lengths add up to
     *hours*, capped at the end of the horizon."""
@@ -2267,6 +2376,7 @@ def _extract_ev_intents(
     """
     ev = variables.get("ev", {})
     ev_grid = variables.get("ev_grid", {})
+    ev_stop = variables.get("ev_stop", {})
     intents: list[ControlIntent] = []
 
     for goal in ev_goals:
@@ -2283,10 +2393,16 @@ def _extract_ev_intents(
             ev_kwh = ev_wh / _WH
             if ev_kwh > 0.01:
                 grid_allowed = (pulp.value(ev_grid.get(key)) or 0.0) > 0.5
+                power_kw = ev_wh / dur_h[t] / _WH   # Wh/h / 1000 = kW
+                if key in ev_stop:
+                    # A car that stops at its limit within the step takes
+                    # less than the minimum: the charger is told the minimum
+                    # (never less), the reservation is what the car takes.
+                    power_kw = max(power_kw, goal.min_charge_kw)
                 intents.append(ControlIntent(
                     device_id=goal.device_id,
                     timestep=ts,
-                    power_kw=round(ev_wh / dur_h[t] / _WH, 4),   # Wh/h / 1000 = kW
+                    power_kw=round(power_kw, 4),
                     grid_allowed=grid_allowed,
                     reserved_kwh=round(ev_kwh, 4),
                 ))
@@ -2428,12 +2544,16 @@ def _quality_suffix(stats: SolveStats) -> str:
     return f", gap {stats.gap * 100:.3f}%" + (", time limit reached" if stats.hit_time_limit else "")
 
 
-#: What a kWh short of a later target, or a kWh a trip needs that the car
-#: does not have, costs the plan (€/kWh): above every tariff, so the plan
-#: charges for it whenever it can.
+#: What a kWh short of a target (the next one or a later one), or a kWh a
+#: trip needs that the car does not have, costs the plan (€/kWh): above
+#: every tariff, so the plan charges for it whenever it can.
 _EV_TARGET_MISS_EUR_PER_KWH = 5.0
 #: The same for the reserve a car should come home with: below a target's.
 _EV_RESERVE_MISS_EUR_PER_KWH = 1.0
+#: What a kWh of a minimum charging step that the car does not take (it
+#: stops at its limit, see ``ev_stop``) costs beyond the import price: a
+#: little, so real charging always comes first.
+_EV_STOP_EUR_PER_KWH = 0.01
 
 
 def _has_journey(goal: EvChargingGoal) -> bool:

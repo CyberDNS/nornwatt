@@ -343,6 +343,18 @@ def test_planning_problems() -> None:
     assert _kinds(run(pv_forecast_missing=True)) == ["pv_forecast_missing"]
 
 
+def test_a_car_goal_left_out_of_the_plan_names_the_car() -> None:
+    def run(**planning) -> list[Finding]:
+        return HealthChecks().run(_snapshot(planning=PlanningHealth(**{"plan_age_s": 60.0, **planning})))
+
+    [dropped] = run(dropped_car_goals=("Banzert",))
+    assert dropped.key == "planning"
+    assert dropped.title == "The charging goal of Banzert is left out of the plan"
+    # Failing planning is the alert while it lasts.
+    [failed] = run(dropped_car_goals=("Banzert",), failed_runs=2)
+    assert failed.title == "The last 2 planning runs failed"
+
+
 def test_no_plan_after_the_start_is_reported_once_two_intervals_passed() -> None:
     planning = PlanningHealth(plan_age_s=None)
     assert HealthChecks().run(_snapshot(uptime_s=600.0, planning=planning)) == []

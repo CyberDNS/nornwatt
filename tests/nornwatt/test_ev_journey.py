@@ -25,6 +25,7 @@ from nornwatt.core.models import (
     StorageConstraints,
 )
 from nornwatt.core.optimizer import OptimizationContext
+from nornwatt.core.power_curve import PowerCurve
 from nornwatt.plugins.milp_highs import MilpHigsOptimizer
 from nornwatt.replay.inputs import dump_inputs, load_inputs
 
@@ -286,6 +287,95 @@ async def test_the_top_off_above_the_limit_stays_a_fixed_block() -> None:
     plan = await _plan(_goal(journey, target=100.0), CHEAP_NOW)
     assert _kwh(plan, NOW, MONDAY_6) == pytest.approx(0.60 * CAPACITY, abs=0.2)
     assert _kwh(plan, MONDAY_6, END) == pytest.approx(0.0, abs=0.05)
+
+
+# ---------------------------------------------------------------------------
+# A car short of its limit by less than one minimum-power step
+# ---------------------------------------------------------------------------
+
+# 0.86 kWh short of 90 %, less than one quarter hour at the charger's
+# minimum of 4.14 kW (1.035 kWh).
+JUST_SHORT = 90.0 - 0.86 / CAPACITY * 100.0
+MIN_STEP_KWH = 4.14 / 4
+# Tapers from 10 kW at 60 % to 2 kW at the top: near 90 % a quarter hour
+# takes a little less than the minimum step.
+TAPER = PowerCurve(
+    rated_kw=11.0, limits=(None,) * 12 + (10.0, 9.0, 8.0, 6.5, 5.0, 4.0, 3.0, 2.0), any_limit=True)
+
+
+def _short_goal(journey: bool, curve: PowerCurve | None = None, *, soc: float = JUST_SHORT,
+                limit: float = 90.0, target: float = 90.0):
+    goal = build_goal_from_parts(
+        asset_id="ev1", device_id="cp", capacity_kwh=CAPACITY,
+        max_charge_kw=11.0, min_charge_kw=4.14, charge_limit_soc_pct=limit,
+        target_soc_pct=target, target_by=MONDAY_6, charge_curve=[],
+        current_soc_pct=soc, connected=True, now=NOW, power_curve=curve,
+    )
+    if journey:
+        goal = replace(goal, journey=build_journey(
+            _weekly({1: target, 2: target}), {}, _habits(), TZ, start=NOW, after=MONDAY_6,
+            end=NOW + timedelta(hours=16), charge_limit_soc_pct=limit))
+    return goal
+
+
+def _charging(plan) -> list:
+    return [i for i in plan.intents if i.device_id == "cp" and i.power_kw > 0]
+
+
+@pytest.mark.parametrize("journey", [True, False], ids=["journey", "no-journey"])
+async def test_a_car_short_of_its_limit_by_less_than_a_minimum_step_is_planned(journey: bool) -> None:
+    goal = _short_goal(journey)
+    assert goal.phase1_required_kwh == pytest.approx(0.86)
+    plan = await _plan(goal, CHEAP_NOW, hours=16, step=15)
+    assert plan.solve is not None and plan.solve.dropped_car_goals == []
+    # One step, the charger told its minimum at least.
+    [step] = _charging(plan)
+    assert step.power_kw >= 4.14
+    # It gets to the target, and at most one minimum step past it.
+    assert 0.86 - 0.01 <= _kwh(plan, NOW, MONDAY_6) <= 0.86 + MIN_STEP_KWH
+    if journey:
+        # Followed over its journey: it stops at its limit.
+        assert _kwh(plan, NOW, MONDAY_6) == pytest.approx(0.86, abs=0.01)
+        assert step.reserved_kwh == pytest.approx(0.86, abs=0.01)
+
+
+@pytest.mark.parametrize("journey", [True, False], ids=["journey", "no-journey"])
+async def test_a_car_whose_curve_gives_less_than_a_minimum_step_is_planned(journey: bool) -> None:
+    plan = await _plan(_short_goal(journey, TAPER), CHEAP_NOW, hours=16, step=15)
+    assert plan.solve is not None and plan.solve.dropped_car_goals == []
+    steps = _charging(plan)
+    # Each step at the curve, below the minimum step; the charger is still
+    # told its minimum.
+    assert steps and all(s.power_kw >= 4.14 for s in steps)
+    assert all((s.reserved_kwh or 0.0) < MIN_STEP_KWH for s in steps)
+    assert 0.86 - 0.01 <= _kwh(plan, NOW, MONDAY_6) <= 0.86 + MIN_STEP_KWH
+    if journey:
+        assert _kwh(plan, NOW, MONDAY_6) == pytest.approx(0.86, abs=0.01)
+
+
+async def test_a_car_with_learned_extra_energy_short_of_its_limit_is_planned() -> None:
+    goal = replace(_short_goal(False), learned_extra_kwh=0.5, learned_value_eur_per_kwh=0.2)
+    plan = await _plan(goal, CHEAP_NOW, hours=16, step=15)
+    assert all(s.power_kw >= 4.14 for s in _charging(plan))
+    assert _kwh(plan, NOW, MONDAY_6) >= 0.86 - 0.01
+
+
+@pytest.mark.parametrize("journey", [True, False], ids=["journey", "no-journey"])
+@pytest.mark.parametrize(("soc", "limit", "target"), [
+    (89.99, 90.0, 90.0),        # next to nothing short
+    (90.0, 90.0, 90.0),         # at its limit
+    (95.0, 90.0, 90.0),         # above limit and target
+    (JUST_SHORT, 90.0, 100.0),  # a top-off above the limit follows
+    (JUST_SHORT, 100.0, 90.0),  # the limit leaves room
+    (89.0, 80.0, 90.0),         # already above its limit, below the target
+])
+async def test_a_car_at_the_edges_of_limit_and_target_is_planned(journey, soc, limit, target) -> None:
+    plan = await _plan(_short_goal(journey, TAPER, soc=soc, limit=limit, target=target),
+                       CHEAP_NOW, hours=16, step=15)
+    assert plan.solve is not None and plan.solve.dropped_car_goals == []
+    # The top-off above the charge limit runs at its own mean power, outside the plan.
+    planned = [s for s in _charging(plan) if "ev_mandatory" not in s.binding_constraints]
+    assert all(s.power_kw >= 4.14 - 1e-6 for s in planned)
 
 
 async def test_quarter_hour_steps_solve_in_time() -> None:

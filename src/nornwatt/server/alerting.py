@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -86,6 +87,7 @@ class AlertService:
         self._failed_runs = 0
         self._last_error = ""
         self._time_limit_runs = 0
+        self._dropped_car_goals: tuple[str, ...] = ()
         self._prices_missing_for: str | None = None
         self._pv_forecast_missing = False
 
@@ -115,6 +117,7 @@ class AlertService:
         self.registry.hold(datetime.now(UTC), _WARM_UP_S, except_kinds=(CONFIGURATION_NEEDED,))
         self._failed_runs = self._time_limit_runs = 0
         self._last_error = ""
+        self._dropped_car_goals = ()
         self._prices_missing_for, self._pv_forecast_missing = None, False
 
     def catalog(self) -> list[AlertDef] | None:
@@ -132,9 +135,12 @@ class AlertService:
         self._failed_runs += 1
         self._last_error = str(exc)[:300]
 
-    def plan_made(self, *, hit_time_limit: bool) -> None:
+    def plan_made(self, *, hit_time_limit: bool, dropped_car_goals: Iterable[str] = ()) -> None:
+        """A plan was made; *dropped_car_goals*: the cars (asset ids) whose
+        charging goal it had to leave out to be solvable."""
         self._failed_runs, self._last_error = 0, ""
         self._time_limit_runs = self._time_limit_runs + 1 if hit_time_limit else 0
+        self._dropped_car_goals = tuple(dropped_car_goals)
 
     def forecasts_seen(
         self, *, estimated_prices: dict[datetime, bool], pv_points: int, horizon: timedelta,
@@ -321,12 +327,16 @@ class AlertService:
     def _planning(self, now: datetime) -> PlanningHealth:
         app = self._app
         plan = app._control_loop._active_plan
+        labels = {a.asset_id: a.label for a in getattr(app, "_ev_assets", ())}
         return PlanningHealth(
             plan_interval_s=app._plan_interval_s,
             plan_age_s=(now - plan.created_at).total_seconds() if plan is not None else None,
             failed_runs=self._failed_runs,
             last_error=self._last_error,
             time_limit_runs=self._time_limit_runs,
+            dropped_car_goals=tuple(
+                labels.get(car, car) for car in self._dropped_car_goals
+            ),
             prices_missing_for=self._prices_missing_for,
             pv_forecast_missing=self._pv_forecast_missing,
         )
