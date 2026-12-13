@@ -2,20 +2,25 @@
 import { ChevronRight } from '@lucide/vue'
 import type { Ref } from 'vue'
 import type { Status } from '../composables/usePowerFlow'
-import { computed, inject, onMounted, ref } from 'vue'
+import type { AccuracyData } from '../lib/forecastAccuracy'
+import { computed, inject, onMounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
-import { fetchLearned } from '../api.js'
+import { fetchForecastAccuracy, fetchLearned } from '../api.js'
+import ForecastAccuracy from '../components/ForecastAccuracy.vue'
+import RangeButtons from '../components/RangeButtons.vue'
 import { labelOf } from '../composables/useStatus.js'
 import { deviceLink, learnedDeviceId } from '../lib/deviceLinks'
+import { leadLabel, METRICS, pickLead } from '../lib/forecastAccuracy'
 import { LEARNED_KINDS, learnedHeadline, learnedStatus, learnedTitle } from '../lib/learned'
 import { PURPOSE_ORDER, PURPOSE_TITLES, purposeOf } from '../lib/purposes'
 import { vehicles } from '../stores/inventory'
 
-// The past, turned into knowledge: everything Nornwatt has learned from what
-// it measured, by what the devices are for.  Which models exist, whether
-// planning uses them and how accurate they are.  The charts of a model are on
-// its device's page: what was learned under Past, the forecast it gives under
-// Future.
+// The past, turned into knowledge.  First how well the forecasts the plan
+// works with turned out: prices, solar and the consumption Nornwatt does not
+// control, each against what happened, for a forecast made some days ahead.
+// Below, collapsed, every model Nornwatt has learned from what it measured,
+// by what the devices are for: whether planning uses it and how accurate it
+// is; the charts of a model are on its device's page.
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const items = ref<any[]>([])
 const loading = ref(true)
@@ -30,6 +35,29 @@ onMounted(async () => {
     loading.value = false
   }
 })
+
+// ── forecast against reality ──
+const RANGES = [{ label: '7 days', days: 7 }, { label: '14 days', days: 14 }, { label: '30 days', days: 30 }] as const
+const range = ref<(typeof RANGES)[number]>(RANGES[0])
+const accuracy = ref<AccuracyData | null>(null)
+const accuracyError = ref('')
+async function loadAccuracy() {
+  try {
+    accuracy.value = await fetchForecastAccuracy(range.value.days)
+    accuracyError.value = ''
+  } catch (e) {
+    accuracyError.value = String((e as Error).message ?? e)
+  }
+}
+onMounted(loadAccuracy)
+watch(range, loadAccuracy)
+
+// Which forecast: made the same day, 1 day ahead, … (one choice for all three).
+const wanted = ref<number | null>(1)
+const leads = computed(() => accuracy.value?.leads ?? [])
+const lead = computed(() => pickLead(leads.value, wanted.value))
+const leadOptions = computed(() => leads.value.map(l => ({ label: leadLabel(l), lead: l })))
+const activeLead = computed(() => leadOptions.value.find(o => o.lead === lead.value) ?? null)
 
 const status = inject('status') as Ref<Status | null>
 /** What the device of a model is for; a model without a known device counts as an appliance. */
@@ -68,6 +96,25 @@ const name = (item: any) => item.label ?? labelOf(learnedDeviceId(item))
 
 <template>
   <div>
+    <div class="learn-toolbar" data-testid="accuracy-toolbar">
+      <div v-if="leadOptions.length" class="learn-toolbar-group">
+        <span class="learn-toolbar-label">Forecast made</span>
+        <RangeButtons :ranges="leadOptions" :active="activeLead" aria-label="Forecast made" data-testid="lead-switch"
+                      @pick="(o: any) => (wanted = o.lead)" />
+      </div>
+      <RangeButtons :ranges="RANGES" :active="range" class="learn-toolbar-range" aria-label="Days shown" data-testid="accuracy-range"
+                    @pick="(r: any) => (range = r)" />
+    </div>
+    <div v-if="accuracyError" class="panel ev-error">Could not load the forecasts: {{ accuracyError }}</div>
+    <ForecastAccuracy
+      v-for="m in METRICS" :key="m" :metric="m" :data="accuracy" :lead="lead"
+    />
+    <p class="panel-hint learn-footnote">
+      Same day: the forecast the day started with, at midnight. 1 day ahead: the forecast made a day earlier,
+      before that day's prices were published; and so on, as far as the plan looks ahead. Each compares what the
+      plan worked with, whatever made the forecast. A day without a recorded forecast stays empty.
+    </p>
+
     <div v-if="loading" class="text-muted-foreground py-4 text-sm">Loading…</div>
     <div v-else-if="error" class="panel ev-error">Could not load the learned models: {{ error }}</div>
     <div v-else-if="!items.length" class="panel empty-state">
@@ -79,14 +126,18 @@ const name = (item: any) => item.label ?? labelOf(learnedDeviceId(item))
       <RouterLink class="btn btn-primary" to="/settings/devices">Open device settings</RouterLink>
     </div>
 
-    <template v-else>
+    <details v-else class="panel full learn-models" data-testid="learned-models">
+      <summary>
+        <h2>Learned models</h2>
+        <span class="link-row-sub">{{ counts.ok }} of {{ counts.total }} in use by the planner</span>
+      </summary>
       <p class="panel-hint" style="margin:0 0 14px">
         Learned from what was measured: {{ counts.ok }} of {{ counts.total }} models are in use by the planner.
         Open a device for the charts: what was learned under Past, the forecast it gives under Future.
         <template v-if="priceItems.length">The price forecast has a page of its own.</template>
       </p>
-      <div v-if="priceItems.length" class="panel full" data-testid="learned-price">
-        <h2>{{ PRICE_KIND.title }}</h2>
+      <div v-if="priceItems.length" class="learn-group" data-testid="learned-price">
+        <h3>{{ PRICE_KIND.title }}</h3>
         <p class="panel-hint">{{ PRICE_KIND.about }}</p>
         <div class="link-list">
           <RouterLink v-for="i in priceItems" :key="i.id" :to="'/learning/prices/' + encodeURIComponent(i.id)" class="link-row">
@@ -97,8 +148,8 @@ const name = (item: any) => item.label ?? labelOf(learnedDeviceId(item))
           </RouterLink>
         </div>
       </div>
-      <div v-for="g in groups" :key="g.id" class="panel full" :data-testid="'learned-' + g.id">
-        <h2>{{ g.title }}</h2>
+      <div v-for="g in groups" :key="g.id" class="learn-group" :data-testid="'learned-' + g.id">
+        <h3>{{ g.title }}</h3>
         <p class="panel-hint">{{ g.about }}</p>
         <div class="link-list">
           <RouterLink v-for="i in g.items" :key="i.id" :to="link(i)" class="link-row">
@@ -109,6 +160,19 @@ const name = (item: any) => item.label ?? labelOf(learnedDeviceId(item))
           </RouterLink>
         </div>
       </div>
-    </template>
+    </details>
   </div>
 </template>
+
+<style scoped>
+.learn-toolbar { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px 16px; margin-bottom:12px; }
+.learn-toolbar-group { display:flex; flex-wrap:wrap; align-items:center; gap:4px 10px; min-width:0; }
+.learn-toolbar-label { font-size:.82rem; color:var(--muted-foreground); }
+.learn-toolbar :deep(.range-btns) { margin-bottom:0; }
+.learn-footnote { margin:-4px 0 16px; }
+.learn-models > summary { display:flex; align-items:baseline; gap:10px; flex-wrap:wrap; cursor:pointer; list-style:revert; }
+.learn-models > summary h2 { display:inline; margin:0; }
+.learn-models[open] > summary { margin-bottom:12px; }
+.learn-group + .learn-group { margin-top:18px; }
+.learn-group h3 { margin:0 0 4px; }
+</style>
