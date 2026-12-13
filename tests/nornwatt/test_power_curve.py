@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import itertools
+import json
+import math
 from datetime import UTC, datetime, timedelta
 
 import pulp
@@ -17,6 +19,7 @@ from nornwatt.core.models import StorageConstraints
 from nornwatt.core.power_curve import (
     CHARGE,
     DISCHARGE,
+    MIN_LIMITED_MINUTES,
     N_BINS,
     PowerCurve,
     PowerCurveMeasurement,
@@ -124,6 +127,128 @@ class TestMeasurement:
         n = PowerCurveMeasurement()
         n.load(m.to_dict())
         assert n.fit(CHARGE, 5.0) == m.fit(CHARGE, 5.0)
+
+
+def _minutes(m: PowerCurveMeasurement, ts: datetime, steps, *, requested_w: float) -> datetime:
+    """Feed 5-second ticks: (SoC %, kW, minutes) per step, the SoC in whole
+    percent as some batteries report it.  *kW* is a magnitude in the
+    direction of the request."""
+    for soc, kw, minutes in steps:
+        for _ in range(minutes * 12):
+            m.observe(ts, requested_w, math.copysign(kw * 1000.0, requested_w), soc)
+            ts += timedelta(seconds=5)
+    return ts
+
+
+# A battery asked for 3 kW whose taper begins inside the 85-90 % bin: full
+# power up to 84 %, a little less at 85-86 % (still "followed" at a 3 kW
+# request), then limited at 87-89 %.  It took about 15 minutes from 85 to 89 %.
+_KNEE_IN_A_BIN = (
+    [(soc, 2.95, 2) for soc in range(70, 85)]
+    + [(85, 2.8, 3), (86, 2.8, 3), (87, 2.25, 5), (88, 1.77, 5), (89, 1.44, 5)]
+)
+_KNEE_CAPACITY_KWH = 11.4
+
+
+class TestKneeInsideABin:
+    def _measured(self) -> PowerCurveMeasurement:
+        m = PowerCurveMeasurement()
+        ts = _minutes(m, T0, _KNEE_IN_A_BIN, requested_w=3000.0)
+        m.observe(ts + timedelta(hours=1), None, None, None)
+        return m
+
+    def test_the_taper_after_the_knee_is_learned(self) -> None:
+        m = self._measured()
+        assert m.minutes(CHARGE)[bin_of(87.0)]["limited"] >= MIN_LIMITED_MINUTES
+        assert m.minutes(CHARGE)[bin_of(87.0)]["followed"] > 0
+        curve = m.fit(CHARGE, 3.0)
+        assert 1.6 <= curve.limits[bin_of(87.0)] <= 2.0
+        assert all(curve.limits[i] is None for i in range(bin_of(84.0) + 1))   # rated 3 kW
+        assert curve.limit_kw(82.5) == pytest.approx(3.0)
+
+    def test_the_curve_takes_as_long_as_the_charge_did(self) -> None:
+        hours = self._measured().fit(CHARGE, 3.0).hours_to_charge(85.0, 89.0, _KNEE_CAPACITY_KWH)
+        assert hours * 60.0 == pytest.approx(15.0, abs=3.0)
+
+    def test_following_at_a_higher_soc_overrules(self) -> None:
+        """Delivering more at a higher SoC than the limited minutes still
+        proves the device can do more there."""
+        m = PowerCurveMeasurement()
+        ts = _minutes(m, T0, [(86, 1.5, 15)], requested_w=3000.0)
+        m.observe(ts + timedelta(minutes=5), None, None, None)
+        _minutes(m, ts + timedelta(minutes=10), [(88, 2.5, 10)], requested_w=2500.0)
+        m.observe(ts + timedelta(hours=1), None, None, None)
+        assert m.fit(CHARGE, 3.0).limits[bin_of(86.0)] == pytest.approx(2.5)
+
+
+class TestDischargeOverrule:
+    def _fit(self, followed_soc: int) -> float | None:
+        m = PowerCurveMeasurement()
+        ts = _minutes(m, T0, [(12, 1.5, 15)], requested_w=-4000.0)
+        m.observe(ts + timedelta(minutes=5), None, None, None)
+        ts = _minutes(m, ts + timedelta(minutes=10), [(followed_soc, 3.0, 10)], requested_w=-3000.0)
+        m.observe(ts + timedelta(hours=1), None, None, None)
+        return m.fit(DISCHARGE, 4.0).limits[bin_of(12.0)]
+
+    def test_following_at_a_lower_soc_overrules(self) -> None:
+        assert self._fit(11) == pytest.approx(3.0)
+
+    def test_following_at_the_same_soc_overrules(self) -> None:
+        assert self._fit(12) == pytest.approx(3.0)
+
+    def test_following_at_a_higher_soc_does_not(self) -> None:
+        assert self._fit(13) == pytest.approx(1.5)
+
+
+class TestOldModelFile:
+    """Model files written before the SoC was kept: samples are [t, kW]."""
+
+    def _old_file(self) -> dict:
+        t = T0.timestamp()
+        rows = [{"limited": [], "followed": []} for _ in range(N_BINS)]
+        rows[bin_of(87.0)] = {
+            "limited": [[t + 60 * i, kw] for i, kw in enumerate([2.25] * 4 + [1.77] * 5 + [1.44] * 5)],
+            "followed": [[t + 60 * (20 + i), 2.8] for i in range(14)],
+        }
+        rows[bin_of(92.0)] = {"limited": [[t, 1.4], [t + 60, 1.4]], "followed": []}
+        return {CHARGE: rows, DISCHARGE: [{"limited": [], "followed": []} for _ in range(N_BINS)]}
+
+    def test_loads_and_fits_to_the_limited_mean(self) -> None:
+        m = PowerCurveMeasurement()
+        m.load(self._old_file())
+        assert m.minutes(CHARGE)[bin_of(87.0)] == {"limited": 14, "followed": 14}
+        curve = m.fit(CHARGE, 3.0)
+        assert curve.limits[bin_of(87.0)] == pytest.approx((4 * 2.25 + 5 * 1.77 + 5 * 1.44) / 14, abs=1e-3)
+        assert curve.limits[bin_of(92.0)] == curve.limits[bin_of(87.0)]   # carried on
+
+    def test_old_samples_survive_a_round_trip(self) -> None:
+        m = PowerCurveMeasurement()
+        m.load(self._old_file())
+        n = PowerCurveMeasurement()
+        n.load(json.loads(json.dumps(m.to_dict())))
+        assert n.fit(CHARGE, 3.0) == m.fit(CHARGE, 3.0)
+        assert n.minutes(CHARGE) == m.minutes(CHARGE)
+
+    async def test_a_battery_with_an_old_file_plans_with_the_lowered_step(self, tmp_path) -> None:
+        path = tmp_path / "power_curve_bat.json"
+        path.write_text(json.dumps({"bins": self._old_file()}))
+        learner = PowerCurveLearner("bat", kind="battery", rated_charge_kw=3.0, rated_discharge_kw=3.0,
+                                    mode="learned", model_path=path)
+        sc = learner.apply(StorageConstraints(device_id="bat", capacity_kwh=11.4, max_charge_kw=3.0,
+                                              max_discharge_kw=3.0))
+        assert sc.charge_limit_kw(87.5) == pytest.approx(1.789, abs=1e-3)
+        assert all(sc.charge_limit_kw(soc) <= 1.79 for soc in (88.0, 89.0, 95.0))
+        charge = (await learner.diagnostics())["directions"][0]
+        step = charge["bins"][bin_of(87.0)]
+        assert step["limit_kw"] == pytest.approx(1.789, abs=1e-3)
+        assert (step["limited_minutes"], step["followed_minutes"]) == (14, 14)
+
+    def test_new_followed_samples_overrule_old_limited_ones_at_the_bin_centre(self) -> None:
+        m = PowerCurveMeasurement()
+        m.load(self._old_file())
+        ts = _minutes(m, T0 + timedelta(days=1), [(88, 2.9, 10)], requested_w=3000.0)
+        m.observe(ts + timedelta(hours=1), None, None, None)
+        assert m.fit(CHARGE, 3.0).limits[bin_of(87.0)] == pytest.approx(2.9)
 
 
 class TestCurve:
@@ -442,7 +567,7 @@ class TestCarFullRequest:
         curve = learner.curve(CHARGE)
         for soc in (92.5, 97.5):
             assert curve.limits[bin_of(soc)] == pytest.approx(10.4)
-        kws = [kw for _, kw in learner._measurement.bins[CHARGE][bin_of(99.0)].limited]
+        kws = [s[1] for s in learner._measurement.bins[CHARGE][bin_of(99.0)].limited]
         assert kws and min(kws) == pytest.approx(10.4)
 
     def test_the_stop_minute_of_a_battery_is_kept(self) -> None:
