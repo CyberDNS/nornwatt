@@ -19,7 +19,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/home-dark.png">
-  <img alt="The Nornwatt home page: live power flow, today's figures and the day's plan" src="docs/images/home-light.png">
+  <img alt="The Nornwatt home page: live power flow, today's figures and savings, batteries and cars" src="docs/images/home-light.png">
 </picture>
 
 ## What it is
