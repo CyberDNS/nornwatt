@@ -218,6 +218,51 @@ def test_an_early_unplug_is_recalculated_into_the_rebuilt_slots() -> None:
     assert carry[0] == pytest.approx(0.5)
 
 
+def test_recomputed_slots_carry_what_held_energy_was_expected_to_bring() -> None:
+    """The value of a held kWh is given when the replay reaches the time of
+    the plan that said so, as live: each slot records the value of its time."""
+    tracker = SavingsTracker([BAT], step_minutes=60)
+    buckets = [_bucket(n, site_kw=0.5, stored=5.0) for n in range(36)]
+    slots = rebuild_slots(
+        tracker, buckets, [], FIVE, {},
+        held_values=[(T0 + timedelta(hours=1, minutes=10), {"batteries": {"bat": 0.50}}),   # given unsorted
+                     (T0 - timedelta(hours=1), {"batteries": {"bat": 0.30}}),
+                     (T0 + timedelta(hours=2, minutes=5), {"cars": {"ev1": 0.25}})],
+    )
+    assert [s.held["batteries"]["value_eur_per_kwh"] for s in slots] == [0.30, 0.50, 0.50]
+    assert tracker.state.held_values["cars"] == {"ev1": 0.25}
+    # Without any: recorded as before, with the kWh but no value.
+    plain = rebuild_slots(SavingsTracker([BAT], step_minutes=60), buckets, [], FIVE, {})
+    assert plain[0].held["batteries"]["value_eur_per_kwh"] is None
+
+
+def test_held_values_of_a_plan() -> None:
+    from nornwatt.core.models import ControlIntent, EnergyPlan, PlanFlow
+    from nornwatt.core.savings import fallback_held_values, held_values_of
+
+    def flow(hour: int, price: float) -> PlanFlow:
+        return PlanFlow(timestep=T0 + timedelta(hours=hour), hours=1.0, load_kw=1.0, pv_kw=0.0, grid_import_kw=1.0, grid_export_kw=0.0, import_price=price)
+
+    lossy = BAT.model_copy(update={"device_id": "sma", "discharge_efficiency": 0.9})
+    plan = EnergyPlan(
+        created_at=T0, step_minutes=60,
+        flows=[flow(h, 0.20 if h < 24 else 0.40) for h in range(48)],
+        intents=[ControlIntent(device_id="bat", timestep=T0 + timedelta(hours=1), power_kw=0.0,
+                               mode="idle", energy_value_eur_per_kwh=0.33),
+                 ControlIntent(device_id="bat", timestep=T0, power_kw=0.0, mode="idle",
+                               energy_value_eur_per_kwh=0.45)],
+    )
+    values = held_values_of(plan, [BAT, lossy], ["cooler"], {"ev1": 0.28, "ev2": 0.0})
+    assert values == {
+        "batteries": {"bat": 0.45,                              # the plan's value at its first step
+                      "sma": pytest.approx(0.30 * 0.9)},        # none: the mean price after the loss
+        "cars": {"ev1": 0.28},                                  # a car without a learned value has none
+        "devices": {"cooler": pytest.approx(0.20)},             # the next 24 hours
+    }
+    assert held_values_of(EnergyPlan(created_at=T0), [BAT], ["cooler"], {}) is None
+    assert fallback_held_values([], [], [BAT], ["cooler"]) == {}
+
+
 # ── Server ───────────────────────────────────────────────────────────────────
 
 
@@ -293,6 +338,9 @@ async def test_recorded_slots_are_recomputed_once_from_the_history(tmp_path: Pat
             assert row["components"]["cooler"] == pytest.approx(0.05)     # kept as recorded
             assert row["saving"] == pytest.approx(0.04 + 0.05, abs=0.002)
             assert row["import_price"] == pytest.approx(0.40)
+            # No plan recorded for that time: what the battery holds is valued
+            # as live without a value from the plan, at the import price ahead.
+            assert row["held"]["batteries"]["value_eur_per_kwh"] == pytest.approx(0.40)
         state = app._savings.state
         assert state.baseline == BASELINE_VERSION
         assert state.rebuilt["slots"] == 2 and state.rebuilt["before"] == pytest.approx(0.10)
@@ -416,5 +464,59 @@ async def test_the_recompute_takes_the_cars_goals_from_the_recorded_plans(tmp_pa
         assert first["remaining_kwh"] == pytest.approx(18.0) and first["deadline"] == due
         assert first["vehicle_id"] == "ev1" and first["held_kwh"] == pytest.approx(30.0)
         assert second == {"remaining_kwh": None, "deadline": None}
+    finally:
+        await app._storage.stop()
+
+
+async def test_the_recompute_values_held_energy_from_the_recorded_plans(tmp_path: Path) -> None:
+    """Each recorded plan gives what a held kWh was expected to bring from
+    then on (a car's from the plan's recorded inputs); before the first of
+    them it is the import price of the following 24 hours, hour by hour."""
+    from nornwatt.assets.ev import EvChargingGoal
+    from nornwatt.core.models import ControlIntent, EnergyPlan, PlanFlow
+    from nornwatt.core.optimizer import OptimizationContext
+    from nornwatt.replay.inputs import compress, dump_inputs
+
+    app = await _app(tmp_path)
+    app._threshold_constraints = [COOLER]
+    try:
+        begin, end = T0, T0 + timedelta(hours=6)
+        goal = EvChargingGoal(
+            asset_id="ev1", device_id="cp", capacity_kwh=60.0, max_charge_kw=11.0,
+            min_charge_kw=1.4, charge_limit_soc_pct=80.0, target_soc_pct=80.0,
+            target_by=end, charge_curve=[], current_soc_pct=50.0, connected=False,
+            phase1_required_kwh=0.0, phase2_required_kwh=0.0, phase2_duration_h=0.0,
+            phase2_start_time=end, learned_value_eur_per_kwh=0.27)
+
+        async def plan(at: datetime, value: float, inputs: bool) -> None:
+            ctx = OptimizationContext(device_states={}, storage_constraints=[], forecasts={},
+                                      horizon=timedelta(hours=24), ev_charging_goals=[goal])
+            await app._storage.save_plan_snapshot(
+                EnergyPlan(created_at=at, step_minutes=60,
+                           flows=[PlanFlow(timestep=at, hours=1.0, load_kw=1.0, pv_kw=0.0, grid_import_kw=1.0, grid_export_kw=0.0, import_price=0.50)],
+                           intents=[ControlIntent(device_id="bat", timestep=at, power_kw=0.0, mode="idle",
+                                                  energy_value_eur_per_kwh=value)]),
+                inputs=compress(dump_inputs(ctx)) if inputs else None)
+
+        await plan(T0 + timedelta(hours=2, minutes=30), 0.44, True)
+        await plan(T0 + timedelta(hours=3), 0.46, False)             # no inputs: the car keeps its value
+        await plan(T0 + timedelta(hours=4), 0.0, True)
+        await app._storage.save_plan_snapshot(EnergyPlan(created_at=T0 + timedelta(hours=5)))   # no economics
+        old_rows = [{"slot_start": T0 + timedelta(hours=h), "import_price": 0.20 + 0.10 * h} for h in range(3)]
+        old_rows.append({"slot_start": T0 + timedelta(hours=3), "import_price": None})
+
+        ev_values: dict = {}
+        await app._recorded_ev_goals([], begin, end, ev_values)
+        assert ev_values == {T0 + timedelta(hours=2, minutes=30): {"ev1": 0.27},
+                             T0 + timedelta(hours=4): {"ev1": 0.27}}
+        values = await app._recorded_held_values(old_rows, begin, end, ev_values)
+        assert [at for at, _ in values] == [
+            T0, T0 + timedelta(hours=1), T0 + timedelta(hours=2),                  # hourly, before the first plan
+            T0 + timedelta(hours=2, minutes=30), T0 + timedelta(hours=3), T0 + timedelta(hours=4)]
+        assert values[0][1] == {"batteries": {"bat": pytest.approx(0.30)}, "devices": {"cooler": pytest.approx(0.30)}}
+        assert values[2][1]["batteries"] == {"bat": pytest.approx(0.40)}           # the prices from then on
+        assert values[3][1] == {"batteries": {"bat": 0.44}, "cars": {"ev1": 0.27}, "devices": {"cooler": 0.50}}
+        assert "cars" not in values[4][1] and values[4][1]["batteries"] == {"bat": 0.46}
+        assert values[5][1]["cars"] == {"ev1": 0.27}
     finally:
         await app._storage.stop()

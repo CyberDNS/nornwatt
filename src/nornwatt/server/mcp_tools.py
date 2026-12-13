@@ -63,11 +63,15 @@ add it to a total. Held for later: every slot records ('held', per group:
 batteries, each car by vehicle, each heating/cooling device) what the real
 house holds beyond the uncontrolled one at its end: 'kwh' (negative = behind;
 for a device the energy its thermostat needs to catch up, 'delta' the value
-difference in the device's unit), 'cost_eur' (real minus uncontrolled),
-'value_eur_per_kwh' (what the plan active then expects of a held kWh) and
-'expected_eur' = kwh x value - cost. 'saved' (the figure the UI shows) =
+difference in the device's unit), 'cost_eur' (real minus uncontrolled; for a
+device what the house that is ahead paid for the held kWh), 'value_eur_per_kwh' (what the plan active then expects of a
+held kWh) and 'expected_eur' = kwh x value - cost (in both directions: a
+device that is behind can show a gain when its thermostat paid more than
+catching up is expected to cost). 'saved' (the figure the UI shows) =
 'real' (booked) + the change of expected_eur over the window: energy bought
-for later does not read as a loss on the day it is bought. Use 'saved' to
+for later does not read as a loss on the day it is bought. Only changes
+between slots that both carry the expected value count (older slots do not).
+Use 'saved' to
 judge a window; 'real' alone dips on days the house charges for later.
 Battery wear is a cost in both houses:
 each kWh stored costs purchase price / (cycle life x capacity), booked when
@@ -153,8 +157,12 @@ def build_mcp_server(api: FastAPI) -> MCPServer:
         'held_kwh' per kind, held at the end). 'figures': saved for today,
         the last 3 and 7 days, per group in 'by_group'. 'days': realized,
         saved, held and planned per local day for the last week and the days
-        the plan reaches; 'planned': the active plan's expected saving in
-        detail."""
+        the plan reaches ('held_by_kind': held per kind, which do not net).
+        For a day to come 'saved' is what the active plan adds to the saved
+        figure that day (forecast saving + change of what is held then; the
+        UI's forecast), today's rest is 'saved_rest'; 'planned' is the plan's
+        booked saving alone and reads negative on a day that charges for
+        later. 'planned': the active plan's expected saving in detail."""
         return await get("/api/savings", hours=hours, bucket=bucket, days=days)
 
     @mcp.tool(annotations=_READ_ONLY)

@@ -2,7 +2,7 @@
 // /api/savings `figures`, /api/savings/timeline): how a figure reads, the
 // sentence above the timeline, the cause of a loss, what each held-for-later
 // lane means, and the change bars of the timeline.
-import { fmtEur, fmtKwh } from '../format'
+import { fmtEur } from '../format'
 
 /** Within this much of zero (€) a figure reads "about even". */
 export const EVEN_EUR = 0.10
@@ -39,25 +39,55 @@ export function windowName(days: number): string {
   return days === 1 ? 'today' : `${days} days`
 }
 
-/** All the energy held for later now (kWh), over every kind. */
-export function heldTotal(fig: Pick<Figure, 'held_kwh'> | null | undefined): number | null {
-  const values = Object.values(fig?.held_kwh ?? {})
-  return values.length ? values.reduce((a, v) => a + v, 0) : null
+/** A group of the savings accounting (`/api/savings` `groups`). */
+export interface Group { id: string, kind?: string, label: string }
+
+/** Below this much (kWh) a kind holds about nothing and is left out. */
+export const HELD_MIN_KWH = 0.05
+
+const oneDecimal = (kwh: number) => `${Math.abs(kwh).toFixed(1)} kWh`
+
+/** What is held for later now, named per group and never netted between
+ *  them: ["6.0 kWh in the batteries", "0.4 kWh behind for Family car"].
+ *  Groups that hold about nothing are left out.  *groups*: the page's
+ *  groups, for the order and the names. */
+export function heldParts(fig: Pick<Figure, 'held_by_group'> | null | undefined, groups: Group[] = []): string[] {
+  const held = fig?.held_by_group ?? {}
+  const known = groups.filter(g => g.id in held)
+  const rest = Object.keys(held).filter(id => !known.some(g => g.id === id)).map(id => ({ id, label: id } as Group))
+  const out: string[] = []
+  for (const g of [...known, ...rest]) {
+    const kwh = held[g.id]?.kwh ?? 0
+    if (Math.abs(kwh) < HELD_MIN_KWH) continue
+    if (g.kind === 'batteries' || g.id === 'batteries')
+      out.push(`${oneDecimal(kwh)} ${kwh > 0 ? 'in' : 'less in'} the batteries`)
+    else
+      out.push(`${oneDecimal(kwh)} ${kwh > 0 ? 'ahead' : 'behind'} for ${g.label}`)
+  }
+  return out
+}
+
+/** The same in one line ("6.0 kWh in the batteries · 0.4 kWh behind for
+ *  Family car"); null when nothing is held. */
+export function heldLine(fig: Pick<Figure, 'held_by_group'> | null | undefined, groups: Group[] = []): string | null {
+  const parts = heldParts(fig, groups)
+  return parts.length ? parts.join(' · ') : null
 }
 
 function overDays(days: number): string {
   return days === 1 ? 'today' : `over the last ${days} days`
 }
 
-/** "Ahead by 3.20 € over the last 7 days; 4.1 kWh held for later." */
-export function sentence(fig: Figure | null | undefined): string | null {
+/** "Ahead by 3.20 € over the last 7 days. Held for later: 6.0 kWh in the
+ *  batteries · 0.4 kWh behind for Family car." */
+export function sentence(fig: Figure | null | undefined, groups: Group[] = []): string | null {
   if (!fig) return null
   const over = overDays(fig.days)
   const head = Math.abs(fig.saved) <= EVEN_EUR
     ? `About even ${over}`
     : `${fig.saved > 0 ? 'Ahead' : 'Behind'} by ${fmtEur(Math.abs(fig.saved))} ${over}`
-  const held = heldTotal(fig)
-  return held == null ? `${head}.` : `${head}; ${fmtKwh(held)} held for later.`
+  const held = heldLine(fig, groups)
+  return held == null ? `${head}.` : `${head}. Held for later: ${held}.`
 }
 
 /** What a loss came from: the group with the largest negative share of the
@@ -78,25 +108,23 @@ export type LaneKind = 'batteries' | 'car' | 'device'
 
 interface LaneText { title: string, info: string }
 
-/** The lanes: all "Held for later", each says in plain words what it holds
- *  and why it is counted in kWh. */
+/** The lanes: all "Held for later", each says in two or three sentences
+ *  what it holds. */
 export const LANES: Record<LaneKind, LaneText> = {
   batteries: {
     title: 'Held for later: batteries',
-    info: 'Energy in the batteries beyond what they would hold without Nornwatt. It is already paid for; '
+    info: 'Energy in the batteries beyond what they would hold without Nornwatt. It is paid for already; '
       + 'without Nornwatt the house would still have to buy it. Below zero: the batteries hold less.',
   },
   car: {
     title: 'Held for later: cars',
-    info: 'Energy charged into each car before it would have been charged without Nornwatt. It is already '
-      + 'paid for; without Nornwatt the car would still have to charge it. Below zero: the car is behind.',
+    info: 'Energy each car got earlier than it would have without Nornwatt. '
+      + 'Below zero: the car is behind and still has to charge it.',
   },
   device: {
     title: 'Held for later: heating & cooling',
-    info: 'A heating or cooling device does not store kWh, but it can run ahead of the same device on its own '
-      + 'thermostat: a room 0.8 °C warmer, a tank 3 °C hotter, an aquarium cooled 0.5 °C further. That head '
-      + 'start was bought now, so the device runs less later. The kWh are what the device on its own would '
-      + 'still have to use to get there; next to them stands the difference in the device\'s own unit. '
+    info: 'How far a heating or cooling device is ahead of the same device on its own thermostat, in the kWh '
+      + 'that head start is worth; next to it the difference in the device\'s own unit. '
       + 'Below zero: the device is behind and has to catch up.',
   },
 }
@@ -106,11 +134,18 @@ export function laneTitle(kind: LaneKind): string {
   return LANES[kind].title
 }
 
-/** What the page's explanation says about holding energy for later. */
-export const HELD_EXPLANATION = 'Saved is what was booked plus what the active plan expects from the energy '
-  + 'the house holds right now beyond the house without Nornwatt: bought already, while the house without '
-  + 'Nornwatt still has to buy it. The lanes below show it per kind of device, in kWh so they can be compared. '
-  + Object.values(LANES).map(l => `${l.title.replace('Held for later: ', '').replace(/^./, c => c.toUpperCase())}: ${l.info}`).join(' ')
+/** The colour of the *index*-th series of a lane: the kind's own for the
+ *  first, the next of *palette* for each further car. */
+export function laneColour(kind: LaneKind, index: number, own: string, palette: string[]): string {
+  return kind === 'car' && index > 0 ? palette[(index + 2) % palette.length] : own
+}
+
+/** The tick format of the € axis: whole euros once it spans 2 € or more. */
+export function eurTickFormat(values: (number | null | undefined)[]): string {
+  const known = values.filter((v): v is number => v != null && Number.isFinite(v))
+  if (!known.length) return '.2f'
+  return Math.max(0, ...known) - Math.min(0, ...known) >= 2 ? ',.0f' : '.2f'
+}
 
 /** A lane series of the timeline (`lanes[].series[]`). */
 export interface LaneSeries {
@@ -123,7 +158,8 @@ export interface LaneSeries {
   plan_delta?: (number | null)[]
 }
 
-function signed(v: number, digits: number): string {
+/** A number with its sign, a real minus and *digits* decimals. */
+export function signed(v: number, digits: number): string {
   return `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v).toFixed(digits)}`
 }
 

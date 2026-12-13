@@ -200,16 +200,24 @@ that the uncontrolled house still has to buy, per group —
   session's unmatched energy and what it carries from earlier sessions);
 * threshold devices: how far the measured value is ahead of the simulated
   thermostat, as the energy the thermostat needs to catch up (value
-  difference ÷ the model's gain × rated power), less the cost of the energy
-  one house used beyond the other.
+  difference ÷ the model's gain × rated power), at what the house that is
+  ahead paid for it: the next kWh of its unmatched energy (FIFO), which are
+  the ones the other house's catching up is matched with.  The cost is
+  that of the held kWh, not of all the two queues hold.
 
 Negative where the real house is behind.  Each is valued at what the plan
-active at that time expects of it (``set_held_values``): ``expected = kWh ×
-value − cost``.  The **saved** figure of a window is the booked saving plus
+active at that time expects of it (``set_held_values``, ``held_values_of``):
+``expected = kWh × value − cost``, for a device as for a battery and in both
+directions: a device that is behind is expected to bring a gain when the
+thermostat paid more for running earlier than catching up is expected to
+cost.  The **saved** figure of a window is the booked saving plus
 the change of that expected value over the window (``saved_series``): energy
 bought for later no longer reads as a loss on the day it is bought, and once
 it is used its expected value gives way to the booked result.  Only energy
-already held counts; actions the plan has not taken yet are a forecast.
+already held counts; actions the plan has not taken yet are a forecast.  The
+change counts only between slots that both carry the expected value
+(``expected_change``): slots recorded before it was, or energy no plan had
+valued yet, would otherwise add their whole stock at the first slot with it.
 
 Housekeeping
 ------------
@@ -245,13 +253,13 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime, timedelta, timezone
 from typing import Any, Mapping, Sequence
 
-from .models import StorageConstraints, ThresholdConstraints
+from .models import EnergyPlan, StorageConstraints, ThresholdConstraints
 from .power_charge import POWER_COMPONENT, PowerChargeMeter, PowerCharges
 from .thermal_model import ThermalModel, device_mode
 
 STATE_VERSION = 2
 
-BASELINE_VERSION = 8
+BASELINE_VERSION = 9
 """Version of what the uncontrolled house does.  Slots recorded with an older
 one are recomputed from the history where it reaches (``savings_rebuild``):
 1 = every device on its own logic, baseline per device (#170);
@@ -269,7 +277,11 @@ one are recomputed from the history where it reaches (``savings_rebuild``):
     early-unplug recalculation), and a recompute replays the cars' goals from
     the recorded plans where they reach;
 8 = battery wear goes into the ledger with the stored energy and is booked
-    when that energy is used, not in the slot that charged."""
+    when that energy is used, not in the slot that charged;
+9 = a recompute records the expected value of held energy (from the plan
+    active at the time, where the recorded plans reach), and a threshold
+    device's held energy costs what was paid for those kWh, not all its
+    unmatched energy."""
 
 # Live samples further apart than this are not bridged: the time in between
 # is left out of both houses instead of being priced with a stale reading.
@@ -553,6 +565,18 @@ def _release(queue: list[list[float]], kwh: float) -> float:
             queue.pop(0)
         else:
             queue[0] = [q_kwh - take, q_cost - part]
+    return cost
+
+
+def _peek(queue: Sequence[Sequence[float]], kwh: float) -> float:
+    """€ of the first *kwh* of a FIFO ``[kWh, €]`` queue, left as it is."""
+    cost = 0.0
+    for q_kwh, q_cost in queue:
+        if kwh <= 1e-12:
+            break
+        take = min(kwh, q_kwh)
+        cost += q_cost * take / q_kwh if q_kwh > 0 else 0.0
+        kwh -= take
     return cost
 
 
@@ -1117,7 +1141,8 @@ class SavingsTracker:
             value = (values.get("cars") or {}).get(vehicle_id) if vehicle_id else None
             out[key] = entry("car", kwh, cost, value, vehicle_id=vehicle_id, charger_id=charger_id)
 
-        # Threshold devices: the value difference as the energy to catch up.
+        # Threshold devices: the value difference as the energy to catch up,
+        # at what the house that is ahead paid for those kWh.
         for device_id, tc in self._devices.items():
             sim = self.state.devices.get(device_id)
             real_value = self._dev_values.get(device_id)
@@ -1127,7 +1152,16 @@ class SavingsTracker:
             gain = model.gains.get(device_mode(tc), 0.0)
             delta = real_value - sim.value
             kwh = delta / gain * tc.rated_power_kw if abs(gain) > 1e-9 else 0.0
-            cost = sum(q[1] for q in sim.real_queue) - sum(q[1] for q in sim.unc_queue)
+            # Ahead: energy the real device used that is not matched yet;
+            # behind: energy the thermostat used.  Their next kWh to be
+            # matched (FIFO) are what the held energy cost: the cost refers
+            # to the held kWh, not to all the queues hold.  Where the queue
+            # is shorter than the held energy, the rest costs as its kWh do
+            # on average (nothing with an empty queue).
+            queue = sim.real_queue if kwh > 0 else sim.unc_queue
+            covered = min(abs(kwh), sum(q[0] for q in queue))
+            paid = _peek(queue, covered) / covered * abs(kwh) if covered > 1e-9 else 0.0
+            cost = paid if kwh > 0 else -paid
             value = (values.get("devices") or {}).get(device_id)
             out[device_id] = entry("device", kwh, cost, value, delta=round(delta, 4))
         out.update(self._held_fixed)
@@ -1834,6 +1868,113 @@ class SavingsTracker:
         return [slot] if slot.hours > 0 else []
 
 
+def mean_price(prices: Sequence[tuple[float, float]]) -> float | None:
+    """Mean of ``(price, hours)`` weighted by the hours; None without any."""
+    hours = sum(h for _p, h in prices)
+    return sum(p * h for p, h in prices) / hours if hours > 0 else None
+
+
+def fallback_held_values(
+    prices: Sequence[tuple[float, float]],
+    day_prices: Sequence[tuple[float, float]],
+    batteries: Sequence[StorageConstraints],
+    threshold_ids: Sequence[str],
+) -> dict[str, dict[str, float]]:
+    """What a held kWh is expected to bring when no plan says so: a stored
+    kWh replaces the mean import price ahead (*prices*: ``(price, hours)``),
+    after the discharge loss; a heating or cooling device ahead of its
+    thermostat is worth what the thermostat pays, which runs when it must:
+    the mean import price of the next 24 hours (*day_prices*).  Kinds
+    without prices are left out (``set_held_values`` keeps their values)."""
+    out: dict[str, dict[str, float]] = {}
+    mean, day = mean_price(prices), mean_price(day_prices)
+    if mean is not None:
+        out["batteries"] = {sc.device_id: mean * sc.discharge_efficiency for sc in batteries}
+    if day is not None:
+        out["devices"] = {device_id: day for device_id in threshold_ids}
+    return out
+
+
+def held_values_of(
+    plan: EnergyPlan,
+    batteries: Sequence[StorageConstraints],
+    threshold_ids: Sequence[str],
+    ev_values: Mapping[str, float],
+) -> dict[str, dict[str, float]] | None:
+    """What energy held now is expected to bring according to *plan* (the
+    keyword arguments of ``SavingsTracker.set_held_values``), or None when
+    the plan carries no economics:
+
+    * a stored kWh at the plan's value of it at its first step, else as
+      ``fallback_held_values`` over the plan's steps;
+    * a car's kWh charged ahead at what charging it later costs (*ev_values*,
+      per vehicle: the learned value of its charge plan);
+    * a heating or cooling device as ``fallback_held_values``.
+    """
+    flows = [f for f in plan.flows if f.load_kw is not None and f.hours and f.hours > 0
+             and f.import_price is not None]
+    if not flows:
+        return None
+    day_end = flows[0].timestep + timedelta(hours=24)
+    out = fallback_held_values(
+        [(f.import_price, f.hours) for f in flows],
+        [(f.import_price, f.hours) for f in flows if f.timestep < day_end],
+        batteries, threshold_ids,
+    )
+    battery_ids = {sc.device_id for sc in batteries}
+    first: dict[str, tuple[datetime, float]] = {}
+    for intent in plan.intents:
+        if intent.device_id in battery_ids and intent.energy_value_eur_per_kwh is not None:
+            seen = first.get(intent.device_id)
+            if seen is None or intent.timestep < seen[0]:
+                first[intent.device_id] = (intent.timestep, intent.energy_value_eur_per_kwh)
+    out["batteries"].update({device_id: value for device_id, (_at, value) in first.items()})
+    out["cars"] = {k: float(v) for k, v in ev_values.items() if v > 0}
+    return out
+
+
+def _valued(entry: Mapping[str, Any]) -> bool:
+    """Whether a ``held`` entry carries what it is expected to bring: it
+    holds nothing, or it has a value per kWh."""
+    return abs(float(entry.get("kwh") or 0.0)) < 1e-6 or entry.get("value_eur_per_kwh") is not None
+
+
+def _expected_by_key(
+    held: Mapping[str, Mapping[str, Any]] | None, groups: AbstractSet[str] | None,
+) -> dict[str, float] | None:
+    """``expected_eur`` per valued entry of a slot's ``held`` (of *groups*);
+    None for a slot recorded without it."""
+    if held is None:
+        return None
+    return {k: float(e.get("expected_eur") or 0.0) for k, e in held.items()
+            if (groups is None or e.get("group", k) in groups) and _valued(e)}
+
+
+def _unvalued_keys(
+    held: Mapping[str, Mapping[str, Any]] | None, groups: AbstractSet[str] | None,
+) -> set[str]:
+    return {k for k, e in (held or {}).items()
+            if (groups is None or e.get("group", k) in groups) and not _valued(e)}
+
+
+def expected_change(
+    before: Mapping[str, Mapping[str, Any]] | None,
+    after: Mapping[str, Mapping[str, Any]] | None,
+    groups: AbstractSet[str] | None = None,
+) -> float:
+    """How much what is held is expected to bring changed from one slot's
+    ``held`` to the next one's.  Only what carries an expected value at both
+    ends counts: a slot recorded without one (before it was recorded), or an
+    entry holding energy without a value per kWh (no plan had given one),
+    neither adds its whole stock when the value appears nor drops it when it
+    goes.  An entry one end does not have holds nothing there."""
+    a, b = _expected_by_key(before, groups), _expected_by_key(after, groups)
+    if a is None or b is None:
+        return 0.0
+    skip = _unvalued_keys(before, groups) | _unvalued_keys(after, groups)
+    return sum(b.get(k, 0.0) - a.get(k, 0.0) for k in {*a, *b} - skip)
+
+
 def held_expected(
     held: Mapping[str, Mapping[str, Any]] | None, groups: AbstractSet[str] | None = None,
 ) -> float:
@@ -1866,36 +2007,44 @@ def saved_series(
 
     *rows*: savings slots oldest first (``query_savings_slots``, wear added),
     each with ``slot_start``, ``saving``, ``components`` and ``held`` (None
-    for a slot recorded before it was: counts as 0).  The slot before *start*
-    gives the expected value the window starts from.  *groups*: only these
-    groups (component keys, ``held`` entries by their ``group``).
+    for a slot recorded before it was).  The slot before *start* gives the
+    expected value the window starts from.  *groups*: only these groups
+    (component keys, ``held`` entries by their ``group``).
 
-    ``saved(t) = booked(start..t) + expected(t) − expected(start)``, so a
-    day's change is its booked saving plus the change of what is held, and
-    the days add up to the window::
+    ``saved(t) = booked(start..t) + Σ expected_change`` of the slots up to
+    *t*: a day's change is its booked saving plus the change of what is held,
+    and the days add up to the window.  Where every slot carries what its
+    held energy is expected to bring, that is ``booked + expected(t) −
+    expected(start)``; a step from or to a slot without it changes nothing
+    (``expected_change``), so no window begins without the expected value and
+    ends with it::
 
         {"expected_start": €, "booked": €, "expected_end": €, "saved": €,
+         "expected_change": €,                                   # saved − booked
          "points": [{"start", "end", "booked", "expected", "saved"}],
          "days": [{"date", "booked", "change", "expected_end"}]}   # local days
     """
     step = timedelta(minutes=step_minutes)
     e0 = 0.0
+    previous: Mapping[str, Mapping[str, Any]] | None = {}
     points: list[dict[str, Any]] = []
-    booked_total = 0.0
+    booked_total = change_total = 0.0
     for row in rows:
         held = row.get("held")
         if row["slot_start"] < start:
             e0 = held_expected(held, groups)
+            previous = held
             continue
         if groups is None:
             booked = float(row.get("saving", row["uncontrolled_cost"] - row["real_cost"]))
         else:
             booked = sum(v for k, v in (row.get("components") or {}).items() if k in groups)
         booked_total += booked
-        expected = held_expected(held, groups)
+        change_total += expected_change(previous, held, groups)
+        previous = held
         points.append({"start": row["slot_start"], "end": row["slot_start"] + step,
-                       "booked": booked, "expected": expected,
-                       "saved": booked_total + expected - e0})
+                       "booked": booked, "expected": held_expected(held, groups),
+                       "saved": booked_total + change_total})
     days: dict[str, dict[str, Any]] = {}
     before = 0.0
     for p in points:
@@ -1913,6 +2062,7 @@ def saved_series(
         "expected_start": e0,
         "booked": booked_total,
         "expected_end": points[-1]["expected"] if points else e0,
+        "expected_change": change_total,
         "saved": points[-1]["saved"] if points else 0.0,
         "points": points,
         "days": list(days.values()),

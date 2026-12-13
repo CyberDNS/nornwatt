@@ -19,14 +19,18 @@ const MARGIN = { t: 16, titled: 34, b: 34 }
 /** Where the lanes and the price strip go: each lane's y-domain from the
  *  top down, the strip's at the bottom (shares of the plot height), and the
  *  height of the chart.  *lanes*: how many, or the height of each (px);
- *  *stripPx*: the strip's height where it is not the standard one. */
-export function laneLayout(lanes: number | number[], withPrice: boolean, titled: boolean, stripPx = STRIP_PX) {
+ *  *stripPx*: the strip's height where it is not the standard one;
+ *  *titlePx*: room for a title row above every lane and above the strip
+ *  (for a chart whose strip has a title too). */
+export function laneLayout(
+  lanes: number | number[], withPrice: boolean, titled: boolean, stripPx = STRIP_PX, titlePx?: number,
+) {
   const n = typeof lanes === 'number' ? lanes : lanes.length
   const heights = typeof lanes === 'number' ? Array.from({ length: n }, () => (n === 1 ? LANE_PX.single : LANE_PX.many)) : lanes
-  const gap = titled ? TITLE_PX : 14
-  const strip = withPrice ? stripPx + STRIP_GAP_PX : 0
+  const gap = titlePx ?? (titled ? TITLE_PX : 14)
+  const strip = withPrice ? stripPx + (titlePx ?? STRIP_GAP_PX) : 0
   const plot = heights.reduce((a, h) => a + h, 0) + (n - 1) * gap + strip
-  const top = titled ? MARGIN.titled : MARGIN.t
+  const top = titlePx ?? (titled ? MARGIN.titled : MARGIN.t)
   const r = (v: number) => Math.round(v * 10_000) / 10_000
   const domains: [number, number][] = []
   let y = plot

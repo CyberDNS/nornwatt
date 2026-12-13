@@ -172,6 +172,7 @@ def rebuild_slots(
     bucket: timedelta,
     max_kw: Mapping[str, float],
     goals: Mapping[str, Sequence[tuple[datetime, Mapping[str, Any]]]] | None = None,
+    held_values: Sequence[tuple[datetime, Mapping[str, Any]]] | None = None,
 ) -> list[SavingsSlot]:
     """Run *tracker* (fresh, with the baseline to apply) over *buckets*,
     oldest first; returns the closed slots.  The tracker is left as the
@@ -184,6 +185,11 @@ def rebuild_slots(
     first, from the recorded plans.  Each is given once the replay reaches
     its time, if a session of that charger covers it; a session with such
     goals does without its own (``RebuildSession.need_kwh``).
+
+    *held_values*: ``(time, keyword arguments of set_held_values)``: what a
+    held kWh was expected to bring from that time on (the plan made then, or
+    the fallback without one), given once the replay reaches its time, so
+    the slots record the expected value of what they hold as live ones do.
     """
     tracker._max_gap_s = bucket.total_seconds() * 1.5
     live_regulation, tracker.regulation_error = tracker.regulation_error, "net"
@@ -192,6 +198,7 @@ def rebuild_slots(
     previous_end: datetime | None = None
     goals = goals or {}
     pending = {cid: sorted(g, key=lambda x: x[0]) for cid, g in goals.items()}
+    values = sorted(held_values or (), key=lambda x: x[0])
 
     def planned(session: RebuildSession) -> bool:
         return any(session.covers(at) for at, _ in goals.get(session.charger_id, ()))
@@ -230,6 +237,9 @@ def rebuild_slots(
         )
 
     for b in buckets:
+        # A plan values what is held from the moment it is made, as live.
+        while values and values[0][0] <= b.start:
+            tracker.set_held_values(**values.pop(0)[1])
         if previous_end is None or b.start - previous_end > bucket / 2:
             slots += tracker.tick(sample(b, b.start))      # after a gap: start level, book nothing
         slots += tracker.tick(sample(b, b.start + bucket))
