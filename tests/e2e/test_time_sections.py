@@ -188,8 +188,9 @@ def _group(ids: list[str], view: str) -> dict:
 EXPECTED_ORDER = ["device-timeline", "section-now", "section-future", "section-past"]
 
 
-def _timeline_first(pg) -> None:
-    """The timeline is the first thing on the page, above Now."""
+def _timeline_first(pg, expected: list[str] = EXPECTED_ORDER) -> None:
+    """The timeline is the first thing on the page, above Now (*expected*:
+    the timeline and the page's sections, in their order)."""
     sync_api.expect(pg.get_by_test_id("device-timeline")).to_be_visible()
     # Read the order once the page has settled: right after a hash navigation
     # the previous page can be on its way out while this one mounts.
@@ -198,9 +199,9 @@ def _timeline_first(pg) -> None:
         ".map(e => e.dataset.testid)"
     )
     deadline = time.monotonic() + 10
-    while (order := pg.evaluate(query)) != EXPECTED_ORDER and time.monotonic() < deadline:
+    while (order := pg.evaluate(query)) != expected and time.monotonic() < deadline:
         pg.wait_for_timeout(100)
-    assert order == EXPECTED_ORDER, order
+    assert order == expected, order
     # No other chart of its own: no history, no group charts, no plan charts in Future.
     for gone in ("device-history", "purpose-history", "purpose-forecast"):
         sync_api.expect(pg.get_by_test_id(gone)).to_have_count(0)
@@ -485,18 +486,55 @@ def test_every_device_row_says_what_it_did_today(server, page) -> None:  # noqa:
     assert page.errors == []
 
 
-def test_the_cars_page_reads_now_future_past(server, page) -> None:  # noqa: F811
+def test_the_cars_page_is_a_glance_with_actions(server, page) -> None:  # noqa: F811
+    """One row per car with its charger and Charge now, the guest car, what the
+    cars do next beside them; the timeline and the savings below; no sections."""
     expect = sync_api.expect
+    start = datetime.now().astimezone().replace(second=0, microsecond=0)
+    at = lambda h: (start + timedelta(hours=h)).isoformat()
+    car = {"device_id": "cp", "vehicle_id": "car", "label": "Family car", "category": "vehicle", "plan": {
+        "current_mode": "idle", "steps": [
+            {"ts": at(0), "mode": "idle", "planned_kw": 0.0, "reason": None},
+            {"ts": at(2), "mode": "charge_from_grid", "planned_kw": 11.0, "reason": "Cheapest hours"}]}}
+    battery = {"device_id": "bat", "label": "Battery", "category": "battery", "plan": {
+        "current_mode": "idle", "steps": [
+            {"ts": at(0), "mode": "idle", "planned_kw": 0.0, "reason": None},
+            {"ts": at(1), "mode": "charge_from_grid", "planned_kw": 2.0, "reason": "Cheap"}]}}
+    page.route("**/api/controllable", lambda route: route.fulfill(json={"devices": [car, battery]}))
     page.goto(f"{server}/#/cars")
-    expect(page.get_by_test_id("section-past")).to_be_visible()
-    order = page.evaluate(
-        "[...document.querySelectorAll('[data-testid^=\"section-\"]')].map(e => e.dataset.testid)"
-    )
-    assert order == ["section-now", "section-future", "section-past"]
-    past = page.get_by_test_id("section-past")
-    expect(past.get_by_test_id("device-savings")).to_contain_text("Family car")
-    expect(past.get_by_test_id("savings-timeline")).to_have_count(1)  # one timeline for all cars
-    _timeline_first(page)
+    rows = page.get_by_test_id("cars-rows")
+    row = rows.get_by_test_id("device-now-car")
+    expect(row).to_contain_text("Family car")
+    expect(row).to_contain_text("Not plugged in")
+    actions = rows.get_by_test_id("car-row-car")
+    expect(actions.locator("select")).to_have_value("none")
+    expect(actions.get_by_test_id("charge-now-open")).to_be_disabled()
+    expect(actions.get_by_test_id("charge-now-why")).to_have_text("Plug the car in to charge now")
+    guest = rows.get_by_test_id("guest-row")
+    expect(guest).to_contain_text("Guest car")
+    expect(guest).to_contain_text("Not here")
+    expect(guest.locator(".guest-mode")).to_have_text(["☀ PV", "⚡ Charge now"])
+    # Coming next: the cars only.
+    coming = page.get_by_test_id("cars-coming-next").get_by_test_id("coming-item")
+    expect(coming).to_have_count(1)
+    expect(coming).to_contain_text("Family car starts charging from the grid at 11 kW")
+    # No sections, no plan editing: that is on each car's page.
+    expect(page.locator('[data-testid^="section-"]')).to_have_count(0)
+    expect(page.locator(".ev-card, .ev-days, .ev-weekly")).to_have_count(0)
+    # The glance first: what comes next left of the cars, the timeline below them.
+    expect(page.get_by_test_id("device-timeline")).to_be_visible()
+    page.set_viewport_size({"width": 1400, "height": 1000})
+    cars_box = rows.bounding_box()
+    next_box = page.get_by_test_id("cars-coming-next").bounding_box()
+    timeline_box = page.get_by_test_id("device-timeline").bounding_box()
+    assert next_box["x"] + next_box["width"] <= cars_box["x"], "Coming next is left of the cars"
+    assert timeline_box["y"] >= cars_box["y"] + cars_box["height"], "the timeline is below the cars"
+    savings = page.get_by_test_id("device-savings")
+    expect(savings).to_contain_text("Family car")
+    expect(savings.get_by_test_id("savings-timeline")).to_have_count(1)  # one timeline for all cars
+    # The name opens the car's page, which keeps its plan.
+    row.click()
+    page.wait_for_url("**/#/cars/car")
     assert page.errors == []
 
 
@@ -510,7 +548,7 @@ def test_every_device_and_group_page_opens_with_the_timeline(server, page) -> No
         # This page's lanes first: the previous page's timeline may still be up.
         timeline = page.get_by_test_id("device-timeline")
         expect(timeline).to_have_attribute("data-lanes", lanes)
-        _timeline_first(page)
+        _timeline_first(page, ["device-timeline"] if path == "/cars" else EXPECTED_ORDER)
         expect(timeline.locator(".annotation-text", has_text="Price ·")).to_have_count(1)
     assert page.errors == []
 

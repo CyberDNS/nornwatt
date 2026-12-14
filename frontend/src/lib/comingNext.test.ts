@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { comingNext } from './comingNext'
+import { carsComingNext, comingNext } from './comingNext'
 
 const NOW = new Date('2026-12-08T12:05:00Z')
 const at = (h: number) => new Date(Date.UTC(2026, 11, 8, 12) + h * 3_600_000).toISOString()
@@ -46,5 +46,16 @@ describe('coming next', () => {
   it('has nothing when nothing changes', () => {
     expect(comingNext([device('Battery', [[0, 'idle'], [3, 'idle']])], NOW).items).toEqual([])
     expect(comingNext([], NOW).items).toEqual([])
+  })
+
+  it('for the cars page lists only the cars', () => {
+    const car = (id: string, steps: [number, string, number?, string?][]) =>
+      device(id, steps, { category: 'vehicle', vehicle_id: id, device_id: 'cp' })
+    const battery = device('Battery', [[0, 'idle'], [1, 'charge_from_grid', 2]])
+    expect(carsComingNext([battery], NOW).items).toEqual([])
+    expect(carsComingNext([battery, car('car1', [[0, 'idle'], [3, 'idle']])], NOW).items).toEqual([])
+    const { items } = carsComingNext([battery, car('car1', [[0, 'idle'], [2, 'charge_from_grid', 11, 'Cheapest hours']])], NOW)
+    expect(items.map(i => [i.deviceId, i.text, i.to])).toEqual([['car1', 'starts charging from the grid at 11 kW', '/cars/car1']])
+    expect(items[0].reason).toBe('Cheapest hours')
   })
 })

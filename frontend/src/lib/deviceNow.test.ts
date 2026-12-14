@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { applianceNow, batteryNow, carNow, heatingNow, inText, nextChange, powerBar } from './deviceNow'
+import { applianceNow, batteryNow, carNow, guestNow, heatingNow, inText, nextChange, powerBar } from './deviceNow'
 
 const NOW = new Date(2026, 11, 9, 12, 0)
 const plan = (mode: string, minutes: number) => ({ plan: { current_mode: 'idle', next_change: { mode, in_minutes: minutes } } })
@@ -103,5 +103,20 @@ describe('deviceNow', () => {
     expect(carNow({ ...car, goal: { target_soc_pct: 100, target_by: by, expected_soc_pct: 100 } }, e, NOW).warning).toBeNull()
     expect(carNow({ ...car, goal: { target_soc_pct: 100, target_by: by, expected_soc_pct: null } }, e, NOW).warning).toBeNull()
     expect(carNow({ ...car, connected: false, goal: { target_soc_pct: 100, target_by: by, expected_soc_pct: 50 } }, e, NOW).warning).toBeNull()
+  })
+
+  it('the guest car is plugged in, expected at a charger or not here', () => {
+    const cp = { charger_id: 'cp', label: 'Wallbox', session: null, next_vehicle: null, power_w: 0 }
+    const away = guestNow([cp])
+    expect(away).toMatchObject({ id: 'guest', label: 'Guest car', kind: 'car', active: false, powerW: 0 })
+    expect(away.badges).toEqual([{ text: 'Not here', tone: 'muted', icon: 'unplug' }])
+    expect(guestNow([{ ...cp, next_vehicle: 'guest' }]).badges).toEqual([{ text: 'Expected at Wallbox', tone: 'muted', icon: 'plug' }])
+    // Plugged in: its charger's power, the live one first; charging above 50 W.
+    const plugged = { ...cp, session: { guest: true }, power_w: 3000 }
+    expect(guestNow([plugged], () => 50).badges.map(b => b.text)).toEqual(['Wallbox'])
+    const r = guestNow([plugged], () => 7400)
+    expect(r).toMatchObject({ active: true, powerW: 7400 })
+    expect(r.badges.map(b => b.text)).toEqual(['Charging', 'Wallbox'])
+    expect(guestNow([plugged]).powerW).toBe(3000)
   })
 })
