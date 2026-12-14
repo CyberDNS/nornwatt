@@ -322,6 +322,16 @@ _SAVINGS_SLOTS_ADDED_COLUMNS = {
 SAVINGS_KEEP_DAYS = 400
 """Savings slots are kept this long (the dashboard's longest range is 1 y)."""
 
+# The savings accounting's full state at regular points in time (each local
+# midnight, core/savings_bridge.CHECKPOINT_KEEP): a recompute of recorded
+# slots goes on from the state the accounting had at its window start.
+_CREATE_SAVINGS_CHECKPOINTS_TABLE = """
+CREATE TABLE IF NOT EXISTS savings_checkpoints (
+    at    TEXT PRIMARY KEY,
+    state TEXT NOT NULL
+)
+"""
+
 _CREATE_SAVINGS_STATE_TABLE = """
 CREATE TABLE IF NOT EXISTS {table} (
     id         INTEGER PRIMARY KEY CHECK (id = 1),
@@ -616,6 +626,7 @@ class SqliteStorageBackend:
         await self._db.execute("DROP TABLE IF EXISTS savings_predicted")
         for state_table in ("savings_state", "projected_savings_state"):
             await self._db.execute(_CREATE_SAVINGS_STATE_TABLE.format(table=state_table))
+        await self._db.execute(_CREATE_SAVINGS_CHECKPOINTS_TABLE)
         await self._db.execute(_CREATE_POWER_CHARGE_STATE_TABLE)
         for slots_table in ("savings_slots", _PROJECTED):
             await self._db.execute(_CREATE_SAVINGS_SLOTS_TABLE.format(table=slots_table))
@@ -1380,10 +1391,13 @@ class SqliteStorageBackend:
                     "real": slot.real_stored, "uncontrolled": slot.uncontrolled_stored,
                     "real_value": slot.real_stored_value,
                     "uncontrolled_value": slot.uncontrolled_stored_value,
+                    "real_wear": slot.real_stored_wear,
+                    "uncontrolled_wear": slot.uncontrolled_stored_wear,
                 }),
                 json.dumps(slot.components),
                 json.dumps({"evs": slot.evs, "devices": slot.devices,
                             "wear": {"real": slot.real_wear, "uncontrolled": slot.uncontrolled_wear},
+                            **({"position": slot.position} if slot.position is not None else {}),
                             **({"forced": slot.forced_kwh} if slot.forced_kwh else {}),
                             **({"mirrored": slot.mirrored_kwh} if slot.mirrored_kwh else {})}),
                 json.dumps(slot.held) if slot.held else None,
@@ -1413,6 +1427,12 @@ class SqliteStorageBackend:
             correction.component, {"real_kwh": 0.0, "unc_kwh": 0.0}
         )
         ev["unc_kwh"] = ev.get("unc_kwh", 0.0) + correction.uncontrolled_ev_kwh
+        if correction.note is not None:
+            detail.setdefault("booked", []).append({
+                "note": correction.note, "component": correction.component,
+                "uncontrolled_ev_kwh": correction.uncontrolled_ev_kwh,
+                "uncontrolled_cost": correction.uncontrolled_cost, "real_cost": correction.real_cost,
+            })
         await self._db.execute(
             f"UPDATE {table} SET"
             " uncontrolled_ev_kwh = COALESCE(uncontrolled_ev_kwh, 0) + ?,"
@@ -1502,6 +1522,44 @@ class SqliteStorageBackend:
             cutoff = _utc_iso(now - timedelta(days=days))
             async with self._db.execute(sql, (cutoff,)) as cursor:
                 deleted += max(cursor.rowcount, 0)
+        await self._db.commit()
+        return deleted
+
+    async def save_savings_checkpoint(self, at: datetime, state: dict) -> None:
+        """Keep the savings accounting's state as it was at *at* (the end of
+        a slot), replacing one stored for the same time."""
+        assert self._db is not None, "Call start() before save_savings_checkpoint()"
+        await self._db.execute(
+            "INSERT OR REPLACE INTO savings_checkpoints VALUES (?, ?)",
+            (_utc_iso(at), json.dumps(state)),
+        )
+        await self._db.commit()
+
+    async def query_savings_checkpoints(
+        self, start: datetime, end: datetime
+    ) -> list[tuple[datetime, dict]]:
+        """Stored states with *at* in ``[start, end)``, oldest first."""
+        assert self._db is not None, "Call start() before query_savings_checkpoints()"
+        async with self._db.execute(
+            "SELECT at, state FROM savings_checkpoints WHERE at >= ? AND at < ? ORDER BY at",
+            (_utc_iso(start), _utc_iso(end)),
+        ) as cursor:
+            rows = await cursor.fetchall()
+        return [(datetime.fromisoformat(r[0]), json.loads(r[1])) for r in rows]
+
+    async def delete_savings_checkpoints(self, start: datetime) -> None:
+        """Delete the stored states from *start* on (a recompute replaces them)."""
+        assert self._db is not None, "Call start() before delete_savings_checkpoints()"
+        await self._db.execute("DELETE FROM savings_checkpoints WHERE at >= ?", (_utc_iso(start),))
+        await self._db.commit()
+
+    async def purge_savings_checkpoints(self, before: datetime) -> int:
+        """Delete stored states older than *before*; the number deleted."""
+        assert self._db is not None, "Call start() before purge_savings_checkpoints()"
+        async with self._db.execute(
+            "DELETE FROM savings_checkpoints WHERE at < ?", (_utc_iso(before),)
+        ) as cursor:
+            deleted = max(cursor.rowcount, 0)
         await self._db.commit()
         return deleted
 

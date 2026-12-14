@@ -713,6 +713,9 @@ class SavingsSlot:
     real_stored_value: dict[str, float] = field(default_factory=dict)
     """Ledger value per battery at the end of the slot (€)."""
     uncontrolled_stored_value: dict[str, float] = field(default_factory=dict)
+    real_stored_wear: dict[str, float] = field(default_factory=dict)
+    """The part of the ledger value per battery that is wear (€)."""
+    uncontrolled_stored_wear: dict[str, float] = field(default_factory=dict)
     price_hours: float = 0.0
     """Σ import price × hours; see ``import_price``."""
     components: dict[str, float] = field(default_factory=dict)
@@ -737,6 +740,11 @@ class SavingsSlot:
     """Battery wear the real house expensed in the slot (part of
     ``real_cost``): the wear of the stored energy it used."""
     uncontrolled_wear: float = 0.0
+    position: float | None = None
+    """What the real house holds beyond the uncontrolled one at the end of
+    the slot, at what it cost, as the accounting carries it
+    (``SavingsTracker.position``): the term that links the saving to the two
+    bills (``core/savings_bridge``)."""
 
     @property
     def saving(self) -> float:
@@ -761,6 +769,10 @@ class SlotCorrection:
     real_cost: float
     component: str = "ev"
     """Component the correction belongs to (the car's device id)."""
+    note: str | None = None
+    """A correction booked outside the accounting's own course (a repair of
+    recorded slots): what it is, kept with the slot (``detail["booked"]``)
+    so it is booked once."""
 
     @property
     def ev_saving(self) -> float:
@@ -1167,6 +1179,46 @@ class SavingsTracker:
         out.update(self._held_fixed)
         return out
 
+    def position(self) -> float:
+        """What the real house holds beyond the uncontrolled one, at what it
+        cost (€), as the accounting carries it: the batteries' ledgers
+        without their wear (which is no purchase), the cars' unmatched
+        energy and what they carry, the threshold devices' unmatched energy
+        and what a resync matched but did not book yet.
+
+        Unlike ``held`` (what is still usable or still to catch up) this is
+        all the accounting holds, so over any span of slots
+        saving = bill difference + change of the position + wear difference
+        (``core/savings_bridge``)."""
+        total = 0.0
+        for ledgers, sign in ((self.state.real, 1.0), (self.state.unc, -1.0)):
+            total += sign * sum(led.value_eur - led.wear_eur for led in ledgers.values())
+        for ev in self.state.evs.values():
+            total += sum(q[1] for q in ev.real_queue) - sum(q[1] for q in ev.unc_queue)
+        for queue in self.state.ev_carry.values():
+            total += sum(q[1] for q in queue)
+        for sim in self.state.devices.values():
+            total += sum(q[1] for q in sim.real_queue) - sum(q[1] for q in sim.unc_queue)
+            total += sim.pending_eur[0] - sim.pending_eur[1]
+        return total
+
+    def resume(
+        self,
+        prices: Mapping[datetime, float] | None = None,
+        device_values: Mapping[str, float] | None = None,
+        at: datetime | None = None,
+    ) -> None:
+        """Go on from a stored state (``state`` given to the constructor) as
+        the accounting that stored it would: *prices*, the import price of
+        the slots before (an early unplug recalculates into them),
+        *device_values*, the last measured value per threshold device, and
+        *at*, the moment the state is of (the next sample books the time
+        since, without syncing the real ledgers to its readings first)."""
+        self._prices.update(prices or {})
+        self._dev_values.update(device_values or {})
+        if at is not None:
+            self._last_ts = at
+
     def tick(self, sample: LiveSample) -> list[SavingsSlot]:
         """Book the time since the previous sample; return finished slots.
 
@@ -1362,10 +1414,13 @@ class SavingsTracker:
         slot.uncontrolled_stored = {d: led.stored_kwh for d, led in self.state.unc.items()}
         slot.real_stored_value = {d: led.value_eur for d, led in self.state.real.items()}
         slot.uncontrolled_stored_value = {d: led.value_eur for d, led in self.state.unc.items()}
+        slot.real_stored_wear = {d: led.wear_eur for d, led in self.state.real.items()}
+        slot.uncontrolled_stored_wear = {d: led.wear_eur for d, led in self.state.unc.items()}
         for device_id, live in sample.devices.items():
             if live.value is not None:
                 self._dev_values[device_id] = live.value
         slot.held = self.held()
+        slot.position = self.position()
         return self._roll(sample.timestamp)
 
     # -- helpers ------------------------------------------------------------

@@ -86,6 +86,10 @@ class FakeApi:
         if path == "/api/savings/timeline":
             assert 1 <= int(params["days"]) <= 366
             return {"t": [START.isoformat()], "saved": [0.0], "lanes": []}
+        if path == "/api/savings/bridge":
+            assert params["start"] == START.isoformat()
+            return {"all_time": {"saving": 1.0, "bill_difference": -0.5, "held_change": 0.25,
+                                 "wear_difference": -0.1, "residual": 1.35}}
         if path == "/api/history":
             assert params["device_ids"] == "bat,banzert"
             return {"measurements": {
@@ -127,7 +131,7 @@ async def test_full_bundle_has_every_section_anonymised() -> None:
     assert set(files) == {
         "manifest.json", "system.json", "devices.json", "config.yaml", "status.json",
         "plan_inputs.json", "plans.json", "execution.json", "savings.json", "savings_timeline.json",
-        "log.txt",
+        "savings_bridge.json", "log.txt",
         "scenario/meta.json", "scenario/plans.json", "scenario/series.json.gz",
         "scenario/ledger.json",
     } | {n for n in files if n.startswith("plan_inputs/")}

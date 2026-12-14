@@ -216,6 +216,11 @@ async def collect(
         timeline = await fetch("/api/savings/timeline", {"days": str(max(1, min(days, 366)))})
         if timeline is not None:
             files["savings_timeline.json"] = _json(a.data(timeline))
+        # How the saving and the two grid bills fit together, all time and
+        # over the window (core/savings_bridge).
+        bridge = await fetch("/api/savings/bridge", window)
+        if bridge is not None:
+            files["savings_bridge.json"] = _json(a.data(bridge))
 
     if "logs" in want:
         if log_lines is None:
