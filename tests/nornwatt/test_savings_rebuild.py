@@ -14,6 +14,7 @@ from nornwatt.core.device_model import DeviceCategory, DeviceSpec
 from nornwatt.core.models import Measurement, StorageConstraints, ThresholdConstraints
 from nornwatt.core.savings import (
     BASELINE_VERSION,
+    CAR_DEFAULT,
     PLUG_IN,
     ChargerBaseline,
     DeviceLive,
@@ -588,11 +589,16 @@ async def test_the_recompute_values_held_energy_from_the_recorded_plans(tmp_path
         assert [at for at, _ in values] == [
             T0, T0 + timedelta(hours=1), T0 + timedelta(hours=2),                  # hourly, before the first plan
             T0 + timedelta(hours=2, minutes=30), T0 + timedelta(hours=3), T0 + timedelta(hours=4)]
-        assert values[0][1] == {"batteries": {"bat": pytest.approx(0.30)}, "devices": {"cooler": pytest.approx(0.30)}}
+        # A car without a value of its own: what charging later costs, here
+        # (no whole past days) the lower quarter of the prices ahead.
+        assert values[0][1] == {"batteries": {"bat": pytest.approx(0.30)}, "devices": {"cooler": pytest.approx(0.30)},
+                                "cars": {CAR_DEFAULT: pytest.approx(0.25)}}
         assert values[2][1]["batteries"] == {"bat": pytest.approx(0.40)}           # the prices from then on
-        assert values[3][1] == {"batteries": {"bat": 0.44}, "cars": {"ev1": 0.27}, "devices": {"cooler": 0.50}}
-        assert "cars" not in values[4][1] and values[4][1]["batteries"] == {"bat": 0.46}
-        assert values[5][1]["cars"] == {"ev1": 0.27}
+        assert values[3][1] == {"batteries": {"bat": 0.44}, "cars": {"ev1": 0.27, CAR_DEFAULT: 0.50},
+                                "devices": {"cooler": 0.50}}
+        # No inputs: no value for the car, which keeps the one it has.
+        assert values[4][1]["cars"] == {CAR_DEFAULT: 0.50} and values[4][1]["batteries"] == {"bat": 0.46}
+        assert values[5][1]["cars"] == {"ev1": 0.27, CAR_DEFAULT: 0.50}
     finally:
         await app._storage.stop()
 

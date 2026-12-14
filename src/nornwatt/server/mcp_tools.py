@@ -65,13 +65,17 @@ house holds beyond the uncontrolled one at its end: 'kwh' (negative = behind;
 for a device the energy its thermostat needs to catch up, 'delta' the value
 difference in the device's unit), 'cost_eur' (real minus uncontrolled; for a
 device what the house that is ahead paid for the held kWh), 'value_eur_per_kwh' (what the plan active then expects of a
-held kWh) and 'expected_eur' = kwh x value - cost (in both directions: a
+held kWh; a car keeps the value its energy was charged ahead for until it is
+used, a car without one, also a guest, is worth what charging later costs)
+and 'expected_eur' = kwh x value - cost (in both directions: a
 device that is behind can show a gain when its thermostat paid more than
 catching up is expected to cost). 'saved' (the figure the UI shows) =
 'real' (booked) + the change of expected_eur over the window: energy bought
-for later does not read as a loss on the day it is bought. Only changes
-between slots that both carry the expected value count (older slots do not).
-Use 'saved' to
+for later does not read as a loss on the day it is bought. The expectation
+is entered and released per group: energy held before it had a value enters
+without a jump, and whatever was counted is released when the energy is used
+or its value is lost, so over the life of held energy only the booked result
+remains. Use 'saved' to
 judge a window; 'real' alone dips on days the house charges for later.
 Battery wear is a cost in both houses:
 each kWh stored costs purchase price / (cycle life x capacity), booked when
