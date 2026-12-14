@@ -230,3 +230,64 @@ def test_restart_runs_the_same_command_line_again(monkeypatch) -> None:
     entry._restart()
     assert calls == [(entry.sys.executable,
                       [entry.sys.executable, "-X", "utf8", "/usr/local/bin/nornwatt", "--db", "x.db"])]
+
+
+# ── bodies that arrive as a stream, without a Content-Length ──────────────
+# (Behind the Home Assistant ingress with ingress_stream on, every POST does.)
+
+async def _chunks(data: bytes, size: int = 1 << 20) -> AsyncIterator[bytes]:
+    for i in range(0, len(data), size):
+        yield data[i:i + size]
+
+
+async def test_import_streams_a_body_above_16_mib_without_content_length(
+        tmp_path: Path, monkeypatch) -> None:
+    big = bytes(17 * 1024 * 1024 + 5)
+    seen: list[int] = []
+    real_check = backup.check_import
+
+    def check(upload: Path, *args, **kwargs):
+        seen.append(upload.stat().st_size)  # the whole body reached the disk
+        return real_check(upload, *args, **kwargs)
+
+    monkeypatch.setattr(backup, "check_import", check)
+    async with _app(tmp_path / "a", monkeypatch, config=None) as (_, client):
+        response = await client.post("/api/backup/import", content=_chunks(big),
+                                     headers={"X-Backup-Passphrase": quote(PASS)})
+        assert "content-length" not in response.request.headers
+        assert response.request.headers["transfer-encoding"] == "chunked"
+        assert response.status_code == 409, response.text  # not an export: refused after the check
+        assert seen == [len(big)]
+
+
+async def test_write_endpoints_accept_a_chunked_body(tmp_path: Path, monkeypatch) -> None:
+    """One call per family, sent once with and once without a Content-Length:
+    the answers are the same."""
+    async with _app(tmp_path / "a", monkeypatch) as (_, client):
+        text = (await client.get("/api/config/text")).json()
+        calls = [
+            ("POST", "/api/config/validate",
+             {"kind": "section", "id": "optimizer", "value": {"horizon_hours": 4}}),
+            ("PUT", "/api/config/sections/optimizer", {"value": {"horizon_hours": 4}}),
+            ("PUT", "/api/config/text", {"text": text["text"], "revision": text["revision"]}),
+            ("PUT", "/api/config/secrets/meter_password", {"value": SECRET}),
+            ("POST", "/api/backup/export", {"passphrase": PASS}),
+            ("POST", "/api/backup/import/apply", {}),
+            ("POST", "/api/devices/baseline/self-test", {"switch_ok": False}),
+            ("POST", "/api/support/preview",
+             {"start": "2026-12-01T00:00:00Z", "end": "2026-12-02T00:00:00Z", "sections": ["config"]}),
+        ]
+        for method, url, body in calls:
+            raw = json.dumps(body).encode()
+            plain = await client.request(method, url, content=raw,
+                                         headers={"Content-Type": "application/json"})
+            streamed = await client.request(method, url, content=_chunks(raw, 7),
+                                            headers={"Content-Type": "application/json"})
+            assert "content-length" not in streamed.request.headers, url
+            assert streamed.status_code == plain.status_code, (url, streamed.text, plain.text)
+            assert plain.status_code != 422, (url, plain.text)  # the body was understood
+            if url == "/api/support/preview":  # the manifest carries a creation time
+                assert ([f["name"] for f in streamed.json()["files"]]
+                        == [f["name"] for f in plain.json()["files"]])
+            elif "json" in plain.headers.get("content-type", ""):
+                assert streamed.json() == plain.json(), url
