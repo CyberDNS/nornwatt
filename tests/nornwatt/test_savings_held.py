@@ -11,12 +11,14 @@ import pytest
 
 from nornwatt.core.models import StorageConstraints, ThresholdConstraints
 from nornwatt.core.savings import (
+    CAR_DEFAULT,
     DeviceLive,
     EvLive,
     Ledger,
     LiveSample,
     SavingsSlot,
     SavingsTracker,
+    car_default_value,
     held_expected,
     saved_series,
     window_start,
@@ -247,19 +249,21 @@ def _rows() -> list[dict]:
              "components": {"batteries": 0.1 * (h + 1)}, "held": held[h]} for h in range(5)]
 
 
-def test_a_step_from_or_to_a_row_without_held_changes_nothing() -> None:
+def test_a_row_without_held_enters_without_a_jump_and_releases_what_was_counted() -> None:
     rows = _rows()
     assert held_expected(None) == 0.0
-    # The window starts after the row without held: what the next row holds
-    # was there before and is no change of the window.
+    # What the first row with held holds was there before (the row before has
+    # none): no change.
     series = saved_series(rows, rows[1]["slot_start"], 60)
     assert series["points"][0]["saved"] == pytest.approx(0.2)
-    # 0.5 → 0.1 between two rows with held counts.
+    # 0.5 → 0.2 and a car from nothing at −0.1, between two rows with held.
     assert series["points"][1]["saved"] == pytest.approx(0.2 + 0.3 - 0.4)
-    # A row in the window without held, and the one after it: booked only.
+    # A row without held: what was counted (−0.4) is released; the row after
+    # it enters without a jump.
     assert series["points"][2]["expected"] == 0.0
-    assert series["points"][3]["saved"] - series["points"][1]["saved"] == pytest.approx(0.4 + 0.5)
-    assert series["expected_change"] == pytest.approx(-0.4)
+    assert series["points"][2]["saved"] - series["points"][1]["saved"] == pytest.approx(0.4 + 0.4)
+    assert series["points"][3]["saved"] - series["points"][2]["saved"] == pytest.approx(0.5)
+    assert series["expected_change"] == pytest.approx(0.0)
     assert series["saved"] == pytest.approx(series["booked"] + series["expected_change"])
 
 
@@ -278,9 +282,10 @@ def test_energy_without_a_value_does_not_jump_when_it_gets_one() -> None:
 
     rows = [row(0, None), row(1, None), row(2, 0.30), row(3, 0.30, kwh=6.0), row(4, 0.30, kwh=6.0, car=None)]
     series = saved_series(rows, rows[1]["slot_start"], 60)
-    # Only the kWh added between two valued slots count: 1 kWh at 0.30; the
-    # car keeps its value up to the last slot, where losing it is no loss.
-    assert [p["saved"] for p in series["points"]] == pytest.approx([0.0, 0.0, 0.30, 0.30])
+    # Only the kWh added between two valued slots count: 1 kWh at 0.30.  The
+    # car was counted from the first slot (0.60, before the window); losing
+    # its value in the last slot releases that.
+    assert [p["saved"] for p in series["points"]] == pytest.approx([0.0, 0.0, 0.30, 0.30 - 0.60])
     # A window that starts where the value is there counts from there.
     assert saved_series(rows, rows[3]["slot_start"], 60)["points"][0]["saved"] == pytest.approx(0.30)
 
@@ -294,7 +299,8 @@ def test_the_days_add_up_to_the_window() -> None:
     assert len(series["days"]) == 2
     assert sum(d["change"] for d in series["days"]) == pytest.approx(series["saved"])
     booked = sum(r["saving"] for r in rows)
-    assert series["saved"] == pytest.approx(booked - 0.4)      # 0.5 → 0.1, the one step with held at both ends
+    # 0.5 → 0.1 between the rows with held, released by the row without it.
+    assert series["saved"] == pytest.approx(booked)
     assert sum(d["booked"] for d in series["days"]) == pytest.approx(booked)
     assert series["days"][-1]["expected_end"] == pytest.approx(0.3)
 
@@ -306,6 +312,136 @@ def test_groups_count_only_their_own_share() -> None:
     assert [p["expected"] for p in cars["points"]] == [0.0, 0.0, pytest.approx(-0.1), 0.0, 0.0]
     batteries = saved_series(rows, rows[0]["slot_start"], 60, {"batteries"})
     assert batteries["points"][2]["expected"] == pytest.approx(0.2)
+
+
+# ── The life of energy held for later ────────────────────────────────────────
+
+NIGHT = datetime(2026, 11, 14, 22).astimezone().astimezone(UTC)   # local 22:00
+
+
+def _car_life(values: dict[str, float] | None, *, vehicle_id: str | None = "ev1") -> list[dict]:
+    """A car charges 11 kWh at 0.20 from 22:00 for a target of 5 kWh by
+    midnight, which the uncontrolled car buys at 0.40 by then: 6 kWh ahead.
+    It stays plugged in over a plan that no longer wants to charge ahead,
+    leaves, and the next session after midnight needs all 6 kWh: the
+    uncontrolled car buys them at 0.40 by 04:00.  *values*: what the plan of the charge-ahead gives
+    (``set_held_values(cars=...)``), None: no plan gives one.  The slots as
+    rows (hourly, booked over two local days)."""
+    def sample(m: int, kw: float, price: float, plugged: bool = True) -> LiveSample:
+        return LiveSample(
+            timestamp=NIGHT + timedelta(minutes=m), site_net_kw=kw, storage_kw={}, stored_kwh={},
+            ev={"cp": EvLive(plugged=plugged, power_kw=kw, max_kw=11.0)}, secondary=[],
+            import_price=price, export_price=0.08,
+        )
+
+    tracker = SavingsTracker([], step_minutes=60)
+    tracker.set_held_values(cars={CAR_DEFAULT: 0.30})       # what charging later costs
+    tracker.tick(sample(0, 0.0, 0.20))
+    deadline = NIGHT + timedelta(hours=2)
+    tracker.set_ev_goal("cp", 5.0, deadline, vehicle_id=vehicle_id)
+    if values is not None:
+        tracker.set_held_values(cars=values)
+    slots: list[SavingsSlot] = []
+    for m in range(1, 121):
+        if m == 61:
+            tracker.set_ev_goal("cp", -6.0, deadline, vehicle_id=vehicle_id)
+            tracker.set_held_values(cars={})                 # a plan without a charge-ahead
+        kw = 11.0 if m <= 60 else 0.0
+        slots += tracker.tick(sample(m, kw, 0.20 if m <= 60 else 0.40))
+    for m in range(121, 181):                                # gone
+        slots += tracker.tick(sample(m, 0.0, 0.40, plugged=False))
+    tracker.tick(sample(181, 0.0, 0.40))      # back: the 6 kWh it holds are what it needs by 04:00
+    tracker.set_ev_goal("cp", 0.0, NIGHT + timedelta(hours=6), vehicle_id=vehicle_id)
+    for m in range(182, 421):
+        slots += tracker.tick(sample(m, 0.0, 0.40))
+    return [_row(slot) for slot in slots]
+
+
+@pytest.mark.parametrize(("values", "value"), [
+    ({"ev1": 0.35}, 0.35),          # the plan's learned value, kept after it is gone
+    (None, 0.30),                   # no habits: what charging later costs
+])
+def test_one_charge_ahead_counts_once_its_expectation_then_its_booking(values, value) -> None:
+    rows = _car_life(values)
+    held = [r["held"].get("ev1") for r in rows]
+    assert held[1]["kwh"] == pytest.approx(6.0)
+    # Every slot that holds the energy has a value: the plan without a
+    # charge-ahead does not take it away, nor does leaving.
+    assert all(h["value_eur_per_kwh"] == pytest.approx(value) for h in held if h is not None)
+    assert held[-1] is None                                  # bought
+
+    series = saved_series(rows, rows[0]["slot_start"], 60)
+    booked = sum(r["saving"] for r in rows)
+    assert booked == pytest.approx(11.0 * (0.40 - 0.20), abs=1e-3)
+    assert series["saved"] == pytest.approx(booked)          # once, as booked
+    first, second = series["days"]
+    expected = 6.0 * value - 1.20
+    # The first day: the 5 kWh of its target booked, the 6 kWh ahead expected.
+    assert first["change"] == pytest.approx(5.0 * 0.20 + expected, abs=1e-3)
+    assert second["change"] == pytest.approx(6.0 * 0.20 - expected, abs=1e-3)   # booked in its place
+    # A window of the second day alone shows what that day did, as the days do.
+    assert saved_series(rows, second_day(rows), 60)["saved"] == pytest.approx(second["change"])
+
+
+def second_day(rows: list[dict]) -> datetime:
+    return next(r["slot_start"] for r in rows if r["slot_start"].astimezone().date()
+                > rows[0]["slot_start"].astimezone().date())
+
+
+def test_a_guest_car_is_valued_by_its_charger() -> None:
+    held = [r["held"].get("cp") for r in _car_life(None, vehicle_id=None)]
+    assert held[1]["vehicle_id"] is None and held[1]["kwh"] == pytest.approx(6.0)
+    assert held[1]["value_eur_per_kwh"] == pytest.approx(0.30)
+
+
+def test_a_newer_plan_value_replaces_a_cars_value() -> None:
+    tracker = SavingsTracker([], step_minutes=60)
+    tracker.set_held_values(cars={"ev1": 0.35, CAR_DEFAULT: 0.30})
+    tracker.set_held_values(cars={"ev2": 0.25})
+    tracker.set_held_values(cars={"ev1": 0.32})
+    assert tracker.state.held_values["cars"] == {"ev1": 0.32, "ev2": 0.25, CAR_DEFAULT: 0.30}
+
+
+def _held_row(h: int, saving: float, **held: tuple[float, float | None]) -> dict:
+    """A row of hour *h* after ``NIGHT``: per car ``(kWh, value)`` at 0.20 a kWh."""
+    return {"slot_start": NIGHT + timedelta(hours=h), "saving": saving, "components": {},
+            "uncontrolled_cost": 0.0, "real_cost": 0.0,
+            "held": {k: {"kind": "car", "kwh": kwh, "value_eur_per_kwh": v,
+                         "expected_eur": kwh * v - kwh * 0.20 if v is not None else 0.0}
+                     for k, (kwh, v) in held.items()}}
+
+
+def test_a_value_lost_while_the_energy_is_held_releases_what_was_counted() -> None:
+    rows = [_held_row(0, 0.0),
+            _held_row(1, 0.0, ev1=(40.0, 0.30)),             # charged ahead: +4.00 expected
+            _held_row(2, 0.0, ev1=(40.0, None)),             # the value is gone
+            _held_row(3, 3.00)]                              # bought later
+    series = saved_series(rows, rows[0]["slot_start"], 60)
+    assert [p["saved"] for p in series["points"]] == pytest.approx([0.0, 4.00, 0.0, 3.00])
+    assert series["saved"] == pytest.approx(3.00)
+
+
+def test_energy_valued_late_releases_its_level_when_used() -> None:
+    """Energy that got its value while held entered without a jump; once it
+    is used what was counted since cancels, and only the booking stays."""
+    rows = [_held_row(0, 0.0, ev1=(10.0, None)),
+            _held_row(1, 0.0, ev1=(10.0, 0.30)),             # enters at 1.00: no jump
+            _held_row(2, 0.0, ev1=(12.0, 0.30)),             # +2 kWh: +0.20
+            _held_row(3, 1.30, ev1=(12.0, 0.30)) | {"held": {}}]   # used
+    series = saved_series(rows, rows[0]["slot_start"], 60)
+    assert [p["saved"] for p in series["points"]] == pytest.approx([0.0, 0.0, 0.20, 1.30])
+    # A window that starts after part of it was counted releases that part.
+    assert saved_series(rows, rows[3]["slot_start"], 60)["saved"] == pytest.approx(1.10)
+
+
+def test_what_charging_a_car_later_costs_without_a_plan_value() -> None:
+    day = datetime(2026, 11, 10).astimezone().astimezone(UTC)
+    # Two whole past days: 4 cheap hours at 0.10 and 0.20, the rest at 0.40.
+    past = [(day + timedelta(days=d, hours=h), 1.0, (0.10, 0.20)[d] if h < 4 else 0.40)
+            for d in range(2) for h in range(24)]
+    assert car_default_value(past, [0.5]) == pytest.approx(0.15)
+    assert car_default_value(past[:24], [0.1, 0.2, 0.3, 0.4, 0.5]) == pytest.approx(0.2)   # one day: the plan's lower quarter
+    assert car_default_value([], []) is None
 
 
 @pytest.fixture
@@ -338,8 +474,55 @@ async def test_held_survives_storage(tmp_path: Path) -> None:
                 "cooler": {"kind": "device", "kwh": 0.3, "delta": -1.2, "expected_eur": 0.05}}
         await db.save_savings_slot(SavingsSlot(T0, 0.25, held=held))
         await db.save_savings_slot(SavingsSlot(T0 + timedelta(minutes=15), 0.25))
-        with_held, without = await db.query_savings_slots(T0, T0 + timedelta(hours=1))
+        with_held, nothing = await db.query_savings_slots(T0, T0 + timedelta(hours=1))
         assert with_held["held"] == held
-        assert without["held"] is None
+        assert nothing["held"] == {}      # nothing held, not a slot recorded before held
     finally:
         await db.stop()
+
+
+async def test_a_charge_ahead_after_a_slot_holding_nothing_shows_its_expectation(
+        tmp_path: Path) -> None:
+    """A house without batteries holds nothing between car sessions; the
+    slot after that, read back from storage, counts a charge-ahead whole."""
+    db = SqliteStorageBackend(tmp_path / "h.db")
+    await db.start()
+    try:
+        car = {"ev1": {"kind": "car", "kwh": 10.0, "cost_eur": 2.0,
+                       "value_eur_per_kwh": 0.35, "expected_eur": 1.5}}
+        await db.save_savings_slot(SavingsSlot(T0, 1.0))
+        await db.save_savings_slot(SavingsSlot(T0 + timedelta(hours=1), 1.0, held=car))
+        rows = await db.query_savings_slots(T0, T0 + timedelta(hours=2))
+    finally:
+        await db.stop()
+    series = saved_series(rows, T0, 60)
+    assert [p["saved"] for p in series["points"]] == pytest.approx([0.0, 1.5])
+    # A slot recorded before held existed enters without a jump.
+    rows[0]["held"] = None
+    assert saved_series(rows, T0, 60)["saved"] == pytest.approx(0.0)
+
+
+def test_the_server_figures_and_the_plan_go_on_from_the_same_counted_expectation(monkeypatch) -> None:
+    """Home's figures, their parts per group and the plan's continuation of
+    the timeline all take the same rule: the charge-ahead counts once."""
+    from nornwatt.server import Application
+
+    app = Application.__new__(Application)
+    app._savings = SavingsTracker([], step_minutes=60)
+    monkeypatch.setattr(app, "_savings_groups", list, raising=False)
+    rows = _car_life({"ev1": 0.35})
+    held, booked = rows[1]["held"], sum(r["saving"] for r in rows)
+    end = rows[-1]["slot_start"] + timedelta(hours=1)
+    today, both = app._saved_figures(rows, end, windows=(1, 2))
+    assert both["saved"] == pytest.approx(booked)
+    assert sum(both["by_group"].values()) == pytest.approx(both["saved"])
+    assert today["saved"] == pytest.approx(saved_series(rows, second_day(rows), 60)["saved"])
+
+    # The plan goes on from the slot that still holds the 6 kWh: it uses
+    # them, and what was expected of them gives way to what it books.
+    recorded = rows[:2]
+    app._plan_points = [{"slot_start": rows[2]["slot_start"], "end": end, "saving": 1.20,
+                         "components": {}, "held": {}, "import_price": 0.40}]
+    assert held["ev1"]["expected_eur"] == pytest.approx(0.90)
+    plan = app._plan_saved(recorded, rows[2]["slot_start"], 5.0)
+    assert plan[-1]["saved"] == pytest.approx(5.0 + 1.20 - 0.90)
