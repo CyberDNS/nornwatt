@@ -315,7 +315,8 @@ _SAVINGS_SLOTS_ADDED_COLUMNS = {
     "detail": "TEXT",
     # What the real house holds beyond the uncontrolled one at the slot's end,
     # per group, and what the plan of that time expected of it
-    # (``SavingsTracker.held``).  NULL for slots recorded before.
+    # (``SavingsTracker.held``); ``{}`` when nothing is held.  NULL for slots
+    # recorded before.
     "held": "TEXT",
 }
 
@@ -1400,7 +1401,7 @@ class SqliteStorageBackend:
                             **({"position": slot.position} if slot.position is not None else {}),
                             **({"forced": slot.forced_kwh} if slot.forced_kwh else {}),
                             **({"mirrored": slot.mirrored_kwh} if slot.mirrored_kwh else {})}),
-                json.dumps(slot.held) if slot.held else None,
+                json.dumps(slot.held),
             ),
         )
         await self._db.commit()
@@ -1487,7 +1488,7 @@ class SqliteStorageBackend:
                 "stored_detail": json.loads(r[14]) if r[14] else None,
                 "components": json.loads(r[15]) if r[15] else {},
                 "detail": json.loads(r[16]) if r[16] else {},
-                "held": json.loads(r[17]) if r[17] else None,
+                "held": json.loads(r[17]) if r[17] is not None else None,
             }
             for r in rows
         ]

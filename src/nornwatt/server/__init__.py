@@ -50,7 +50,7 @@ import logging
 import os
 import time
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta, timezone, tzinfo
 from itertools import pairwise
 from pathlib import Path
@@ -171,15 +171,17 @@ from ..core.registry import DeviceRegistry
 from ..core.savings import (
     BASELINE_VERSION,
     BATTERIES,
+    CAR_DEFAULT,
     ChargerBaseline,
     DeviceLive,
     EvLive,
+    HeldExpectation,
     LiveSample,
     SavingsSlot,
     SavingsState,
     SavingsTracker,
+    car_default_value,
     day_ahead_window_end,
-    expected_change,
     fallback_held_values,
     held_expected,
     held_values_of,
@@ -363,6 +365,28 @@ def _fold_wear(components: Mapping[str, float] | None) -> dict[str, float] | Non
     out = {k: v for k, v in components.items() if k != WEAR_COMPONENT}
     out[BATTERIES] = out.get(BATTERIES, 0.0) + components[WEAR_COMPONENT]
     return out
+
+
+CAR_DEFAULT_PAST = timedelta(days=8)
+"""How far back the prices go that ``car_default_value`` takes."""
+
+
+def _car_default(
+    rows: Sequence[Mapping], at: datetime, prices: Sequence[float],
+    starts: Sequence[datetime] | None = None,
+) -> float | None:
+    """``car_default_value`` at *at*: from the recorded savings slots *rows*
+    (oldest first; *starts*: their ``slot_start``) of the ``CAR_DEFAULT_PAST``
+    before it, and the plan's import *prices*."""
+    if starts is None:
+        starts = [r["slot_start"] for r in rows]
+    lo = bisect.bisect_left(starts, at - CAR_DEFAULT_PAST)
+    past = []
+    for r in rows[lo:]:
+        if r["slot_start"] >= at:
+            break
+        past.append((r["slot_start"], r.get("hours", 0.0), r.get("import_price")))
+    return car_default_value(past, prices)
 
 
 def _with_battery_wear(rows: list[dict], batteries: list[StorageConstraints]) -> list[dict]:
@@ -3595,21 +3619,21 @@ class Application:
         end of the recorded slots *rows*) on, starting at *saved*: per plan
         step ``{"start", "end", "price", "held", "saved"}``.  Each step adds
         the saving the plan forecasts for it and the change of what is held
-        then (``expected_change``, from what the plan itself held a step
-        earlier, or the last recorded slot)."""
-        previous = rows[-1].get("held") if rows else {}
+        then (``HeldExpectation``, continued from the recorded slots: an
+        expectation they counted is released when the plan uses its energy)."""
+        state = HeldExpectation(groups)
+        for row in rows:
+            state.step(row.get("held"))
         out: list[dict[str, Any]] = []
         for p in self._plan_points:
-            held = self._with_held_groups([{"held": p["held"]}])[0]["held"]
             if p["slot_start"] < last_end:
-                previous = held
                 continue
+            held = self._with_held_groups([{"held": p["held"]}])[0]["held"]
             if groups is None:
                 saved += p["saving"]
             else:
                 saved += sum(v for k, v in p["components"].items() if k in groups)
-            saved += expected_change(previous, held, groups)
-            previous = held
+            saved += state.step(held)
             out.append({"start": p["slot_start"], "end": p["end"], "price": p["import_price"],
                         "held": held, "saved": saved})
         return out
@@ -3856,7 +3880,13 @@ class Application:
         saving): both houses run over its steps, the real one as planned.
         Kept for the API; the day-ahead plan's figure for the coming day is
         stored, to hold against what that day realises."""
-        self._planned_saving = self._planned_saving_of(plan, device_states)
+        now = datetime.now(UTC)
+        try:
+            past = await self._storage.query_savings_slots(now - CAR_DEFAULT_PAST, now)
+        except Exception as exc:  # noqa: BLE001 — without past prices the plan's
+            _log.debug("Savings: no past prices: %s", exc)
+            past = []
+        self._planned_saving = self._planned_saving_of(plan, device_states, past)
         await self._publish_savings()
         if self._planned_saving is None or not day_ahead:
             return
@@ -3867,9 +3897,11 @@ class Application:
                     coming, plan.created_at, day["planned"], day["components"])
 
     def _planned_saving_of(
-        self, plan: EnergyPlan, device_states: dict[str, Any],
+        self, plan: EnergyPlan, device_states: dict[str, Any], past: Sequence[Mapping] = (),
     ) -> dict[str, Any] | None:
-        """``planned_saving`` of *plan*, or None when it carries no economics."""
+        """``planned_saving`` of *plan*, or None when it carries no economics.
+        *past*: the savings slots of the days before, for what charging a car
+        later costs (``car_default_value``)."""
         flows = [f for f in plan.flows if f.load_kw is not None and f.hours and f.hours > 0
                  and f.import_price is not None]
         if not flows:
@@ -3920,7 +3952,8 @@ class Application:
         # What energy held now is expected to bring (``SavingsTracker.held``).
         held_values = held_values_of(
             plan, self._storage_constraints,
-            [tc.device_id for tc in getattr(self, "_threshold_constraints", [])], ev_values)
+            [tc.device_id for tc in getattr(self, "_threshold_constraints", [])], ev_values,
+            _car_default(past, plan.created_at, [f.import_price for f in flows]))
         for tracker in self._savings_trackers():
             tracker.set_held_values(**(held_values or {}))
         slots = self._savings.forecast(flows[0].timestep, steps)
@@ -4304,12 +4337,15 @@ class Application:
         """What a held kWh was expected to bring over ``[begin, end)``
         (``rebuild_slots``' *held_values*): from each recorded plan as live
         (``held_values_of``; a car's value from the plan's recorded inputs,
-        *ev_values*), and before the first of them, hour by hour, from the
-        import prices of the 24 hours that followed (*old_rows*: the recorded
-        slots) — what the live accounting takes when a plan gives no value."""
+        *ev_values*, kept by a plan without one; for a car without one what
+        charging later cost by the prices of the days before), and before
+        the first of them, hour by hour, from the import prices of the 24
+        hours that followed (*old_rows*: the recorded slots) — what the live
+        accounting takes when a plan gives no value."""
         threshold_ids = [tc.device_id for tc in self._threshold_constraints]
         batteries = self._savings.batteries
         out: list[tuple[datetime, dict[str, Any]]] = []
+        row_starts = [r["slot_start"] for r in old_rows]
         for snap in await self._storage.list_plan_snapshots(begin, end):
             created = _as_utc(datetime.fromisoformat(snap["created_at"]))
             try:
@@ -4317,12 +4353,13 @@ class Application:
             except Exception as exc:  # noqa: BLE001 — an unreadable plan gives no value
                 _log.debug("Savings: no values from the plan of %s: %s", snap["created_at"], exc)
                 continue
-            values = held_values_of(plan, batteries, threshold_ids, ev_values.get(created, {})) \
-                if plan is not None else None
+            values = held_values_of(
+                plan, batteries, threshold_ids, ev_values.get(created, {}),
+                _car_default(old_rows, created, [f.import_price for f in plan.flows
+                                                 if f.import_price is not None], row_starts),
+            ) if plan is not None else None
             if values is None:
                 continue
-            if created not in ev_values:
-                del values["cars"]      # no recorded inputs: the cars keep their value
             out.append((created, values))
         first = out[0][0] if out else end
         hours = self._savings._step_minutes / 60.0
@@ -4335,6 +4372,9 @@ class Application:
             ahead = [(price, hours) for _at, price in priced[
                 bisect.bisect_left(starts, at):bisect.bisect_left(starts, at + timedelta(hours=24))]]
             values = fallback_held_values(ahead, ahead, batteries, threshold_ids)
+            car = _car_default(old_rows, at, [price for price, _h in ahead], row_starts)
+            if car is not None:
+                values["cars"] = {CAR_DEFAULT: car}
             if values:
                 fallback.append((at, values))
             at += timedelta(hours=1)
