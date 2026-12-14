@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "nornwatt"
 version = "0.5.0"
-description = "Open-source, vendor-neutral energy management platform"
+description = "Open-source, vendor-neutral energy management for your home."
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]

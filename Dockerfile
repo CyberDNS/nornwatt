@@ -61,7 +61,7 @@ RUN uv pip install --system --no-cache .
 FROM python:${PYTHON_VERSION}-slim AS runtime
 
 LABEL org.opencontainers.image.title="Nornwatt"
-LABEL org.opencontainers.image.description="Open-source, vendor-neutral energy management platform"
+LABEL org.opencontainers.image.description="Open-source, vendor-neutral energy management for your home. Plans your battery, car and heating around solar, prices and your household, and controls them."
 LABEL org.opencontainers.image.source="https://github.com/CyberDNS/nornwatt"
 LABEL org.opencontainers.image.licenses="Apache-2.0"
 

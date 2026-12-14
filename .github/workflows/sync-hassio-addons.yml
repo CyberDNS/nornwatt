@@ -149,9 +149,8 @@ jobs:
 
             SLUG="nornwatt-edge"
             NAME="Nornwatt (edge)"
-            DESC="Open-source, vendor-neutral energy management platform for homeowners (edge channel — validated pre-release builds)"
-            SLUG="${SLUG}" NAME="${NAME}" DESC="${DESC}" \
-              yq e '.slug = env(SLUG) | .name = env(NAME) | .description = env(DESC)' \
+            SLUG="${SLUG}" NAME="${NAME}" \
+              yq e '.slug = env(SLUG) | .name = env(NAME)' \
               -i "${TARGET}/config.yaml"
 
             # Edge pulls the mutable :edge image tag rather than :dev
@@ -162,16 +161,25 @@ jobs:
           fi
 
       # ------------------------------------------------------------------ #
-      #  Update config.yaml version                                         #
+      #  Update config.yaml version and description                        #
       # ------------------------------------------------------------------ #
-      - name: Update config.yaml version
+      # The description is set on every sync, so this repository is its
+      # source for dev and edge (prod's is set where it is promoted).
+      - name: Update config.yaml version and description
         env:
           ADDON_FOLDER: ${{ steps.meta.outputs.addon_folder }}
           VERSION: ${{ steps.meta.outputs.version }}
+          CHANNEL: ${{ steps.meta.outputs.channel }}
         run: |
           CONFIG="hassio-addons-repository/${ADDON_FOLDER}/config.yaml"
-          VERSION="${VERSION}" yq e '.version = env(VERSION)' -i "${CONFIG}"
-          echo "Updated ${CONFIG} version to ${VERSION}"
+          DESC="Open-source, vendor-neutral energy management for your home."
+          case "${CHANNEL}" in
+            dev)  DESC="${DESC} (dev channel — nightly builds of main, may be unstable)" ;;
+            edge) DESC="${DESC} (edge channel — validated pre-release builds)" ;;
+          esac
+          VERSION="${VERSION}" DESC="${DESC}" \
+            yq e '.version = env(VERSION) | .description = env(DESC)' -i "${CONFIG}"
+          echo "Updated ${CONFIG}: version ${VERSION}, description '${DESC}'"
 
       # ------------------------------------------------------------------ #
       #  Pin the Dockerfile to the image of this version                    #

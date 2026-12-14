@@ -6,8 +6,9 @@
   to main) and edge (every release), the "Promote to prod" workflow there for prod.
   Edit it here, never in the add-on repository: the next sync overwrites it.
 
-  {{about}} is the logo, the screenshot and the "What it is" section of the
-  repository's README.md, with relative links made absolute.
+  {{about}} is the user part of the repository's README.md (everything above
+  "How it is built", without "Start in three steps", which "Getting started"
+  below covers for the add-on), with relative links made absolute.
   {{name}}, {{slug}}, {{channel_note}}, {{channel_source}} are set per channel.
 -->
 # Home Assistant Add-on: {{name}}
@@ -34,22 +35,6 @@ The full guide is at [nornwatt.com](https://nornwatt.com/docs/getting-started/in
 ## Configuration
 
 Everything can be configured in the web UI (**Settings**). It is stored in `config.yaml` (and `secrets.yaml`) in the add-on's configuration folder (`/addon_configs/<repository>_{{slug}}/`), which you can also edit by hand. A mistake in the file never stops the add-on: it starts anyway and lists the problems in the web UI, where they can be fixed. See the [Nornwatt documentation](https://nornwatt.com/docs/) for the full configuration reference.
-
-## Moving from Energy Assistant
-
-Nornwatt is the new name of Energy Assistant. Home Assistant treats it as a new add-on
-(slug `{{slug}}` instead of `{{old_slug}}`), so its data does not move by itself:
-
-1. Stop the old **Energy Assistant** add-on and install **{{name}}**.
-2. Copy `config.yaml` and `secrets.yaml` from `/addon_configs/<repository>_{{old_slug}}/` to
-   `/addon_configs/<repository>_{{slug}}/` (e.g. with the Samba or SSH add-on).
-3. To keep the history, copy `energy-assistant.db` from the old add-on's data folder
-   (`/data` inside the container, `/mnt/data/supervisor/addons/data/<repository>_{{old_slug}}/` on the host)
-   into the new one. Nornwatt renames it to `nornwatt.db` on its first start.
-4. Start Nornwatt. On its first connection to MQTT it removes the old Energy Assistant
-   entities from Home Assistant; the new ones are named `…nornwatt…`. Update automations and
-   dashboards that used `sensor.energy_assistant_…` entities.
-5. Uninstall the old add-on.
 
 ## Release channels
 

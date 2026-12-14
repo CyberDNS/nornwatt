@@ -98,7 +98,7 @@ jobs:
             type=semver,pattern={{version}}
           labels: |
             org.opencontainers.image.title=Nornwatt
-            org.opencontainers.image.description=Open-source, vendor-neutral energy management platform
+            org.opencontainers.image.description=Open-source, vendor-neutral energy management for your home. Plans your battery, car and heating around solar, prices and your household, and controls them.
             org.opencontainers.image.vendor=CyberDNS
 
       # PR validation: build only — do not push to GHCR
@@ -192,7 +192,7 @@ jobs:
             type=semver,pattern={{version}}
           labels: |
             org.opencontainers.image.title=Nornwatt
-            org.opencontainers.image.description=Open-source, vendor-neutral energy management platform
+            org.opencontainers.image.description=Open-source, vendor-neutral energy management for your home. Plans your battery, car and heating around solar, prices and your household, and controls them.
             org.opencontainers.image.vendor=CyberDNS
 
       - name: Create and push manifest
