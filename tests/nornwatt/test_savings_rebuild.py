@@ -23,11 +23,19 @@ from nornwatt.core.savings import (
     SavingsState,
     SavingsTracker,
 )
+from nornwatt.core.savings_bridge import (
+    BRIDGE_TOLERANCE_EUR,
+    DROPPED_AT_RECOMPUTE,
+    PastSession,
+    bill_bridge,
+    dropped_positions,
+)
 from nornwatt.core.savings_rebuild import (
     HistoryBucket,
     RebuildSession,
     rebuild_slots,
     session_goals,
+    state_from_slot,
 )
 from nornwatt.storage.sqlite import SqliteStorageBackend
 
@@ -353,6 +361,73 @@ async def test_recorded_slots_are_recomputed_once_from_the_history(tmp_path: Pat
         await db.stop()
 
 
+async def test_a_recompute_goes_on_from_the_slot_recorded_before_the_history(
+        tmp_path: Path) -> None:
+    """The hour before the 5-minute history begins is recorded: the real
+    battery held 5 kWh, the uncontrolled one 1 kWh (empty down to its
+    minimum).  The recompute goes on from there: the uncontrolled battery
+    has nothing to feed the heat pump with (started level, it would have
+    been given the real battery's 5 kWh).  A checkpoint the recorded slots
+    match is where a later recompute starts; one they do not is no use."""
+    app = await _app(tmp_path)
+    db = app._storage
+    try:
+        now = T0 + timedelta(hours=2, minutes=7)
+        t = T0
+        while t < now:
+            for device_id, power, soc in (("grid", 2000.0, None), ("hp", 2000.0, None), ("bat", 0.0, 50.0)):
+                await db.write(Measurement(device_id=device_id, timestamp=t, power_w=power, soc_pct=soc))
+            t += timedelta(seconds=30)
+        before = SavingsSlot(start=T0 - timedelta(hours=1), hours=1.0, real_cost=0.4,
+                             uncontrolled_cost=0.4, price_hours=0.40, real_bill=0.4,
+                             uncontrolled_bill=0.4, components={"batteries": 0.0},
+                             real_stored={"bat": 5.0}, uncontrolled_stored={"bat": 1.0},
+                             real_stored_value={"bat": 1.0}, uncontrolled_stored_value={"bat": 0.2},
+                             position=0.8)
+        await db.save_savings_slot(before)
+        for hour in range(2):
+            await db.save_savings_slot(SavingsSlot(
+                start=T0 + timedelta(hours=hour), hours=1.0, real_cost=0.36,
+                uncontrolled_cost=0.36, price_hours=0.40, components={"batteries": 0.0}))
+
+        await app._rebuild_savings(now)
+
+        rows = await db.query_savings_slots(T0 - timedelta(days=1), now)
+        assert [r["slot_start"] for r in rows] == [T0 + timedelta(hours=h) for h in (-1, 0, 1)]
+        for row in rows[1:]:
+            assert row["uncontrolled_battery_kwh"] == pytest.approx(0.0, abs=0.01)
+            assert row["components"]["batteries"] == pytest.approx(0.0, abs=0.002)
+            assert row["detail"]["position"] == pytest.approx(0.8, abs=0.01)
+        assert app._savings.state.unc["bat"].stored_kwh == pytest.approx(1.0, abs=0.01)
+
+        good = app._savings.state.to_dict()
+        bad = SavingsState.from_dict(good)
+        bad.unc["bat"].value_eur += 1.0
+        await db.save_savings_checkpoint(T0 + timedelta(hours=1), bad.to_dict())
+        await db.save_savings_checkpoint(T0 + timedelta(hours=2), good)
+        start, state, seed = await app._rebuild_start(rows, T0, now, 60)
+        assert start == T0 + timedelta(hours=2) and seed is None
+        assert state.unc["bat"].stored_kwh == pytest.approx(1.0, abs=0.01)
+        await db.delete_savings_checkpoints(T0 + timedelta(hours=2))
+        assert await app._rebuild_start(rows, T0, now, 60) == (T0, None, rows[0])
+
+        # The bridge as support reads it.
+        import httpx
+
+        transport = httpx.ASGITransport(app=app._build_api(), client=("127.0.0.1", 1))
+        async with httpx.AsyncClient(transport=transport, base_url="http://ea") as c:
+            r = await c.get("/api/savings/bridge", params={"start": T0.isoformat()})
+        assert r.status_code == 200, r.text
+        bridge = r.json()
+        assert bridge["window"]["start"] == T0.isoformat()
+        assert bridge["window"]["held_change"] == pytest.approx(0.0, abs=0.01)
+        assert bridge["window"]["residual"] == pytest.approx(0.0, abs=BRIDGE_TOLERANCE_EUR)
+        assert bridge["all_time"]["held_change"] == pytest.approx(0.8, abs=0.01)
+        assert bridge["recomputed"]["slots"] == 2
+    finally:
+        await db.stop()
+
+
 async def test_nothing_recorded_means_nothing_to_recompute(tmp_path: Path) -> None:
     app = await _app(tmp_path)
     try:
@@ -520,3 +595,257 @@ async def test_the_recompute_values_held_energy_from_the_recorded_plans(tmp_path
         assert values[5][1]["cars"] == {"ev1": 0.27}
     finally:
         await app._storage.stop()
+
+
+# ── A recompute goes on from the state the accounting had at its start ───
+
+WORN = BAT.model_copy(update={"purchase_price_eur": 500.0, "cycle_life": 5000})   # 0.01 €/kWh
+DUE = T0 + timedelta(hours=3)
+
+
+def _ahead() -> tuple[list[HistoryBucket], list[RebuildSession], dict]:
+    """Four hours.  Hour 0 (0.20 €/kWh): the real battery charges 4 kWh and
+    the car 6 kWh, all its target asks for by +3 h.  Hour 1 (0.30): idle.
+    Hours 2 and 3 (0.40): the real battery covers 2 kWh of load.  The
+    uncontrolled car buys its 6 kWh at the last moment (hour 2), the
+    uncontrolled battery has nothing to give: at +2 h the real house holds
+    4 kWh in the battery and 6 in the car beyond the uncontrolled one."""
+    buckets: list[HistoryBucket] = []
+    stored = 1.0
+    for n in range(48):
+        hour = n // 12
+        battery = 4.0 if hour == 0 else -2.0 if hour == 2 else 0.0
+        car = 12.0 if n < 6 else 0.0
+        load = 2.0 if hour == 2 else 0.5
+        buckets.append(_bucket(n, site_kw=load + battery + car, car_kw=car, battery_kw=battery,
+                               stored=stored, price=(0.20, 0.30, 0.40, 0.40)[hour]))
+        stored += battery / 12.0
+    buckets.append(_bucket(48, site_kw=0.5, stored=stored, price=0.40))
+    sessions = [RebuildSession("cp", T0, T0 + timedelta(hours=5))]
+    goals = {"cp": [(T0 + timedelta(minutes=1),
+                     {"remaining_kwh": 6.0, "deadline": DUE, "vehicle_id": "ev1"})]}
+    return buckets, sessions, goals
+
+
+def _replay(start: datetime | None = None, state: SavingsState | None = None,
+            checkpoints: dict | None = None) -> tuple[SavingsTracker, list[SavingsSlot]]:
+    buckets, sessions, goals = _ahead()
+    tracker = SavingsTracker([WORN], step_minutes=60, state=state)
+    slots = rebuild_slots(
+        tracker, [b for b in buckets if start is None or b.start >= start], sessions, FIVE,
+        {"cp": 12.0}, goals=goals, start=start if state is not None else None,
+        checkpoints=checkpoints, keep=lambda at: True,
+    )
+    return tracker, slots
+
+
+def _row(slot: SavingsSlot) -> dict:
+    """*slot* as ``query_savings_slots`` returns it."""
+    return {
+        "slot_start": slot.start, "hours": slot.hours, "real_cost": slot.real_cost,
+        "uncontrolled_cost": slot.uncontrolled_cost, "real_bill": slot.real_bill,
+        "uncontrolled_bill": slot.uncontrolled_bill, "import_price": slot.import_price,
+        "stored_detail": {"real": slot.real_stored, "uncontrolled": slot.uncontrolled_stored,
+                          "real_value": slot.real_stored_value,
+                          "uncontrolled_value": slot.uncontrolled_stored_value,
+                          "real_wear": slot.real_stored_wear,
+                          "uncontrolled_wear": slot.uncontrolled_stored_wear},
+        "held": slot.held,
+        "detail": {"evs": slot.evs, "devices": slot.devices, "position": slot.position,
+                   "wear": {"real": slot.real_wear, "uncontrolled": slot.uncontrolled_wear}},
+    }
+
+
+def _same(a: list[SavingsSlot], b: list[SavingsSlot]) -> None:
+    assert [s.start for s in a] == [s.start for s in b]
+    for x, y in zip(a, b):
+        for name in ("real_cost", "uncontrolled_cost", "real_bill", "uncontrolled_bill",
+                     "uncontrolled_ev_kwh", "uncontrolled_battery_kwh", "real_wear",
+                     "uncontrolled_wear", "position"):
+            assert getattr(x, name) == pytest.approx(getattr(y, name), abs=1e-6), (x.start, name)
+        assert x.held == y.held
+
+
+def test_a_recompute_starting_while_the_uncontrolled_car_owes_lets_it_buy_all() -> None:
+    """At +2 h the uncontrolled car still owes the 6 kWh the real car charged
+    ahead.  A recompute from there goes on from that state: the uncontrolled
+    car buys them before its deadline, the slots are those of a replay over
+    the whole time, and the saving, the bills and the held energy add up
+    across the boundary.  Started level (as before), what the real house
+    held beyond the other disappears, and the bridge shows it."""
+    checkpoints: dict = {}
+    _, whole = _replay(checkpoints=checkpoints)
+    state = SavingsState.from_dict(checkpoints[T0 + timedelta(hours=2)])
+    assert state.evs["cp"].real_kwh - state.evs["cp"].unc_kwh == pytest.approx(6.0)
+    _, window = _replay(T0 + timedelta(hours=2), state)
+    _same(window, whole[2:])
+    rows = [_row(s) for s in whole[:2] + window]
+    assert sum(r["detail"]["evs"].get("cp", {}).get("unc_kwh", 0.0) for r in rows) == pytest.approx(6.0)
+    assert bill_bridge(rows).residual == pytest.approx(0.0, abs=BRIDGE_TOLERANCE_EUR)
+    assert bill_bridge(rows[2:], rows[1]).residual == pytest.approx(0.0, abs=BRIDGE_TOLERANCE_EUR)
+
+    _, level = _replay(T0 + timedelta(hours=2))
+    rows = [_row(s) for s in whole[:2] + level]
+    assert bill_bridge(rows[2:], rows[1]).residual == pytest.approx(whole[1].position)
+
+
+def test_batteries_holding_different_amounts_go_on_as_they_were() -> None:
+    """At +2 h the real battery holds 4 kWh (bought at 0.20 €/kWh, with their
+    wear) the uncontrolled one does not.  A recompute from there does not
+    give them to the uncontrolled battery: it has nothing to cover the load
+    with, the real battery's 2 kWh save what they cost and their wear less."""
+    checkpoints: dict = {}
+    _, whole = _replay(checkpoints=checkpoints)
+    state = SavingsState.from_dict(checkpoints[T0 + timedelta(hours=2)])
+    assert state.real["bat"].stored_kwh - state.unc["bat"].stored_kwh == pytest.approx(4.0)
+    wear = state.real["bat"].wear_eur
+    assert wear > 0
+    tracker, window = _replay(T0 + timedelta(hours=2), state)
+    assert window[0].uncontrolled_battery_kwh == pytest.approx(0.0)
+    assert window[0].components == pytest.approx(whole[2].components)
+    assert window[0].components["batteries"] > 0
+    assert tracker.state.unc["bat"].stored_kwh == pytest.approx(1.0)
+    rows = [_row(s) for s in whole[:2] + window]
+    # No held energy appears or disappears between the last old slot and
+    # the first recomputed one.
+    bridge = bill_bridge(rows[2:3], rows[1])
+    assert bridge.residual == pytest.approx(0.0, abs=BRIDGE_TOLERANCE_EUR)
+    assert bridge.wear_difference == pytest.approx(-window[0].real_wear)
+    assert window[0].real_wear == pytest.approx(wear - tracker.state.real["bat"].wear_eur)
+
+
+def test_two_recomputes_with_other_starts_give_the_same_slots_where_they_overlap() -> None:
+    checkpoints: dict = {}
+    _replay(checkpoints=checkpoints)
+    _, from_one = _replay(T0 + timedelta(hours=1),
+                          SavingsState.from_dict(checkpoints[T0 + timedelta(hours=1)]))
+    _, from_two = _replay(T0 + timedelta(hours=2),
+                          SavingsState.from_dict(checkpoints[T0 + timedelta(hours=2)]))
+    _same(from_two, from_one[1:])
+
+
+def test_a_recorded_slot_gives_the_state_a_checkpoint_gives() -> None:
+    """Without a checkpoint the state comes from the last recorded slot
+    before the window: what each battery held and cost, what the car held
+    ahead in its session, its goal.  The recompute then gives the slots a
+    checkpoint gives."""
+    checkpoints: dict = {}
+    _, whole = _replay(checkpoints=checkpoints)
+    _, sessions, goals = _ahead()
+    state, values = state_from_slot(_row(whole[1]), {"cp": sessions[0]}, {"cp": goals["cp"][0][1]})
+    assert values == {}
+    ev = state.evs["cp"]
+    assert (ev.mode, ev.vehicle_id, ev.deadline_dt()) == ("deadline", "ev1", DUE)
+    assert ev.real_kwh - ev.unc_kwh == pytest.approx(6.0) and ev.need_kwh == pytest.approx(6.0)
+    _, window = _replay(T0 + timedelta(hours=2), state)
+    _same(window, whole[2:])
+
+
+def test_a_recorded_slot_gives_what_a_car_carries_and_the_devices() -> None:
+    """Between sessions a car's held energy is what it carries; a threshold
+    device's held energy is what one thermostat still has to catch up."""
+    row = {
+        "slot_start": T0, "hours": 1.0, "stored_detail": None,
+        "held": {
+            "ev1": {"kind": "car", "kwh": 3.0, "cost_eur": 0.6, "vehicle_id": "ev1", "charger_id": None},
+            "guest": {"kind": "car", "kwh": 1.0, "cost_eur": 0.2, "vehicle_id": None, "charger_id": None},
+            "cooler": {"kind": "device", "kwh": -0.5, "cost_eur": -0.15},
+        },
+        "detail": {"devices": {"cooler": {"real_value": 19.5, "unc_value": 18.9}}},
+    }
+    state, values = state_from_slot(row, {})
+    assert state.ev_carry == {"ev1": [[3.0, 0.6]]}
+    assert state.evs == {}
+    sim = state.devices["cooler"]
+    assert (sim.value, sim.unc_kwh, sim.unc_queue) == (18.9, 0.5, [[0.5, 0.15]])
+    assert values == {"cooler": 19.5}
+    assert SavingsTracker([], 60, state=state).position() == pytest.approx(0.6 - 0.15)
+
+
+def _drop_rows() -> list[dict]:
+    """Recorded hours around the start of an earlier recompute at T0 + 2 h:
+    the car held 20 kWh ahead (4.0 €), the recompute started its count
+    again; later the uncontrolled car charged 2.0 kWh at 0.25 €/kWh."""
+    held = {"ev1": {"kind": "car", "kwh": 20.0, "cost_eur": 4.0, "vehicle_id": "ev1",
+                    "charger_id": "cp"}}
+    rows = []
+    for hour in range(5):
+        start = T0 + timedelta(hours=hour)
+        unc = 2.0 if hour == 3 else 0.0
+        rows.append({
+            "slot_start": start, "hours": 1.0, "real_cost": 0.1, "uncontrolled_cost": 0.1 + unc * 0.25,
+            "real_bill": 0.1, "uncontrolled_bill": 0.1 + unc * 0.25,
+            "import_price": 0.25 if hour == 3 else 0.30,
+            "stored_detail": {}, "held": held if hour < 2 else {},
+            "detail": {"evs": {"cp": {"real_kwh": 0.0, "unc_kwh": unc}}},
+        })
+    return rows
+
+
+SESSION = PastSession("cp", "ev1", T0 - timedelta(hours=8), T0 + timedelta(hours=6))
+
+
+def test_a_car_position_an_earlier_recompute_dropped_is_booked_at_its_boundary() -> None:
+    rows = _drop_rows()
+    (corr,) = dropped_positions(rows, timedelta(hours=1), [SESSION])
+    assert corr.start == T0 + timedelta(hours=2)
+    assert corr.component == "cp" and corr.note == DROPPED_AT_RECOMPUTE
+    assert corr.uncontrolled_ev_kwh == pytest.approx(20.0)
+    assert corr.uncontrolled_cost == pytest.approx(20.0 * 0.25)   # where its car charged
+    assert corr.real_cost == pytest.approx(4.0)
+    before = bill_bridge(rows[2:3], rows[1])
+    booked = rows[2]
+    booked.update(uncontrolled_cost=booked["uncontrolled_cost"] + corr.uncontrolled_cost,
+                  uncontrolled_bill=booked["uncontrolled_bill"] + corr.uncontrolled_cost,
+                  real_cost=booked["real_cost"] + corr.real_cost)
+    assert before.residual == pytest.approx(4.0)
+    assert bill_bridge(rows[2:3], rows[1]).residual == pytest.approx(0.0, abs=1e-9)
+    # Booked once.
+    booked["detail"]["booked"] = [{"note": DROPPED_AT_RECOMPUTE}]
+    assert dropped_positions(rows, timedelta(hours=1), [SESSION]) == []
+
+
+def test_only_a_boundary_without_a_gap_and_with_the_car_plugged_in_is_a_drop() -> None:
+    rows = _drop_rows()
+    # The car left: what it held goes with it, no drop of a recompute.
+    left = PastSession("cp", "ev1", SESSION.plugged_at, T0 + timedelta(hours=2, minutes=30))
+    assert dropped_positions(rows, timedelta(hours=1), [left]) == []
+    # A slot missing before: a reset after a gap, not a recompute.
+    assert dropped_positions(rows[:1] + rows[2:], timedelta(hours=1), [SESSION]) == []
+    # The car's count went on from what it held.
+    rows[2]["held"] = {"ev1": {**rows[1]["held"]["ev1"], "kwh": 30.0}}
+    rows[2]["detail"]["evs"]["cp"]["unc_kwh"] = 1.0
+    assert dropped_positions(rows, timedelta(hours=1), [SESSION]) == []
+
+
+def test_a_car_identified_during_its_session_is_no_drop() -> None:
+    """A car charging as a guest (held under its charger) is identified
+    during the session: its held energy goes on under its vehicle."""
+    rows = _drop_rows()
+    guest = {"wb": {**rows[0]["held"]["ev1"], "vehicle_id": None}}
+    for row in rows[:2]:
+        row["held"] = guest
+    rows[2]["held"] = {"ev1": rows[1]["held"]["wb"] | {"vehicle_id": "ev1"}}
+    assert dropped_positions(rows, timedelta(hours=1), [SESSION]) == []
+
+
+def test_a_carry_cut_back_when_the_car_plugs_in_is_no_drop() -> None:
+    """Plugging in cuts a carry back to what the car holds: in the slot the
+    car plugs in, what it carried may go without a drop."""
+    rows = _drop_rows()
+    for row in rows[:2]:
+        row["held"] = {"ev1": {**row["held"]["ev1"], "kwh": 10.0, "cost_eur": 2.0, "charger_id": None}}
+    plugged = PastSession("cp", "ev1", T0 + timedelta(hours=2, minutes=20), T0 + timedelta(hours=5))
+    assert dropped_positions(rows, timedelta(hours=1), [plugged]) == []
+
+
+def test_what_a_car_carried_and_lost_at_a_recompute_is_booked_at_its_next_session() -> None:
+    rows = _drop_rows()
+    for row in rows[:2]:
+        row["held"] = {"ev1": {**row["held"]["ev1"], "kwh": 10.0, "cost_eur": 2.0, "charger_id": None}}
+    following = PastSession("cp", "ev1", T0 + timedelta(hours=3), T0 + timedelta(hours=5))
+    (corr,) = dropped_positions(rows, timedelta(hours=1), [following])
+    assert (corr.start, corr.component) == (T0 + timedelta(hours=2), "cp")
+    assert corr.uncontrolled_ev_kwh == pytest.approx(10.0)
+    assert corr.uncontrolled_cost == pytest.approx(10.0 * 0.25)
+    assert corr.real_cost == pytest.approx(2.0)

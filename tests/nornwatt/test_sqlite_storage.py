@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -73,6 +73,23 @@ class TestSqliteStorageRetention:
         assert deleted == 1
         hist = await backend.query_ledger_history("bat", old - timedelta(days=1), now)
         assert [h["t"] for h in hist] == [recent.isoformat()]
+        await backend.stop()
+
+    async def test_savings_checkpoints_are_kept_replaced_and_purged(self, tmp_path: Path) -> None:
+        backend = SqliteStorageBackend(tmp_path / "h.db")
+        await backend.start()
+        t0 = datetime(2026, 11, 20, 23, 0, tzinfo=UTC)
+        days = [t0 + timedelta(days=d) for d in range(3)]
+        for at in days:
+            await backend.save_savings_checkpoint(at, {"version": 1, "at": at.isoformat()})
+        await backend.save_savings_checkpoint(days[1], {"version": 2})   # replaced
+
+        got = await backend.query_savings_checkpoints(days[0], days[2])
+        assert got == [(days[0], {"version": 1, "at": days[0].isoformat()}), (days[1], {"version": 2})]
+        assert await backend.purge_savings_checkpoints(days[1]) == 1
+        await backend.delete_savings_checkpoints(days[2])
+        assert [at for at, _ in await backend.query_savings_checkpoints(t0, t0 + timedelta(days=9))] == [
+            days[1]]
         await backend.stop()
 
     async def test_enable_incremental_vacuum_runs_once(self, tmp_path: Path) -> None:

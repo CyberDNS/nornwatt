@@ -188,6 +188,8 @@ from ..core.savings import (
     slot_start,
     window_start,
 )
+from ..core.savings_bridge import bill_bridge
+from ..core.savings_rebuild import CHECKPOINT_KEEP, is_checkpoint
 from ..core.tariff import TariffModel, direction_of, feed_in_price_now, feed_in_schedule
 from ..core.tariff_resolution import (
     IMPORT,
@@ -2071,6 +2073,8 @@ class Application:
         cutoff = datetime.now(timezone.utc) - self._history_retention
         deleted = await self._storage.purge_before(cutoff)
         deleted += await self._storage.purge_savings(datetime.now(timezone.utc))
+        deleted += await self._storage.purge_savings_checkpoints(
+            datetime.now(UTC) - CHECKPOINT_KEEP)
         deleted += await self._storage.purge_forecast_archive(
             datetime.now().astimezone().date() - timedelta(days=FORECAST_ARCHIVE_KEEP_DAYS))
         deleted += await self._storage.maintain_history()
@@ -3387,6 +3391,11 @@ class Application:
         finished = self._savings.tick(sample)
         for slot in finished:
             await self._save_savings_slot(slot)
+            # A recompute goes on from the state the accounting had then (the
+            # state is that of the last slot finished).
+            end = slot.start + timedelta(minutes=self._savings._step_minutes)
+            if slot is finished[-1] and is_checkpoint(end):
+                await self._storage.save_savings_checkpoint(end, self._savings.state.to_dict())
         corrections = self._savings.pop_corrections()
         for corr in corrections:
             if not await self._storage.apply_savings_correction(corr):
@@ -3940,17 +3949,24 @@ class Application:
         baseline from its first day on.  Older slots stay as they are.  The
         rebuilt accounting goes on live from where the history ends.
 
+        Both houses go on from the state the accounting had at the window's
+        start (``_rebuild_start``), so nothing either held there is dropped.
+        Where an earlier recompute did drop what a car held ahead, that is
+        booked once at its boundary (``dropped_positions``).
+
         Whatever happens, it is not tried again in this run or after: a
         failure leaves the recorded slots untouched."""
         from zoneinfo import ZoneInfo
 
         from ..core.savings import DeviceLive
+        from ..core.savings_bridge import PastSession, dropped_positions
         from ..core.savings_rebuild import (
             HistoryBucket,
             RebuildSession,
             charged_on_its_own,
             rebuild_slots,
             session_goals,
+            state_from_slot,
         )
         from ..storage.sqlite import HISTORY_5M_RETENTION, HISTORY_BUCKET
 
@@ -3970,9 +3986,31 @@ class Application:
             async def series(device_id: str) -> dict[datetime, Any]:
                 return {r.timestamp: r for r in await self._storage.query_history(device_id, begin, end)}
 
+            grid = await series(self._grid_meter_id)
+            # From where the history begins (it can begin after the retention).
+            start_at, checkpoint, seed_row = await self._rebuild_start(
+                old_rows, min(grid, default=begin), end, step)
+
+            # What earlier recomputes dropped at their start, in the slots
+            # before this one's window.
+            past = [
+                PastSession(r["charger_id"], r["vehicle_id"],
+                            _as_utc(datetime.fromisoformat(r["plugged_at"] or r["started_at"])),
+                            _as_utc(datetime.fromisoformat(r["ended_at"])) if r["ended_at"] else None)
+                for r in await self._storage.query_vehicle_sessions(old_rows[0]["slot_start"], now)
+            ]
+            repaired = 0.0
+            for corr in dropped_positions(
+                    [r for r in old_rows if r["slot_start"] < start_at], timedelta(minutes=step), past):
+                if await self._storage.apply_savings_correction(corr):
+                    repaired += corr.ev_saving
+                    _log.info(
+                        "Savings: %.2f kWh a car held ahead at %s were dropped by an earlier "
+                        "recompute: booked there now (%+.2f €)", corr.uncontrolled_ev_kwh,
+                        corr.start.astimezone().strftime("%Y-%m-%d %H:%M"), corr.ev_saving)
+
             batteries = self._savings.batteries
             chargers = list(self._fleet.contributors)
-            grid = await series(self._grid_meter_id)
             storage = {sc.device_id: await series(sc.device_id) for sc in batteries}
             cars = {cid: await series(cid) for cid in chargers}
             pv = await series(self._pv_device_id) if self._pv_device_id else {}
@@ -3998,6 +4036,8 @@ class Application:
             last_stored: dict[str, float] = {}
             hours = bucket.total_seconds() / 3600.0
             for start in sorted(grid):
+                if start < start_at:
+                    continue
                 old = by_start.get(slot_start(start, step))
                 rows = {b: storage[b].get(start) for b in storage}
                 if (old is None or old.get("import_price") is None or grid[start].power_w is None
@@ -4069,14 +4109,37 @@ class Application:
             goals = await self._recorded_ev_goals(sessions, begin, end, ev_values)
             held_values = await self._recorded_held_values(old_rows, begin, end, ev_values)
 
+            # The state the accounting had at the window's start.
+            device_values: dict[str, float] = {}
+            if checkpoint is None and seed_row is not None:
+                last_goal = {
+                    cid: args for cid, g in goals.items()
+                    for at, args in sorted(g, key=lambda x: x[0]) if at <= start_at
+                }
+                checkpoint, device_values = state_from_slot(
+                    seed_row,
+                    {s.charger_id: s for s in sessions if s.covers(start_at) and s.charger_id in energy},
+                    last_goal,
+                )
             tracker = SavingsTracker(
-                batteries, step_minutes=step, devices=self._threshold_constraints,
+                batteries, step_minutes=step, state=checkpoint, devices=self._threshold_constraints,
                 power_charges=self._power_charges, chargers=self._charger_baselines(),
             )
+            seeded = checkpoint is not None
+            if seeded:
+                tracker.state.baseline = BASELINE_VERSION
+                tracker.resume(
+                    {r["slot_start"]: r["import_price"] for r in old_rows
+                     if start_at - timedelta(days=3) <= r["slot_start"] < start_at
+                     and r["import_price"] is not None},
+                    device_values,
+                )
+            checkpoints: dict[datetime, dict[str, Any]] = {}
             slots = rebuild_slots(
                 tracker, buckets, sessions, bucket,
                 {cid: contrib.asset.max_charge_kw for cid, contrib in self._fleet.contributors.items()},
-                goals=goals, held_values=held_values,
+                goals=goals, held_values=held_values, start=start_at if seeded else None,
+                checkpoints=checkpoints,
             )
             before = after = 0.0
             fixed = {"batteries", WEAR_COMPONENT, POWER_COMPONENT, *chargers}
@@ -4098,9 +4161,11 @@ class Application:
                 await self._storage.save_savings_slot(slot)
             if not slots:
                 return
-            # Cars unplugged before their deadline, recalculated backwards.
+            # Cars unplugged before their deadline, recalculated backwards
+            # (not into the slots before the window: the accounting that
+            # recorded them booked that unplug already).
             for corr in tracker.pop_corrections():
-                if await self._storage.apply_savings_correction(corr):
+                if corr.start >= start_at and await self._storage.apply_savings_correction(corr):
                     after += corr.ev_saving
 
             # The rebuilt energy queues go on; the thermostat itself (its
@@ -4113,13 +4178,14 @@ class Application:
                 sim.value, sim.running, sim.since = live_sim.value, live_sim.running, live_sim.since
                 sim.last_resync = live_sim.last_resync
             tracker.state.power = old_state.power      # the month's peaks as metered live
-            # What a car charged ahead: as rebuilt for the cars whose goals
-            # were replayed from the plans, as live for the others.
-            replayed = {args.get("vehicle_id") for g in goals.values() for _, args in g}
-            tracker.state.ev_carry = {
-                **{v: q for v, q in old_state.ev_carry.items() if v not in replayed},
-                **tracker.state.ev_carry,
-            }
+            if not seeded:
+                # What a car charged ahead: as rebuilt for the cars whose goals
+                # were replayed from the plans, as live for the others.
+                replayed = {args.get("vehicle_id") for g in goals.values() for _, args in g}
+                tracker.state.ev_carry = {
+                    **{v: q for v, q in old_state.ev_carry.items() if v not in replayed},
+                    **tracker.state.ev_carry,
+                }
             tracker.state.baseline = BASELINE_VERSION
             tracker.state.rebuilt = {
                 "from": slots[0].start.isoformat(),
@@ -4130,15 +4196,65 @@ class Application:
             for device_id, (model, ambient) in self._savings._thermal.items():
                 tracker.set_thermal_model(device_id, model, ambient)
             self._savings = tracker
+            # The replayed states replace the checkpoints of the window.
+            await self._storage.delete_savings_checkpoints(start_at)
+            for at, state in checkpoints.items():
+                await self._storage.save_savings_checkpoint(at, state)
+
+            rows = _with_battery_wear(
+                await self._storage.query_savings_slots(datetime.min.replace(tzinfo=UTC), now),
+                batteries)
+            first = next((i for i, r in enumerate(rows) if r["slot_start"] >= slots[0].start), len(rows))
+            window = bill_bridge(rows[first:], rows[first - 1] if first > 0 else None)
+            all_time = bill_bridge(rows)
+            started_from = ("a checkpoint" if seeded and seed_row is None
+                            else "the last slot before" if seeded else "both houses level")
             _log.info(
                 "Savings: %d slots from %s on recomputed against the baseline of each device "
-                "(from the 5-minute history): %+.2f € before, %+.2f € now",
-                len(slots), slots[0].start.astimezone().strftime("%Y-%m-%d %H:%M"), before, after,
+                "(from the 5-minute history, starting from %s): %+.2f € before, %+.2f € now; "
+                "residual of the bill bridge %+.2f € (all time: saving %+.2f €, bill difference %+.2f €, "
+                "held %+.2f €, wear %+.2f €, residual %+.2f €)",
+                len(slots), slots[0].start.astimezone().strftime("%Y-%m-%d %H:%M"),
+                started_from, before, after, window.residual,
+                all_time.saving, all_time.bill_difference, all_time.held_change,
+                all_time.wear_difference, all_time.residual,
             )
         except Exception as exc:  # noqa: BLE001 — reporting must never stop the control tick
             _log.warning("Savings: could not recompute the recorded slots: %s", exc, exc_info=True)
         finally:
             await self._storage.save_savings_state(self._savings.state.to_dict())
+
+    async def _rebuild_start(
+        self, rows: list[dict], begin: datetime, end: datetime, step: int,
+    ) -> tuple[datetime, SavingsState | None, dict | None]:
+        """Where a recompute of the recorded slots (*rows*, all of them)
+        starts, at *begin* (where the 5-minute history begins) or after:
+        ``(start, state, row)``.
+
+        The first checkpoint from *begin* on whose state is what the
+        accounting recorded for the slot that ends there (its position: a
+        checkpoint of an older format, or one that slot does not match, is
+        no use), with that state; else the end of the slot *begin* falls in,
+        with the recorded slot to take the state from (``state_from_slot``);
+        *begin* itself with neither when no slot is recorded before it (the
+        accounting started there, level)."""
+        from ..core.savings_bridge import row_position
+
+        slot = timedelta(minutes=step)
+        by_start = {r["slot_start"]: r for r in rows}
+        for at, data in await self._storage.query_savings_checkpoints(begin, end):
+            state = SavingsState.from_dict(data)
+            row = by_start.get(at - slot)
+            if state is None or row is None or (row.get("detail") or {}).get("position") is None:
+                continue
+            position = SavingsTracker(self._savings.batteries, step, state=state).position()
+            if abs(position - row_position(row)) <= 0.01:
+                return at, state, None
+        start = slot_start(begin, step)
+        if start < begin:
+            start += slot
+        seed = next((r for r in reversed(rows) if r["slot_start"] + slot <= start), None)
+        return (start, None, seed) if seed is not None else (begin, None, None)
 
     async def _recorded_ev_goals(
         self, sessions: list[Any], begin: datetime, end: datetime,
@@ -5488,6 +5604,28 @@ class Application:
                 "totals": _savings_totals(rows),
                 "slots": [{**r, "slot_start": r["slot_start"].isoformat()} for r in rows],
             }
+
+        @api.get("/api/savings/bridge")
+        async def get_savings_bridge(start: datetime | None = None, end: datetime | None = None) -> dict:
+            """How the saving and the two grid bills fit together
+            (``core/savings_bridge``), for support: all time and, given
+            *start*, for ``[start, end)``.  The last recompute of the
+            recorded slots as ``recomputed``."""
+            end = _as_utc(end) if end is not None else datetime.now(UTC)
+            rows = _with_battery_wear(
+                await self._storage.query_savings_slots(datetime.min.replace(tzinfo=UTC), end),
+                self._savings.batteries,
+            )
+            out: dict[str, Any] = {"all_time": bill_bridge(rows).to_dict()}
+            if start is not None:
+                start = _as_utc(start)
+                first = next((i for i, r in enumerate(rows) if r["slot_start"] >= start), len(rows))
+                out["window"] = {
+                    "start": start.isoformat(), "end": end.isoformat(),
+                    **bill_bridge(rows[first:], rows[first - 1] if first > 0 else None).to_dict(),
+                }
+            out["recomputed"] = self._savings.state.rebuilt
+            return out
 
         @api.post("/api/plan/refresh")
         async def trigger_plan_refresh() -> dict:
