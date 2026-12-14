@@ -314,7 +314,7 @@ def _short_goal(journey: bool, curve: PowerCurve | None = None, *, soc: float = 
     if journey:
         goal = replace(goal, journey=build_journey(
             _weekly({1: target, 2: target}), {}, _habits(), TZ, start=NOW, after=MONDAY_6,
-            end=NOW + timedelta(hours=16), charge_limit_soc_pct=limit))
+            end=NOW + timedelta(hours=14), charge_limit_soc_pct=limit))
     return goal
 
 
@@ -326,7 +326,7 @@ def _charging(plan) -> list:
 async def test_a_car_short_of_its_limit_by_less_than_a_minimum_step_is_planned(journey: bool) -> None:
     goal = _short_goal(journey)
     assert goal.phase1_required_kwh == pytest.approx(0.86)
-    plan = await _plan(goal, CHEAP_NOW, hours=16, step=15)
+    plan = await _plan(goal, CHEAP_NOW, hours=14, step=15)
     assert plan.solve is not None and plan.solve.dropped_car_goals == []
     # One step, the charger told its minimum at least.
     [step] = _charging(plan)
@@ -341,7 +341,7 @@ async def test_a_car_short_of_its_limit_by_less_than_a_minimum_step_is_planned(j
 
 @pytest.mark.parametrize("journey", [True, False], ids=["journey", "no-journey"])
 async def test_a_car_whose_curve_gives_less_than_a_minimum_step_is_planned(journey: bool) -> None:
-    plan = await _plan(_short_goal(journey, TAPER), CHEAP_NOW, hours=16, step=15)
+    plan = await _plan(_short_goal(journey, TAPER), CHEAP_NOW, hours=14, step=15)
     assert plan.solve is not None and plan.solve.dropped_car_goals == []
     steps = _charging(plan)
     # Each step at the curve, below the minimum step; the charger is still
@@ -355,7 +355,7 @@ async def test_a_car_whose_curve_gives_less_than_a_minimum_step_is_planned(journ
 
 async def test_a_car_with_learned_extra_energy_short_of_its_limit_is_planned() -> None:
     goal = replace(_short_goal(False), learned_extra_kwh=0.5, learned_value_eur_per_kwh=0.2)
-    plan = await _plan(goal, CHEAP_NOW, hours=16, step=15)
+    plan = await _plan(goal, CHEAP_NOW, hours=14, step=15)
     assert all(s.power_kw >= 4.14 for s in _charging(plan))
     assert _kwh(plan, NOW, MONDAY_6) >= 0.86 - 0.01
 
@@ -371,7 +371,7 @@ async def test_a_car_with_learned_extra_energy_short_of_its_limit_is_planned() -
 ])
 async def test_a_car_at_the_edges_of_limit_and_target_is_planned(journey, soc, limit, target) -> None:
     plan = await _plan(_short_goal(journey, TAPER, soc=soc, limit=limit, target=target),
-                       CHEAP_NOW, hours=16, step=15)
+                       CHEAP_NOW, hours=14, step=15)
     assert plan.solve is not None and plan.solve.dropped_car_goals == []
     # The top-off above the charge limit runs at its own mean power, outside the plan.
     planned = [s for s in _charging(plan) if "ev_mandatory" not in s.binding_constraints]

@@ -46,4 +46,7 @@ artifacts = ["src/nornwatt/frontend/**"]
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+markers = [
+    "slow: slow on purpose; skipped unless pytest is given --slow (see tests/conftest.py)",
+]
 

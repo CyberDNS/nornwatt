@@ -27,7 +27,7 @@ def _client(url: str, token: str = "token", rest=_no_rest) -> HAClient:
 
 @pytest.fixture(autouse=True)
 def _fast(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(client_mod, "_STARTUP_WAIT_S", 1.0)
+    monkeypatch.setattr(client_mod, "_STARTUP_WAIT_S", 0.3)
     monkeypatch.setattr(ws_mod, "_BACKOFF_S", (0.05,))
     monkeypatch.setattr(ws_mod, "_AUTH_FAILED_BACKOFF_S", 0.05)
 

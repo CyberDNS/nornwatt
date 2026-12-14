@@ -10,9 +10,51 @@ Python 3.14 with [uv](https://docs.astral.sh/uv/):
 
 ```bash
 uv sync --extra dev        # the project and pytest
-uv run pytest              # the test suite, as CI runs it
+uv run pytest              # the fast tests (a bit over a minute)
+uv run pytest --slow       # all tests, as CI runs them
 uvx ruff check src tests   # lint
 uv run nornwatt config.yaml --db data/history.db
+```
+
+### Tests
+
+The suite stays fast by two rules, both enforced in `tests/conftest.py`:
+
+* **Slow tests run on demand.** A test marked `@pytest.mark.slow`, and every
+  browser test in `tests/e2e`, is skipped unless pytest is given `--slow`
+  (the browser tests also run when the command names `tests/e2e`).
+  CI runs with `--slow`; while working on a change the plain run is enough.
+* **A time budget.** Any other test fails when its setup or its call takes
+  longer than 3 s (`NORNWATT_TEST_BUDGET_S`; CI allows more, `0` turns it
+  off). That is the hard limit on a busy machine: a test should take well
+  under a second. A test that trips it is made fast, or marked `slow` when it has to be
+  slow (an external tool, a real wait).
+
+Writing tests:
+
+* **Test the limit values, not ranges.** A behaviour is tested just below, at
+  and just above its limits and at its special values. No sweeps or loops
+  over combinations of inputs that each run the planner, fit a model or start
+  the application: a bug gets a regression test for its case and its edges.
+* **Keep a plan small**: a short horizon, hourly steps unless the quarter hour
+  is the point, one battery or car. A solve that takes more than a fraction
+  of a second in a test is a finding (an input that makes the model hard),
+  not something to wait for.
+* **No real waits.** Delays of the application are module constants a test
+  sets to zero (the first poll's warm-up is off for every test); use a clock
+  the test controls instead of `sleep`.
+* To compare old and new code while working on a change, replay a handful of
+  cases, not hundreds.
+
+Run the tests of the area you change while working, and the whole suite once
+at the end:
+
+```bash
+uv run pytest tests/nornwatt/test_milp_optimizer.py tests/nornwatt/test_plan_*.py   # planner
+uv run pytest tests/nornwatt/test_ev_*.py tests/nornwatt/test_vehicle*.py          # cars
+uv run pytest tests/nornwatt/test_savings*.py                                      # savings
+uv run pytest tests/nornwatt/test_*_api.py tests/nornwatt/test_zero_config_start.py   # the running application
+uv run pytest --durations=15                                                       # the slowest tests
 ```
 
 ## Support bundles

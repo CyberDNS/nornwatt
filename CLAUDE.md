@@ -19,10 +19,24 @@
 
 ## Tests and lint
 ```bash
-uv run pytest              # full suite, as CI runs it
+uv run pytest              # the fast tests (a bit over a minute): run this while working
+uv run pytest --slow       # all tests, as CI runs them: once before a pull request
 uvx ruff check src tests   # lint (ruff isn't a project dependency)
 ```
 New or changed code should pass `ruff check` cleanly.
+
+- **Test the limit values only**: just below, at and just above a limit, and the special
+  values. No sweeps or loops over combinations of inputs that each run the planner, fit a
+  model or start the application, neither as a test nor as a script to check a change.
+  A bug gets a regression test for its case and its edges. To compare old and new code,
+  replay a handful of cases.
+- **No long-running tests**: a test fails when its setup or call takes longer than 3 s
+  (`tests/conftest.py`; the hard limit on a busy machine, aim for well under a second). Make it fast (short horizon, hourly steps, no real waits); only a
+  test that must be slow (an external tool, a real wait) is marked `@pytest.mark.slow` and
+  then runs only with `--slow`. A solve that is slow in a test is a finding to look at.
+- While working, run the tests of the area you change (`docs/development.md` lists them)
+  and the whole suite once at the end. Do not run a command that can take more than a few
+  minutes without saying why.
 
 ## Web UI (`frontend/`)
 - Vue 3 + Vite + Tailwind + shadcn-vue; needs Node 24. The build goes to
