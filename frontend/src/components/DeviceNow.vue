@@ -13,7 +13,8 @@ import { powerBar } from '../lib/deviceNow'
 import { fmt, fmtPower } from '../lib/format'
 import { PURPOSE_ICONS } from '../lib/purposes'
 
-const props = defineProps<{ row: DeviceNowRow, to: string, scaleW?: number }>()
+// *to*: the device's page; the whole row is the link (none: a plain row).
+const props = defineProps<{ row: DeviceNowRow, to?: string | null, scaleW?: number }>()
 
 const KIND_ICON: Record<NowKind, Component> = {
   battery: PURPOSE_ICONS.storage, car: PURPOSE_ICONS.mobility,
@@ -28,8 +29,8 @@ const power = computed(() => (props.row.estimated ? `≈ ${fmtPower(props.row.po
 </script>
 
 <template>
-  <RouterLink
-    :to="to" :class="['now-row', `kind-${row.kind}`, { active: row.active }]"
+  <component
+    :is="to ? RouterLink : 'div'" :to="to || undefined" :class="['now-row', `kind-${row.kind}`, { active: row.active }]"
     :data-testid="`device-now-${row.id}`" :data-kind="row.kind"
   >
     <span class="now-icon" aria-hidden="true"><component :is="KIND_ICON[row.kind]" :size="16" /></span>
@@ -65,7 +66,7 @@ const power = computed(() => (props.row.estimated ? `≈ ${fmtPower(props.row.po
       <span v-if="row.warning" class="now-warning"><TriangleAlert :size="12" aria-hidden="true" />{{ row.warning }}</span>
       <span v-if="row.next"><Clock :size="12" aria-hidden="true" />{{ row.next }}</span>
     </span>
-  </RouterLink>
+  </component>
 </template>
 
 <style scoped>
@@ -77,7 +78,7 @@ const power = computed(() => (props.row.estimated ? `≈ ${fmtPower(props.row.po
   padding: 9px 4px; border-top: 1px solid var(--border); border-radius: 6px; font-size: .88rem; min-width: 0;
 }
 .now-row:first-of-type { border-top: none; }
-.now-row:hover { background: var(--accent); }
+a.now-row:hover { background: var(--accent); }
 .kind-battery { --tone: var(--series-battery); }
 .kind-car { --tone: var(--series-car); }
 .kind-heating { --tone: var(--series-heating); }

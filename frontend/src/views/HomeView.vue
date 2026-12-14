@@ -12,13 +12,14 @@ import EnergyFlowsPanel from '../components/EnergyFlowsPanel.vue'
 import ObservingBanner from '../components/ObservingBanner.vue'
 import PowerChargeStatus from '../components/PowerChargeStatus.vue'
 import { useCars } from '../composables/useCars'
+import { useCarRows } from '../composables/useCarRows'
 import { usePowerFlow } from '../composables/usePowerFlow'
 import { tariffRow, useToday } from '../composables/useToday'
 import { savedWords, toneClass, windowName } from '../lib/savings'
 import { useLiveDevices } from '../composables/useLiveDevices'
 import { deviceLink } from '../lib/deviceLinks'
 import type { DeviceNowRow } from '../lib/deviceNow'
-import { applianceNow, batteryNow, carNow, heatingNow } from '../lib/deviceNow'
+import { applianceNow, batteryNow, heatingNow } from '../lib/deviceNow'
 import { devicePowerW, fmt, fmtEur } from '../lib/format'
 import { PURPOSE_ICONS, purposeOf } from '../lib/purposes'
 
@@ -44,24 +45,9 @@ const batteries = computed(() => live.value.filter(d => purposeOf(d) === 'storag
   .map(d => ({ row: batteryNow(d, entry(d.device_id)), to: deviceLink(d) })))
 const heating = computed(() => live.value.filter(d => purposeOf(d) === 'heating_cooling')
   .map(d => ({ row: heatingNow(d, entry(d.device_id)), to: deviceLink(d) })))
-// A car's power is its charger's: taken from the live status (streamed), so
-// it is as fresh as the rest of the page, else what /api/vehicles said.
-const chargerPowerW = (id: string | null | undefined) =>
-  id ? live.value.find(d => d.device_id === id)?.power_w : undefined
-const carRows = computed(() => cars.value.map((ev: any) => ({
-  row: carNow(ev.charger_id && ev.connected
-    ? { ...ev, power_w: chargerPowerW(ev.charger_id) ?? ev.power_w }
-    : ev, entry(ev.vehicle_id)),
-  to: '/cars/' + encodeURIComponent(ev.vehicle_id) })))
-const guest = computed<DeviceNowRow | null>(() => {
-  const at = chargers.value.find((c: any) => c.session?.guest)
-  if (!at) return null
-  const w = at.power_w ?? 0
-  return { id: 'guest', label: 'Guest car', kind: 'car', active: w > 50, powerW: w, estimated: false,
-    badges: [...(w > 50 ? [{ text: 'Charging', tone: 'on' as const, icon: 'charge' as const }] : []),
-      { text: at.label, tone: 'info', icon: 'plug' }],
-    maxW: null, maxOutW: null, socPct: null, targetPct: null, value: null, goal: null, next: null, warning: null }
-})
+// The cars with their charger's live power, and a guest car plugged in.
+const { carRows, guest: guestCar } = useCarRows(status, cars, chargers, controllable)
+const guest = computed(() => (guestCar.value?.plugged ? guestCar.value.row : null))
 /** The power a card's devices are drawn against when one has no maximum of
  *  its own: the largest of them, at least 1 kW. */
 const scale = (rows: { row: DeviceNowRow }[]) => Math.max(1000, ...rows.map(r => Math.abs(r.row.powerW)))

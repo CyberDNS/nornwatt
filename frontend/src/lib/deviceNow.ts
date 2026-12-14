@@ -181,6 +181,27 @@ export function carNow(ev: any, entry?: any, now: Date = new Date()): DeviceNowR
   }
 }
 
+/** The guest car: where it is (plugged in at a charger, expected at one at
+ *  the next plug-in, or not here) and its power while it is plugged in.
+ *  *powerW*: the live power of a charger, if the status has it. */
+export function guestNow(chargers: any[], powerW?: (chargerId: string) => number | undefined): DeviceNowRow {
+  const at = chargers.find(c => c.session?.guest)
+  const expected = at ? null : chargers.find(c => !c.session && c.next_vehicle === 'guest')
+  const w = at ? powerW?.(at.charger_id) ?? at.power_w ?? 0 : 0
+  const charging = w > 50
+  const badges: Badge[] = []
+  if (charging) badges.push({ text: 'Charging', tone: 'on', icon: 'charge' })
+  badges.push(at
+    ? { text: at.label, tone: 'info', icon: 'plug' }
+    : expected
+      ? { text: `Expected at ${expected.label}`, tone: 'muted', icon: 'plug' }
+      : { text: 'Not here', tone: 'muted', icon: 'unplug' })
+  return {
+    id: 'guest', label: 'Guest car', kind: 'car', active: charging, powerW: w, estimated: false, badges,
+    maxW: null, maxOutW: null, socPct: null, targetPct: null, value: null, goal: null, next: null, warning: null,
+  }
+}
+
 /** The power bar of a row: how much of its scale it fills (0..1), and to
  *  which side (a battery giving power fills to the left).  Without a
  *  maximum of its own a row is scaled to *fallbackW* (the largest power in

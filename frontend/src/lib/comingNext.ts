@@ -71,3 +71,11 @@ export function comingNext(
     .sort((a, b) => a.at.getTime() - b.at.getTime() || a.label.localeCompare(b.label))
   return { items: all.slice(0, max), more: Math.max(0, all.length - max) }
 }
+
+/** Whether an entry of /api/controllable is a car. */
+export const isCar = (d: any): boolean => d?.vehicle_id != null || d?.category === 'vehicle'
+
+/** The planned changes of the cars only. */
+export function carsComingNext(devices: any[], now: Date = new Date(), hours = COMING_HOURS, max = COMING_MAX) {
+  return comingNext(devices.filter(isCar), now, hours, max)
+}
