@@ -186,6 +186,13 @@ export async function downloadBackup(passphrase) {
  * (409) carries the report with its reasons.
  * @param {Blob} file @param {string} passphrase @param {(fraction: number) => void} [onProgress]
  */
+/** What a refused upload (413) means, in words.  The answer's own text is a
+ * proxy's, often HTML or empty, so it is not used. */
+export const UPLOAD_TOO_LARGE =
+  'The file is too large for something between the browser and Nornwatt, for example a proxy or '
+  + "the add-on's connection through Home Assistant (413). Update the add-on to its latest version, "
+  + 'or raise the upload limit of the proxy in front of Nornwatt.'
+
 export function uploadBackup(file, passphrase, onProgress) {
   return new Promise((resolve) => {
     const xhr = new XMLHttpRequest()
@@ -200,7 +207,8 @@ export function uploadBackup(file, passphrase, onProgress) {
       if (xhr.status === 200) return resolve({ ok: true, status: 200, report: body, errors: [] })
       const detail = body?.detail
       const report = detail && typeof detail === 'object' && 'errors' in detail ? detail : null
-      const errors = report?.errors ?? [typeof detail === 'string' ? detail : `${xhr.status} ${xhr.statusText}`]
+      const errors = xhr.status === 413 ? [UPLOAD_TOO_LARGE]
+        : report?.errors ?? [typeof detail === 'string' ? detail : `${xhr.status} ${xhr.statusText}`]
       resolve({ ok: false, status: xhr.status, report, errors })
     }
     xhr.send(file)
