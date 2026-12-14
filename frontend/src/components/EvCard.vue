@@ -2,10 +2,11 @@
 import { defineComponent, ref, computed } from 'vue'
 import {
   fetchEvPlan, saveEvWeeklyPlan, setEvDayOverride, clearEvDayOverride,
-  startForceCharge, stopForceCharge, disableChargepoint, enableChargepoint,
+  disableChargepoint, enableChargepoint,
 } from '../api.js'
-import { markPlanning } from '../composables/useStatus.js'
 import { RouterLink } from 'vue-router'
+import { useCarAction } from '../composables/useCarAction.ts'
+import ChargeNow from './ChargeNow.vue'
 import ChargerSelect from './ChargerSelect.vue'
 import { fmtDateTime, fmtDayTime } from '../lib/format.ts'
 
@@ -27,7 +28,7 @@ function dayLabel(dateStr) {
 
 export default defineComponent({
   name: 'EvCard',
-  components: { ChargerSelect, RouterLink },
+  components: { ChargeNow, ChargerSelect, RouterLink },
   props: {
     ev: { type: Object, required: true },
     // /api/chargers — the options of the charger selector (none: no selector).
@@ -42,8 +43,8 @@ export default defineComponent({
   emits: ['refresh'],
 
   setup(props, { emit }) {
-    const busy   = ref(false)
-    const errMsg = ref(null)
+    // Each change marks the plan as being worked out again and refreshes.
+    const { busy, errMsg, run: withBusy } = useCarAction(() => emit('refresh'))
 
     // Day editor (opens when a strip chip is clicked)
     const editDay     = ref(null)   // the day object from ev.next_days
@@ -54,10 +55,6 @@ export default defineComponent({
     const weeklyOpen  = ref(false)
     const weeklyRows  = ref([])     // [{weekday, enabled, target_soc_pct, target_by}]
     const weeklyDirty = ref(false)
-
-    // Force charge dialog
-    const forceOpen = ref(false)
-    const forceSoc  = ref(props.ev.charge_limit_soc_pct ?? 90)
 
     const forceActive = computed(() => props.ev.force_charge != null)
 
@@ -107,26 +104,6 @@ export default defineComponent({
       if (soc < 30)      return 'var(--danger)'
       return 'var(--primary)'
     })
-
-    async function withBusy(fn) {
-      busy.value   = true
-      errMsg.value = null
-      try {
-        await fn()
-        // Every mutation kicks off a plan re-solve server-side — flag it
-        // immediately so the UI shows the recalculating indicator without
-        // waiting for the next SSE status push.
-        markPlanning()
-        emit('refresh')
-        // Second refresh shortly after, without keeping the buttons blocked:
-        // catches state the server derives asynchronously (fresh goals etc.).
-        setTimeout(() => emit('refresh'), 2000)
-      } catch (e) {
-        errMsg.value = e.message
-      } finally {
-        busy.value = false
-      }
-    }
 
     // ── Next-7-days strip ────────────────────────────────────────────
     function openDayEditor(day) {
@@ -183,19 +160,6 @@ export default defineComponent({
       weeklyOpen.value = false
     })
 
-    // ── Force charge ─────────────────────────────────────────────────
-    function openForce() {
-      forceSoc.value = props.ev.charge_limit_soc_pct ?? 90
-      forceOpen.value = true
-    }
-
-    const onStartForce = () => withBusy(async () => {
-      await startForceCharge(props.ev.vehicle_id, Number(forceSoc.value))
-      forceOpen.value = false
-    })
-
-    const onStopForce = () => withBusy(() => stopForceCharge(props.ev.vehicle_id))
-
     const onDisable = () => withBusy(() => disableChargepoint(props.ev.vehicle_id))
     const onEnable  = () => withBusy(() => enableChargepoint(props.ev.vehicle_id))
 
@@ -203,7 +167,7 @@ export default defineComponent({
       busy, errMsg, socColor, socTitle, nextTarget, journeyTitle, open, fmt, fmtDeadline, dayLabel, WEEKDAYS,
       editDay, editDaySoc, editDayTime, openDayEditor, onSkipDay, onSaveDay, onRevertDay,
       weeklyOpen, weeklyRows, weeklyDirty, toggleWeekly, onSaveWeekly,
-      forceOpen, forceSoc, forceActive, openForce, onStartForce, onStopForce,
+      forceActive,
       onDisable, onEnable,
     }
   },
@@ -327,10 +291,7 @@ export default defineComponent({
 
     <!-- Actions -->
     <div class="ev-actions">
-      <button v-if="forceActive" class="btn btn-danger" :disabled="busy" @click="onStopForce">Stop force charge</button>
-      <button v-else class="btn btn-primary" :disabled="busy || !ev.connected || ev.disabled"
-        :title="ev.connected ? 'Charge at full speed now' : 'No vehicle connected'"
-        @click="openForce">⚡ Charge now</button>
+      <ChargeNow :ev="ev" @refresh="$emit('refresh')" />
       <button class="btn btn-neutral" :disabled="busy" @click="toggleWeekly">
         {{ weeklyOpen ? '▾' : '▸' }} Weekly plan
       </button>
@@ -339,15 +300,6 @@ export default defineComponent({
         title="Enable chargepoint" @click="onEnable">⏻</button>
       <button v-else class="btn btn-neutral btn-icon" :disabled="busy"
         title="Disable chargepoint — hands control back to the wallbox" @click="onDisable">⏻</button>
-    </div>
-
-    <!-- Force charge dialog -->
-    <div v-if="forceOpen && !forceActive" class="ev-force-dialog">
-      <label>Charge to</label>
-      <input type="number" min="0" max="100" step="5" v-model.number="forceSoc" :disabled="busy" />
-      <span>%</span>
-      <button class="btn btn-primary" :disabled="busy" @click="onStartForce">Start</button>
-      <button class="btn btn-neutral" :disabled="busy" @click="forceOpen = false">Cancel</button>
     </div>
 
     <!-- Weekly plan editor -->

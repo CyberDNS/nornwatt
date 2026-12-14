@@ -1,0 +1,62 @@
+<script setup lang="ts">
+// Charge a car now, at full power up to a level asked for first (by default
+// its charge limit), and stop that again.  It needs the car plugged in at a
+// charger that is not disabled; else it says why it cannot.
+import { computed, ref } from 'vue'
+import { startForceCharge, stopForceCharge } from '../api.js'
+import { useCarAction } from '../composables/useCarAction'
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+const props = defineProps<{ ev: any }>()
+const emit = defineEmits<{ refresh: [] }>()
+const { busy, errMsg, run } = useCarAction(() => emit('refresh'))
+
+const active = computed(() => props.ev.force_charge != null)
+const why = computed(() => (!props.ev.connected
+  ? 'Plug the car in to charge now'
+  : props.ev.disabled ? 'The charger is disabled' : null))
+const asking = ref(false)
+const soc = ref<number>(90)
+
+function ask() {
+  soc.value = props.ev.charge_limit_soc_pct ?? 90
+  asking.value = true
+}
+async function start() {
+  if (await run(() => startForceCharge(props.ev.vehicle_id, Number(soc.value)))) asking.value = false
+}
+const stop = () => run(() => stopForceCharge(props.ev.vehicle_id))
+</script>
+
+<template>
+  <span class="charge-now" :data-testid="`charge-now-${ev.vehicle_id}`">
+    <button
+      v-if="active" type="button" class="btn btn-danger" :disabled="busy"
+      title="Stop charging now: the plan takes over again" data-testid="charge-now-stop" @click="stop"
+    >Stop</button>
+    <span v-else-if="asking" class="ev-force-dialog" data-testid="charge-now-ask">
+      <label :for="`charge-now-soc-${ev.vehicle_id}`">Charge to</label>
+      <input
+        :id="`charge-now-soc-${ev.vehicle_id}`" v-model.number="soc" type="number" min="0" max="100" step="5"
+        :disabled="busy" data-testid="charge-now-soc"
+      >
+      <span>%</span>
+      <button type="button" class="btn btn-primary" :disabled="busy" data-testid="charge-now-start" @click="start">Start</button>
+      <button type="button" class="btn btn-neutral" :disabled="busy" @click="asking = false">Cancel</button>
+    </span>
+    <template v-else>
+      <button
+        type="button" class="btn btn-primary" :disabled="busy || !!why"
+        :title="why ?? 'Charge at full power now'" data-testid="charge-now-open" @click="ask"
+      >⚡ Charge now</button>
+      <span v-if="why" class="charge-now-why" data-testid="charge-now-why">{{ why }}</span>
+    </template>
+    <span v-if="errMsg" class="ev-error">{{ errMsg }}</span>
+  </span>
+</template>
+
+<style scoped>
+.charge-now { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.charge-now .ev-force-dialog { padding: 4px 8px; }
+.charge-now-why { font-size: .76rem; color: var(--muted-foreground); }
+</style>
