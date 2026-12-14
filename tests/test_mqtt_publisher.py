@@ -536,7 +536,11 @@ async def test_stale_vehicle_topics_are_the_retained_ones_no_longer_published() 
     assert client.subscribed == client.unsubscribed == ["homeassistant/+/+/config"]
 
 
-async def test_discovery_removes_stale_vehicle_entities_before_publishing() -> None:
+async def test_discovery_removes_stale_vehicle_entities_before_publishing(monkeypatch) -> None:
+    import nornwatt.plugins.mqtt_publisher as module
+
+    monkeypatch.setattr(module, "_STALE_REMOVAL_PAUSE_S", 0.0)
+    monkeypatch.setattr(module, "_RETAINED_QUIET_S", 0.05)
     pub = _noop_pub([])
     pub._assets = [_asset()]
     pub._remove_stale_vehicles = True

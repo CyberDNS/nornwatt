@@ -62,4 +62,8 @@ jobs:
         run: uv sync --extra dev
 
       - name: Run tests
-        run: uv run pytest
+        # All of them, the slow ones included; the time budget per test is
+        # wider than on a developer's machine (tests/conftest.py).
+        env:
+          NORNWATT_TEST_BUDGET_S: "8"
+        run: uv run pytest --slow

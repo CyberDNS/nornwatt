@@ -218,6 +218,10 @@ _CATEGORY_SKIP_FIELDS: dict[DeviceCategory, frozenset[str]] = {
 }
 
 _RECONNECT_DELAY_S = 30
+# What Home Assistant gets to drop removed discovery entities before the new ones come.
+_STALE_REMOVAL_PAUSE_S = 1.0
+# Retained discovery topics are all in once none arrived for this long.
+_RETAINED_QUIET_S = 1.0
 CHARGING_MODES = ("instant_charging", "pv_charging", "stop", "disconnected", "disabled")
 # Sentinel boundary between PV and Instant mode — see assets/ev.py.
 # ISO weekday (1=Mon … 7=Sun) → topic / unique_id key
@@ -718,7 +722,7 @@ class EvMqttPublisher:
             if stale:
                 _log.info("MQTT discovery: removed %d entities of vehicles and alerts that are "
                           "no longer configured", len(stale))
-                await asyncio.sleep(1.0)  # let Home Assistant drop them before the new ones
+                await asyncio.sleep(_STALE_REMOVAL_PAUSE_S)
         for config_topic, config_payload in vehicle_configs:
             await client.publish(config_topic, json.dumps(config_payload), retain=True)
         if self._chargers:
@@ -757,7 +761,7 @@ _LEGACY_BASE = "energy_assistant"
 _LEGACY_OBJECT_PREFIX = "ea_"
 
 
-async def _legacy_topics(client: aiomqtt.Client, quiet_s: float = 1.0) -> set[str]:
+async def _legacy_topics(client: aiomqtt.Client, quiet_s: float | None = None) -> set[str]:
     """Retained topics left by the former name (Energy Assistant).
 
     Its state topics under ``energy_assistant/`` and its discovery configs
@@ -772,7 +776,7 @@ async def _legacy_topics(client: aiomqtt.Client, quiet_s: float = 1.0) -> set[st
         messages = aiter(client.messages)
         while True:
             try:
-                message = await asyncio.wait_for(anext(messages), timeout=quiet_s)
+                message = await asyncio.wait_for(anext(messages), timeout=_RETAINED_QUIET_S if quiet_s is None else quiet_s)
             except (TimeoutError, StopAsyncIteration):
                 break
             if not (message.retain and message.payload):
@@ -792,7 +796,7 @@ async def _legacy_topics(client: aiomqtt.Client, quiet_s: float = 1.0) -> set[st
 
 
 async def _stale_vehicle_topics(
-    client: aiomqtt.Client, current: set[str], quiet_s: float = 1.0,
+    client: aiomqtt.Client, current: set[str], quiet_s: float | None = None,
     prefixes: tuple[str, ...] = (_VEHICLE_OBJECT_PREFIX,),
 ) -> set[str]:
     """Retained discovery topics of vehicle (and alert) entities that are not
@@ -810,7 +814,7 @@ async def _stale_vehicle_topics(
         messages = aiter(client.messages)
         while True:
             try:
-                message = await asyncio.wait_for(anext(messages), timeout=quiet_s)
+                message = await asyncio.wait_for(anext(messages), timeout=_RETAINED_QUIET_S if quiet_s is None else quiet_s)
             except (TimeoutError, StopAsyncIteration):
                 break
             topic = str(message.topic)

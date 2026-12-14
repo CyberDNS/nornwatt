@@ -245,6 +245,9 @@ _log = logging.getLogger(__name__)
 
 # How often expired history rows are purged from SQLite.
 _RETENTION_INTERVAL_S = 3600.0
+# What devices that connect on their first read get to establish the
+# connection before the first recorded poll (see _polling_loop).
+_POLL_WARM_UP_S = 3.0
 # Time one device gets to go back to its own operation (fail-safe release).
 _RELEASE_TIMEOUT_S = 20.0
 # How long open API requests get to finish when the server stops, before
@@ -2120,7 +2123,7 @@ class Application:
                 await device.get_state()
             except Exception:  # noqa: BLE001
                 pass
-        await asyncio.sleep(3.0)
+        await asyncio.sleep(_POLL_WARM_UP_S)
 
         first_tick = True
         while True:

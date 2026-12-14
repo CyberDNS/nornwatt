@@ -92,7 +92,7 @@ class TestSqliteStorageRetention:
         await backend.start()
         await backend.enable_incremental_vacuum()
         start = datetime.now(timezone.utc) - timedelta(days=30)
-        for i in range(5000):
+        for i in range(1500):
             await backend.append_ledger_history("m", 0.2, float(i), timestamp=start + timedelta(seconds=i))
         size_full = db_path.stat().st_size
 

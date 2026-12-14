@@ -135,6 +135,7 @@ def _with_tty(command: str, typed: bytes) -> subprocess.CompletedProcess:
                           capture_output=True, timeout=60, check=True)
 
 
+@pytest.mark.slow      # runs the external age tool, whose key derivation takes seconds
 @pytest.mark.skipif(shutil.which("age") is None or shutil.which("script") is None,
                     reason="age command-line tool (or script) not installed")
 def test_passphrase_interoperates_with_age_cli(tmp_path) -> None:

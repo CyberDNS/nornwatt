@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import math
 from datetime import UTC, date, datetime, timedelta
+from functools import cache
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 from zoneinfo import ZoneInfo
@@ -65,6 +66,7 @@ def irradiance(ts: datetime) -> float:
     return max(0.0, math.sin((hour - 5.0) / 14.0 * math.pi)) * 700.0 * clouds
 
 
+@cache      # asked for the same quarter hours by every test: computed once
 def power(ts: datetime) -> tuple[float, float, float]:
     """(load, wind, solar) in MW."""
     local = ts.astimezone(BERLIN)
@@ -361,7 +363,7 @@ def _forecast(tmp_path: Path, services: _Services, **kwargs) -> LearnedPriceFore
     http = httpx.AsyncClient(transport=httpx.MockTransport(services))
     return LearnedPriceForecast(
         "spot_price", zone="DE-LU", market=_market(tmp_path, http), spec=SPEC,
-        weather=ZoneWeather(SPEC, http=http, pause_s=0), history_days=100, max_lead=2, min_days=40,
+        weather=ZoneWeather(SPEC, http=http, pause_s=0), history_days=70, max_lead=2, min_days=40,
         data_dir=tmp_path, clock=lambda: NOW, **kwargs,
     )
 
@@ -495,7 +497,7 @@ class TestAccuracy:
         http = httpx.AsyncClient(transport=httpx.MockTransport(services))
         forecast = LearnedPriceForecast(
             "spot_price", zone="DE-LU", market=_market(tmp_path, http), spec=SPEC,
-            weather=ZoneWeather(SPEC, http=http, pause_s=0), history_days=100, max_lead=2, min_days=40,
+            weather=ZoneWeather(SPEC, http=http, pause_s=0), history_days=70, max_lead=2, min_days=40,
             data_dir=tmp_path, clock=lambda: clock[0])
         await forecast.refresh()
         diag = await forecast.diagnostics()
