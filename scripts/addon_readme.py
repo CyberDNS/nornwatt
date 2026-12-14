@@ -3,7 +3,8 @@
     python scripts/addon_readme.py <dev|edge|prod> <commit or tag> > README.md
 
 Fills ``ha-addon/README.md`` with the channel's name and notes, and with the
-logo, screenshot and "What it is" section of the repository's ``README.md``.
+user part of the repository's ``README.md``: everything above its developer part
+("How it is built"), without the steps to install, which the template has for the add-on.
 Relative links and images point to GitHub at the given commit or tag, so the
 add-on page in Home Assistant shows them, and shows the README of the version
 the channel runs. Standard library only: CI runs it without installing anything.
@@ -22,7 +23,6 @@ CHANNELS = {
     "dev": {
         "name": "Nornwatt (dev)",
         "slug": "nornwatt-dev",
-        "old_slug": "energy-assistant-dev",
         "channel_note": (
             "__This is the development channel of Nornwatt. It runs a build of every merge to the `main` "
             "branch and may be unstable. Do not use in a production environment unless you fully understand "
@@ -36,7 +36,6 @@ CHANNELS = {
     "edge": {
         "name": "Nornwatt (edge)",
         "slug": "nornwatt-edge",
-        "old_slug": "energy-assistant-edge",
         "channel_note": (
             "__This is the edge channel of Nornwatt. It runs a tagged, validated version that hasn't yet been "
             "promoted to the stable channel.__"
@@ -49,7 +48,6 @@ CHANNELS = {
     "prod": {
         "name": "Nornwatt",
         "slug": "nornwatt",
-        "old_slug": "energy-assistant",
         "channel_note": "",
         "channel_source": (
             "This is the stable channel: it runs whichever version a maintainer has promoted from edge "
@@ -58,7 +56,10 @@ CHANNELS = {
     },
 }
 
-_ABOUT_HEADING = "## What it is"
+# The user part of README.md ends where its developer part begins.
+_DEVELOPER_HEADING = "## How it is built"
+# Sections of the user part that the add-on page has in its own words (its "Getting started").
+_LEFT_OUT = ("## Start in three steps",)
 # Markdown links/images "](target)" and HTML attributes src="…", srcset="…", href="…".
 _MD_LINK = re.compile(r"(\]\()([^)\s]+)(\))")
 _HTML_ATTR = re.compile(r'((?:src|srcset|href)=")([^"]+)(")')
@@ -77,15 +78,22 @@ def _absolute(target: str, ref: str) -> str:
     return f"https://github.com/{REPO}/blob/{ref}/{path}"
 
 
+def _section(text: str, heading: str) -> tuple[int, int]:
+    """Start and end of the section under ``heading`` (a level-2 heading of its own line)."""
+    match = re.search(rf"^{re.escape(heading)}$", text, re.MULTILINE)
+    if not match:
+        raise SystemExit(f"README.md has no '{heading}' section; update scripts/addon_readme.py")
+    end = text.find("\n## ", match.end())
+    return match.start(), end + 1 if end >= 0 else len(text)
+
+
 def about(readme: str, ref: str) -> str:
-    """Everything of README.md up to the end of its "What it is" section."""
-    start = readme.find(_ABOUT_HEADING)
-    if start < 0:
-        raise SystemExit(f"README.md has no '{_ABOUT_HEADING}' section; update scripts/addon_readme.py")
-    end = readme.find("\n## ", start + len(_ABOUT_HEADING))
-    text = readme[: end if end >= 0 else len(readme)].strip()
-    text = text.replace(" This repository is the source code.", "")  # true of the repository only
-    text = _LOGO_PICTURE.sub(_LOGO_BADGE, text, count=1)
+    """The user part of README.md: everything above its developer part, links made absolute."""
+    text = readme[: _section(readme, _DEVELOPER_HEADING)[0]]
+    for heading in _LEFT_OUT:
+        start, end = _section(text, heading)
+        text = text[:start] + text[end:]
+    text = _LOGO_PICTURE.sub(_LOGO_BADGE, text.strip(), count=1)
     text = _MD_LINK.sub(lambda m: m[1] + _absolute(m[2], ref) + m[3], text)
     return _HTML_ATTR.sub(lambda m: m[1] + _absolute(m[2], ref) + m[3], text)
 
