@@ -22,31 +22,61 @@
   <img alt="The Nornwatt home page: live power flow, today's figures and savings, batteries and cars" src="docs/images/home-light.png">
 </picture>
 
-## What it is
+## What it does
 
 Nornwatt is an energy manager for a home with solar panels, a battery, an electric car, a heat pump or other large
-loads. It runs on your own hardware next to Home Assistant.
+loads. It plans when each of them should run and, if you let it, controls them. It runs on your own hardware next to
+Home Assistant and is not tied to any brand: no account, no cloud service, no subscription.
 
-- **Plans ahead.** Every 15 minutes an optimizer plans the coming hours and days from price, solar and consumption
-  forecasts.
+- **Plans ahead.** Nornwatt measures your meter, solar, batteries and chargers and forecasts prices, solar and
+  consumption. Every 15 minutes an optimizer plans the coming hours and days from that: when to charge or discharge
+  the battery, charge the car, run the heater or the cooler.
 - **Controls your devices, or only watches.** Each device starts in observe mode and is handed over when you are
   ready. If Nornwatt stops, every device goes back to its own logic.
-- **Works with what you have.** Anything Home Assistant can read or command, plus direct support for SMA (Modbus),
-  Zendure, openWB, Tasmota, Tibber and ENTSO-E prices.
-- **Learns your house** and **shows what it saves** against a simulated house without planning.
+- **Works with what you have.** Anything Home Assistant can read or command, plus direct support for
+  [SMA and Zendure batteries](https://nornwatt.com/docs/devices/batteries/),
+  [openWB and OCPP chargers](https://nornwatt.com/docs/devices/chargers/),
+  [Tasmota and Tibber Pulse meters](https://nornwatt.com/docs/devices/meters/),
+  [Tibber and ENTSO-E prices](https://nornwatt.com/docs/tariffs/) and
+  [Forecast.Solar](https://nornwatt.com/docs/forecasts/). All of it: [supported devices](https://nornwatt.com/docs/devices/).
+- **Learns your house.** Consumption from Home Assistant's history, thermal models of heating and cooling, the real
+  efficiency of each battery: the forecasts come from your own house.
+- **Shows what it saves** against a simulated house without planning, on the same consumption, solar production and
+  prices, in the app and as Home Assistant sensors.
+- **Explains itself.** Every slot of the plan carries a reason per device: why it charges, discharges or holds.
 
-The name comes from the three Norns of Norse myth, who spin the threads of past, present and future: Nornwatt
-learns from what has been, measures what is, and plans what will be.
+## What you need
 
-**To install and use Nornwatt, go to [nornwatt.com](https://nornwatt.com).** This repository is the source code.
+- **Home Assistant**, to run Nornwatt as an add-on. Nornwatt can also run as a container next to a Home Assistant on
+  another machine.
+- **A meter at the grid connection** that Nornwatt can read. This is the first device you add.
+- **A tariff**: a dynamic one (Tibber, or any European day-ahead price through ENTSO-E) or fixed prices.
+- For the Nornwatt entities in Home Assistant (savings, prices, the cars' weekly plans): an **MQTT broker**.
+
+## Start in three steps
+
+1. Add the add-on repository `https://github.com/CyberDNS/hassio-addons-repository` to Home Assistant.
+2. Install **Nornwatt** and start it. No configuration file is needed.
+3. Open **Nornwatt** in the sidebar and add your grid meter, then your tariff.
+
+Step by step, also for a container: [Installation](https://nornwatt.com/docs/getting-started/installation/).
+
+## The name
+
+In Norse myth three **Norns** sit at the well beneath the world tree and spin the threads of fate: **Urd**, what
+has been, **Verdandi**, what is coming to be, and **Skuld**, what shall be. Nornwatt looks at the energy in your
+home in the same three ways and brings them together into one plan. That is what the logo shows: three threads
+running into one bolt.
 
 ## How it is built
+
+This repository is the source code of Nornwatt. To install and use it, go to [nornwatt.com](https://nornwatt.com).
 
 | Part | Technology |
 |---|---|
 | Core | Python 3.14, `asyncio`, Pydantic. One process: an event bus, a planner and a control loop. |
 | Optimizer | A mixed-integer linear program (PuLP with the HiGHS solver) over the coming hours and days |
-| Devices, tariffs, forecasts | Plugins in `src/nornwatt/plugins/`, each with a schema that also drives the config UI |
+| Devices, tariffs, forecasts | Plugins in `src/nornwatt/plugins/`, each with a schema that also drives the config UI; presets for Home Assistant integrations in `src/nornwatt/presets/` |
 | Web UI and API | FastAPI serving a Vue 3 app (Vite, Tailwind CSS, Plotly), a REST API and a read-only MCP endpoint |
 | Storage | SQLite for history, plans and learned models. The configuration is one `config.yaml`. |
 | Home Assistant | REST and websocket API for reading and commanding, MQTT discovery for Nornwatt's own entities |
