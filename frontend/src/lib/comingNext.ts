@@ -79,3 +79,29 @@ export const isCar = (d: any): boolean => d?.vehicle_id != null || d?.category =
 export function carsComingNext(devices: any[], now: Date = new Date(), hours = COMING_HOURS, max = COMING_MAX) {
   return comingNext(devices.filter(isCar), now, hours, max)
 }
+
+/** Whether an entry of /api/controllable is a battery. */
+export const isBattery = (d: any): boolean => !isCar(d) && d?.category === 'battery'
+
+/** The planned changes of the batteries only. */
+export function batteriesComingNext(devices: any[], now: Date = new Date(), hours = COMING_HOURS, max = COMING_MAX) {
+  return comingNext(devices.filter(isBattery), now, hours, max)
+}
+
+/** The planned changes of the given devices only (the heating and cooling
+ *  devices of their page): a device that is only measured has no plan. */
+export function devicesComingNext(
+  devices: any[], ids: string[], now: Date = new Date(), hours = COMING_HOURS, max = COMING_MAX,
+) {
+  return comingNext(devices.filter(d => !isCar(d) && ids.includes(d.device_id)), now, hours, max)
+}
+
+/** The planned changes of the appliances only: the entries of /api/controllable
+ *  whose device is one of *applianceIds* (a car, a battery or a heating device
+ *  is not one; a measured-only appliance has no plan, so no entries). */
+export function appliancesComingNext(
+  devices: any[], applianceIds: Iterable<string>, now: Date = new Date(), hours = COMING_HOURS, max = COMING_MAX,
+) {
+  const ids = new Set(applianceIds)
+  return comingNext(devices.filter(d => !isCar(d) && ids.has(d.device_id)), now, hours, max)
+}

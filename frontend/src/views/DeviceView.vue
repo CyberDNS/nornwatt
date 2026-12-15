@@ -10,6 +10,7 @@ import DeviceControls from '../components/DeviceControls.vue'
 import DeviceSavings from '../components/DeviceSavings.vue'
 import DeviceTimeline from '../components/DeviceTimeline.vue'
 import LearnedModel from '../components/LearnedModel.vue'
+import LedgerBasis from '../components/LedgerBasis.vue'
 import TimeSection from '../components/TimeSection.vue'
 import { useDeviceEnergy } from '../composables/useDeviceEnergy'
 import { isPart, useLiveDevices } from '../composables/useLiveDevices'
@@ -176,9 +177,11 @@ const noLearned = computed(() => {
               <div><dt>Stored</dt><dd>{{ fmt(ledger.stored_energy_kwh, 1) }} of {{ fmt(ledger.capacity_kwh, 1) }} kWh</dd></div>
               <div>
                 <dt title="What the energy in the battery cost to store, including the battery's wear for each stored kWh">Paid for the stored energy, incl. wear</dt>
-                <dd>{{ ledger.paid_eur_per_kwh == null ? '—' : fmt(ledger.paid_eur_per_kwh * 100, 1) + ' ct/kWh' }}
-                  <span class="link-row-sub">· value for planning {{ fmt(ledger.cost_basis_eur_per_kwh * 100, 1) }} ct/kWh</span>
-                  <RouterLink class="section-link" to="/batteries#ledger">Ledger ›</RouterLink></dd>
+                <dd data-testid="ledger-paid">{{ ledger.paid_eur_per_kwh == null ? '—' : fmt(ledger.paid_eur_per_kwh * 100, 1) + ' ct/kWh' }}</dd>
+              </div>
+              <div>
+                <dt title="What the planner holds a stored kWh to be worth: it starts from what was paid and follows the cheapest price the battery could be refilled at; the plan only discharges when that pays off">Value for planning</dt>
+                <dd><LedgerBasis :entry="ledger" :label="device.label ?? id" @saved="refresh" /></dd>
               </div>
               <div v-if="ledger.wear_eur_per_kwh != null" data-testid="device-wear">
                 <dt title="The share of the purchase price that the capacity lost over the rated cycles stands for, per kWh stored">Wear per stored kWh</dt>
