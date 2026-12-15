@@ -3914,39 +3914,16 @@ class Application:
         if not flows:
             return None
         battery_ids = {sc.device_id for sc in self._storage_constraints}
-        power: dict[datetime, dict[str, float]] = defaultdict(dict)
         value: dict[str, float] = {}
-        forced: dict[datetime, set[str]] = defaultdict(set)
         for intent in plan.intents:
-            if intent.device_id in battery_ids:
-                power[intent.timestep][intent.device_id] = intent.power_kw
-                if intent.device_forced:
-                    forced[intent.timestep].add(intent.device_id)
-                if intent.energy_value_eur_per_kwh is not None:
-                    value[intent.device_id] = intent.energy_value_eur_per_kwh  # the last one stays
+            if intent.device_id in battery_ids and intent.energy_value_eur_per_kwh is not None:
+                value[intent.device_id] = intent.energy_value_eur_per_kwh  # the last one stays
         plugged: dict[str, bool | None] = {}
         for cid in self._fleet.contributors:
             st = device_states.get(cid)
             flag = st.extra.get("plugged") if st is not None else None
             plugged[cid] = flag if isinstance(flag, bool) else None
-        steps: list[LiveSample] = []
-        for f in flows:
-            steps.append(LiveSample(
-                timestamp=f.timestep + timedelta(hours=f.hours),
-                site_net_kw=f.grid_import_kw - f.grid_export_kw,
-                storage_kw={b: power.get(f.timestep, {}).get(b, 0.0) for b in battery_ids},
-                stored_kwh=dict(f.stored_kwh),
-                ev={
-                    cid: EvLive(plugged=plugged[cid], power_kw=max(0.0, f.ev_kw.get(cid, 0.0)),
-                                max_kw=contrib.asset.max_charge_kw)
-                    for cid, contrib in self._fleet.contributors.items()
-                },
-                secondary=list(zip(f.secondary_kw, f.secondary_prices, strict=False)),
-                import_price=f.import_price,
-                export_price=f.export_price or 0.0,
-                pv_kw=f.pv_kw,
-                forced_charge=frozenset(forced.get(f.timestep, ())),
-            ))
+        _start, steps = self._plan_steps(plan, plugged)
         # A stored kWh without a value from the plan: the mean import price it
         # would replace, after the discharge loss.
         mean_price = sum(f.import_price * f.hours for f in flows) / sum(f.hours for f in flows)
@@ -3964,6 +3941,10 @@ class Application:
         for tracker in self._savings_trackers():
             tracker.set_held_values(**(held_values or {}))
         slots = self._savings.forecast(flows[0].timestep, steps)
+        # A car's energy ahead: what the uncontrolled car pays for it in the
+        # forecast (both accountings, from the real one's forecast).
+        for tracker in self._savings_trackers():
+            tracker.set_held_values(car_forecast=self._savings.forecast_car_values)
         step = timedelta(minutes=self._savings._step_minutes)
         self._plan_points = [
             {"slot_start": slot.start, "end": slot.start + step, "saving": slot.saving,
@@ -3973,6 +3954,43 @@ class Application:
         return {"created_at": plan.created_at.isoformat(),
                 **planned_saving(slots, self._savings.batteries, value,
                                  ev_ahead=self._savings.forecast_ev_ahead, ev_values=ev_values)}
+
+    def _plan_steps(
+        self, plan: EnergyPlan, plugged: Mapping[str, bool | None],
+    ) -> tuple[datetime | None, list[LiveSample]]:
+        """``(start, steps)`` of *plan* for ``SavingsTracker.forecast``: one
+        sample per step with economics, stamped with its end, the real house
+        as planned (*plugged*: each charger's plug state, kept over all
+        steps); no start without such steps."""
+        flows = [f for f in plan.flows if f.load_kw is not None and f.hours and f.hours > 0
+                 and f.import_price is not None]
+        battery_ids = {sc.device_id for sc in self._storage_constraints}
+        power: dict[datetime, dict[str, float]] = defaultdict(dict)
+        forced: dict[datetime, set[str]] = defaultdict(set)
+        for intent in plan.intents:
+            if intent.device_id in battery_ids:
+                power[intent.timestep][intent.device_id] = intent.power_kw
+                if intent.device_forced:
+                    forced[intent.timestep].add(intent.device_id)
+        steps: list[LiveSample] = []
+        for f in flows:
+            steps.append(LiveSample(
+                timestamp=f.timestep + timedelta(hours=f.hours),
+                site_net_kw=f.grid_import_kw - f.grid_export_kw,
+                storage_kw={b: power.get(f.timestep, {}).get(b, 0.0) for b in battery_ids},
+                stored_kwh=dict(f.stored_kwh),
+                ev={
+                    cid: EvLive(plugged=plugged.get(cid), power_kw=max(0.0, f.ev_kw.get(cid, 0.0)),
+                                max_kw=contrib.asset.max_charge_kw)
+                    for cid, contrib in self._fleet.contributors.items()
+                },
+                secondary=list(zip(f.secondary_kw, f.secondary_prices, strict=False)),
+                import_price=f.import_price,
+                export_price=f.export_price or 0.0,
+                pv_kw=f.pv_kw,
+                forced_charge=frozenset(forced.get(f.timestep, ())),
+            ))
+        return (flows[0].timestep if flows else None), steps
 
     def _savings_trackers(self) -> list[SavingsTracker]:
         """The savings accounting and the projected one (observe mode): both
@@ -4147,7 +4165,9 @@ class Application:
             sessions = session_goals(sessions, energy, deadlines)
             ev_values: dict[datetime, dict[str, float]] = {}
             goals = await self._recorded_ev_goals(sessions, begin, end, ev_values)
-            held_values = await self._recorded_held_values(old_rows, begin, end, ev_values)
+            forecasts: list[tuple[datetime, datetime, list[LiveSample]]] = []
+            held_values = await self._recorded_held_values(
+                old_rows, begin, end, ev_values, sessions, forecasts)
 
             # The state the accounting had at the window's start.
             device_values: dict[str, float] = {}
@@ -4179,7 +4199,7 @@ class Application:
                 tracker, buckets, sessions, bucket,
                 {cid: contrib.asset.max_charge_kw for cid, contrib in self._fleet.contributors.items()},
                 goals=goals, held_values=held_values, start=start_at if seeded else None,
-                checkpoints=checkpoints,
+                checkpoints=checkpoints, forecasts=forecasts,
             )
             before = after = 0.0
             fixed = {"batteries", WEAR_COMPONENT, POWER_COMPONENT, *chargers}
@@ -4340,6 +4360,8 @@ class Application:
     async def _recorded_held_values(
         self, old_rows: list[dict], begin: datetime, end: datetime,
         ev_values: Mapping[datetime, Mapping[str, float]],
+        sessions: Sequence[Any] = (),
+        forecasts: list[tuple[datetime, datetime, list[LiveSample]]] | None = None,
     ) -> list[tuple[datetime, dict[str, Any]]]:
         """What a held kWh was expected to bring over ``[begin, end)``
         (``rebuild_slots``' *held_values*): from each recorded plan as live
@@ -4348,7 +4370,12 @@ class Application:
         charging later cost by the prices of the days before), and before
         the first of them, hour by hour, from the import prices of the 24
         hours that followed (*old_rows*: the recorded slots) — what the live
-        accounting takes when a plan gives no value."""
+        accounting takes when a plan gives no value.
+
+        *forecasts* is filled, per plan with economics, with its time, start
+        and the steps of its forecast (``_plan_steps``; a charger is plugged
+        in where one of *sessions* covers the plan's time), which value a
+        car's energy ahead as live (``rebuild_slots``' *forecasts*)."""
         threshold_ids = [tc.device_id for tc in self._threshold_constraints]
         batteries = self._savings.batteries
         out: list[tuple[datetime, dict[str, Any]]] = []
@@ -4368,6 +4395,12 @@ class Application:
             if values is None:
                 continue
             out.append((created, values))
+            if forecasts is not None:
+                plugged = {cid: any(s.charger_id == cid and s.covers(created) for s in sessions)
+                           for cid in self._fleet.contributors}
+                start, steps = self._plan_steps(plan, plugged)
+                if start is not None:
+                    forecasts.append((created, start, steps))
         first = out[0][0] if out else end
         hours = self._savings._step_minutes / 60.0
         priced = [(r["slot_start"], r["import_price"]) for r in old_rows

@@ -222,10 +222,16 @@ yet) enters at its level, without a jump, and whatever was counted is
 released again when the energy is used or its value is lost, so over the life
 of any held energy only the booked result remains.
 
-A car's kWh charged ahead keep the value they were given until they are used:
-a plan's value replaces it, a plan without one leaves it (``set_held_values``);
-a car no plan valued (no driving habits, a guest) is worth what charging later
-costs (``CAR_DEFAULT``).
+A car's kWh charged ahead are worth what the uncontrolled car is expected to
+pay for them: every plan estimates it anew from its forecast run of the
+uncontrolled house (``forecast_car_values``), at the prices of the hours in
+which the uncontrolled car buys them there (published where they are, else
+estimated), so a change of those prices shows when it becomes known, not when
+the energy is bought.  Of what the forecast does not see bought (the car is
+away, its deadline lies beyond the plan) a kWh keeps the value it was charged
+ahead for: a plan's value replaces it, a plan without one leaves it
+(``set_held_values``); a car no plan valued (no driving habits, a guest) is
+worth what charging later costs (``CAR_DEFAULT``).
 
 Housekeeping
 ------------
@@ -268,7 +274,7 @@ from .thermal_model import ThermalModel, device_mode
 
 STATE_VERSION = 2
 
-BASELINE_VERSION = 11
+BASELINE_VERSION = 12
 """Version of what the uncontrolled house does.  Slots recorded with an older
 one are recomputed from the history where it reaches (``savings_rebuild``):
 1 = every device on its own logic, baseline per device (#170);
@@ -295,7 +301,10 @@ one are recomputed from the history where it reaches (``savings_rebuild``):
     car no plan valued (no driving habits, a guest) is worth what charging
     later costs;
 11 = battery wear counts only the share of capacity lost over the rated
-    cycles (``capacity_left_pct``), not the whole purchase price."""
+    cycles (``capacity_left_pct``), not the whole purchase price;
+12 = a car's kWh charged ahead are valued with every plan at what the
+    uncontrolled car pays for them in the plan's forecast (a recompute runs
+    that forecast at each recorded plan)."""
 
 # Live samples further apart than this are not bridged: the time in between
 # is left out of both houses instead of being priced with a stale reading.
@@ -942,6 +951,14 @@ class SavingsTracker:
         self.forecast_ev_ahead: dict[str, tuple[float, float]] = {}
         """After ``forecast``: per car ``(kWh, €)`` the real car got beyond
         the uncontrolled one by the end of the steps."""
+        self.forecast_car_values: dict[str, float] = {}
+        """After ``forecast``: per car holding energy ahead (key as in
+        ``held``) what a kWh of it is expected to bring, from what the
+        uncontrolled car pays for it in the steps (``set_held_values``'
+        *car_forecast*)."""
+        # A forecast's twin: per charger the uncontrolled car's purchases,
+        # [kWh, €] in order (None: not recorded).
+        self._ev_bought: dict[str, list[list[float]]] | None = None
         # Last measured value per threshold device (for ``held``).
         self._dev_values: dict[str, float] = {}
         # A forecast: held entries kept as they are (threshold devices, which
@@ -982,7 +999,15 @@ class SavingsTracker:
         charges after them stays unmatched (neutral), as in the accounting;
         ``forecast_ev_ahead`` holds it per car afterwards (with what the car
         got beyond the uncontrolled one before), for ``planned_saving``.
+
+        ``forecast_car_values`` holds afterwards what a kWh each car holds
+        ahead now is expected to bring: the kWh the uncontrolled car buys of
+        them within the steps at what it pays for them there, as booked
+        (the first ones it buys, FIFO, are matched with them), the rest
+        (bought after the steps, or the car is away: the steps keep each
+        charger's plug state) at the car's value without the forecast.
         """
+        ahead_now = self._cars_ahead()
         twin = SavingsTracker(
             self.batteries, self._step_minutes,
             state=SavingsState.from_dict(self.state.to_dict()),
@@ -993,6 +1018,7 @@ class SavingsTracker:
         twin.regulation_error = "off"
         twin._max_gap_s = float("inf")
         twin._last_ts = start
+        twin._ev_bought = {}
         slots: list[SavingsSlot] = []
         for step in steps:
             slots += twin.tick(step)
@@ -1008,7 +1034,54 @@ class SavingsTracker:
             acc[0] += sum(q[0] for q in queue)
             acc[1] += sum(q[1] for q in queue)
         self.forecast_ev_ahead = {k: (v[0], v[1]) for k, v in ahead.items() if v[0] > 1e-6}
+        self.forecast_car_values = self._car_values_bought(ahead_now, twin._ev_bought)
         return slots
+
+    def _cars_ahead(self) -> dict[str, tuple[str | None, float, dict[str, float]]]:
+        """Per car holding energy (key as in ``held``): ``(vehicle id, kWh
+        held, {charger: kWh its open session is ahead})``."""
+        cars: dict[str, tuple[str | None, float, dict[str, float]]] = {}
+        for charger_id, ev in self.state.evs.items():
+            key = ev.vehicle_id or charger_id
+            ahead = sum(q[0] for q in ev.real_queue) - sum(q[0] for q in ev.unc_queue)
+            vehicle_id, kwh, sessions = cars.get(key, (ev.vehicle_id, 0.0, {}))
+            if ahead > 0:
+                sessions[charger_id] = ahead
+            cars[key] = (vehicle_id, kwh + ahead, sessions)
+        for vehicle_id, queue in self.state.ev_carry.items():
+            _v, kwh, sessions = cars.get(vehicle_id, (vehicle_id, 0.0, {}))
+            cars[vehicle_id] = (vehicle_id, kwh + sum(q[0] for q in queue), sessions)
+        return {k: v for k, v in cars.items() if v[1] > HELD_EMPTY_KWH}
+
+    def holds_car_energy(self) -> bool:
+        """Whether a car holds energy ahead of the uncontrolled one."""
+        return bool(self._cars_ahead())
+
+    def _car_values_bought(
+        self,
+        cars: Mapping[str, tuple[str | None, float, Mapping[str, float]]],
+        bought: Mapping[str, Sequence[Sequence[float]]],
+    ) -> dict[str, float]:
+        """``forecast_car_values`` from the cars ahead before a forecast
+        (``_cars_ahead``) and what the uncontrolled car bought in it, per
+        charger in order."""
+        out: dict[str, float] = {}
+        for key, (vehicle_id, held_kwh, sessions) in cars.items():
+            seen = paid = 0.0
+            for charger_id, ahead in sessions.items():
+                queue = bought.get(charger_id) or []
+                kwh = min(ahead, sum(q[0] for q in queue))
+                seen += kwh
+                paid += _peek(queue, kwh)
+            if seen < HELD_EMPTY_KWH:
+                continue
+            base = self._car_value(key, vehicle_id, forecast=False)
+            rest = max(0.0, held_kwh - seen)
+            if base is None or rest < 1e-9:
+                out[key] = paid / seen
+            else:
+                out[key] = (paid + rest * base) / (seen + rest)
+        return out
 
     def pop_corrections(self) -> list[SlotCorrection]:
         """Corrections to already closed slots since the last call."""
@@ -1092,6 +1165,7 @@ class SavingsTracker:
         batteries: Mapping[str, float] | None = None,
         cars: Mapping[str, float] | None = None,
         devices: Mapping[str, float] | None = None,
+        car_forecast: Mapping[str, float] | None = None,
     ) -> None:
         """What the active plan expects a held kWh to bring (€/kWh): per
         battery the plan's value of a stored kWh, per car (vehicle id) what
@@ -1102,8 +1176,14 @@ class SavingsTracker:
         charged ahead are worth what they were charged ahead for while it
         holds them, also once no plan wants to charge ahead any more.
         ``CAR_DEFAULT``: what a kWh of a car without a value of its own (no
-        driving habits, a guest) is worth."""
-        for kind, values in (("batteries", batteries), ("cars", cars), ("devices", devices)):
+        driving habits, a guest) is worth.
+
+        *car_forecast*: per car holding energy ahead (key as in ``held``)
+        what the plan's forecast expects it to bring (``forecast_car_values``);
+        it takes the place of the values above, and of the forecast before
+        it as a whole."""
+        for kind, values in (("batteries", batteries), ("cars", cars), ("devices", devices),
+                             (CAR_FORECAST, car_forecast)):
             if values is None:
                 continue
             new = {k: float(v) for k, v in values.items()}
@@ -1174,10 +1254,7 @@ class SavingsTracker:
         for key, (kwh, cost, vehicle_id, charger_id) in cars.items():
             if abs(kwh) < 1e-6 and abs(cost) < 1e-6:
                 continue
-            car_values = values.get("cars") or {}
-            value = car_values.get(vehicle_id) if vehicle_id else None
-            if value is None:
-                value = car_values.get(CAR_DEFAULT)
+            value = self._car_value(key, vehicle_id)
             out[key] = entry("car", kwh, cost, value, vehicle_id=vehicle_id, charger_id=charger_id)
 
         # Threshold devices: the value difference as the energy to catch up,
@@ -1205,6 +1282,19 @@ class SavingsTracker:
             out[device_id] = entry("device", kwh, cost, value, delta=round(delta, 4))
         out.update(self._held_fixed)
         return out
+
+    def _car_value(self, key: str, vehicle_id: str | None, forecast: bool = True) -> float | None:
+        """What a kWh car *key* holds is expected to bring (``set_held_values``):
+        the plan's forecast of it (unless *forecast* is False), else the
+        car's own value, else ``CAR_DEFAULT``."""
+        values = self.state.held_values
+        value = (values.get(CAR_FORECAST) or {}).get(key) if forecast else None
+        car_values = values.get("cars") or {}
+        if value is None and vehicle_id:
+            value = car_values.get(vehicle_id)
+        if value is None:
+            value = car_values.get(CAR_DEFAULT)
+        return value
 
     def position(self) -> float:
         """What the real house holds beyond the uncontrolled one, at what it
@@ -1376,6 +1466,9 @@ class SavingsTracker:
                 ev.unc_queue.append([u_ev[device_id], unc.ev_cost.get(device_id, 0.0)])
                 key = slot.start.isoformat()
                 ev.unc_by_slot[key] = ev.unc_by_slot.get(key, 0.0) + u_ev[device_id]
+            if self._ev_bought is not None and u_ev.get(device_id, 0.0) > 0:
+                self._ev_bought.setdefault(device_id, []).append(
+                    [u_ev[device_id], unc.ev_cost.get(device_id, 0.0)])
             matched = ev.matched_kwh - before
             if matched > 0:
                 r = _release(ev.real_queue, matched)
@@ -1960,6 +2053,10 @@ CAR_DEFAULT = "*"
 """Key in the cars' held values (``set_held_values``) of what a kWh of a car
 without a value of its own is worth: what charging later costs
 (``car_default_value``)."""
+
+CAR_FORECAST = "car_forecast"
+"""Kind in the held values (``set_held_values``) of what the plan's forecast
+expects of each car's energy ahead (``SavingsTracker.forecast_car_values``)."""
 
 CAR_DEFAULT_HOURS = 2.0
 """Hours a day of charging that ``car_default_value`` prices."""

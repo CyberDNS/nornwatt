@@ -585,7 +585,12 @@ async def test_the_recompute_values_held_energy_from_the_recorded_plans(tmp_path
         await app._recorded_ev_goals([], begin, end, ev_values)
         assert ev_values == {T0 + timedelta(hours=2, minutes=30): {"ev1": 0.27},
                              T0 + timedelta(hours=4): {"ev1": 0.27}}
-        values = await app._recorded_held_values(old_rows, begin, end, ev_values)
+        forecasts: list = []
+        values = await app._recorded_held_values(old_rows, begin, end, ev_values, [], forecasts)
+        # Each plan with economics also gives its forecast, from its first step.
+        assert [(at, start) for at, start, _steps in forecasts] == [
+            (T0 + timedelta(hours=h), T0 + timedelta(hours=h)) for h in (2.5, 3, 4)]
+        assert [len(steps) for _at, _start, steps in forecasts] == [1, 1, 1]
         assert [at for at, _ in values] == [
             T0, T0 + timedelta(hours=1), T0 + timedelta(hours=2),                  # hourly, before the first plan
             T0 + timedelta(hours=2, minutes=30), T0 + timedelta(hours=3), T0 + timedelta(hours=4)]
