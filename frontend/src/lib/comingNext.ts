@@ -80,6 +80,14 @@ export function carsComingNext(devices: any[], now: Date = new Date(), hours = C
   return comingNext(devices.filter(isCar), now, hours, max)
 }
 
+/** The planned changes of the given devices only (the heating and cooling
+ *  devices of their page): a device that is only measured has no plan. */
+export function devicesComingNext(
+  devices: any[], ids: string[], now: Date = new Date(), hours = COMING_HOURS, max = COMING_MAX,
+) {
+  return comingNext(devices.filter(d => !isCar(d) && ids.includes(d.device_id)), now, hours, max)
+}
+
 /** The planned changes of the appliances only: the entries of /api/controllable
  *  whose device is one of *applianceIds* (a car, a battery or a heating device
  *  is not one; a measured-only appliance has no plan, so no entries). */

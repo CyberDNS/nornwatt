@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { appliancesComingNext, carsComingNext, comingNext } from './comingNext'
+import { appliancesComingNext, carsComingNext, comingNext, devicesComingNext } from './comingNext'
 
 const NOW = new Date('2026-12-08T12:05:00Z')
 const at = (h: number) => new Date(Date.UTC(2026, 11, 8, 12) + h * 3_600_000).toISOString()
@@ -69,5 +69,19 @@ describe('coming next', () => {
     // A measured-only appliance has no plan: no entries.
     expect(appliancesComingNext([battery, car], ['tv'], NOW).items).toEqual([])
     expect(appliancesComingNext([washer], [], NOW).items).toEqual([])
+  })
+})
+
+describe('coming next of chosen devices', () => {
+  it('keeps heating and cooling changes, drops cars and batteries, and has nothing for a measured device', () => {
+    const steps: [number, string, number?][] = [[0, 'idle'], [2, 'run', 1]]
+    const { items } = devicesComingNext([
+      device('Boiler', steps, { category: 'thermal_load' }),
+      device('Cooler', steps, { category: 'thermal_load' }),
+      device('Battery', [[0, 'idle'], [2, 'discharge', -1]]),
+      device('Car', steps, { category: 'vehicle', vehicle_id: 'car1' }),
+    ], ['Boiler', 'Cooler', 'Heat pump'], NOW)
+    expect(items.map(i => i.label)).toEqual(['Boiler', 'Cooler'])
+    expect(devicesComingNext([], ['Heat pump'], NOW).items).toEqual([])
   })
 })
