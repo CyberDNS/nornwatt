@@ -3,10 +3,14 @@
 // it draws or gives power), its name with what it does as badges, its power
 // with a bar against what it can draw (a battery's both ways), its second
 // figure where it has one (a charge level with the target, a temperature)
-// and, below, what the plan changes next.
+// and, below, what the plan changes next.  *today* adds a small line with
+// what the device did since midnight (the full list of devices shows it).
 import type { Component } from 'vue'
 import type { BadgeIcon, DeviceNowRow, NowKind } from '../lib/deviceNow'
-import { ArrowDownLeft, CirclePause, Clock, Flame, Plug, Power, Snowflake, Target, TriangleAlert, Unplug, Zap } from '@lucide/vue'
+import {
+  ArrowDownLeft, ArrowDownRight, ArrowUpRight, Calculator, CirclePause, Clock, EvCharger, Eye, Flame, Link2, Plug,
+  Power, Snowflake, Sun, Target, TriangleAlert, Unplug, Zap,
+} from '@lucide/vue'
 import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
 import { powerBar } from '../lib/deviceNow'
@@ -14,14 +18,17 @@ import { fmt, fmtPower } from '../lib/format'
 import { PURPOSE_ICONS } from '../lib/purposes'
 
 // *to*: the device's page; the whole row is the link (none: a plain row).
-const props = defineProps<{ row: DeviceNowRow, to?: string | null, scaleW?: number }>()
+const props = defineProps<{ row: DeviceNowRow, to?: string | null, scaleW?: number, today?: string | null }>()
 
 const KIND_ICON: Record<NowKind, Component> = {
   battery: PURPOSE_ICONS.storage, car: PURPOSE_ICONS.mobility,
   heating: PURPOSE_ICONS.heating_cooling, appliance: PURPOSE_ICONS.appliance,
+  solar: PURPOSE_ICONS.generation, charger: EvCharger, meter: PURPOSE_ICONS.metering,
 }
 const BADGE_ICON: Record<BadgeIcon, Component> = {
   charge: Zap, discharge: ArrowDownLeft, heat: Flame, cool: Snowflake, run: Power, idle: CirclePause, plug: Plug, unplug: Unplug,
+  sun: Sun, import: ArrowDownRight, export: ArrowUpRight, alert: TriangleAlert, observe: Eye, through: Link2,
+  calculated: Calculator, estimated: Calculator,
 }
 const bar = computed(() => powerBar(props.row, props.scaleW ?? 1000))
 const pct = (v: number) => Math.min(Math.max(v, 0), 100)
@@ -66,6 +73,7 @@ const power = computed(() => (props.row.estimated ? `≈ ${fmtPower(props.row.po
       <span v-if="row.warning" class="now-warning"><TriangleAlert :size="12" aria-hidden="true" />{{ row.warning }}</span>
       <span v-if="row.next"><Clock :size="12" aria-hidden="true" />{{ row.next }}</span>
     </span>
+    <span v-if="today" class="now-today" data-testid="device-today">Today {{ today }}</span>
   </component>
 </template>
 
@@ -73,7 +81,7 @@ const power = computed(() => (props.row.estimated ? `≈ ${fmtPower(props.row.po
 .now-row {
   --tone: var(--series-neutral);
   display: grid; grid-template-columns: 30px minmax(0, 1fr) 64px 4.4rem;
-  grid-template-areas: "icon name gauge power" "icon badges second second-v" ". next next next";
+  grid-template-areas: "icon name gauge power" "icon badges second second-v" ". next next next" ". today today today";
   align-items: center; column-gap: 10px; row-gap: 3px;
   padding: 9px 4px; border-top: 1px solid var(--border); border-radius: 6px; font-size: .88rem; min-width: 0;
 }
@@ -83,6 +91,9 @@ a.now-row:hover { background: var(--accent); }
 .kind-car { --tone: var(--series-car); }
 .kind-heating { --tone: var(--series-heating); }
 .kind-appliance { --tone: var(--series-home); }
+.kind-solar { --tone: var(--series-solar); }
+.kind-charger { --tone: var(--series-car); }
+.kind-meter { --tone: var(--series-import); }
 
 .now-icon {
   grid-area: icon; align-self: start; display: inline-flex; align-items: center; justify-content: center;
@@ -99,6 +110,7 @@ a.now-row:hover { background: var(--accent); }
 .now-badge.on { border-color: transparent; background: color-mix(in srgb, var(--tone) 16%, transparent); color: var(--tone); }
 .now-badge.info { color: var(--foreground); }
 .now-badge.muted { border-style: dashed; }
+.now-badge.warn { border-color: transparent; background: var(--warning-soft); color: var(--warning); }
 
 .now-gauge { grid-area: gauge; position: relative; height: 6px; border-radius: 3px; background: var(--muted); overflow: hidden; }
 .now-gauge-fill { position: absolute; top: 0; bottom: 0; border-radius: 4px; background: var(--tone); transition: width .4s; }
@@ -116,5 +128,6 @@ a.now-row:hover { background: var(--accent); }
 .now-value { grid-column: second-start / second-v-end; }
 .now-next { grid-area: next; display: flex; flex-wrap: wrap; gap: 2px 12px; color: var(--muted-foreground); font-size: .76rem; }
 .now-warning { color: var(--destructive); }
+.now-today { grid-area: today; color: var(--muted-foreground); font-size: .76rem; font-variant-numeric: tabular-nums; }
 .now-next > span { display: inline-flex; align-items: center; gap: 4px; }
 </style>
