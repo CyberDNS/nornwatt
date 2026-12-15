@@ -72,6 +72,8 @@ def learned(status: str = "fitted", scored_days: int = 12) -> dict:
         "forecast": {"source": "model" if status == "fitted" else "weekly_mean",
                      "published": published, "estimates": estimates},
         "days": [], "recent": recent if scored_days else [],
+        "estimate_problem": None, "weather_at": NOW.isoformat(),
+        "plan": {"state": "used", "source": "spot_forecast", "outlook": True, "reason": None},
     }
 
 
@@ -254,4 +256,29 @@ def test_until_days_are_scored_it_shows_the_training_error_and_the_weekly_mean(s
     panel = page.get_by_test_id("price-learning")
     expect(panel.locator(".pill").first).to_have_text("Learning, history is being fetched")
     expect(panel).to_contain_text("Until the model is fitted")
+    assert page.errors == []
+
+
+def test_the_page_says_when_the_plan_does_not_use_the_estimates(server, page) -> None:  # noqa: F811
+    expect = sync_api.expect
+    reason = "ENTSO-E is not reachable: HTTP 599 Unable to access service within time limit"
+    STATE["learned"] = {**learned(), "last_error": "HTTP 599 Unable to access service within time limit",
+                        "estimate_problem": reason,
+                        "plan": {"state": "weekly_mean", "source": "spot_weekly_mean", "outlook": False,
+                                 "reason": reason}}
+    page.goto(f"{server}/#/learning")
+    page.get_by_test_id("learned-models").locator("summary").click()
+    expect(page.get_by_test_id("learned-price").locator(".pill")).to_have_text(
+        "Model fitted, not used by the plan")
+    page.goto(f"{server}/#/learning/prices/spot_price_forecast")
+    use = page.get_by_test_id("price-plan-use")
+    expect(use).to_contain_text("Not used by the plan")
+    expect(use).to_contain_text(reason)
+    legend = page.get_by_test_id("price-forecast-chart").locator(".legendtext")
+    assert sorted(legend.all_text_contents()) == ["Estimated, not used by the plan", "Published"]
+
+    STATE["learned"] = learned()
+    page.reload()
+    expect(page.get_by_test_id("price-learning").locator(".pill").first).to_have_text("Model active")
+    expect(page.get_by_test_id("price-plan-use")).to_have_count(0)
     assert page.errors == []

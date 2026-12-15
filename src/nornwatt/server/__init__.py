@@ -2608,6 +2608,12 @@ class Application:
         )
         if outlook < timedelta(minutes=self._optimizer._outlook_step_min):
             outlook = timedelta(0)
+        self._plan_has_outlook = outlook > timedelta(0)
+        self._alerts.price_outlook_seen(
+            estimate_source=(getattr(self, "_price_estimate_source", {}).get(primary_key)
+                             if primary_prices else None),
+            has_outlook=self._plan_has_outlook,
+        )
 
         # Compute active EV goals from current SoC + weekly plan/overrides.
         # Disabled chargepoints are excluded from planning and control;
@@ -5816,6 +5822,8 @@ class Application:
                 else:
                     item = await learner.diagnostics(detail=detail)
                 item.setdefault("category", _learning_category(item))
+                if item.get("kind") == "price":
+                    item["plan"] = self._spot_forecast_plan_use(item)
                 if item.get("kind") == "pv" and not item.get("device_id"):
                     item["device_id"] = self._pv_device_for(item.get("history_entity"))
                 return item
@@ -7682,6 +7690,31 @@ class Application:
                 pass
         self._tariff_price_cache = (time.monotonic(), prices)
         return prices
+
+    def _spot_forecast_plan_use(self, diag: dict[str, Any]) -> dict[str, Any]:
+        """Whether the last plan used the estimates of a spot price forecast
+        (*diag*: its diagnostics), for the Learning page: ``state`` ``used`` (the
+        model's or the earlier auction's), ``weekly_mean`` (only its mean of the
+        last week), ``not_used`` or ``no_plan``; with the reason when not used."""
+        sources = getattr(self, "_plan_price_estimates", None)
+        source = sources[0].get(self._cfg.default_tariff_id or "") if sources else None
+        outlook = bool(getattr(self, "_plan_has_outlook", False))
+        problem = diag.get("estimate_problem")
+        if source is None:
+            return {"state": "no_plan", "source": None, "outlook": False,
+                    "reason": "No plan with estimated prices has been made yet."}
+        if source == "spot_forecast":
+            return {"state": "used", "source": source, "outlook": outlook, "reason": None}
+        if source == "spot_weekly_mean":
+            reason = problem or (
+                "This zone has no weather model; the mean of the last week is its estimate."
+                if not diag.get("has_weather_model") else
+                "The model has no estimate for these days yet.")
+            return {"state": "weekly_mean", "source": source, "outlook": outlook,
+                    "reason": reason}
+        reason = problem or ("The default tariff does not follow this spot price, or the "
+                             "forecast had nothing for the days the plan estimates.")
+        return {"state": "not_used", "source": source, "outlook": outlook, "reason": reason}
 
     async def _extend_tariff_schedule(
         self, schedule: list[TariffPoint], tariff_id: str | None = None,

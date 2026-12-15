@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from helpers.fake_ha_client import FakeHAClient
@@ -23,6 +24,7 @@ from nornwatt.core.health import (
     catalog,
     prices_missing_for,
 )
+from nornwatt.core.models import ForecastQuantity
 from nornwatt.plugins.mqtt_publisher import (
     _alert_discovery_configs,
     _alert_payload,
@@ -32,6 +34,7 @@ from nornwatt.server.alert_channels import (
     NotifierSettings,
     notification_id,
 )
+from nornwatt.server.alerting import AlertService
 from nornwatt.storage.sqlite import SqliteStorageBackend
 
 NOW = datetime(2026, 11, 30, 12, 0, tzinfo=UTC)
@@ -341,6 +344,10 @@ def test_planning_problems() -> None:
     [prices] = run(prices_missing_for="2026-12-01")
     assert prices.title == "The prices for tomorrow (2026-12-01) are missing"
     assert _kinds(run(pv_forecast_missing=True)) == ["pv_forecast_missing"]
+    [outlook] = run(price_outlook_missing="ENTSO-E is not reachable: HTTP 599.")
+    assert outlook.key == "price_outlook_missing" and outlook.severity is Severity.WARNING
+    assert outlook.message.startswith("ENTSO-E is not reachable: HTTP 599. ")
+    assert outlook.raise_after_s == 0.0 and outlook.clear_after_s == 0.0
 
 
 def test_a_car_goal_left_out_of_the_plan_names_the_car() -> None:
@@ -415,9 +422,54 @@ def test_catalog_lists_what_can_be_raised() -> None:
     assert {"configuration_needed", "control_released", "planning", "prices_missing", "connection.mqtt",
             "device_unavailable.meter", "device_unavailable.battery", "not_following.battery",
             "soc_jump.battery", "not_following.wallbox", "negative_load.rest",
-            "car_not_charging.car"} <= keys
+            "car_not_charging.car", "price_outlook_missing"} <= keys
     assert "device_unavailable.wallbox" not in keys       # no car, no answer: by design
     assert not any(k.endswith(".plug") for k in keys)
+
+
+class _Spot:
+    """A spot price forecast as the alert service sees it."""
+
+    quantity = ForecastQuantity.SPOT_PRICE
+
+    def __init__(self, problem: str | None, weather_model: bool = True) -> None:
+        self.problem, self.has_weather_model, self.refresh_attempts = problem, weather_model, 0
+
+    def estimate_problem(self) -> str | None:
+        return self.problem
+
+
+def _outlook_service(*providers: object, outlook_h: float = 72.0) -> AlertService:
+    app = SimpleNamespace(_forecast_providers=list(providers), _outlook=timedelta(hours=outlook_h))
+    return AlertService(app)  # type: ignore[arg-type]
+
+
+def test_a_missing_price_outlook_is_reported_after_one_more_refresh_and_clears() -> None:
+    spot = _Spot("ENTSO-E is not reachable: HTTP 599.")
+    alerts = _outlook_service(spot)
+    alerts.price_outlook_seen(estimate_source="spot_weekly_mean", has_outlook=False)
+    assert alerts._price_outlook_missing is None          # the first plan: a refresh is running
+    spot.refresh_attempts = 1
+    alerts.price_outlook_seen(estimate_source="weekly_mean", has_outlook=False)
+    assert alerts._price_outlook_missing == "ENTSO-E is not reachable: HTTP 599."
+    alerts.price_outlook_seen(estimate_source="spot_forecast", has_outlook=True)
+    assert alerts._price_outlook_missing is None          # the next plan with its outlook
+
+
+@pytest.mark.parametrize(("spot", "outlook_h", "source"), [
+    (_Spot("x", weather_model=False), 72.0, "spot_weekly_mean"),   # the weekly mean by design
+    (_Spot(None), 72.0, "weekly_mean"),                     # first start: still fetching
+    (_Spot("x"), 0.0, "weekly_mean"),                       # no outlook set
+    (_Spot("x"), 72.0, "spot_forecast"),                    # the plan uses the forecast
+    (_Spot("x"), 72.0, None),                               # no prices at all
+])
+def test_no_price_outlook_alert_where_none_is_expected(spot: _Spot, outlook_h: float,
+                                                       source: str | None) -> None:
+    alerts = _outlook_service(spot, outlook_h=outlook_h)
+    for attempts in (0, 1, 2):
+        spot.refresh_attempts = attempts
+        alerts.price_outlook_seen(estimate_source=source, has_outlook=False)
+    assert alerts._price_outlook_missing is None
 
 
 # ── Channels ──────────────────────────────────────────────────────────────────

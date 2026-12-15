@@ -5,7 +5,8 @@ prices (the day-ahead result and the earlier auction) and ENTSO-E's load, wind a
 solar forecasts per quarter hour, copied from the zone's shared
 ``entsoe.history.ZoneMarketHistory``, and the
 weather features per hour (one array per forecast age, plus the current
-forecast, which is not saved).  Only the weather is kept on disk here; the
+forecast and when it was fetched, so that a restart estimates from it at
+once).  Only the weather is kept on disk here; the
 series are the shared history's.  ``DayIndex`` turns the grid into the day
 matrices the model works on (one row per market day, 96 columns by local time
 of day).
@@ -42,6 +43,8 @@ class ZoneHistory:
         self.leads = tuple(leads)
         self.weather: dict[int, np.ndarray] = {n: np.empty((0, n_features)) for n in leads}
         self.live = np.empty((0, n_features))
+        #: When the current forecast (``live``) was fetched; None: there is none.
+        self.live_at: datetime | None = None
 
     @property
     def series(self) -> dict[str, np.ndarray]:
@@ -85,11 +88,16 @@ class ZoneHistory:
     def put(self, name: str, values: dict[datetime, float]) -> None:
         self._series.put(name, values)
 
-    def put_weather(self, lead: int | None, first_hour: datetime, values: np.ndarray) -> None:
-        """Weather features per hour from *first_hour* on; *lead* None is the current forecast."""
+    def put_weather(
+        self, lead: int | None, first_hour: datetime, values: np.ndarray,
+        at: datetime | None = None,
+    ) -> None:
+        """Weather features per hour from *first_hour* on; *lead* None is the current
+        forecast, fetched at *at*."""
         target = self.live if lead is None else self.weather[lead]
         if lead is None:
             target[:] = np.nan
+            self.live_at = at
         offset = int((first_hour - self.start) / HOUR)
         lo, hi = max(offset, 0), min(offset + len(values), len(target))
         if hi > lo:
@@ -121,7 +129,8 @@ class ZoneHistory:
     # ----------------------------------------------------------- persistence
 
     def save(self, path: Path) -> None:
-        """Save the weather (the series are the shared market history's)."""
+        """Save the weather, the current forecast too (the series are the shared
+        market history's)."""
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             tmp = path.with_name(path.name + ".tmp")
@@ -131,6 +140,9 @@ class ZoneHistory:
                 np.savez_compressed(
                     fh, meta=np.array(json.dumps(meta)),
                     **{f"weather_{n}": arr.astype(np.float32) for n, arr in self.weather.items()},
+                    **({"live": self.live.astype(np.float32),
+                        "live_at": np.array(self.live_at.isoformat())}
+                       if self.live_at is not None else {}),
                 )
             tmp.replace(path)
         except OSError as exc:
@@ -156,10 +168,16 @@ class ZoneHistory:
                 hist._series.arrays = {
                     name: data[name].astype(float) if name in data.files
                     else np.full(hours * 4, np.nan) for name in SERIES}
+                hist.live = np.full((hours, n_features), np.nan)
+                # Files from before the current forecast was saved have none.
+                if "live" in data.files and "live_at" in data.files:
+                    live = data["live"].astype(float)
+                    if live.shape == hist.live.shape:
+                        hist.live = live
+                        hist.live_at = datetime.fromisoformat(str(data["live_at"]))
         except Exception as exc:  # noqa: BLE001 — a broken file is fetched again
             _log.warning("could not read the price history %s: %s", path, exc)
             return None
-        hist.live = np.full((hours, n_features), np.nan)
         return hist
 
 
