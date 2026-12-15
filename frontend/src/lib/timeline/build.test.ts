@@ -92,6 +92,19 @@ describe('segment styles', () => {
     expect((layout.annotations as { text: string }[]).map(a => a.text)).toContain('Price · Spot')
   })
 
+  it('names both edges of an estimated price\'s range in its tooltip, the price without a range alone', () => {
+    const d = data()
+    d.segments[2] = outlook([
+      { t: '2026-12-08T18:00:00+00:00', hours: 1, price: 0.63, price_source: 'estimated', price_low: 0.545, price_high: 0.654 },
+      { t: '2026-12-08T19:00:00+00:00', hours: 1, price: 0.6, price_source: 'estimated' },
+    ])
+    const estimated = price.build(d, ctx('battery')).find(t => t.name === 'Estimated price')!
+    expect(estimated.hovertemplate).toContain('%{customdata}')
+    expect(estimated.customdata).toEqual(['', '', '', '<br>range 54.5–65.4 ct/kWh', '<br>range 54.5–65.4 ct/kWh', '', ''])
+    // Published prices have no range to name.
+    expect(price.build(d, ctx('battery')).find(t => t.name === 'Paid')!.hovertemplate).not.toContain('customdata')
+  })
+
   it('names measured, plan and outlook on the chart and shades the future from the segments', () => {
     const { layout } = buildTimeline(data(), seriesFor('battery'), {}, ctx('battery'))
     const texts = (layout.annotations as { text: string }[]).map(a => a.text)

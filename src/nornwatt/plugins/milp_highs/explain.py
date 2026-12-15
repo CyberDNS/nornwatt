@@ -32,6 +32,7 @@ import pulp
 
 from ...assets.ev import EvChargingGoal, EvJourney
 from ...core.models import StorageConstraints, ThresholdConstraints
+from ...core.reason_time import time_marker
 
 _log = logging.getLogger(__name__)
 
@@ -153,15 +154,15 @@ def _kw(v: float) -> str:
     return f"{v:.1f} kW" if v >= 1 else f"{v * 1000:.0f} W"
 
 
-def _when(ts: datetime, ref: datetime) -> str:
-    """Local "HH:MM", with "tomorrow" or the weekday when not on *ref*'s day."""
-    local, ref_local = ts.astimezone(), ref.astimezone()
-    days = (local.date() - ref_local.date()).days
-    if days == 0:
-        return local.strftime("%H:%M")
-    if days == 1:
-        return local.strftime("tomorrow %H:%M")
-    return local.strftime("%a %H:%M")
+def _when(ts: datetime) -> str:
+    """The moment *ts*, named when the reason is read (``core.reason_time``):
+    "17:00", "tomorrow 17:00" or "Thu 17:00" as the reader sees it."""
+    return time_marker(ts)
+
+
+def _price(v: float, estimated: bool) -> str:
+    """"€0.35/kWh", or "estimated €0.35/kWh" when the price is not published."""
+    return f"estimated {_eur(v)}/kWh" if estimated else f"{_eur(v)}/kWh"
 
 
 def _limited(binding: list[str], details: dict[str, str]) -> str:
@@ -196,6 +197,13 @@ class ExplainInputs:
     price (the caution with an estimated price, €/kWh); None = no caution."""
     price_down: list[float] | None = None
     """Per slot: what grid-bought energy used there was counted below it."""
+    price_estimated: list[bool] | None = None
+    """Per slot: whether its import price is an estimate (not published yet);
+    a price a reason quotes from such a slot says "estimated".  None = all
+    published."""
+
+    def estimated(self, t: int) -> bool:
+        return bool(self.price_estimated) and self.price_estimated[t]  # type: ignore[index]
 
 
 def explain(duals: dict[str, float], inp: ExplainInputs) -> PlanExplanation:
@@ -288,7 +296,7 @@ def _explain_battery(sc, inp: ExplainInputs, duals, marginal, imports, zone_impo
                     empty_at = inp.slot_starts[low] + timedelta(hours=inp.dur_h[low])
                     where = (
                         "by its own standby consumption, which drains it to its minimum "
-                        f"by {_when(empty_at, inp.slot_starts[t])}"
+                        f"by {_when(empty_at)}"
                     )
                     return where, inp.prices[low] / eta_d
             tv = inp.terminal_value.get(b, 0.0)
@@ -300,19 +308,21 @@ def _explain_battery(sc, inp: ExplainInputs, duals, marginal, imports, zone_impo
         while block[-1] + 1 < n and d[block[-1] + 1] > _EPS_WH:
             block.append(block[-1] + 1)
         price = sum(use_value(k) * d[k] for k in block) / sum(d[k] for k in block)
-        when = _when(inp.slot_starts[s], inp.slot_starts[t])
+        # Estimated when any step of the block is: its price is a mean over them.
+        est = any(inp.estimated(k) for k in block if exports[k] <= _EPS_WH)
+        when = _when(inp.slot_starts[s])
         # Energy bought from the grid is counted at the lower edge where the
         # price it replaces is an estimate.
         counted = price - sum(down[k] * d[k] for k in block) / sum(d[k] for k in block)
         if bought and price - counted > 0.005:
-            where = (f"from {when} ({_eur(price)}/kWh estimated, counted at {_eur(counted)}/kWh, "
+            where = (f"from {when} (estimated {_eur(price)}/kWh, counted at {_eur(counted)}/kWh, "
                      "the lower edge of its range)")
             return where, counted
-        return f"from {when} ({_eur(price)}/kWh)", price
+        return f"from {when} ({_price(price, est)})", price
 
     def next_charge(t: int) -> str:
         s = next((s for s in range(t + 1, n) if c[s] > _EPS_WH), None)
-        return "" if s is None else f", next charging at {_when(inp.slot_starts[s], inp.slot_starts[t])}"
+        return "" if s is None else f", next charging at {_when(inp.slot_starts[s])}"
 
     # The highest price the site pays for grid energy after each slot: what
     # a kWh stored there could save at best (for the planning margin's reason).
@@ -362,7 +372,7 @@ def _explain_battery(sc, inp: ExplainInputs, duals, marginal, imports, zone_impo
                 # plan counted the upper edge of its range.
                 buy = mu + up[t]
                 gain = eta_c * f_c * (eta_d * later - wear) - buy
-                text = f"Charging from grid at {_eur(mu)}/kWh"
+                text = f"Charging from grid at {_price(mu, inp.estimated(t) and up[t] <= 0.005)}"
                 if up[t] > 0.005:
                     text += (f" (estimated, counted at {_eur(buy)}/kWh, the upper edge of "
                              "its range)")
@@ -409,7 +419,8 @@ def _explain_battery(sc, inp: ExplainInputs, duals, marginal, imports, zone_impo
                         else "house load (feed-in pays nothing)"
                     )
                 text = (
-                    f"Discharging instead of buying grid energy at {_eur(inp.prices[t])}/kWh; "
+                    f"Discharging instead of buying grid energy at "
+                    f"{_price(inp.prices[t], inp.estimated(t))}; "
                     f"{worth}."
                 )
             binding += site_binding(t)
@@ -420,7 +431,7 @@ def _explain_battery(sc, inp: ExplainInputs, duals, marginal, imports, zone_impo
             text = caution_reason
         elif margin_reason := _margin_reason(
             sc, mu if zone_imports[t] > _EPS_WH else inp.prices[t], best_later[t], f_c,
-            exports[t], at_max):
+            exports[t], at_max, inp.estimated(t)):
             binding.append("trade_margin")
             text = margin_reason
         elif at_min:
@@ -457,7 +468,7 @@ def _explain_battery(sc, inp: ExplainInputs, duals, marginal, imports, zone_impo
                 text = (
                     f"Holding the charge for use {where}: it is worth {_eur(val_t)}/kWh stored, "
                     f"discharging now would save only {_eur(mu * eta_d)}/kWh stored "
-                    f"({_eur(mu)}/kWh × {eta_d:.2f} efficiency"
+                    f"({_price(mu, inp.estimated(t) and imports[t] > _EPS_WH)} × {eta_d:.2f} efficiency"
                     + ("; the house load is already covered)." if covered else ").")
                 )
         out.reasons[(b, t)] = SlotReason(
@@ -471,7 +482,7 @@ def _explain_battery(sc, inp: ExplainInputs, duals, marginal, imports, zone_impo
 
 
 def _margin_reason(sc, buy: float, best_later: float | None, f_c: float, export_wh: float,
-                   at_max: bool) -> str | None:
+                   at_max: bool, estimated: bool = False) -> str | None:
     """The reason for an idle slot when the planning margin is what keeps the
     battery from charging from the grid: even at the highest later price
     the site buys at (*best_later*), a kWh bought here gains something after
@@ -490,7 +501,7 @@ def _margin_reason(sc, buy: float, best_later: float | None, f_c: float, export_
     if gain <= 0.0005 or gain >= margin - 0.0005:
         return None
     return (
-        f"Not charging from grid at {_eur(buy)}/kWh: it would gain only €{gain:.3f}/kWh "
+        f"Not charging from grid at {_price(buy, estimated)}: it would gain only €{gain:.3f}/kWh "
         f"stored after losses and wear, less than the €{margin:.3f}/kWh a battery trade "
         "must earn before it is planned."
     )
@@ -533,20 +544,20 @@ def _caution_reason(sc, buy: float, up: float, best_later: float | None,
     )
 
 
-def _journey_next(journey: EvJourney, start: datetime, ref: datetime) -> str:
+def _journey_next(journey: EvJourney, start: datetime) -> str:
     """What a car charges for at *start*, after its next deadline: the first
     target or trip of its journey that comes then."""
     target = next((t for t in journey.targets if t.by > start), None)
     trip = next((t for t in journey.trips if t.depart >= start), None)
     if target is not None and (trip is None or target.by <= trip.depart):
-        return f"to have {target.soc_pct:.0f}% by {_when(target.by, ref)}"
+        return f"to have {target.soc_pct:.0f}% by {_when(target.by)}"
     if trip is not None:
         reserve = (
             f" and come home with {journey.reserve_soc_pct:.0f}%"
             if journey.reserve_soc_pct > 0 else ""
         )
         return (
-            f"for the trip expected {_when(trip.depart, ref)} "
+            f"for the trip expected {_when(trip.depart)} "
             f"({trip.use_kwh:.1f} kWh, the learned driving habits){reserve}"
         )
     return "for the days after the plan"
@@ -574,7 +585,6 @@ def _explain_ev(goal: EvChargingGoal, inp: ExplainInputs, duals, marginal, site_
         if ahead_kwh < 0.05:
             ahead_kwh = 0.0
     for t in range(n):
-        ref = inp.slot_starts[t]
         overlap = inp.mandatory_overlap_h.get((goal.device_id, t), 0.0)
         ev_var = v["ev"].get((a, t))
         ev_wh = (pulp.value(ev_var) or 0.0) if ev_var is not None else 0.0
@@ -582,8 +592,8 @@ def _explain_ev(goal: EvChargingGoal, inp: ExplainInputs, duals, marginal, site_
         if overlap > 0:
             out.reasons[(goal.device_id, t)] = SlotReason(
                 reason=(
-                    f"Instant charging from {_when(goal.phase2_start_time, ref)} to reach "
-                    f"{goal.target_soc_pct:.0f}% by {_when(goal.target_by, ref)} "
+                    f"Instant charging from {_when(goal.phase2_start_time)} to reach "
+                    f"{goal.target_soc_pct:.0f}% by {_when(goal.target_by)} "
                     f"(the last {goal.phase2_required_kwh:.1f} kWh above the "
                     f"{goal.charge_limit_soc_pct:.0f}% charge limit)."
                 ),
@@ -597,14 +607,14 @@ def _explain_ev(goal: EvChargingGoal, inp: ExplainInputs, duals, marginal, site_
             binding.append("max_charge_power")
         grid = (pulp.value(v["ev_grid"].get((a, t))) or 0.0) > 0.5
         target = (
-            f" towards {goal.charge_limit_soc_pct:.0f}% by {_when(deadline, ref)}"
+            f" towards {goal.charge_limit_soc_pct:.0f}% by {_when(deadline)}"
             if goal.phase1_required_kwh > 0.01 else ""
         )
         if journey is not None and inp.timestamps[t] >= goal.target_by:
             # After the next deadline: for what comes then.
-            what = _journey_next(journey, inp.slot_starts[t], ref)
+            what = _journey_next(journey, inp.slot_starts[t])
             source = (
-                f"from grid at {_eur(mu)}/kWh: among the cheapest slots" if grid
+                f"from grid at {_price(mu, inp.estimated(t))}: among the cheapest slots" if grid
                 else f"from PV surplus (feed-in would pay only {_eur(inp.export_prices[t])}/kWh)"
             )
             out.reasons[(goal.device_id, t)] = SlotReason(
@@ -635,24 +645,24 @@ def _explain_ev(goal: EvChargingGoal, inp: ExplainInputs, duals, marginal, site_
                 binding.append("ev_deadline")
             if goal.phase1_required_kwh > 0.01:
                 text = (
-                    f"Charging from grid at {_eur(mu)}/kWh: among the cheapest slots to charge "
+                    f"Charging from grid at {_price(mu, inp.estimated(t))}: among the cheapest slots to charge "
                     f"{goal.phase1_required_kwh:.1f} kWh{target}."
                 )
             elif journey is not None:
                 text = (
-                    f"Charging from grid at {_eur(mu)}/kWh: {ahead_kwh:.1f} kWh ahead for the "
+                    f"Charging from grid at {_price(mu, inp.estimated(t))}: {ahead_kwh:.1f} kWh ahead for the "
                     "next days, for its later targets and the trips expected before it can "
                     "charge as cheaply again (the learned driving habits)."
                 )
             else:
                 text = (
-                    f"Charging from grid at {_eur(mu)}/kWh: {ahead_kwh:.1f} kWh ahead for the "
+                    f"Charging from grid at {_price(mu, inp.estimated(t))}: {ahead_kwh:.1f} kWh ahead for the "
                     f"next days, cheaper now than the {_eur(goal.learned_value_eur_per_kwh)}/kWh "
                     "charging later is expected to cost (the learned driving habits)."
                 )
         else:
             text = (
-                f"Charging from grid at {_eur(mu)}/kWh{target}: cheaper now than "
+                f"Charging from grid at {_price(mu, inp.estimated(t))}{target}: cheaper now than "
                 "expected later in the plan."
             )
         binding += site_binding(t)
@@ -660,7 +670,7 @@ def _explain_ev(goal: EvChargingGoal, inp: ExplainInputs, duals, marginal, site_
     if goal.predicted and goal.available_from is not None:
         # An expected session: the car is away now.
         prefix = (
-            f"Expected: the car is usually plugged in from {_when(goal.available_from, inp.slot_starts[0])}"
+            f"Expected: the car is usually plugged in from {_when(goal.available_from)}"
             + (f" ({goal.plug_in_probability:.0%} likely)" if goal.plug_in_probability is not None else "")
             + f", with about {goal.current_soc_pct:.0f}%. "
         )
@@ -698,7 +708,8 @@ def _explain_threshold(tc: ThresholdConstraints, inp: ExplainInputs, marginal,
             )
         elif running:
             text = (
-                f"Running at {_eur(marginal[t])}/kWh to keep it within {span} "
+                f"Running at {_price(marginal[t], inp.estimated(t) and marginal[t] >= inp.prices[t] - 0.005)} "
+                f"to keep it within {span} "
                 f"(predicted {value:.1f}{unit})."
             )
         else:

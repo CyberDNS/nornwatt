@@ -133,7 +133,10 @@ def build_mcp_server(api: FastAPI) -> MCPServer:
     async def get_plan() -> dict[str, Any]:
         """The active optimizer plan: per-slot flows (load, PV, storage, EV,
         stored energy, prices, marginal price), predicted economics and the
-        control intents, each with the reason for it ('reason'), the
+        control intents, each with the reason for it ('reason': a moment in
+        it is named from now, the server's local time: '17:00' today,
+        'tomorrow 17:00', else the weekday; a price it quotes that is not
+        published yet says 'estimated'), the
         constraints limiting it ('binding_constraints') and, for batteries,
         the value of one more kWh stored ('energy_value_eur_per_kwh').
         'device_forced': the battery does this on its own whatever it is
