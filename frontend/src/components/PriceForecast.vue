@@ -4,7 +4,7 @@ import { fetchLearned, refitLearned } from '../api.js'
 import { series, withAlpha } from '../lib/chartTheme'
 import { learnedDeviceId } from '../lib/deviceLinks'
 import { fmt, fmtDateTime } from '../lib/format'
-import { learnedStatus } from '../lib/learned'
+import { learnedStatus, pricePlanUse } from '../lib/learned'
 import { plotTime } from '../lib/plotTime'
 import PlotlyChart from './PlotlyChart.js'
 
@@ -46,6 +46,10 @@ async function refit() {
 
 const ct = (eurMwh: number | null | undefined) => (eurMwh == null ? null : eurMwh / 10)
 const status = computed(() => learnedStatus(item.value))
+// Whether the last plan used the estimates drawn here.
+const planUse = computed(() => pricePlanUse(item.value))
+// Not used: the curve is dimmed and named so, without its range.
+const dimmed = computed(() => planUse.value.used === false)
 const fittedAt = computed(() => (item.value?.model?.fitted_at ? fmtDateTime(item.value.model.fitted_at) : '—'))
 const HOVER = '%{x|%a %H:%M}  %{y:.1f} ct/kWh<extra>%{fullData.name}</extra>'
 
@@ -59,7 +63,7 @@ const forecastTraces = computed(() => {
   return [
     { name: 'Published', mode: 'lines', x: (f.published ?? []).map((p: any) => plotTime(p.t)),
       y: (f.published ?? []).map((p: any) => ct(p.price)), line: { color: c.import, shape: 'hv' }, hovertemplate: HOVER },
-    ...(banded
+    ...(banded && !dimmed.value
       ? [
           { name: 'low', mode: 'lines', x, y: est.map(e => ct(e.low)), line: { width: 0, shape: 'hv' },
             hoverinfo: 'skip', showlegend: false },
@@ -67,7 +71,8 @@ const forecastTraces = computed(() => {
             line: { width: 0, shape: 'hv' }, fill: 'tonexty', fillcolor: withAlpha(c.import, 0.18), hoverinfo: 'skip' },
         ]
       : []),
-    { name: 'Estimated', mode: 'lines', x, y: est.map(e => ct(e.price)),
+    { name: dimmed.value ? 'Estimated, not used by the plan' : 'Estimated', mode: 'lines', x, y: est.map(e => ct(e.price)),
+      opacity: dimmed.value ? 0.35 : 1,
       line: { color: c.import, dash: 'dot', shape: 'hv' }, hovertemplate: HOVER },
   ]
 })
@@ -136,6 +141,10 @@ const usesAuction = computed(() => (item.value?.forecast?.estimates ?? []).some(
         </button>
       </div>
       <div v-if="item.last_error" class="footnote">Last update failed: {{ item.last_error }}</div>
+      <div v-if="planUse.used === false" class="plan-notice" data-testid="price-plan-use">
+        <strong>{{ planUse.text }}.</strong>{{ planUse.reason ? ` ${planUse.reason}.` : '' }}
+        The curve below is not the model's estimate the plan could hold energy for.
+      </div>
 
       <div class="row2">
         <div class="subpanel">
@@ -192,3 +201,11 @@ const usesAuction = computed(() => (item.value?.forecast?.estimates ?? []).some(
     </template>
   </div>
 </template>
+
+<style scoped>
+.plan-notice {
+  margin: 0.5rem 0; padding: 0.6rem 0.8rem; font-size: 0.875rem; border-radius: 0.5rem;
+  border: 1px solid color-mix(in srgb, #d97706 45%, transparent);
+  background: color-mix(in srgb, #d97706 12%, transparent);
+}
+</style>

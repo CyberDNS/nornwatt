@@ -21,6 +21,15 @@ and Mondays known since Friday, where the model is off by 20 % and more.
 Without a model (too little history, no weather, a zone without weather
 points) the estimate is the mean of the last week's prices per time of day.
 
+Restarts and failures
+---------------------
+The current weather forecast is saved with the history, so after a restart
+the model estimates from it at once, also when ENTSO-E or Open-Meteo do not
+answer.  It is used until it is ``MAX_WEATHER_AGE`` old (about as old as the
+forecasts the model is fitted with for two days ahead).  A failed update is
+retried after ``_RETRY``; it keeps the last model-based estimates as long as
+their weather forecast is usable, instead of falling back to the mean.
+
 Accuracy
 --------
 The first estimate made for a day at each lead is kept; once the day's prices
@@ -63,6 +72,8 @@ _log = logging.getLogger(__name__)
 
 _REFRESH = timedelta(minutes=30)
 _RETRY = timedelta(minutes=10)
+#: The oldest current weather forecast the model still estimates from.
+MAX_WEATHER_AGE = timedelta(hours=48)
 _CHUNK = timedelta(days=30)          # per Open-Meteo request
 _OVERLAP = timedelta(days=2)         # fetched again: late corrections
 _SCORED_DAYS = 400                   # scores kept
@@ -92,6 +103,15 @@ class SpotCurve:
     source: str                              # "model" (auction or model) | "weekly_mean"
     last_published_day: date
     built_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    weather_at: datetime | None = None       # when the weather forecast of the model's days was fetched
+
+
+class _SourceError(Exception):
+    """An update failed at one source: ``entsoe`` or ``weather``."""
+
+    def __init__(self, source: str, cause: BaseException) -> None:
+        super().__init__(f"{source}: {cause}")
+        self.source, self.cause = source, cause
 
 
 class LearnedPriceForecast:
@@ -141,6 +161,9 @@ class LearnedPriceForecast:
         self._task: asyncio.Task[None] | None = None
         self._next_refresh: datetime | None = None
         self._last_error: str | None = None
+        self._last_error_source: str | None = None   # "entsoe" | "weather" | None
+        self._attempts = 0                            # refreshes finished since the start
+        self._succeeded = False                       # … one of them without an error
         self._force_fit = False
         # Accuracy: estimates waiting for their day's prices (day → lead → {source, price}),
         # the scores of the days that got them, and the last days' estimates for the chart.
@@ -171,6 +194,46 @@ class LearnedPriceForecast:
     def last_error(self) -> str | None:
         return self._last_error
 
+    @property
+    def has_weather_model(self) -> bool:
+        """False for a zone without weather points: the weekly mean is all there is."""
+        return self._spec is not None
+
+    @property
+    def refresh_attempts(self) -> int:
+        """Refreshes finished (with or without an error) since the start."""
+        return self._attempts
+
+    def estimate_problem(self) -> str | None:
+        """Why the model does not estimate the days after the published ones now,
+        for a user; None when it does, for a zone without the model, and while its
+        history is fetched for the first time (no model yet, no update through)."""
+        if self._spec is None:
+            return None
+        curve = self._curve
+        if curve is not None and curve.source == "model":
+            return None
+        if self._last_error is not None:
+            where = ("ENTSO-E" if self._last_error_source == "entsoe"
+                     else "The weather service (Open-Meteo)" if self._last_error_source == "weather"
+                     else "The spot price forecast")
+            verb = "failed" if self._last_error_source is None else "is not reachable"
+            return f"{where} {verb}: {self._last_error}"
+        if self._model is None:
+            if not self._succeeded:
+                return None
+            return ("The spot price model is still learning: there is too little history "
+                    "to fit it yet.")
+        hist, now = self._history, self._clock()
+        live_at = hist.live_at if hist is not None else None
+        if live_at is None:
+            return "There is no weather forecast to estimate from yet."
+        if now - live_at > MAX_WEATHER_AGE:
+            hours = (now - live_at).total_seconds() / 3600.0
+            return (f"The last weather forecast is {hours:.0f} hours old, too old to estimate "
+                    f"from (at most {MAX_WEATHER_AGE.total_seconds() / 3600.0:.0f} hours).")
+        return None
+
     async def get_forecast(self, horizon: timedelta) -> list[ForecastPoint]:
         """Estimated spot prices (EUR/kWh) from now to now + *horizon*."""
         curve = await self.spot_curve()
@@ -200,26 +263,38 @@ class LearnedPriceForecast:
         hist.resize(now + timedelta(days=self._max_lead + 3))
         hist.trim(now - self._history_span - timedelta(days=30))
 
-        await self._market.update(now, only=("price", "early"))
-        self._copy_series()
-        self._curve = self._build_curve(now)          # the weekly mean works from here on
-        await self._market.update(now, only=("load", "wind", "solar"))
+        # A source that does not answer does not keep the other from being fetched:
+        # the weather forecast alone keeps the model's estimates current.
+        failed: _SourceError | None = None
+        try:
+            await self._market.update(now, only=("price", "early"))
+            self._copy_series()
+            self._set_curve(self._build_curve(now), now)   # the weekly mean works from here on
+            await self._market.update(now, only=("load", "wind", "solar"))
+        except Exception as exc:  # noqa: BLE001 — reported once the rest is done
+            failed = _SourceError("entsoe", exc)
         self._copy_series()
         if self._weather is not None:
-            await self._fill_weather(now)
-            first, live = await self._weather.forecast(days=self._max_lead + 3, past_days=2)
-            hist.put_weather(None, first, live)
+            try:
+                await self._fill_weather(now)
+                first, live = await self._weather.forecast(days=self._max_lead + 3, past_days=2)
+                hist.put_weather(None, first, live, at=now)
+            except Exception as exc:  # noqa: BLE001
+                failed = failed or _SourceError("weather", exc)
         if self._history_path is not None:
             await asyncio.to_thread(hist.save, self._history_path)
 
         fitted_at = (datetime.fromisoformat(self._model.fitted_at)
                      if self._model and self._model.fitted_at else None)
         stale = fitted_at is None or now - fitted_at >= self._refit_interval
-        if self._spec is not None and (stale or self._force_fit):
+        # Fitted on complete inputs only; the model there is kept meanwhile.
+        if self._spec is not None and failed is None and (stale or self._force_fit):
             self._force_fit = False
             await asyncio.to_thread(self._fit, now)
-        self._curve = self._build_curve(now)
+        self._set_curve(self._build_curve(now), now)
         self._track(now)
+        if failed is not None:
+            raise failed
 
     async def refit(self) -> PriceModel | None:
         """Fetch what is new and fit now; None when no model could be fitted."""
@@ -251,6 +326,11 @@ class LearnedPriceForecast:
             "refitting": self._task is not None and not self._task.done(),
             "refit_interval_h": self._refit_interval.total_seconds() / 3600.0,
             "last_error": self._last_error,
+            "last_error_source": self._last_error_source,
+            # When the weather forecast the estimates were made from was fetched, and why
+            # the model does not estimate now (None when it does).
+            "weather_at": curve.weather_at.isoformat() if curve and curve.weather_at else None,
+            "estimate_problem": self.estimate_problem(),
             "last_published_day": curve.last_published_day.isoformat() if curve else None,
             "model": None if model is None else {
                 "fitted_at": model.fitted_at, "first_day": model.first_day,
@@ -349,14 +429,19 @@ class LearnedPriceForecast:
         known = price[max(0, last - MONTH + 1) : last + 1]
 
         residual_ref = residual_live = None
+        weather_at = hist.live_at
+        if weather_at is not None and now - weather_at > MAX_WEATHER_AGE:
+            weather_at = None                       # too old to estimate from
         if self._model is not None and self._power is not None and self._spec is not None \
-                and self._origin is not None:
+                and self._origin is not None and weather_at is not None:
             feats = day_features(index.days, self._spec.is_holiday, self._origin)
             first = max(0, last - WEEK + 1)
-            residual_ref = self._power.predict(
-                index.weather_matrix(hist.reference_weather())[first : last + 1],
-                feats[first : last + 1])["residual"]
-            residual_live = self._power.predict(index.weather_matrix(hist.live), feats)["residual"]
+            residual_ref = self._residual(index, hist.reference_weather(), feats, first, last)
+            ahead = min(last + self._max_lead, len(index.days) - 1)
+            if ahead > last:
+                part = self._residual(index, hist.live, feats, last + 1, ahead)
+                residual_live = np.full((len(index.days), *part.shape[1:]), np.nan)
+                residual_live[last + 1 : ahead + 1] = part
 
         # The earlier auction, and how far it was from the result on the days that have both.
         early = index.matrix(hist.series["early"])
@@ -370,7 +455,7 @@ class LearnedPriceForecast:
         fallback = weekly_mean(known)
         self._rows = {}
         estimates: list[SpotEstimate] = []
-        used_model = False
+        used_model = with_weather = False
         for lead in range(1, self._max_lead + 1):
             day = last + lead
             if day >= len(index.days):
@@ -386,6 +471,7 @@ class LearnedPriceForecast:
                 est = self._model.predict(lead, known, residual_ref, residual_live[day])
                 if est is not None:
                     row, low, high, source = est.price, est.low, est.high, "model"
+                    with_weather = True
             if row is None:
                 row = fallback
             if row is None:
@@ -404,7 +490,41 @@ class LearnedPriceForecast:
                 if not np.isnan(value):
                     published[ts] = float(value) / 1000.0
         return SpotCurve(published, estimates, "model" if used_model else "weekly_mean",
-                         index.days[last], now)
+                         index.days[last], now, weather_at if with_weather else None)
+
+    def _residual(
+        self, index: DayIndex, hourly: np.ndarray, feats: np.ndarray, d0: int, d1: int,
+    ) -> np.ndarray:
+        """The power model's residual of the days *d0* … *d1* (numbers of *index*) from
+        *hourly* weather on the history's grid: only these days are turned into matrices
+        (the whole grid is two years).  An hour more on each side keeps the
+        interpolation at the edges of the days as it is on the whole grid."""
+        assert self._power is not None
+        start, hours = index.start, len(hourly)
+        edge0 = datetime.combine(index.days[d0], datetime.min.time(), MARKET_TZ)
+        edge1 = datetime.combine(index.days[d1] + timedelta(days=1), datetime.min.time(), MARKET_TZ)
+        lo = max(0, int((edge0.astimezone(UTC) - start) / HOUR) - 1)
+        hi = min(hours, int((edge1.astimezone(UTC) - start) / HOUR) + 1)
+        sub = DayIndex(start + lo * HOUR, hi - lo, MARKET_TZ)
+        weather = sub.weather_matrix(hourly[lo:hi])
+        # Every day d0 … d1 (one the grid does not reach stays without weather).
+        rows = np.full((d1 - d0 + 1, *weather.shape[1:]), np.nan)
+        for i, day in enumerate(sub.days):
+            n = (day - index.days[0]).days
+            if d0 <= n <= d1:
+                rows[n - d0] = weather[i]
+        return self._power.predict(rows, feats[d0 : d1 + 1])["residual"]
+
+    def _set_curve(self, curve: SpotCurve | None, now: datetime) -> None:
+        """*curve* becomes the estimate, unless it lost the model's days that the
+        one there still has from a usable weather forecast (a failed update)."""
+        old = self._curve
+        if (old is not None and old.source == "model" and old.weather_at is not None
+                and (curve is None or curve.source != "model")
+                and now - old.weather_at <= MAX_WEATHER_AGE
+                and any(e.timestamp > now for e in old.estimates)):
+            return
+        self._curve = curve
 
     # ------------------------------------------------------------- accuracy
 
@@ -487,18 +607,24 @@ class LearnedPriceForecast:
     async def _guarded_refresh(self) -> None:
         try:
             await self.refresh()
-            self._last_error = None
+            self._last_error = self._last_error_source = None
+            self._succeeded = True
             self._next_refresh = self._clock() + _REFRESH
         except Exception as exc:  # noqa: BLE001 — forecasting must never break planning
+            source = exc.source if isinstance(exc, _SourceError) else None
+            cause = exc.cause if isinstance(exc, _SourceError) else exc
             _log.warning("%s: refresh failed (%s) — retrying in %d min", self._id, exc,
                          _RETRY.seconds // 60)
-            self._last_error = str(exc)
+            self._last_error, self._last_error_source = str(cause), source
             self._next_refresh = self._clock() + _RETRY
             if self._history is not None:
                 self._copy_series()                     # keep what was fetched so far
                 if self._history_path is not None:
                     await asyncio.to_thread(self._history.save, self._history_path)
-                self._curve = self._build_curve(self._clock())
+                now = self._clock()
+                self._set_curve(self._build_curve(now), now)
+        finally:
+            self._attempts += 1
 
     def _ensure_loaded(self, now: datetime) -> None:
         """Once: read the saved history and model, and estimate from them."""
@@ -507,6 +633,9 @@ class LearnedPriceForecast:
         self._loaded = True
         self._load()
         if self._history is not None:
+            # The days after the published ones are on the grid (the saved one may end before).
+            self._history.resize(now + timedelta(days=self._max_lead + 3))
+            self._copy_series()
             self._curve = self._build_curve(now)
 
     def _load(self) -> None:
