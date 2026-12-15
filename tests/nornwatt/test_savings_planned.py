@@ -278,3 +278,26 @@ async def test_a_plan_without_economics_has_no_planned_saving(tmp_path: Path) ->
         assert app._planned_saving is None
     finally:
         await app._storage.stop()
+
+
+async def test_a_plan_values_the_cars_energy_ahead_from_its_forecast_in_both_accountings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """What the plan's forecast expects of each car's energy ahead is given
+    to the accounting and to the projected one (observe mode) alike."""
+    app = await _app(tmp_path)
+    try:
+        app._projected_savings = _tracker(stored=2.0)
+        forecast = app._savings.forecast
+
+        def with_car(start: datetime, steps: list[LiveSample]):
+            slots = forecast(start, steps)
+            app._savings.forecast_car_values = {"ev1": 0.31}
+            return slots
+
+        monkeypatch.setattr(app._savings, "forecast", with_car)
+        await app._update_planned_saving(_plan(), {}, day_ahead=False)
+        for tracker in (app._savings, app._projected_savings):
+            assert tracker.state.held_values["car_forecast"] == {"ev1": 0.31}
+    finally:
+        await app._storage.stop()

@@ -65,8 +65,10 @@ house holds beyond the uncontrolled one at its end: 'kwh' (negative = behind;
 for a device the energy its thermostat needs to catch up, 'delta' the value
 difference in the device's unit), 'cost_eur' (real minus uncontrolled; for a
 device what the house that is ahead paid for the held kWh), 'value_eur_per_kwh' (what the plan active then expects of a
-held kWh; a car keeps the value its energy was charged ahead for until it is
-used, a car without one, also a guest, is worth what charging later costs)
+held kWh; a car's energy charged ahead is worth what the uncontrolled car pays
+for it in the plan's forecast, at the prices of the hours it buys in, re-estimated
+with every plan; what the forecast does not see bought keeps the value it was
+charged ahead for, a car without one, also a guest, what charging later costs)
 and 'expected_eur' = kwh x value - cost (in both directions: a
 device that is behind can show a gain when its thermostat paid more than
 catching up is expected to cost). 'saved' (the figure the UI shows) =

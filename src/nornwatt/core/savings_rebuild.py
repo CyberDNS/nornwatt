@@ -286,6 +286,7 @@ def rebuild_slots(
     start: datetime | None = None,
     checkpoints: dict[datetime, dict[str, Any]] | None = None,
     keep: Callable[[datetime], bool] = is_checkpoint,
+    forecasts: Sequence[tuple[datetime, datetime, Sequence[LiveSample]]] | None = None,
 ) -> list[SavingsSlot]:
     """Run *tracker* (with the baseline to apply) over *buckets*, oldest
     first; returns the closed slots.  The tracker is left as the accounting
@@ -312,6 +313,11 @@ def rebuild_slots(
     held kWh was expected to bring from that time on (the plan made then, or
     the fallback without one), given once the replay reaches its time, so
     the slots record the expected value of what they hold as live ones do.
+
+    *forecasts*: ``(time, start, steps)`` of ``SavingsTracker.forecast`` of the plans
+    made then: once the replay reaches a plan's time, after its held values,
+    a car holding energy ahead is valued from the plan's forecast run from
+    the replayed state, as live (``forecast_car_values``).
     """
     tracker._max_gap_s = bucket.total_seconds() * 1.5
     live_regulation, tracker.regulation_error = tracker.regulation_error, "net"
@@ -321,6 +327,7 @@ def rebuild_slots(
     goals = goals or {}
     pending = {cid: sorted(g, key=lambda x: x[0]) for cid, g in goals.items()}
     values = sorted(held_values or (), key=lambda x: x[0])
+    plans = sorted(forecasts or (), key=lambda x: x[0])
     if start is not None:
         tracker.resume(at=start)
         previous_end = start
@@ -379,6 +386,16 @@ def rebuild_slots(
         # A plan values what is held from the moment it is made, as live.
         while values and values[0][0] <= b.start:
             tracker.set_held_values(**values.pop(0)[1])
+        plan = None
+        while plans and plans[0][0] <= b.start:
+            plan = plans.pop(0)
+        if plan is not None:
+            _at, plan_start, steps = plan
+            if steps and tracker.holds_car_energy():
+                tracker.forecast(plan_start, steps)
+                tracker.set_held_values(car_forecast=tracker.forecast_car_values)
+            else:
+                tracker.set_held_values(car_forecast={})
         if previous_end is None or b.start - previous_end > bucket / 2:
             slots += tick(b.start, b)      # after a gap: start level, book nothing
         slots += tick(b.start + bucket, b)
