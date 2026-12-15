@@ -97,7 +97,8 @@ Device behaviour both houses share
 ----------------------------------
 * Battery power within ``StorageConstraints.standby_w`` is household load.
 * A real battery recharging itself below its minimum SoC (inverter
-  protection) is mirrored onto the uncontrolled battery.
+  protection) is mirrored onto the uncontrolled battery, as far as that one
+  needs it to stay at its minimum (see below).
 * So is a battery charging on its own whatever it is sent, because its
   firmware calibrates the state of charge (``DeviceState.forced_charge_w``):
   it would do the same without Nornwatt, so the uncontrolled battery charges
@@ -122,6 +123,20 @@ Device behaviour both houses share
   (Kept in the ledger instead, the cost would pile up on a battery resting at
   its minimum, whose energy is never used, and fall on whichever house uses
   its battery next: €1.40/kWh on a battery that had bought at €0.40.)
+* An uncontrolled battery never goes below its minimum SoC.  A real device
+  rests there and tops itself up when its self-consumption pulls it below;
+  the uncontrolled battery does the same as a steady draw equal to its
+  self-consumption: what it charged this interval (PV surplus, the mirrored
+  recharge of the real battery) pays first, the rest is bought from the
+  grid at that moment's price (no other battery discharges for it).  That
+  part of the self-consumption is booked at what the top-up cost, wear
+  included, not at the ledger's average cost.  Near its minimum it
+  discharges only what leaves its self-consumption above it, and one that
+  starts below it (an old state, a restart level with reality) is topped
+  up to it the same way.  The real battery pays its own top-up through the
+  ledger: the take above, and its recharges below the minimum (or, within
+  ``standby_w``, the draw counted as household load in both houses), so
+  both houses resting at their minimum cost the same.
 * What the real battery's SoC readings show beyond that model (``Ledger.
   drift_kwh``: losses above the modelled efficiency, a SoC the device
   corrects, the top of a calibration charge that stores nothing) is in
@@ -238,9 +253,9 @@ own average cost would price the next refill at whatever its remainder
 happened to cost).  None of this is booked.
 
 A resync never hands the uncontrolled battery energy it could still use: at
-the empty limit it is not raised above its minimum (nor above the real
-battery), at the full limit it is not lowered below its maximum (nor below the
-real battery).  A real battery resting a percent inside the band (a Zendure
+the empty limit it is set to the lower of the two batteries, but never below
+its minimum (where it rests anyway); at the full limit it is not lowered below
+its maximum (nor below the real battery).  A real battery resting a percent inside the band (a Zendure
 that stops at 6 % with a 5 % minimum) would otherwise refill the uncontrolled
 one for free each time it has run down to its minimum, and the uncontrolled
 house would discharge all night from a battery that never empties.
@@ -268,7 +283,7 @@ from .thermal_model import ThermalModel, device_mode
 
 STATE_VERSION = 2
 
-BASELINE_VERSION = 11
+BASELINE_VERSION = 12
 """Version of what the uncontrolled house does.  Slots recorded with an older
 one are recomputed from the history where it reaches (``savings_rebuild``):
 1 = every device on its own logic, baseline per device (#170);
@@ -295,7 +310,10 @@ one are recomputed from the history where it reaches (``savings_rebuild``):
     car no plan valued (no driving habits, a guest) is worth what charging
     later costs;
 11 = battery wear counts only the share of capacity lost over the rated
-    cycles (``capacity_left_pct``), not the whole purchase price."""
+    cycles (``capacity_left_pct``), not the whole purchase price;
+12 = an uncontrolled battery rests at its minimum SoC and buys its
+    self-consumption there (PV surplus first, else the grid at that moment's
+    price) instead of draining below it to empty for free."""
 
 # Live samples further apart than this are not bridged: the time in between
 # is left out of both houses instead of being priced with a stale reading.
@@ -356,6 +374,16 @@ def slot_start(ts: datetime, step_minutes: int) -> datetime:
     minutes = ts.hour * 60 + ts.minute
     floored = minutes - minutes % step_minutes
     return ts.replace(hour=floored // 60, minute=floored % 60, second=0, microsecond=0)
+
+
+def _floor(sc: StorageConstraints) -> float:
+    """Stored kWh of a battery at its minimum SoC."""
+    return sc.capacity_kwh * sc.min_soc_pct / 100.0
+
+
+def _self_loss(sc: StorageConstraints, hours: float) -> float:
+    """Stored kWh a battery's constant self-consumption takes over *hours*."""
+    return max(0.0, sc.self_consumption_w) / 1000.0 * hours
 
 
 # ---------------------------------------------------------------------------
@@ -817,6 +845,8 @@ def _house_costs(
     ev_kwh: Mapping[str, float],
     hours: float = 0.0,
     churn_kwh: float = 0.0,
+    topup_kwh: Mapping[str, float] | None = None,
+    spent_kwh: Mapping[str, float] | None = None,
 ) -> _HouseResult:
     """Bill and ledger-based cost of one house for one interval of *hours*
     (the time a battery's fixed conversion loss runs).
@@ -839,11 +869,22 @@ def _house_costs(
         regulating battery's meter swinging around zero): bought at the import
         price, the fed-in part worth what surplus is worth at this moment.
 
+    topup_kwh:
+        AC energy per battery that tops it up at its minimum: a charge priced
+        like any other, without the fixed conversion loss (a steady draw
+        stands for recharges the device makes now and then).
+    spent_kwh:
+        Stored kWh per battery of what it charged this interval that its
+        self-consumption uses up at once: their share of the charge's cost
+        and wear is a cost of this interval instead of going into the ledger.
+
     Battery energy covers the household first, then the cars.  Charging
     (batteries, and cars beyond what batteries cover) is priced at its
     marginal effect on the bill.
     """
-    charged = sum(charge_kwh.values())
+    topup_kwh = topup_kwh or {}
+    spent_kwh = spent_kwh or {}
+    charged = sum(charge_kwh.values()) + sum(topup_kwh.values())
     discharged = sum(discharge_kwh.values())
     ev_total = sum(ev_kwh.values())
     net = household_kwh + charged - discharged + ev_total
@@ -874,11 +915,24 @@ def _house_costs(
     marginal = (
         bill - settle(net - flex, secondary, import_price, export_price) if flex > 1e-12 else 0.0
     )
-    for device_id, kwh in charge_kwh.items():
+    spent_cost = spent_wear = 0.0
+    for device_id in {*charge_kwh, *topup_kwh}:
+        kwh = charge_kwh.get(device_id, 0.0) + topup_kwh.get(device_id, 0.0)
         if kwh > 0:
             sc = batteries[device_id]
-            stored = sc.stored_from_ac_kwh(kwh, hours)
-            ledgers[device_id].add(stored, marginal * kwh / flex, stored * sc.degradation_cost_per_kwh)
+            stored = (
+                sc.stored_from_ac_kwh(charge_kwh.get(device_id, 0.0), hours)
+                + max(0.0, topup_kwh.get(device_id, 0.0)) * sc.charge_efficiency
+            )
+            cost = marginal * kwh / flex
+            wear = stored * sc.degradation_cost_per_kwh
+            used = min(stored, spent_kwh.get(device_id, 0.0))
+            if used > 0:
+                part = used / stored
+                spent_cost += (cost + wear) * part
+                spent_wear += wear * part
+                cost, wear, stored = cost * (1 - part), wear * (1 - part), stored - used
+            ledgers[device_id].add(stored, cost, wear)
     ev_cost = {
         device_id: (
             (marginal * ev_grid / flex if flex > 1e-12 else 0.0) + ev_battery_cost
@@ -886,8 +940,11 @@ def _house_costs(
         for device_id, kwh in ev_kwh.items()
         if ev_total > 0
     }
-    cost = bill - marginal + (used_cost - ev_battery_cost) + churn_cost
-    return _HouseResult(bill=bill + churn_cost, cost=cost, ev_cost=ev_cost, net_kwh=net, wear=used_wear)
+    cost = bill - marginal + (used_cost - ev_battery_cost) + churn_cost + spent_cost
+    return _HouseResult(
+        bill=bill + churn_cost, cost=cost, ev_cost=ev_cost, net_kwh=net,
+        wear=used_wear + spent_wear,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1323,17 +1380,19 @@ class SavingsTracker:
         # ── Uncontrolled house: simulated flows ───────────────────────────
         self._update_sessions(sample, previous)
         u_dev = self._step_devices(sample, previous, hours)
-        u_charge, u_discharge, u_ev, u_churn = self._simulate(
+        u_charge, u_discharge, u_ev, u_churn, u_topup, u_spent = self._simulate(
             sample, household, forced, hours, extra_load=sum(u_dev.values()),
             mirrored=mirrored,
         )
         unc = _house_costs(
             household, secondary, *prices, self._batteries, self.state.unc,
             u_charge, u_discharge, {**u_ev, **{_dev(d): e for d, e in u_dev.items()}},
-            hours, churn_kwh=u_churn,
+            hours, churn_kwh=u_churn, topup_kwh=u_topup, spent_kwh=u_spent,
         )
-        for res, ledgers in ((real, self.state.real), (unc, self.state.unc)):
-            cost, wear = self._self_consume(ledgers, hours)
+        for res, ledgers, paid in (
+            (real, self.state.real, {}), (unc, self.state.unc, u_spent),
+        ):
+            cost, wear = self._self_consume(ledgers, hours, paid)
             res.cost += cost
             res.wear += wear
         slot.real_wear += real.wear
@@ -1429,7 +1488,9 @@ class SavingsTracker:
         slot.uncontrolled_cost += unc.cost + ev_unc_booked + dev_unc_booked
         slot.ev_saving += ev_unc_booked - ev_real_booked
         slot.real_battery_kwh += sum(charge.values()) - sum(discharge.values())
-        slot.uncontrolled_battery_kwh += sum(u_charge.values()) - sum(u_discharge.values())
+        slot.uncontrolled_battery_kwh += (
+            sum(u_charge.values()) + sum(u_topup.values()) - sum(u_discharge.values())
+        )
         slot.real_ev_kwh += sum(real_ev.values())
         slot.uncontrolled_ev_kwh += sum(u_ev.values())
 
@@ -1479,17 +1540,23 @@ class SavingsTracker:
             band = sc.capacity_kwh * DRIFT_BAND_PCT / 100.0 if sc is not None else float("inf")
             led.follow(stored, band)
 
-    def _self_consume(self, ledgers: Mapping[str, Ledger], hours: float) -> tuple[float, float]:
+    def _self_consume(
+        self, ledgers: Mapping[str, Ledger], hours: float, paid: Mapping[str, float]
+    ) -> tuple[float, float]:
         """Take the batteries' constant self-consumption out of *ledgers*;
         return what those kWh cost (average cost), a cost of this interval,
         and the part of it that is wear.
         In the real house the SoC readings show the same loss, so the ledger
-        is ahead of the reading by it and ``_sync_real`` finds no drift."""
+        is ahead of the reading by it and ``_sync_real`` finds no drift.
+
+        *paid*: stored kWh per battery already paid for by this interval's
+        charge (an uncontrolled battery resting at its minimum), not taken."""
         cost = wear = 0.0
         for device_id, led in ledgers.items():
             sc = self._batteries.get(device_id)
             if sc is not None and sc.self_consumption_w > 0:
-                c, w = led.take_split(min(led.stored_kwh, sc.self_consumption_w / 1000.0 * hours))
+                loss = max(0.0, _self_loss(sc, hours) - paid.get(device_id, 0.0))
+                c, w = led.take_split(min(led.stored_kwh, loss))
                 cost += c
                 wear += w
         return cost, wear
@@ -1607,9 +1674,15 @@ class SavingsTracker:
         hours: float,
         extra_load: float = 0.0,
         mirrored: Mapping[str, float] | None = None,
-    ) -> tuple[dict[str, float], dict[str, float], dict[str, float], float]:
-        """Flows of the uncontrolled house for one interval (AC kWh), and the
-        energy bought and fed in at the same time by regulating batteries.
+    ) -> tuple[
+        dict[str, float], dict[str, float], dict[str, float], float,
+        dict[str, float], dict[str, float],
+    ]:
+        """Flows of the uncontrolled house for one interval (AC kWh), the
+        energy bought and fed in at the same time by regulating batteries,
+        and per battery resting at its minimum its top-up (AC kWh from the
+        grid) and the stored kWh of its self-consumption this interval's
+        charge pays for (``_house_costs``' *topup_kwh* / *spent_kwh*).
 
         *extra_load*: energy of the uncontrolled threshold devices — ordinary
         load, covered by PV before the batteries charge.
@@ -1645,6 +1718,17 @@ class SavingsTracker:
             soc = led[device_id].stored_kwh / sc.capacity_kwh * 100.0 if sc.capacity_kwh > 0 else None
             return max(0.0, sc.charge_limit_kw(soc) * hours - charge.get(device_id, 0.0))
 
+        def short(device_id: str) -> float:
+            """Stored kWh the battery lacks to end this interval at its minimum
+            after its self-consumption (> 0: it rests at its minimum)."""
+            sc = self._batteries[device_id]
+            return _floor(sc) + _self_loss(sc, hours) - led[device_id].stored_kwh
+
+        def usable(device_id: str) -> float:
+            """Stored kWh it can give and still cover its self-consumption
+            above its minimum."""
+            return max(0.0, -short(device_id))
+
         # A recharge below min SoC and a charge the device does on its own
         # (calibration) happen in both houses.
         for device_id, kwh in forced.items():
@@ -1652,6 +1736,11 @@ class SavingsTracker:
                 # The device's own charge draws the same from the grid with a
                 # full battery (``tick`` drops what does not fit).
                 take = kwh if device_id in sample.forced_charge else min(kwh, room(device_id))
+                lacks = short(device_id)
+                if device_id not in sample.forced_charge and lacks > 1e-12:
+                    # Resting at its minimum it tops itself up anyway: the
+                    # real battery's recharge is not bought a second time.
+                    take = min(take, self._batteries[device_id].ac_for_stored_kwh(lacks, hours))
                 charge[device_id] = charge.get(device_id, 0.0) + take
         # A battery under a self-test does what the real one does: a charge
         # is drawn the same (what does not fit is dropped after the
@@ -1664,8 +1753,7 @@ class SavingsTracker:
                 charge[device_id] = charge.get(device_id, 0.0) + kwh
             elif kwh < 0:
                 sc = self._batteries[device_id]
-                usable = max(0.0, led[device_id].stored_kwh - sc.capacity_kwh * sc.min_soc_pct / 100.0)
-                give = min(-kwh, sc.ac_from_stored_kwh(usable, hours))
+                give = min(-kwh, sc.ac_from_stored_kwh(usable(device_id), hours))
                 if give > 0:
                     discharge[device_id] = give
                     mirrored_out += give
@@ -1765,14 +1853,16 @@ class SavingsTracker:
             want = deficit + (behind if sc.own_meter == "grid_connection" else 0.0)
             if want <= 1e-12:
                 continue
-            usable = max(0.0, led[device_id].stored_kwh - sc.capacity_kwh * sc.min_soc_pct / 100.0)
             # Regulating, it leaves part of the load at the meter (or gives a
             # little more than the load, which is then fed in).
             net, both = left_at_meter(
                 sc.regulation.discharge_import_w, sc.regulation.discharge_export_w)
             wanted = max(0.0, want - net)
             soc = led[device_id].stored_kwh / sc.capacity_kwh * 100.0 if sc.capacity_kwh > 0 else None
-            give = min(wanted, sc.discharge_limit_kw(soc) * hours, sc.ac_from_stored_kwh(usable, hours))
+            give = min(
+                wanted, sc.discharge_limit_kw(soc) * hours,
+                sc.ac_from_stored_kwh(usable(device_id), hours),
+            )
             if give > 0 and give >= wanted - 1e-12:
                 churn += min(both, give)
             if give > 0:
@@ -1780,7 +1870,27 @@ class SavingsTracker:
                 for_zone = min(give, deficit)
                 deficit -= for_zone
                 behind = max(0.0, behind - (give - for_zone))
-        return charge, discharge, ev_kwh, churn
+
+        # A battery resting at its minimum covers its self-consumption as the
+        # device does: with what it charged this interval (PV surplus, its own
+        # recharge), the rest as a steady draw from the grid.  Last, so no
+        # other battery discharges for it.  Never above its minimum.
+        topup: dict[str, float] = {}
+        spent: dict[str, float] = {}
+        for device_id, sc in self._batteries.items():
+            if device_id not in led:
+                continue
+            lacks = short(device_id)
+            if lacks <= 1e-12:
+                continue
+            # Discharged nothing (nothing usable); what it charged counts.
+            gained = sc.stored_from_ac_kwh(charge.get(device_id, 0.0), hours)
+            if lacks - gained > 1e-12 and sc.charge_efficiency > 0:
+                topup[device_id] = (lacks - gained) / sc.charge_efficiency
+            # The part of the self-consumption below the minimum is paid by
+            # this interval's charge, not from the ledger at its old cost.
+            spent[device_id] = min(_self_loss(sc, hours), lacks)
+        return charge, discharge, ev_kwh, churn, topup, spent
 
     def _step_devices(
         self, sample: LiveSample, previous: datetime, hours: float
@@ -1902,8 +2012,9 @@ class SavingsTracker:
         other house must not be handed energy the real battery is just storing.
 
         The uncontrolled battery keeps what it could still use: near empty it
-        is not lifted above its minimum, near full not lowered below its
-        maximum (see the module docstring, *Housekeeping*).
+        goes to the lower of the two, but not below its minimum, where it
+        rests; near full it is not lowered below its maximum (see the module
+        docstring, *Housekeeping*).
         """
         for device_id, sc in self._batteries.items():
             real, unc = self.state.real.get(device_id), self.state.unc.get(device_id)
@@ -1916,7 +2027,7 @@ class SavingsTracker:
             if device_id in active:
                 continue
             if real.stored_kwh <= low and unc.stored_kwh <= low:
-                unc.match(real, min(real.stored_kwh, max(unc.stored_kwh, floor)))
+                unc.match(real, max(floor, min(real.stored_kwh, unc.stored_kwh)))
             elif real.stored_kwh >= high and unc.stored_kwh >= high:
                 unc.match(real, max(real.stored_kwh, min(unc.stored_kwh, ceiling)))
             else:
