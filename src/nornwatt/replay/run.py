@@ -30,6 +30,7 @@ how much (``baseline`` in the result).
 
 from __future__ import annotations
 
+import bisect
 import dataclasses
 import time
 from collections.abc import Callable, Iterable, Mapping
@@ -43,6 +44,7 @@ from ..core.models import (
     ControlIntent,
     DeviceState,
     EnergyPlan,
+    ForecastPoint,
     ForecastQuantity,
     StorageConstraints,
 )
@@ -77,11 +79,13 @@ class Overrides:
     step_minutes: int | None = None
     precision: float | None = None
     horizon: timedelta | None = None
-    #: The outlook after the horizon (#110): at most this long (zero = none),
-    #: its step and how far it plans towards the upper edge of the price band.
+    #: The outlook after the horizon (#110): at most this long (zero = none)
+    #: and its step.
     outlook: timedelta | None = None
     outlook_step_minutes: int | None = None
-    outlook_price_margin: float | None = None
+    #: Share (0 … 1) of an estimated price's range a battery's grid trade is
+    #: counted with; None = as recorded (0 for plans recorded before it).
+    estimated_price_caution: float | None = None
     #: The solver's absolute gap floor (€); None = the optimizer's default.
     gap_abs_eur: float | None = None
     storage: dict[str, StorageConstraints] = field(default_factory=dict)
@@ -97,9 +101,9 @@ class Overrides:
                 site.get("precision", 0.5)),
             outlook_step_minutes=self.outlook_step_minutes or int(
                 site.get("outlook_step_minutes") or 60),
-            outlook_price_margin=self.outlook_price_margin
-            if self.outlook_price_margin is not None
-            else float(site.get("outlook_price_margin") or 0.0),
+            estimated_price_caution=self.estimated_price_caution
+            if self.estimated_price_caution is not None
+            else float(site.get("estimated_price_caution") or 0.0),
             **({"gap_abs_eur": self.gap_abs_eur} if self.gap_abs_eur is not None else {}),
         )
 
@@ -117,9 +121,27 @@ class Overrides:
                 changes["outlook"] = timedelta(0)   # the outlook follows the recorded horizon
         if self.outlook is not None and "outlook" not in changes:
             changes["outlook"] = min(context.outlook, self.outlook)
+        if context.price_high and not context.price_low:
+            changes["price_low"] = _mirrored_low(context)
         if changes:
             context = dataclasses.replace(context, **changes)
         return self.transform(context) if self.transform is not None else context
+
+
+def _mirrored_low(context: OptimizationContext) -> list[ForecastPoint]:
+    """The lower edge of the estimated prices' range for a plan recorded
+    before it was recorded (only the upper edge, and only with an outlook):
+    the upper edge mirrored at the estimate, at least 0 below it."""
+    base = sorted(context.forecasts.get(ForecastQuantity.PRICE, []), key=lambda p: p.timestamp)
+    starts = [p.timestamp for p in base]
+    out: list[ForecastPoint] = []
+    for p in context.price_high:
+        i = bisect.bisect_right(starts, p.timestamp) - 1
+        if i < 0:
+            continue
+        est = float(base[i].value)
+        out.append(ForecastPoint(timestamp=p.timestamp, value=est - max(0.0, p.value - est)))
+    return out
 
 
 class _AnySecret:
@@ -153,8 +175,8 @@ def load_overrides(path: Path | str) -> Overrides:
         outlook=timedelta(hours=float(opt["outlook_hours"])) if "outlook_hours" in opt else None,
         outlook_step_minutes=(
             int(opt["outlook_step_minutes"]) if "outlook_step_minutes" in opt else None),
-        outlook_price_margin=(
-            float(opt["outlook_price_margin"]) if "outlook_price_margin" in opt else None),
+        estimated_price_caution=(
+            float(opt["estimated_price_caution"]) if "estimated_price_caution" in opt else None),
         storage={sc.device_id: sc for sc in composition.storage_constraints},
         threshold={tc.device_id: tc for tc in composition.threshold_constraints},
         source=str(path),

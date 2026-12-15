@@ -181,13 +181,21 @@ SECTION_SCHEMAS: dict[str, SectionSchema] = {
                     label="Outlook slot length (min)",
                     description="Length of one step of the outlook, a multiple of the slot "
                                 "length"),
-                "outlook_price_margin": ParamSpec(
+                "estimated_price_caution": ParamSpec(
                     float, minimum=0, maximum=1, default=0.0, advanced=True,
                     label="Caution with estimated prices",
-                    description="Which price the outlook plans with: 0 is the estimate, 1 "
-                                "the upper edge of its range. Above 0 the plan buys "
-                                "earlier rather than wait for a cheaper day that is only "
-                                "estimated"),
+                    description="How far a battery's purchase from the grid must still pay when "
+                                "the prices it rests on are only estimated, as a share of the "
+                                "estimate's range: charging at an estimated price counts that "
+                                "share of the way up to the range's upper edge, using the "
+                                "bought energy at an estimated price that share of the way "
+                                "down to its lower edge. 1 plans a purchase only if it pays at "
+                                "both edges; 0 trusts the estimate. Energy the battery already "
+                                "holds or stores from PV is used at the estimate. Published "
+                                "prices, cars and heating are not affected"),
+                "outlook_price_margin": ParamSpec(
+                    float, legacy=True,
+                    description="No longer used: replaced by estimated_price_caution"),
                 "algorithm": ParamSpec(str, legacy=True, description="Only 'milp' exists; not used"),
             },
         ),

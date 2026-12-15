@@ -129,11 +129,15 @@ uv run nornwatt replay plans bundle-encrypted.zip -i support-identity.txt --from
   needed). **Other code**: run the command from another checkout.
   `--json FILE` writes everything.
 * **The outlook (#110)** is recorded with each plan: how far it reached, the
-  estimated prices and their upper edge, and the forecasts of those days.
-  `--outlook-hours 0` makes the plans without it (as before #110),
-  `--outlook-hours 48` with at most two days of it, and
-  `--outlook-price-margin 0.5` plans it halfway towards the upper edge of the
-  estimated prices' range. `simulate` with and without the outlook over the
+  estimated prices and the edges of their range, and the forecasts of those
+  days. `--outlook-hours 0` makes the plans without it (as before #110), and
+  `--outlook-hours 48` with at most two days of it.
+* **Caution with estimated prices**: `--estimated-price-caution 1` counts a
+  battery's grid charging at an estimated price at the upper edge of its range,
+  and grid-bought energy used at an estimated price at the lower edge (0 = the
+  estimate, as plans recorded before the setting). Plans recorded before the
+  lower edge was recorded have only the upper one (and only with an outlook);
+  the replay mirrors it at the estimate. `simulate` with and without the outlook over the
   same weeks shows what it is worth for the batteries; cars do what they did,
   so what the outlook changes for a car is only seen in `plans`.
 

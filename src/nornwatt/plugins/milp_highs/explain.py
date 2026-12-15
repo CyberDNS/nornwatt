@@ -54,6 +54,7 @@ CONSTRAINT_LABELS: dict[str, str] = {
     "house_load": "house load (feed-in pays too little)",
     "conversion_loss": "inverter loss at low power",
     "trade_margin": "minimum gain for a battery trade",
+    "price_caution": "caution with estimated prices",
     "grid_limit": "grid connection limit",
     "power_charge": "power charge",
     "ev_deadline": "charge deadline",
@@ -190,6 +191,11 @@ class ExplainInputs:
     terminal_value: dict[str, float]
     mandatory_overlap_h: dict[tuple[str, int], float]
     """Per (ev device_id, slot): hours of the forced phase-2 window."""
+    price_up: list[float] | None = None
+    """Per slot: what a battery's grid charging was counted above the import
+    price (the caution with an estimated price, €/kWh); None = no caution."""
+    price_down: list[float] | None = None
+    """Per slot: what grid-bought energy used there was counted below it."""
 
 
 def explain(duals: dict[str, float], inp: ExplainInputs) -> PlanExplanation:
@@ -264,7 +270,10 @@ def _explain_battery(sc, inp: ExplainInputs, duals, marginal, imports, zone_impo
         """€/kWh one discharged AC kWh is worth in slot *s*."""
         return inp.export_prices[s] if exports[s] > _EPS_WH else inp.prices[s]
 
-    def next_use(t: int) -> tuple[str, float]:
+    up = inp.price_up or [0.0] * n
+    down = inp.price_down or [0.0] * n
+
+    def next_use(t: int, bought: bool = False) -> tuple[str, float]:
         """Where energy stored in slot *t* goes: ("from 18:00 (€0.41/kWh)",
         €/kWh per AC kWh discharged) — the next discharge block, its prices
         weighted by the energy discharged — or, when nothing is discharged
@@ -291,7 +300,15 @@ def _explain_battery(sc, inp: ExplainInputs, duals, marginal, imports, zone_impo
         while block[-1] + 1 < n and d[block[-1] + 1] > _EPS_WH:
             block.append(block[-1] + 1)
         price = sum(use_value(k) * d[k] for k in block) / sum(d[k] for k in block)
-        return f"from {_when(inp.slot_starts[s], inp.slot_starts[t])} ({_eur(price)}/kWh)", price
+        when = _when(inp.slot_starts[s], inp.slot_starts[t])
+        # Energy bought from the grid is counted at the lower edge where the
+        # price it replaces is an estimate.
+        counted = price - sum(down[k] * d[k] for k in block) / sum(d[k] for k in block)
+        if bought and price - counted > 0.005:
+            where = (f"from {when} ({_eur(price)}/kWh estimated, counted at {_eur(counted)}/kWh, "
+                     "the lower edge of its range)")
+            return where, counted
+        return f"from {when} ({_eur(price)}/kWh)", price
 
     def next_charge(t: int) -> str:
         s = next((s for s in range(t + 1, n) if c[s] > _EPS_WH), None)
@@ -299,11 +316,17 @@ def _explain_battery(sc, inp: ExplainInputs, duals, marginal, imports, zone_impo
 
     # The highest price the site pays for grid energy after each slot: what
     # a kWh stored there could save at best (for the planning margin's reason).
+    # Also as counted by the caution with estimated prices (the lower edge
+    # where the price is an estimate).
     best_later: list[float | None] = [None] * n
+    best_later_counted: list[float | None] = [None] * n
     for t in range(n - 2, -1, -1):
-        here = inp.prices[t + 1] if imports[t + 1] > _EPS_WH else None
-        later = best_later[t + 1]
-        best_later[t] = here if later is None else (later if here is None else max(here, later))
+        bought = imports[t + 1] > _EPS_WH
+        for best, here in ((best_later, inp.prices[t + 1]),
+                           (best_later_counted, inp.prices[t + 1] - down[t + 1])):
+            later = best[t + 1]
+            here = here if bought else None
+            best[t] = here if later is None else (later if here is None else max(here, later))
 
     for t in range(n):
         dur = inp.dur_h[t]
@@ -331,12 +354,19 @@ def _explain_battery(sc, inp: ExplainInputs, duals, marginal, imports, zone_impo
                 binding.append("no_grid_charge")
                 details["no_grid_charge"] = "PV surplus only (no grid charging)"
             binding += site_binding(t)
-            where, later = next_use(t)
-            if not sc.no_grid_charge and zone_imports[t] > _EPS_WH:
+            grid = not sc.no_grid_charge and zone_imports[t] > _EPS_WH
+            where, later = next_use(t, bought=grid)
+            if grid:
                 # One AC kWh now: costs μ plus wear on η_c kWh stored, and
-                # returns η_c·η_d kWh when used.
-                gain = eta_c * f_c * (eta_d * later - wear) - mu
-                text = f"Charging from grid at {_eur(mu)}/kWh for use {where}"
+                # returns η_c·η_d kWh when used.  At an estimated price the
+                # plan counted the upper edge of its range.
+                buy = mu + up[t]
+                gain = eta_c * f_c * (eta_d * later - wear) - buy
+                text = f"Charging from grid at {_eur(mu)}/kWh"
+                if up[t] > 0.005:
+                    text += (f" (estimated, counted at {_eur(buy)}/kWh, the upper edge of "
+                             "its range)")
+                text += f" for use {where}"
                 text += f": gain {_eur(gain)}/kWh after losses and wear." if gain > 0.005 else "."
             elif exports[t] > _EPS_WH or mu <= inp.export_prices[t] + 0.005:
                 text = (
@@ -383,6 +413,11 @@ def _explain_battery(sc, inp: ExplainInputs, duals, marginal, imports, zone_impo
                     f"{worth}."
                 )
             binding += site_binding(t)
+        elif caution_reason := _caution_reason(
+            sc, mu if zone_imports[t] > _EPS_WH else inp.prices[t], up[t], best_later[t],
+            best_later_counted[t], f_c, exports[t], at_max):
+            binding.append("price_caution")
+            text = caution_reason
         elif margin_reason := _margin_reason(
             sc, mu if zone_imports[t] > _EPS_WH else inp.prices[t], best_later[t], f_c,
             exports[t], at_max):
@@ -428,7 +463,7 @@ def _explain_battery(sc, inp: ExplainInputs, duals, marginal, imports, zone_impo
         out.reasons[(b, t)] = SlotReason(
             reason=text + _limited(binding, details)
             if binding and not text.startswith("Idle")
-            and binding not in (["conversion_loss"], ["trade_margin"])
+            and binding not in (["conversion_loss"], ["trade_margin"], ["price_caution"])
             else text,
             binding=binding,
             energy_value=round(val_t, 4),
@@ -458,6 +493,43 @@ def _margin_reason(sc, buy: float, best_later: float | None, f_c: float, export_
         f"Not charging from grid at {_eur(buy)}/kWh: it would gain only €{gain:.3f}/kWh "
         f"stored after losses and wear, less than the €{margin:.3f}/kWh a battery trade "
         "must earn before it is planned."
+    )
+
+
+def _caution_reason(sc, buy: float, up: float, best_later: float | None,
+                    best_later_counted: float | None, f_c: float, export_wh: float,
+                    at_max: bool) -> str | None:
+    """The reason for an idle slot when the caution with estimated prices is
+    what keeps the battery from charging from the grid: at the estimates a
+    kWh bought here would clear the planning margin, but not with the
+    purchase counted at the upper edge of its range (*up* above *buy*) and
+    the later use at the lower edge (*best_later_counted*)."""
+    if (sc.no_grid_charge or at_max or export_wh > _EPS_WH
+            or best_later is None or best_later_counted is None):
+        return None
+    eta = sc.charge_efficiency * f_c
+    if eta <= 0 or (up <= 0.0005 and best_later - best_later_counted <= 0.0005):
+        return None
+    margin = sc.planning_margin_per_kwh
+    eta_d = sc.discharge_efficiency
+    wear = sc.degradation_cost_per_kwh
+    gain = best_later * eta_d - buy / eta - wear
+    counted = best_later_counted * eta_d - (buy + up) / eta - wear
+    if gain <= margin + 0.0005 or counted >= margin - 0.0005:
+        return None
+    parts = []
+    if up > 0.0005:
+        parts.append(f"buying here counted at its upper edge {_eur(buy + up)}/kWh")
+    if best_later - best_later_counted > 0.0005:
+        parts.append(f"the later price of up to {_eur(best_later)}/kWh counted at its lower "
+                     f"edge {_eur(best_later_counted)}/kWh")
+    result = (f"would gain only €{counted:.3f}/kWh" if counted > 0.0005
+              else f"would lose €{max(-counted, 0.0):.3f}/kWh")
+    return (
+        f"Not charging from grid at {_eur(buy)}/kWh: the trade pays only if the estimated "
+        f"prices are right ({' and '.join(parts)}). A kWh stored {result} after losses and wear "
+        f"at the edges of the range, against €{gain:.3f}/kWh at the estimates"
+        + (f"; a battery trade must earn €{margin:.3f}/kWh." if margin > 0 else ".")
     )
 
 

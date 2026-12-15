@@ -101,6 +101,22 @@ step) pays the battery's planning margin (``planning_margin_per_kwh``) per
 stored kWh on top of wear, so a grid trade is only planned when its expected
 gain clears it.  The margin is a hurdle of the plan, never a booked cost.
 
+Estimated prices
+----------------
+A price the forecast estimates (one with a range, ``context.price_low`` /
+``price_high``) is planned with caution (``estimated_price_caution``, a share
+of the range): a battery charging from the grid (the grid share, as for the
+margin) at an estimated price pays the distance to the upper edge on top,
+and energy bought from the grid within the plan that is used at an estimated
+price is worth the distance to the lower edge less.  Energy the battery holds
+at the start, or stores from PV surplus, is used at the estimate: each
+battery keeps a second account of the grid-bought energy it holds
+(``eg``), and only what it takes from that account (``dg``) is counted at
+the lower edge.  A grid purchase is planned only if it still pays when the
+estimated prices move against it at both ends.  Like the margin, this only
+steers the plan: nothing books these edges, and the end value of stored
+energy stays as above.
+
 Output
 ------
 An ``EnergyPlan`` whose ``intents`` contain one ``ControlIntent`` per
@@ -115,6 +131,7 @@ An ``EnergyPlan`` whose ``intents`` contain one ``ControlIntent`` per
 from __future__ import annotations
 
 import asyncio
+import bisect
 import logging
 import time
 from collections.abc import Iterator
@@ -270,11 +287,10 @@ class MilpHigsOptimizer:
     outlook_step_minutes:
         Step length of the outlook (``context.outlook``), rounded to a
         multiple of ``step_minutes``.
-    outlook_price_margin:
-        Share (0 … 1) of the way from an estimated price to the upper edge of
-        its band (``context.price_high``) that the outlook plans with.  0 =
-        the estimate itself; above it, buying later looks more expensive, so
-        the plan buys earlier and keeps more stored energy.
+    estimated_price_caution:
+        Share (0 … 1) of an estimated price's range a battery's grid trade is
+        counted with (see "Estimated prices" in the module docstring).  0 =
+        the estimate itself.
     """
 
     def __init__(
@@ -282,7 +298,7 @@ class MilpHigsOptimizer:
         step_minutes: int = 60,
         precision: float = 0.5,
         outlook_step_minutes: int = 60,
-        outlook_price_margin: float = 0.0,
+        estimated_price_caution: float = 0.0,
         gap_abs_eur: float = _GAP_ABS_EUR,
         polish: bool = True,
         relax_direction: bool = True,
@@ -296,7 +312,7 @@ class MilpHigsOptimizer:
         self._precision = min(max(float(precision), 0.0), 1.0)
         # An outlook step is a whole number of plan steps (it takes their mean).
         self._outlook_step_min = max(1, round(outlook_step_minutes / step_minutes)) * step_minutes
-        self._outlook_margin = min(max(float(outlook_price_margin), 0.0), 1.0)
+        self._price_caution = min(max(float(estimated_price_caution), 0.0), 1.0)
         # The last plan's on/off decisions (warm start of the next solve):
         # the devices it was made for and the value per (kind, device, slot).
         self._last_binaries: tuple[tuple, dict[tuple[str, str, datetime], float]] | None = None
@@ -348,12 +364,19 @@ class MilpHigsOptimizer:
         # ── Prices ────────────────────────────────────────────────────
         prices = await self._resolve_prices(context, timestamps, samples, span)
         export_prices = await self._resolve_export_prices(context, timestamps, samples, span)
-        if self._outlook_margin > 0 and context.price_high and n_steps > n_fine:
-            # Estimated prices of the outlook, moved towards the upper edge
-            # of their band.
-            high = series(context.price_high)
-            for t in range(n_fine, n_steps):
-                prices[t] += self._outlook_margin * max(0.0, high[t] - prices[t])
+        # Caution with estimated prices: per slot, the share of the distance
+        # from the estimate up to its range's upper edge (charging from the
+        # grid) and down to its lower edge (grid-bought energy used).
+        price_caution: tuple[list[float], list[float]] | None = None
+        if self._price_caution > 0 and (context.price_low or context.price_high):
+            base = context.forecasts.get(ForecastQuantity.PRICE, [])
+            up = _edge_distance(context.price_high, base, timestamps, samples, step_td, +1)
+            down = _edge_distance(context.price_low, base, timestamps, samples, step_td, -1)
+            if any(up) or any(down):
+                price_caution = (
+                    [self._price_caution * x for x in up],
+                    [self._price_caution * x for x in down],
+                )
 
         # ── Net load (kWh per step) ────────────────────────────────────
         # net_load > 0  → home consumes from grid
@@ -534,6 +557,7 @@ class MilpHigsOptimizer:
                     and st.forced_charge_w is not None and st.forced_charge_w > 0
                 },
                 relax_direction=self._relax_direction,
+                price_caution=price_caution,
             )
             stats = _model_stats(prob)
             stats.steps = n_steps
@@ -842,6 +866,8 @@ class MilpHigsOptimizer:
                 prices=prices,
                 export_prices=export_prices,
                 terminal_value=terminal_value_basis,
+                price_up=price_caution[0] if price_caution else None,
+                price_down=price_caution[1] if price_caution else None,
                 mandatory_overlap_h={
                     (goal.device_id, t): h
                     for goal in ev_goals
@@ -941,6 +967,7 @@ class MilpHigsOptimizer:
         tail_from: int | None = None,
         forced_charge_w: dict[str, float] | None = None,
         relax_direction: bool = False,
+        price_caution: tuple[list[float], list[float]] | None = None,
     ) -> tuple[pulp.LpProblem, dict]:
         """Construct the PuLP problem and return (problem, variables dict).
 
@@ -984,6 +1011,11 @@ class MilpHigsOptimizer:
             are coarse: a car's charger minimum and a threshold device's
             on/off decision are not modelled (continuous), and neither are
             minimum run and off times.
+        price_caution:
+            Per slot ``(up, down)`` in €/kWh: what a battery's grid charging
+            pays on top of the import price, and what grid-bought energy
+            used in the slot is worth less (see "Estimated prices" in the
+            module docstring).  None = no caution.
         """
         prob = pulp.LpProblem("energy_cost_optimizer", pulp.LpMinimize)
         T = range(n_steps)
@@ -1290,36 +1322,79 @@ class MilpHigsOptimizer:
         # over the batteries that may charge from the grid (a PV-only
         # battery charges from the surplus by its own constraint).  The
         # solver puts the grid share where the margin is lowest.
-        margin_cost = 0
+        # The same grid share carries the upper edge of an estimated price
+        # (price_caution, see the module docstring).
+        up, down = price_caution if price_caution is not None else ([0.0] * n_steps, [0.0] * n_steps)
         grid_charge_ids = [sc for sc in batteries if not sc.no_grid_charge]
-        if any(sc.planning_margin_per_kwh > 0 for sc in grid_charge_ids):
-            margin_terms = []
+        margin_ids = [sc for sc in grid_charge_ids if sc.planning_margin_per_kwh > 0]
+        caution = bool(grid_charge_ids) and (any(x > 0 for x in up) or any(x > 0 for x in down))
+        # Per (battery, step): the energy it charges from the grid (Wh, AC).
+        grid_share: dict[tuple[str, int], Any] = {}
+        if margin_ids or caution:
             for t in T:
                 surplus_wh = max(0.0, -site_net_load_wh[t])
                 if sum(bat_max_charge_w[sc.device_id] for sc in batteries) * dur[t] <= surplus_wh:
                     continue   # the surplus covers any charging: no grid share
                 if surplus_wh <= 0.0:
                     # No surplus: all charge is from the grid (no variables needed).
-                    margin_terms += [
-                        sc.planning_margin_per_kwh / _WH * sc.charge_efficiency
-                        * conv.get((sc.device_id, t), (1.0, 1.0))[0] * c[(sc.device_id, t)]
-                        for sc in grid_charge_ids if sc.planning_margin_per_kwh > 0
-                    ]
+                    for sc in grid_charge_ids:
+                        grid_share[(sc.device_id, t)] = c[(sc.device_id, t)]
                     continue
                 gc = {}
                 for sc in grid_charge_ids:
                     b = sc.device_id
-                    gc[b] = pulp.LpVariable(f"gc__{b}__{t}", lowBound=0)
+                    gc[b] = grid_share[(b, t)] = pulp.LpVariable(f"gc__{b}__{t}", lowBound=0)
                     prob += gc[b] <= c[(b, t)], f"grid_charge_cap__{b}__{t}"
-                    if sc.planning_margin_per_kwh > 0:
-                        margin_terms.append(
-                            sc.planning_margin_per_kwh / _WH * sc.charge_efficiency
-                            * conv.get((b, t), (1.0, 1.0))[0] * gc[b])
                 prob += (
                     pulp.lpSum(gc.values())
                     >= pulp.lpSum(c[(sc.device_id, t)] for sc in batteries) - surplus_wh
                 ), f"grid_charge__{t}"
-            margin_cost = pulp.lpSum(margin_terms)
+        margin_cost = pulp.lpSum(
+            sc.planning_margin_per_kwh / _WH * sc.charge_efficiency
+            * conv.get((sc.device_id, t), (1.0, 1.0))[0] * grid_share[(sc.device_id, t)]
+            for sc in margin_ids for t in T if (sc.device_id, t) in grid_share
+        ) if margin_ids else 0
+        # Caution with estimated prices.  Charging: the grid share pays the
+        # distance to the upper edge.  Using: each battery keeps an account
+        # of the grid-bought energy it holds,
+        #   eg[b,t] = eg[b,t−1] + η_c·f_c·gs[b,t] − f_d·dg[b,t]/η_d − sxg[b,t],
+        #   eg[b,−1] = 0,  0 ≤ eg[b,t] ≤ e[b,t] − e_min,
+        #   0 ≤ dg[b,t] ≤ d[b,t],  0 ≤ sxg[b,t] ≤ its standby drain,
+        # and only what it discharges from it (dg) is worth the distance to
+        # the lower edge less.  Energy held at the start or stored from PV
+        # is the rest of e and is used at the estimate.  Which energy a
+        # discharge takes is the solver's choice, so grid-bought energy goes
+        # to the published hours first.
+        caution_terms = []
+        eg: dict[tuple[str, int], pulp.LpVariable] = {}
+        if caution:
+            caution_terms += [
+                up[t] / _WH * grid_share[(sc.device_id, t)]
+                for sc in grid_charge_ids for t in T
+                if up[t] > 0 and (sc.device_id, t) in grid_share
+            ]
+        if caution and any(x > 0 for x in down):
+            for sc in grid_charge_ids:
+                b = sc.device_id
+                for t in T:
+                    eg[(b, t)] = pulp.LpVariable(f"eg__{b}__{t}", lowBound=0)
+                    dg = pulp.LpVariable(f"dg__{b}__{t}", lowBound=0)
+                    prob += dg <= d[(b, t)], f"bought_use_cap__{b}__{t}"
+                    out = sc.discharge_efficiency
+                    f_c, f_d = conv.get((b, t), (1.0, 1.0))
+                    flow = -f_d * dg / out
+                    if (b, t) in grid_share:
+                        flow += sc.charge_efficiency * f_c * grid_share[(b, t)]
+                    if (b, t) in sg:
+                        sxg = pulp.LpVariable(f"bought_drain__{b}__{t}", lowBound=0)
+                        prob += sxg <= self_wh[(b, t)] - sg[(b, t)], f"bought_drain_cap__{b}__{t}"
+                        flow -= sxg
+                    prev = eg[(b, t - 1)] if t > 0 else 0
+                    prob += eg[(b, t)] == prev + flow, f"bought__{b}__{t}"
+                    prob += eg[(b, t)] <= e[(b, t)] - bat_e_min_wh[b], f"bought_held__{b}__{t}"
+                    if down[t] > 0:
+                        caution_terms.append(down[t] / _WH * dg)
+        caution_cost = pulp.lpSum(caution_terms) if caution_terms else 0
         # Priority-dispatch tiebreak: when batteries are economically degenerate
         # (swapping which battery fires at which step leaves the total objective
         # unchanged, because Σ deg×d is order-invariant), we need a term that IS
@@ -1386,6 +1461,7 @@ class MilpHigsOptimizer:
             + power_cost
             + degradation_cost
             + margin_cost
+            + caution_cost
             + self_grid_cost
             + priority_tiebreak
             + pv_priority_tiebreak
@@ -1898,7 +1974,7 @@ class MilpHigsOptimizer:
                      "zone_dir": zone_dir, "u_relaxed": u_relaxed,
                      "hold_steps": hold_steps,
                      "forced_steps": forced_steps,
-                     "conversion": conv}
+                     "conversion": conv, "bought": eg}
         return prob, variables
 
     # ------------------------------------------------------------------
@@ -2373,6 +2449,40 @@ def _outlook_slots(
         nxt = min(nxt, end)
         out.append((cursor, nxt))
         cursor = nxt
+    return out
+
+
+def _edge_distance(
+    edge: list[ForecastPoint],
+    base: list[ForecastPoint],
+    timestamps: list[datetime],
+    samples: list[int],
+    step: timedelta,
+    sign: int,
+) -> list[float]:
+    """Per slot, how far the range's *edge* lies from the estimate (*base*,
+    the import price), in the direction *sign* (+1: the upper edge above it,
+    −1: the lower edge below it), as the mean over the plan steps the slot
+    covers.  A step without an edge (a published price, or an estimate
+    without a range) counts 0, and so does an edge on the wrong side of the
+    estimate.  An edge holds for its tariff slot (an hour at most)."""
+    if not edge or not base:
+        return [0.0] * len(timestamps)
+    pts = sorted(edge, key=lambda p: p.timestamp)
+    starts = [p.timestamp for p in pts]
+    steps = [ts + step * k for ts, n in zip(timestamps, samples) for k in range(max(1, n))]
+    estimate = _interpolate_kw(base, steps)
+    out: list[float] = []
+    i = 0
+    for n in samples:
+        total = 0.0
+        for _ in range(max(1, n)):
+            ts = steps[i]
+            j = bisect.bisect_right(starts, ts) - 1
+            if j >= 0 and ts - starts[j] < timedelta(hours=1):
+                total += max(0.0, sign * (float(pts[j].value) - estimate[i]))
+            i += 1
+        out.append(total / max(1, n))
     return out
 
 

@@ -138,6 +138,13 @@ def _cooler(device_id: str, rated_kw: float, bottom: float, top: float, active: 
     )
 
 
+def _days_estimated(ts: datetime, now: datetime) -> int:
+    """Whole days since the prices became estimates (from 0:00 UTC after
+    *now*'s day); −1 for a published price."""
+    first = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+    return -1 if ts < first else (ts - first) // timedelta(days=1)
+
+
 def scenarios() -> dict[str, Scenario]:
     current = Scenario(
         name="current",
@@ -226,12 +233,19 @@ def context_at(sc: Scenario, now: datetime, state: State) -> OptimizationContext
         device_states=states,
         storage_constraints=list(sc.batteries),
         threshold_constraints=list(sc.threshold),
-        tariffs={"grid": FlatRateTariff("grid", import_price_eur_per_kwh=0.30,
-                                        export_price_eur_per_kwh=EXPORT_PRICE)},
+        tariffs={"grid": FlatRateTariff("grid", 0.30),
+                 "feed_in": FlatRateTariff("feed_in", EXPORT_PRICE, direction="export")},
+        feed_in_tariff_id="feed_in",
         forecasts={ForecastQuantity.PRICE: prices, ForecastQuantity.CONSUMPTION: consumption,
                    ForecastQuantity.PV_GENERATION: pv},
         horizon=HORIZON,
         outlook=OUTLOOK,
+        # The prices from the next day on are estimates with a range that
+        # widens by the day (see --caution).
+        price_low=[ForecastPoint(timestamp=p.timestamp, value=p.value - 0.05 - 0.01 * d)
+                   for p in prices if (d := _days_estimated(p.timestamp, now)) >= 0],
+        price_high=[ForecastPoint(timestamp=p.timestamp, value=p.value + 0.07 + 0.015 * d)
+                    for p in prices if (d := _days_estimated(p.timestamp, now)) >= 0],
         battery_cost_basis={b.device_id: 0.22 for b in sc.batteries},
         threshold_state_since=dict(state.running),
         ev_charging_goals=goals,
@@ -346,6 +360,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-relax", action="store_true",
                         help="keep every battery direction binary")
     parser.add_argument("--no-warm", action="store_true", help="no warm start from the previous plan")
+    parser.add_argument("--caution", type=float, default=0.0,
+                        help="estimated_price_caution (0 … 1) for the estimated prices")
     parser.add_argument("--json", help="write every plan's figures to this file")
     args = parser.parse_args(argv)
 
@@ -359,7 +375,7 @@ def main(argv: list[str] | None = None) -> int:
         kwargs: dict[str, Any] = {
             "step_minutes": 15, "precision": args.precision, "outlook_step_minutes": 60,
             "polish": not args.no_polish, "relax_direction": not args.no_relax,
-            "warm_start": not args.no_warm,
+            "warm_start": not args.no_warm, "estimated_price_caution": args.caution,
         }
         if args.gap_abs is not None:
             kwargs["gap_abs_eur"] = args.gap_abs

@@ -187,22 +187,6 @@ async def test_batteries_are_filled_for_an_expensive_day_after_the_horizon() -> 
     assert stored["with"] > stored["without"] + 3.0
 
 
-async def test_price_margin_plans_towards_the_upper_edge() -> None:
-    """The outlook's estimate (0.25) is below today's price (0.30), its upper
-    edge (0.40) above: with the estimate the car waits, with the edge it
-    charges inside the horizon."""
-    goal = _goal(NOW + timedelta(hours=62))
-    ctx = _ctx([0.30] * 24 + [0.25] * 48, goal=goal,
-               price_high=_hourly([0.40] * 48, NOW + HORIZON))
-    wait = await MilpHigsOptimizer(step_minutes=60).optimize(ctx)
-    assert _ev_kwh(wait.flows) < 0.1
-    now = await MilpHigsOptimizer(step_minutes=60, outlook_price_margin=1.0).optimize(ctx)
-    assert abs(_ev_kwh(now.flows) - goal.phase1_required_kwh) < 0.1
-    # The outlook's flows show the price it planned with.
-    assert now.outlook[0].import_price == 0.40
-    assert wait.outlook[0].import_price == 0.25
-
-
 async def test_threshold_device_runs_a_share_of_an_outlook_step() -> None:
     """A cooler that must run about a third of the time has no on/off plan
     for a whole hour; the outlook lets it run a share and stays feasible."""
@@ -351,7 +335,10 @@ def test_replay_can_shorten_or_drop_the_outlook() -> None:
     assert Overrides().apply(ctx).outlook == OUTLOOK
     # A shorter horizon than recorded: the recorded outlook no longer follows it.
     assert Overrides(horizon=timedelta(hours=12)).apply(ctx).outlook == timedelta(0)
-    site = {"step_minutes": 15, "outlook_step_minutes": 120, "outlook_price_margin": 0.5}
-    optimizer = Overrides(outlook_price_margin=0.2).optimizer(site)
+    site = {"step_minutes": 15, "outlook_step_minutes": 120, "estimated_price_caution": 0.5}
+    assert Overrides().optimizer(site)._price_caution == 0.5
+    optimizer = Overrides(estimated_price_caution=0.2).optimizer(site)
     assert optimizer._outlook_step_min == 120
-    assert optimizer._outlook_margin == 0.2
+    assert optimizer._price_caution == 0.2
+    # Recorded before the setting: today's behaviour.
+    assert Overrides().optimizer({"outlook_price_margin": 0.5})._price_caution == 0.0
