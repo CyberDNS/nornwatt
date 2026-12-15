@@ -538,6 +538,121 @@ def test_the_cars_page_is_a_glance_with_actions(server, page) -> None:  # noqa: 
     assert page.errors == []
 
 
+def test_the_batteries_page_is_a_glance_like_the_cars_page(server, page) -> None:  # noqa: F811
+    """One row per battery as on Home, what the batteries do next beside them;
+    the timeline and the savings below; no sections and no ledger table."""
+    expect = sync_api.expect
+    start = datetime.now().astimezone().replace(second=0, microsecond=0)
+    at = lambda h: (start + timedelta(hours=h)).isoformat()
+    car = {"device_id": "cp", "vehicle_id": "car", "label": "Family car", "category": "vehicle", "plan": {
+        "current_mode": "idle", "steps": [
+            {"ts": at(0), "mode": "idle", "planned_kw": 0.0, "reason": None},
+            {"ts": at(2), "mode": "charge_from_grid", "planned_kw": 11.0, "reason": "Cheapest hours"}]}}
+    battery = {"device_id": "bat", "label": "Battery", "category": "battery", "max_charge_kw": 5.0,
+               "max_discharge_kw": 5.0, "plan": {"current_mode": "idle", "steps": [
+                   {"ts": at(0), "mode": "idle", "planned_kw": 0.0, "reason": None},
+                   {"ts": at(1), "mode": "charge_from_grid", "planned_kw": 2.0, "reason": "Cheap"}]}}
+    two = [_device("bat2", "Second battery", "battery", "storage", soc_pct=60.0, power_w=-1500.0),
+           *STATUS["devices"]]
+    page.route("**/api/status", lambda route: route.fulfill(json={**STATUS, "devices": two}))
+    page.route("**/api/controllable", lambda route: route.fulfill(json={"devices": [car, battery]}))
+    page.goto(f"{server}/#/batteries")
+    rows = page.get_by_test_id("batteries-rows")
+    expect(rows.get_by_test_id("device-now-bat")).to_contain_text("Battery")
+    expect(rows.get_by_test_id("device-now-bat")).to_contain_text("50")
+    expect(rows.get_by_test_id("device-now-bat2")).to_contain_text("Discharging")
+    # Coming next: the batteries only.
+    coming = page.get_by_test_id("batteries-coming-next").get_by_test_id("coming-item")
+    expect(coming).to_have_count(1)
+    expect(coming).to_contain_text("Battery starts charging from the grid at 2.0 kW")
+    # No sections, no plan cards, no ledger table: that is on each battery's page.
+    expect(page.locator('[data-testid^="section-"]')).to_have_count(0)
+    expect(page.locator(".ctrl-list, #ledger")).to_have_count(0)
+    expect(page.get_by_text("Stored energy and its cost")).to_have_count(0)
+    timeline = page.get_by_test_id("device-timeline")
+    expect(timeline).to_have_attribute("data-lanes", "combined,bat,bat2")
+    expect(page.get_by_test_id("device-savings")).to_have_attribute("id", "saved")
+    # The glance first: what comes next left of the rows, the timeline and the savings below them.
+    page.set_viewport_size({"width": 1400, "height": 1000})
+    rows_box = rows.bounding_box()
+    next_box = page.get_by_test_id("batteries-coming-next").bounding_box()
+    timeline_box = timeline.bounding_box()
+    saved_box = page.get_by_test_id("device-savings").bounding_box()
+    assert next_box["x"] + next_box["width"] <= rows_box["x"], "Coming next is left of the batteries"
+    assert timeline_box["y"] >= rows_box["y"] + rows_box["height"], "the timeline is below the batteries"
+    assert saved_box["y"] >= timeline_box["y"] + timeline_box["height"], "the savings are below the timeline"
+    # On a phone: the rows first, then what comes next.
+    page.set_viewport_size({"width": 400, "height": 900})
+    assert page.get_by_test_id("batteries-coming-next").bounding_box()["y"] > rows.bounding_box()["y"]
+    # The name opens the battery's page.
+    rows.get_by_test_id("device-now-bat").click()
+    page.wait_for_url("**/#/devices/bat")
+    assert page.errors == []
+
+
+def test_without_a_battery_the_batteries_page_says_how_to_add_one(server, page) -> None:  # noqa: F811
+    expect = sync_api.expect
+    devices = [d for d in STATUS["devices"] if d["category"] != "battery"]
+    page.route("**/api/status", lambda route: route.fulfill(json={**STATUS, "devices": devices}))
+    page.goto(f"{server}/#/batteries")
+    expect(page.get_by_role("heading", name="No batteries yet")).to_be_visible()
+    expect(page.get_by_role("link", name="Open device settings")).to_be_visible()
+    expect(page.locator(".group-grid")).to_have_count(0)
+    assert page.errors == []
+
+
+def test_the_value_for_planning_is_set_on_the_batterys_page(server, page) -> None:  # noqa: F811
+    expect = sync_api.expect
+    ledger = {"device_id": "bat", "stored_energy_kwh": 5.5, "capacity_kwh": 10.0,
+              "paid_eur_per_kwh": 0.1, "cost_basis_eur_per_kwh": 0.12}
+    sent: list[dict] = []
+
+    def status(route) -> None:
+        basis = sent[-1]["cost_basis_eur_per_kwh"] if sent else 0.12
+        route.fulfill(json={**STATUS, "ledger": [{**ledger, "cost_basis_eur_per_kwh": basis}]})
+
+    def set_basis(route) -> None:
+        query = parse_qs(urlparse(route.request.url).query)
+        sent.append({k: (float(v[0]) if k != "device_id" else v[0]) for k, v in query.items()})
+        route.fulfill(json={"ok": True})
+
+    page.route("**/api/status", status)
+    page.route("**/api/ledger/set_basis*", set_basis)
+    page.goto(f"{server}/#/devices/bat")
+    expect(page.get_by_test_id("ledger-paid")).to_have_text("10.0 ct/kWh")
+    basis = page.get_by_test_id("ledger-basis")
+    expect(basis).to_contain_text("12.0 ct/kWh")
+    expect(page.get_by_role("link", name="Ledger ›")).to_have_count(0)
+    basis.get_by_role("button", name="Edit the value for planning of Battery").click()
+    field = basis.get_by_label("Value for planning of Battery")
+    expect(field).to_have_value("12.00")
+    # A negative value is not sent; the field stays open.
+    field.fill("-3")
+    basis.get_by_role("button", name="Save").click()
+    expect(field).to_be_visible()
+    assert sent == []
+    field.fill("8.5")
+    basis.get_by_role("button", name="Save").click()
+    expect(basis).to_contain_text("8.5 ct/kWh")
+    assert sent == [{"device_id": "bat", "cost_basis_eur_per_kwh": 0.085}]
+    assert page.errors == []
+
+
+def test_a_rejected_value_for_planning_says_why(server, page) -> None:  # noqa: F811
+    expect = sync_api.expect
+    ledger = {"device_id": "bat", "stored_energy_kwh": 5.5, "capacity_kwh": 10.0,
+              "paid_eur_per_kwh": 0.1, "cost_basis_eur_per_kwh": 0.12}
+    page.route("**/api/status", lambda route: route.fulfill(json={**STATUS, "ledger": [ledger]}))
+    page.route("**/api/ledger/set_basis*", lambda route: route.fulfill(
+        status=400, json={"detail": "cost_basis_eur_per_kwh must be >= 0"}))
+    page.goto(f"{server}/#/devices/bat")
+    basis = page.get_by_test_id("ledger-basis")
+    basis.get_by_role("button", name="Edit the value for planning of Battery").click()
+    basis.get_by_label("Value for planning of Battery").fill("5")
+    basis.get_by_role("button", name="Save").click()
+    expect(basis.get_by_role("alert")).to_contain_text("Could not save the cost basis")
+
+
 def test_every_device_and_group_page_opens_with_the_timeline(server, page) -> None:  # noqa: F811
     expect = sync_api.expect
     two = [_device("bat2", "Second battery", "battery", "storage", soc_pct=60.0), *STATUS["devices"]]
@@ -548,7 +663,7 @@ def test_every_device_and_group_page_opens_with_the_timeline(server, page) -> No
         # This page's lanes first: the previous page's timeline may still be up.
         timeline = page.get_by_test_id("device-timeline")
         expect(timeline).to_have_attribute("data-lanes", lanes)
-        _timeline_first(page, ["device-timeline"] if path == "/cars" else EXPECTED_ORDER)
+        _timeline_first(page, ["device-timeline"] if path in ("/cars", "/batteries") else EXPECTED_ORDER)
         expect(timeline.locator(".annotation-text", has_text="Price ·")).to_have_count(1)
     assert page.errors == []
 
