@@ -97,10 +97,16 @@ class OptimizationContext:
     estimated prices and the forecasts that reach that far (#110).  Its
     slots are not part of the plan's intents; they let the plan see a
     deadline or a cheap day after the horizon.  Zero = none."""
+    price_low: list[ForecastPoint] = field(default_factory=list)
+    """Lower edge of the range of the estimated import prices (€/kWh), for
+    the timestamps that have one (inside the horizon and in the outlook).
+    A timestamp with an edge is an estimated price; a published one has
+    none.  Grid-bought battery energy used at an estimated price is counted
+    at this edge (the optimizer's ``estimated_price_caution``)."""
     price_high: list[ForecastPoint] = field(default_factory=list)
-    """Upper edge of the band of the estimated import prices (€/kWh), for the
-    timestamps that have one.  The outlook can plan with a price between the
-    estimate and this edge (the optimizer's ``outlook_price_margin``)."""
+    """Upper edge of the range of the estimated import prices (€/kWh), for
+    the timestamps that have one.  A battery charging from the grid at an
+    estimated price is counted at this edge (``estimated_price_caution``)."""
     battery_cost_basis: dict[str, float] = field(default_factory=dict)
     """Cost basis (€/kWh) per storage device, supplied by the planner ledger.
 

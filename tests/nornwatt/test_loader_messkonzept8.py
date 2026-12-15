@@ -84,6 +84,15 @@ class TestYamlConfigLoader:
         assert not hasattr(cfg.backends, "iobroker")
         assert "backends.iobroker is no longer used" in caplog.text
 
+    def test_removed_outlook_price_margin_loads_with_a_warning(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        config_file = tmp_path / "config.yaml"
+        config_file.write_text("optimizer:\n  outlook_price_margin: 0.5\n")
+        cfg = YamlConfigLoader(config_file).load()
+        assert cfg.optimizer == {"outlook_price_margin": 0.5}
+        assert "optimizer.outlook_price_margin is no longer used" in caplog.text
+
     def test_removed_iobroker_types_are_rejected(self, tmp_path: Path) -> None:
         config_file = tmp_path / "config.yaml"
         config_file.write_text(dedent("""\

@@ -170,9 +170,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--outlook-hours", type=float,
                         help="plan with at most this much of the recorded outlook after the "
                              "horizon (0 = without it)")
-    parser.add_argument("--outlook-price-margin", type=float,
-                        help="plan the outlook this far (0 … 1) towards the upper edge of the "
-                             "estimated prices' band")
+    parser.add_argument("--estimated-price-caution", type=float,
+                        help="count a battery's grid trade at this share (0 … 1) of the "
+                             "estimated prices' range instead of the recorded setting")
     parser.add_argument("--precision", type=float,
                         help="plan with this precision setting instead of the recorded one")
     parser.add_argument("--gap-abs", type=float,
@@ -190,8 +190,8 @@ def main(argv: list[str] | None = None) -> int:
     overrides = load_overrides(args.config) if args.config else Overrides()
     if args.outlook_hours is not None:
         overrides.outlook = timedelta(hours=args.outlook_hours)
-    if args.outlook_price_margin is not None:
-        overrides.outlook_price_margin = args.outlook_price_margin
+    if args.estimated_price_caution is not None:
+        overrides.estimated_price_caution = args.estimated_price_caution
     if args.gap_abs is not None:
         overrides.gap_abs_eur = args.gap_abs
     if args.precision is not None:

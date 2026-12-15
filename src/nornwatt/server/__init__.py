@@ -93,6 +93,7 @@ from ..core.baseline import BaselineInputs, is_baseline, taken_off
 from ..core.change_gate import ChangeGate
 from ..core.composition import compose
 from ..core.config import AppConfig
+from ..core.config_schema import SECTION_SCHEMAS
 from ..core.control import (
     ControlLoop,
     LiveSituation,
@@ -852,6 +853,14 @@ def _extend_tariff_schedule_with_daily_repeat(
     return out, estimated_ts
 
 
+def _estimated_price_caution(opt: Mapping[str, Any]) -> float:
+    """The optimizer's ``estimated_price_caution`` (its default when not set)."""
+    value = opt.get("estimated_price_caution")
+    if value is None:
+        value = SECTION_SCHEMAS["optimizer"].fields["estimated_price_caution"].default
+    return float(value)
+
+
 def _extend_tariff_schedule_with_spot_forecast(
     schedule: list[TariffPoint],
     curve: Any,
@@ -1375,7 +1384,7 @@ class Application:
         self._threshold_constraints = composition.threshold_constraints
         outlook_settings = {
             "outlook_step_minutes": int(opt.get("outlook_step_minutes", 60)),
-            "outlook_price_margin": float(opt.get("outlook_price_margin", 0.0)),
+            "estimated_price_caution": _estimated_price_caution(opt),
         }
         self._optimizer = MilpHigsOptimizer(
             step_minutes=int(opt.get("step_minutes", 60)),
@@ -2547,11 +2556,11 @@ class Application:
         primary_key = self._cfg.default_tariff_id or ""
         price_reaches_ahead = bool(primary_prices) and getattr(
             self, "_price_estimate_source", {}).get(primary_key) == "spot_forecast"
-        price_high = [
-            ForecastPoint(timestamp=ts, value=high)
-            for ts, (_low, high) in sorted(
-                getattr(self, "_price_estimate_band", {}).get(primary_key, {}).items())
-        ]
+        # The range of the estimated prices, over horizon and outlook: the
+        # plan counts a battery's grid trade at its edges.
+        band = sorted(getattr(self, "_price_estimate_band", {}).get(primary_key, {}).items())
+        price_low = [ForecastPoint(timestamp=ts, value=low) for ts, (low, _high) in band]
+        price_high = [ForecastPoint(timestamp=ts, value=high) for ts, (_low, high) in band]
 
         # UI chart series: keep a dedicated variable-only import price curve
         # (e.g. Tibber spot) so the chart is not blended with flat tariffs.
@@ -2738,7 +2747,8 @@ class Application:
             forecasts=forecasts,
             horizon=effective_horizon,
             outlook=outlook,
-            price_high=price_high if outlook else [],
+            price_low=price_low,
+            price_high=price_high,
             battery_cost_basis=self._ledger.all_cost_bases(),
             battery_refill_kwh=battery_refill,
             ev_charging_goals=planned_goals,
@@ -2839,7 +2849,7 @@ class Application:
                 "step_minutes": int(opt.get("step_minutes", 60)),
                 "precision": float(opt.get("precision", 0.5)),
                 "outlook_step_minutes": int(opt.get("outlook_step_minutes", 60)),
-                "outlook_price_margin": float(opt.get("outlook_price_margin", 0.0)),
+                "estimated_price_caution": _estimated_price_caution(opt),
                 "pv_opportunity_price": self._pv_opportunity_price,
             }))
         except Exception as exc:  # noqa: BLE001 — a plan without inputs beats none

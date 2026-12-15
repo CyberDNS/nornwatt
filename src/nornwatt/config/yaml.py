@@ -194,7 +194,7 @@ class YamlConfigLoader:
             tariffs=raw_tariffs,
             devices=devices,
             forecasts=_normalize_forecasts(raw.get("forecasts") or {}),
-            optimizer=raw.get("optimizer") or {},
+            optimizer=_parse_optimizer(raw.get("optimizer") or {}),
             controller=raw.get("controller") or {},
             server=raw.get("server") or {},
             logging=raw.get("logging") or {},
@@ -425,6 +425,16 @@ def _flatten_device_cfg(cfg: dict[str, Any]) -> dict[str, Any]:
     result = {k: v for k, v in cfg.items() if k != "source"}
     result.update(source)
     return result
+
+
+def _parse_optimizer(cfg: dict[str, Any]) -> dict[str, Any]:
+    if "outlook_price_margin" in cfg:
+        import logging as _logging
+        _logging.getLogger(__name__).warning(
+            "optimizer.outlook_price_margin is no longer used (estimated prices are planned "
+            "with optimizer.estimated_price_caution) — remove it from config.yaml"
+        )
+    return cfg
 
 
 def _parse_backends(cfg: dict[str, Any]) -> BackendsConfig:
