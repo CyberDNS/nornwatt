@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { applianceNow, batteryNow, carNow, guestNow, heatingNow, inText, nextChange, powerBar } from './deviceNow'
+import {
+  applianceNow, batteryNow, carNow, chargerNow, factBadges, guestNow, heatingNow, inText, meterNow, nextChange, nowRow,
+  powerBar, solarNow, withFacts,
+} from './deviceNow'
 
 const NOW = new Date(2026, 11, 9, 12, 0)
 const plan = (mode: string, minutes: number) => ({ plan: { current_mode: 'idle', next_change: { mode, in_minutes: minutes } } })
@@ -118,5 +121,54 @@ describe('deviceNow', () => {
     expect(r).toMatchObject({ active: true, powerW: 7400 })
     expect(r.badges.map(b => b.text)).toEqual(['Charging', 'Wallbox'])
     expect(guestNow([plugged]).powerW).toBe(3000)
+  })
+
+  it('shows solar as produced power, idle at night', () => {
+    const r = solarNow({ device_id: 'pv', label: 'Roof', power_w: -3200 })
+    expect(r).toMatchObject({ kind: 'solar', active: true, powerW: -3200 })
+    expect(badges(r)).toEqual(['Producing'])
+    expect(badges(solarNow({ device_id: 'pv', power_w: -5 }))).toEqual(['Idle'])
+    expect(solarNow({ device_id: 'pv', power_w: null }).active).toBe(false)
+  })
+
+  it('shows a charger free, with a guest or charging', () => {
+    const free = chargerNow({ device_id: 'wb', label: 'Wallbox', power_w: 0, available: false }, { plugged: false })
+    expect(free).toMatchObject({ kind: 'charger', active: false })
+    expect(badges(free)).toEqual(['Idle', 'No car plugged in'])
+    const guest = chargerNow({ device_id: 'wb', power_w: 7400 }, { plugged: true, session: { guest: true } })
+    expect(badges(guest)).toEqual(['Charging', 'Guest car plugged in'])
+    expect(badges(chargerNow({ device_id: 'wb', power_w: 50 }))).toEqual(['Idle'])
+  })
+
+  it('shows a meter importing or exporting and a sensor with its power only', () => {
+    expect(badges(meterNow({ device_id: 'g', category: 'meter', power_w: 11 }))).toEqual(['Importing'])
+    expect(badges(meterNow({ device_id: 'g', category: 'meter', power_w: -11 }))).toEqual(['Exporting'])
+    expect(badges(meterNow({ device_id: 'g', category: 'meter', power_w: 10 }))).toEqual(['Idle'])
+    expect(badges(meterNow({ device_id: 's', category: 'sensor', power_w: 500 }))).toEqual([])
+    expect(meterNow({ device_id: 's', category: 'sensor', power_w: 500 })).toMatchObject({ kind: 'meter', powerW: 500 })
+  })
+
+  it('picks the row by what a device is for', () => {
+    expect(nowRow({ device_id: 'pv', power_w: -100 }, 'generation').kind).toBe('solar')
+    expect(nowRow({ device_id: 'b' }, 'storage').kind).toBe('battery')
+    expect(nowRow({ device_id: 'hp' }, 'heating_cooling').kind).toBe('heating')
+    expect(nowRow({ device_id: 'g' }, 'metering').kind).toBe('meter')
+    expect(nowRow({ device_id: 'wb', category: 'charger' }, 'mobility').kind).toBe('charger')
+    expect(nowRow({ device_id: 'tv' }, 'appliance').kind).toBe('appliance')
+  })
+
+  it('adds the facts of a device as badges after what it does', () => {
+    expect(factBadges({ available: true })).toEqual([])
+    expect(factBadges({ available: false }).map(b => [b.text, b.tone])).toEqual([['Not responding', 'warn']])
+    // A charger without a car rests: that is not a fault.
+    expect(factBadges({ available: false }, { resting: true })).toEqual([])
+    expect(factBadges({ available: true, control: 'observe' }).map(b => b.text)).toEqual(['Observing'])
+    expect(factBadges({ controlled_by: 'plug' }, { labelOf: () => 'Aquarium plug' }).map(b => b.text))
+      .toEqual(['Through Aquarium plug'])
+    expect(factBadges({ is_virtual: true, calculated_from: { meters: [] } }).map(b => b.text)).toEqual(['Calculated'])
+    expect(factBadges({ is_virtual: true }).map(b => b.text)).toEqual(['No meter of its own'])
+    const r = applianceNow({ device_id: 'tv', power_w: 0 })
+    expect(withFacts(r, [])).toBe(r)
+    expect(badges(withFacts(r, factBadges({ available: false })))).toEqual(['Idle', 'Not responding'])
   })
 })

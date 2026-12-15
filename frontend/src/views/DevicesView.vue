@@ -2,128 +2,97 @@
 import type { Ref } from 'vue'
 import type { Status } from '../composables/usePowerFlow'
 import type { LiveDevice } from '../composables/useLiveDevices'
-import { ChevronRight, CornerDownRight } from '@lucide/vue'
+import type { DeviceRow } from '../composables/useDeviceRows'
+import type { DeviceNowRow } from '../lib/deviceNow'
 import { computed, inject } from 'vue'
-import { RouterLink } from 'vue-router'
+import DeviceGroupCard from '../components/DeviceGroupCard.vue'
+import DeviceNow from '../components/DeviceNow.vue'
+import { useCarRows } from '../composables/useCarRows'
+import { useCars } from '../composables/useCars'
 import { useDeviceEnergy } from '../composables/useDeviceEnergy'
-import { useLiveDevices } from '../composables/useLiveDevices'
-import { deviceLink } from '../lib/deviceLinks'
+import { scaleOf, useDeviceRows } from '../composables/useDeviceRows'
+import { chargerNow, factBadges, withFacts } from '../lib/deviceNow'
 import { energyLine } from '../lib/energy'
-import { fmt, fmtDevicePower } from '../lib/format'
-import { CONTROL_TITLES, controlLevel, PURPOSE_ORDER, PURPOSE_TITLES, purposeOf } from '../lib/purposes'
-import { chargerOccupant, chargers } from '../stores/inventory'
+import { PURPOSE_ICONS, PURPOSE_ORDER, PURPOSE_TITLES } from '../lib/purposes'
 
-// Every device of the house by what it is for, with its live figures; a row
-// opens the device's page.  A switch that executes another device's plan is
-// part of that device and named on its row.  Cars come before chargers; a
-// charger with a car plugged in is shown under that car.
+// Every device of the house by what it is for, each as the row Home shows
+// (Home shows a selection, this page all of them); a row opens the device's
+// page.  Badges add what the row on Home leaves out: a device that does not
+// answer, one Nornwatt only observes, one switched through another device,
+// calculated or without a meter of its own.  A car says where it is plugged
+// in; the chargers no car of the house is plugged in at follow the cars.
 const status = inject('status') as Ref<Status | null>
-const devices = useLiveDevices(status, { primary: true })
+const { cars, chargers, controllable } = useCars()
+const { live, rowsOf } = useDeviceRows(status, controllable)
+const { carRows, guest } = useCarRows(status, cars, chargers, controllable)
 // What each device did since midnight; a car's charging is measured at its charger.
 const { today } = useDeviceEnergy()
-function stat(row: Row): string | null {
-  const d = row.d
-  if (d.category !== 'vehicle') return energyLine(d.category, today.value[d.device_id])
-  const box = chargers.value.find(c => c.plugged && !c.session?.guest && c.session?.vehicle_id === d.device_id)
-    ?? chargers.value.find(c => c.default_vehicle === d.device_id)
-  return box ? energyLine('vehicle', today.value[box.charger_id]) : null
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+interface Item { key: string, row: DeviceNowRow, to: string, today: string | null }
+
+/** The group pages (link, as the menu names them); Solar and Meters have none. */
+const GROUP_PAGES: Record<string, [string, string]> = {
+  storage: ['/batteries', 'Batteries'], mobility: ['/cars', 'Cars'],
+  heating_cooling: ['/heating', 'Heating & cooling'], appliance: ['/appliances', 'Appliances'],
 }
 
-interface Row { d: LiveDevice, nested?: boolean }
-interface Section { title: string | null, rows: Row[] }
+// Any device, also a switch that is part of another (not a row of its own).
+const labelOf = (id: string) => (status.value?.devices ?? []).find(d => d.device_id === id)?.label ?? id
+const boxOf = (id: string) => chargers.value.find((c: any) => c.charger_id === id)
+/** A charger without a car answers nothing: that is not a fault. */
+const resting = (d: LiveDevice) => d.category === 'charger' && boxOf(d.device_id)?.plugged === false
+const facts = (d: LiveDevice) => factBadges(d, { resting: resting(d), labelOf })
+const item = (r: DeviceRow, row: DeviceNowRow = r.row): Item => ({
+  key: r.device.device_id, row: withFacts(row, facts(r.device)), to: r.to,
+  today: energyLine(r.device.category, today.value[r.device.device_id]),
+})
 
-/** Cars, each with the charger it is plugged in at, then the chargers that are free. */
-function mobility(list: LiveDevice[]): Section[] {
-  const cars = list.filter(d => d.category === 'vehicle')
-  const boxes = list.filter(d => d.category === 'charger')
-  const others = list.filter(d => d.category !== 'vehicle' && d.category !== 'charger')
-  const at = new Map<string, LiveDevice>() // car → the charger it is plugged in at
-  for (const box of boxes) {
-    const session = chargers.value.find(c => c.charger_id === box.device_id)
-    const car = session?.plugged && !session.session?.guest ? session.session?.vehicle_id : null
-    if (car && cars.some(c => c.device_id === car)) at.set(car, box)
-  }
-  const taken = new Set([...at.values()].map(b => b.device_id))
-  const free = boxes.filter(b => !taken.has(b.device_id))
-  return [
-    { title: 'Cars', rows: cars.flatMap(c => (at.has(c.device_id) ? [{ d: c }, { d: at.get(c.device_id)!, nested: true }] : [{ d: c }])) },
-    { title: 'Chargers', rows: [...free, ...others].map(d => ({ d })) },
-  ].filter(s => s.rows.length)
-}
-
-const groups = computed(() => PURPOSE_ORDER
-  .map((p) => {
-    const list = devices.value.filter(d => purposeOf(d) === p)
+/** Cars (as on Home), the guest car while it is plugged in, then the
+ *  chargers no car of the house is plugged in at. */
+const mobility = computed<Item[]>(() => {
+  const house = new Set(cars.value.map((c: any) => c.vehicle_id))
+  const atCar = (c: any) => c.plugged && !c.session?.guest && house.has(c.session?.vehicle_id)
+  const carItems = carRows.value.map((c): Item => {
+    const id = c.ev.vehicle_id
+    const d = live.value.find(x => x.device_id === id)
+    const box = chargers.value.find((x: any) => x.plugged && !x.session?.guest && x.session?.vehicle_id === id)
+      ?? chargers.value.find((x: any) => x.default_vehicle === id)
     return {
-      id: p, title: PURPOSE_TITLES[p], count: list.length,
-      sections: p === 'mobility' ? mobility(list) : [{ title: null, rows: list.map(d => ({ d })) }] as Section[],
+      key: id, row: d ? withFacts(c.row, facts(d)) : c.row, to: c.to,
+      today: box ? energyLine('vehicle', today.value[box.charger_id]) : null,
     }
   })
-  .filter(g => g.count))
+  const guestItems: Item[] = guest.value?.plugged ? [{ key: 'guest', row: guest.value.row, to: '/cars', today: null }] : []
+  const rest = rowsOf('mobility').filter(r => r.device.category !== 'vehicle')
+    .filter(r => !(r.device.category === 'charger' && atCar(boxOf(r.device.device_id) ?? {})))
+    .map(r => (r.device.category === 'charger' ? item(r, chargerNow(r.device, boxOf(r.device.device_id))) : item(r)))
+  return [...carItems, ...guestItems, ...rest]
+})
 
-const labelOf = (id: string | null | undefined) =>
-  (status.value?.devices ?? []).find(d => d.device_id === id)?.label ?? id
-const mode = (d: { sp?: Record<string, unknown> }) => (d.sp?.mode ? String(d.sp.mode).replace(/_/g, ' ') : null)
-/** A charger without a car answers nothing: that is not a fault. */
-const resting = (d: { device_id: string, category?: string | null }) =>
-  d.category === 'charger' && chargers.value.some(c => c.charger_id === d.device_id && !c.plugged)
-function sub(row: Row): string | null {
-  const d = row.d
-  if (d.category === 'charger') return row.nested ? 'plugged in here' : chargerOccupant(d.device_id) || null
-  if (d.controlled_by) return `through ${labelOf(d.controlled_by)}`
-  if (d.calculated_from) return 'calculated'
-  if (d.is_virtual) return 'no meter of its own'
-  return null
-}
+const groups = computed(() => PURPOSE_ORDER
+  .map(p => ({
+    id: p, title: PURPOSE_TITLES[p], icon: PURPOSE_ICONS[p], to: GROUP_PAGES[p]?.[0] ?? null, link: GROUP_PAGES[p]?.[1] ?? null,
+    items: p === 'mobility' ? mobility.value : rowsOf(p).map(r => item(r)),
+  }))
+  .map(g => ({ ...g, scale: g.id === 'mobility' ? 11000 : scaleOf(g.items) }))
+  .filter(g => g.items.length))
 </script>
 
 <template>
   <div>
-    <div v-for="g in groups" :key="g.id" class="panel full" :data-testid="'devices-' + g.id">
-      <h2>{{ g.title }}</h2>
-      <template v-for="s in g.sections" :key="s.title ?? 'all'">
-        <h3 v-if="s.title" class="dev-subhead">{{ s.title }}</h3>
-        <div class="link-list" :data-testid="s.title ? 'devices-' + s.title.toLowerCase() : undefined">
-          <RouterLink
-            v-for="row in s.rows" :key="row.d.device_id" :to="deviceLink(row.d)" class="link-row"
-            :class="{ 'link-row-nested': row.nested }"
-          >
-            <CornerDownRight v-if="row.nested" class="text-muted-foreground size-4 shrink-0" aria-hidden="true" />
-            <span
-              class="status-dot" :class="row.d.available ? 'on' : resting(row.d) ? 'idle' : 'off'"
-              :title="row.d.available ? 'online' : resting(row.d) ? 'nothing connected' : 'not responding'"
-            />
-            <span class="link-row-main devrow-main">
-              <span class="devrow-name">
-                {{ row.d.label ?? row.d.device_id }}
-                <span v-if="sub(row)" class="link-row-sub">· {{ sub(row) }}</span>
-              </span>
-              <!-- A charger under its car: the car's row already says what was charged there. -->
-              <span v-if="stat(row) && !row.nested" class="devrow-stat" data-testid="device-today">Today {{ stat(row) }}</span>
-            </span>
-            <span
-              v-if="controlLevel(row.d) !== 'measured'" class="pill hidden sm:inline"
-              :class="controlLevel(row.d) === 'controlled' ? 'pill-ok' : 'pill-off'" :title="CONTROL_TITLES[controlLevel(row.d)]"
-            >{{ controlLevel(row.d) === 'controlled' ? (mode(row.d) && !resting(row.d) ? mode(row.d) : 'controlled') : 'observing' }}</span>
-            <!-- The state of charge is the car's: not repeated on the charger under it. -->
-            <span v-if="row.d.soc_pct != null && !row.nested" class="devrow-soc">
-              <span class="soc-bar"><span class="soc-fill block" :style="{ width: Math.min(Math.max(row.d.soc_pct, 0), 100) + '%' }" /></span>
-              <span class="link-row-value">{{ fmt(row.d.soc_pct, 0) }} %</span>
-            </span>
-            <span class="link-row-value devrow-power" :class="{ ok: (row.d.power_w ?? 0) < -10 }">{{ fmtDevicePower(row.d) }}</span>
-            <ChevronRight class="link-row-chevron" />
-          </RouterLink>
-        </div>
-      </template>
+    <div v-if="groups.length" class="group-tiles devices-cards" data-testid="devices-groups">
+      <DeviceGroupCard
+        v-for="g in groups" :key="g.id" :title="g.title" :icon="g.icon" :to="g.to" :link-text="g.link"
+        :data-testid="'devices-' + g.id"
+      >
+        <DeviceNow v-for="i in g.items" :key="i.key" :row="i.row" :to="i.to" :scale-w="g.scale" :today="i.today" />
+      </DeviceGroupCard>
     </div>
-    <div v-if="!groups.length" class="text-muted-foreground py-4 text-sm">{{ status ? 'No devices yet.' : 'Loading…' }}</div>
+    <div v-else class="text-muted-foreground py-4 text-sm">{{ status ? 'No devices yet.' : 'Loading…' }}</div>
   </div>
 </template>
 
 <style scoped>
-.status-dot.idle { background: var(--muted-foreground); opacity: .45; }
-.dev-subhead { font-size: .74rem; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted-foreground); margin: 10px 6px 2px; }
-.dev-subhead:first-of-type { margin-top: 0; }
-/* A charger under the car that is plugged in there: one unit, no line between them. */
-.link-row-nested { border-top: none !important; padding-top: 2px; padding-left: 14px; }
+.devices-cards { align-items: start; }
 </style>

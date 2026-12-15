@@ -16,12 +16,9 @@ import { useCarRows } from '../composables/useCarRows'
 import { usePowerFlow } from '../composables/usePowerFlow'
 import { tariffRow, useToday } from '../composables/useToday'
 import { savedWords, toneClass, windowName } from '../lib/savings'
-import { useLiveDevices } from '../composables/useLiveDevices'
-import { deviceLink } from '../lib/deviceLinks'
-import type { DeviceNowRow } from '../lib/deviceNow'
-import { applianceNow, batteryNow, heatingNow } from '../lib/deviceNow'
-import { devicePowerW, fmt, fmtEur } from '../lib/format'
-import { PURPOSE_ICONS, purposeOf } from '../lib/purposes'
+import { scaleOf, useDeviceRows } from '../composables/useDeviceRows'
+import { fmt, fmtEur } from '../lib/format'
+import { PURPOSE_ICONS } from '../lib/purposes'
 
 // Home: the house at a glance, now and next.  What flows where right now,
 // each device with what it does and what the plan changes next, the house
@@ -38,26 +35,19 @@ const firstStart = computed(() => configuration.value?.state === 'running' && co
 const homeAssistant = computed(() => configuration.value?.homeassistant ?? null)
 
 // ── the devices by what they are for, each a DeviceNow row ──
-/* eslint-disable @typescript-eslint/no-explicit-any */
-const live = useLiveDevices(status, { primary: true })
-const entry = (id: string) => controllable.value.find((c: any) => c.device_id === id)
-const batteries = computed(() => live.value.filter(d => purposeOf(d) === 'storage')
-  .map(d => ({ row: batteryNow(d, entry(d.device_id)), to: deviceLink(d) })))
-const heating = computed(() => live.value.filter(d => purposeOf(d) === 'heating_cooling')
-  .map(d => ({ row: heatingNow(d, entry(d.device_id)), to: deviceLink(d) })))
+const { rowsOf } = useDeviceRows(status, controllable)
+const batteries = computed(() => rowsOf('storage'))
+const heating = computed(() => rowsOf('heating_cooling'))
 // The cars with their charger's live power, and a guest car plugged in.
 const { carRows, guest: guestCar } = useCarRows(status, cars, chargers, controllable)
 const guest = computed(() => (guestCar.value?.plugged ? guestCar.value.row : null))
-/** The power a card's devices are drawn against when one has no maximum of
- *  its own: the largest of them, at least 1 kW. */
-const scale = (rows: { row: DeviceNowRow }[]) => Math.max(1000, ...rows.map(r => Math.abs(r.row.powerW)))
+const scale = scaleOf
 // The appliances drawing power right now, the largest first.  A consumer
 // without a meter counts with what its forecast expects.
-const drawn = (d: Parameters<typeof devicePowerW>[0]) => devicePowerW(d) ?? 0
 const APPLIANCES_SHOWN = 4
-const appliances = computed(() => live.value.filter(d => purposeOf(d) === 'appliance'))
-const running = computed(() => appliances.value.filter(d => drawn(d) > 5).sort((a, b) => drawn(b) - drawn(a))
-  .slice(0, APPLIANCES_SHOWN).map(d => ({ row: applianceNow(d, entry(d.device_id)), to: deviceLink(d) })))
+const appliances = computed(() => rowsOf('appliance'))
+const running = computed(() => appliances.value.filter(a => a.row.powerW > 5)
+  .sort((a, b) => b.row.powerW - a.row.powerW).slice(0, APPLIANCES_SHOWN))
 const appliancesRest = computed(() => appliances.value.length - running.value.length)
 
 // ── today in figures ──

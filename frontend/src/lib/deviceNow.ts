@@ -14,12 +14,14 @@ export const MODE: Record<string, string> = {
 
 export const modeText = (m: string | null | undefined): string => MODE[m ?? ''] ?? (m ?? 'unknown').replace(/_/g, ' ')
 
-export type NowKind = 'battery' | 'car' | 'heating' | 'appliance'
+export type NowKind = 'battery' | 'car' | 'heating' | 'appliance' | 'solar' | 'charger' | 'meter'
 
 /** The look of a badge: what the device does (`on`: draws or gives power,
- *  `off`: does nothing), or a fact about it (`info`, `muted`). */
-export type BadgeTone = 'on' | 'off' | 'info' | 'muted'
+ *  `off`: does nothing), or a fact about it (`info`, `muted`, `warn`: a
+ *  device that does not answer). */
+export type BadgeTone = 'on' | 'off' | 'info' | 'muted' | 'warn'
 export type BadgeIcon = 'charge' | 'discharge' | 'heat' | 'cool' | 'run' | 'idle' | 'plug' | 'unplug'
+  | 'sun' | 'import' | 'export' | 'alert' | 'observe' | 'through' | 'calculated' | 'estimated'
 
 export interface Badge { text: string, tone: BadgeTone, icon: BadgeIcon }
 
@@ -180,6 +182,76 @@ export function carNow(ev: any, entry?: any, now: Date = new Date()): DeviceNowR
     next: ev.connected && !ev.force_charge ? nextChange(entry, now) : null,
   }
 }
+
+/** A solar system: producing, else idle; its power as produced power. */
+export function solarNow(d: any): DeviceNowRow {
+  const w = Math.abs(d.power_w ?? 0)
+  const on = w > W
+  return row(d, 'solar', {
+    badges: [on ? { text: 'Producing', tone: 'on', icon: 'sun' } : idle], active: on, powerW: -w,
+  })
+}
+
+/** A charger no car of the house is plugged in at (/api/chargers: *box*):
+ *  charging, else idle, and who is plugged in.  A free charger answers
+ *  nothing: that is not a fault (see factBadges). */
+export function chargerNow(d: any, box?: any): DeviceNowRow {
+  const w = d.power_w ?? 0
+  const charging = w > 50
+  const badges: Badge[] = [charging ? { text: 'Charging', tone: 'on', icon: 'charge' } : idle]
+  if (box) {
+    badges.push(!box.plugged
+      ? { text: 'No car plugged in', tone: 'muted', icon: 'unplug' }
+      : box.session?.guest
+        ? { text: 'Guest car plugged in', tone: 'info', icon: 'plug' }
+        : { text: 'Car plugged in', tone: 'info', icon: 'plug' })
+  }
+  return row(d, 'charger', { badges, active: charging, powerW: w })
+}
+
+/** A meter (+ = imports, − = exports) or a sensor: what it measures. */
+export function meterNow(d: any): DeviceNowRow {
+  const w = d.power_w ?? 0
+  const badges: Badge[] = d.category !== 'meter' || d.power_w == null
+    ? []
+    : w > W
+      ? [{ text: 'Importing', tone: 'on', icon: 'import' }]
+      : w < -W ? [{ text: 'Exporting', tone: 'on', icon: 'export' }] : [idle]
+  return row(d, 'meter', { badges, active: Math.abs(w) > W, powerW: w })
+}
+
+/** A device of the live status as its row, by what it is for (a car comes
+ *  from /api/vehicles: carNow).  *entry*: its /api/controllable entry. */
+export function nowRow(d: any, purpose: string, entry?: any, now?: Date): DeviceNowRow {
+  switch (purpose) {
+    case 'generation': return solarNow(d)
+    case 'storage': return batteryNow(d, entry, now)
+    case 'heating_cooling': return heatingNow(d, entry, now)
+    case 'metering': return meterNow(d)
+    case 'mobility': return d.category === 'charger' ? chargerNow(d) : applianceNow(d, entry, now)
+    default: return applianceNow(d, entry, now)
+  }
+}
+
+/** The facts about a device the row of the full list adds to what it does:
+ *  it does not answer (not when it rests: a charger without a car), Nornwatt
+ *  only observes it, it is switched through another device, it is
+ *  calculated, it has no meter of its own.  *labelOf*: a device's name. */
+export function factBadges(d: any, opts: { resting?: boolean, labelOf?: (id: string) => string } = {}): Badge[] {
+  const facts: Badge[] = []
+  if (d.available === false && !opts.resting) facts.push({ text: 'Not responding', tone: 'warn', icon: 'alert' })
+  if (d.control === 'observe') facts.push({ text: 'Observing', tone: 'muted', icon: 'observe' })
+  if (d.controlled_by) {
+    facts.push({ text: `Through ${opts.labelOf?.(d.controlled_by) ?? d.controlled_by}`, tone: 'muted', icon: 'through' })
+  }
+  if (d.calculated_from) facts.push({ text: 'Calculated', tone: 'muted', icon: 'calculated' })
+  else if (d.is_virtual) facts.push({ text: 'No meter of its own', tone: 'muted', icon: 'estimated' })
+  return facts
+}
+
+/** *r* with *facts* after what it does. */
+export const withFacts = (r: DeviceNowRow, facts: Badge[]): DeviceNowRow =>
+  (facts.length ? { ...r, badges: [...r.badges, ...facts] } : r)
 
 /** The guest car: where it is (plugged in at a charger, expected at one at
  *  the next plug-in, or not here) and its power while it is plugged in.

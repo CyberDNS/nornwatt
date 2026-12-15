@@ -248,21 +248,22 @@ def test_a_plug_and_its_device_are_one_and_devices_are_listed_by_purpose(server,
     page.goto(f"{server}/#/devices")
     heating = page.get_by_test_id("devices-heating_cooling")
     expect(heating).to_be_visible()
-    rows = heating.locator(".link-row")
+    rows = heating.locator(".now-row")
     # The cooler with its plug named on its row, and the heat pump that is only measured.
     expect(rows).to_have_count(2)
     expect(rows.nth(0)).to_contain_text("Aquarium")
-    expect(rows.nth(0)).to_contain_text("through Aquarium plug")
+    expect(rows.nth(0).locator(".now-badge")).to_contain_text(["Through Aquarium plug"])
     expect(rows.nth(1)).to_contain_text("Heat pump")
+    # The same head as the cards on Home, with the group's page.
+    expect(heating.locator(".section-link")).to_have_attribute("href", "#/heating")
     # Cars first, then the chargers no car is plugged in at.
     mobility = page.get_by_test_id("devices-mobility")
-    expect(mobility.locator("h3")).to_have_text(["Cars", "Chargers"])
-    expect(mobility.get_by_test_id("devices-cars").locator(".link-row")).to_contain_text(["Family car"])
-    expect(mobility.get_by_test_id("devices-chargers").locator(".link-row")).to_contain_text(["Wallbox"])
+    expect(mobility.locator(".now-row .now-name")).to_have_text(["Family car", "Wallbox"])
     # A charger without a car is not a fault.
-    charger = page.get_by_test_id("devices-mobility").locator(".link-row", has_text="Wallbox")
-    expect(charger).to_contain_text("no car plugged in")
-    expect(charger.locator(".status-dot.off")).to_have_count(0)
+    charger = mobility.get_by_test_id("device-now-cp")
+    expect(charger).to_have_attribute("data-kind", "charger")
+    expect(charger.locator(".now-badge")).to_have_text(["Idle", "No car plugged in"])
+    expect(charger.locator(".now-badge.warn")).to_have_count(0)
 
     # The plug has no page of its own: it opens the cooler's.
     page.goto(f"{server}/#/devices/aq_plug")
@@ -391,17 +392,19 @@ def test_a_device_page_shows_the_savings_timeline_of_its_own_group(server, page)
 
 
 def test_a_car_and_the_charger_it_is_plugged_in_at_are_shown_together(server, page) -> None:  # noqa: F811
-    """Plugged in, the charger moves under its car; the other chargers stay under Chargers."""
+    """Plugged in, the car says where, as on Home; the charger is not listed again."""
     expect = sync_api.expect
     plugged = [{**CHARGERS[0], "plugged": True, "session": {"vehicle_id": "car", "guest": False}}]
+    car = [{**VEHICLES[0], "connected": True, "charger_id": "cp", "charger_label": "Wallbox"}]
     page.route("**/api/chargers", lambda route: route.fulfill(json=plugged))
+    page.route("**/api/vehicles", lambda route: route.fulfill(json=car))
     page.goto(f"{server}/#/devices")
-    cars = page.get_by_test_id("devices-mobility").get_by_test_id("devices-cars").locator(".link-row")
-    expect(cars).to_have_count(2)
-    expect(cars.nth(0)).to_contain_text("Family car")
-    expect(cars.nth(1)).to_contain_text("Wallbox")
-    expect(cars.nth(1)).to_contain_text("plugged in here")
-    expect(page.get_by_test_id("devices-chargers")).to_have_count(0)
+    rows = page.get_by_test_id("devices-mobility").locator(".now-row")
+    expect(rows).to_have_count(1)
+    expect(rows.nth(0).locator(".now-name")).to_have_text("Family car")
+    expect(rows.nth(0).locator(".now-badge")).to_contain_text(["Wallbox"])
+    rows.nth(0).click()
+    page.wait_for_url("**/#/cars/car")
     assert page.errors == []
 
 
@@ -462,8 +465,8 @@ def test_the_baseline_says_what_it_is_calculated_from(server, page) -> None:  # 
     status = {**STATUS, "devices": [*STATUS["devices"], baseline]}
     page.route("**/api/status", lambda route: route.fulfill(json=status))
     page.goto(f"{server}/#/devices")
-    row = page.get_by_test_id("devices-appliance").locator(".link-row", has_text="Baseline")
-    expect(row).to_contain_text("calculated")
+    row = page.get_by_test_id("devices-appliance").locator(".now-row", has_text="Baseline")
+    expect(row.locator(".now-badge")).to_contain_text(["Calculated"])
     expect(row).to_contain_text("240 W")
     row.click()
     expect(page.get_by_test_id("control-level")).to_have_text("Calculated, not measured")
@@ -477,7 +480,7 @@ def test_every_device_row_says_what_it_did_today(server, page) -> None:  # noqa:
     expect = sync_api.expect
     page.goto(f"{server}/#/devices")
     def row(group: str, name: str):
-        return page.get_by_test_id(group).locator(".link-row", has_text=name)
+        return page.get_by_test_id(group).locator(".now-row", has_text=name)
 
     expect(row("devices-heating_cooling", "Heat pump")).to_contain_text("Today consumed 4.20 kWh · peak 1.80 kW")
     expect(row("devices-storage", "Battery")).to_contain_text("Today charged 1.50 kWh · discharged 0.75 kWh")
