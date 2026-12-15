@@ -15,6 +15,7 @@ from nornwatt.core.models import (
     ThresholdConstraints,
 )
 from nornwatt.core.optimizer import OptimizationContext
+from nornwatt.core.reason_time import render_reason
 from nornwatt.plugins.milp_highs import MilpHigsOptimizer
 from nornwatt.plugins.milp_highs import optimizer as optimizer_module
 
@@ -81,12 +82,29 @@ async def test_charge_reason_names_the_price_and_the_later_use() -> None:
     plan = await MilpHigsOptimizer(step_minutes=60).optimize(_ctx(now))
     first = _by_slot(plan, "bat")[0]
     assert first.power_kw > 0 and first.grid_allowed
-    assert first.reason.startswith("Charging from grid at €0.10/kWh for use from ")
+    reason = render_reason(first.reason, now)
+    assert reason.startswith("Charging from grid at €0.10/kWh for use from ")
     use = (now + timedelta(hours=3)).astimezone().strftime("%H:%M")
     # "from 21:00", or "from tomorrow 00:00" when the use falls on the next day
-    assert f"{use} (€0.40/kWh)" in first.reason
+    assert f"{use} (€0.40/kWh)" in reason
     # 0.95 × 0.95 × 0.40 − 0.10 ≈ €0.26 per kWh charged.
     assert "gain €0.26/kWh after losses and wear" in first.reason
+    # Published prices: nothing says "estimated".
+    assert "estimated" not in first.reason
+
+
+@pytest.mark.parametrize("estimated_from_h", [3, 4], ids=["whole use block", "part of the use block"])
+async def test_a_reason_quoting_an_estimated_price_says_so(estimated_from_h: int) -> None:
+    """The use block (hours 3-7 at €0.40) lies in estimated prices, wholly or
+    from its second hour on: the use price is called estimated, the charge
+    price (published) is not."""
+    now = _now()
+    flags = {now + timedelta(hours=h): h >= estimated_from_h for h in range(24)}
+    plan = await MilpHigsOptimizer(step_minutes=60).optimize(_ctx(now, price_estimated=flags))
+    first = render_reason(_by_slot(plan, "bat")[0].reason, now)
+    assert first.startswith("Charging from grid at €0.10/kWh for use from ")
+    assert "(estimated €0.40/kWh): gain €0.26/kWh" in first
+    assert first.count("estimated") == 1
 
 
 async def test_power_limit_is_a_binding_constraint() -> None:

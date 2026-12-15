@@ -107,6 +107,10 @@ class OptimizationContext:
     """Upper edge of the range of the estimated import prices (€/kWh), for
     the timestamps that have one.  A battery charging from the grid at an
     estimated price is counted at this edge (``estimated_price_caution``)."""
+    price_estimated: dict[datetime, bool] = field(default_factory=dict)
+    """Per tariff slot start: whether the import price from there on is an
+    estimate (not published yet).  The plan's reasons say "estimated" when
+    they quote such a price; empty = all published."""
     battery_cost_basis: dict[str, float] = field(default_factory=dict)
     """Cost basis (€/kWh) per storage device, supplied by the planner ledger.
 

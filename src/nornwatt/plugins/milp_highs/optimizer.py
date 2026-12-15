@@ -868,6 +868,8 @@ class MilpHigsOptimizer:
                 terminal_value=terminal_value_basis,
                 price_up=price_caution[0] if price_caution else None,
                 price_down=price_caution[1] if price_caution else None,
+                price_estimated=_estimated_slots(
+                    context.price_estimated, timestamps, samples, step_td) or None,
                 mandatory_overlap_h={
                     (goal.device_id, t): h
                     for goal in ev_goals
@@ -2449,6 +2451,30 @@ def _outlook_slots(
         nxt = min(nxt, end)
         out.append((cursor, nxt))
         cursor = nxt
+    return out
+
+
+def _estimated_slots(
+    flags: dict[datetime, bool],
+    timestamps: list[datetime],
+    samples: list[int],
+    step: timedelta,
+) -> list[bool]:
+    """Per slot, whether any plan step it covers has an estimated import
+    price (*flags*: per tariff slot start, holding until the next one).
+    Empty without flags."""
+    if not flags or not any(flags.values()):
+        return []
+    starts = sorted(flags)
+    out: list[bool] = []
+    for ts, n in zip(timestamps, samples, strict=True):
+        est = False
+        for k in range(max(1, n)):
+            j = bisect.bisect_right(starts, ts + step * k) - 1
+            if j >= 0 and flags[starts[j]]:
+                est = True
+                break
+        out.append(est)
     return out
 
 
