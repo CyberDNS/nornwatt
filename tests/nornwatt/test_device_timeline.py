@@ -26,6 +26,7 @@ from nornwatt.core.models import (
     StorageConstraints,
     ThresholdConstraints,
 )
+from nornwatt.core.reason_time import render_reason, time_marker
 from nornwatt.core.registry import DeviceRegistry
 from nornwatt.server import Application
 from nornwatt.server.timeline import (
@@ -178,6 +179,59 @@ async def test_short_view_is_twelve_hours_in_five_minutes_and_the_plan_in_its_st
     assert first["t"] == PLAN_START.isoformat() and first["kw"] == 2.0
     assert first["soc_pct"] == 50.0 and first["reason"] == "step 0" and first["mode"]
     assert t["columns"] == ["kw", "soc_pct", "price"]
+
+
+async def test_a_reason_pointing_beyond_the_plan_brings_the_outlooks_price_into_the_short_view(app) -> None:
+    """A reason of the plan points to 20:00, two hours into the outlook: the
+    short view shows the outlook's price (only the price) up to there at
+    least, the reason names the moment for the reader, and the group says
+    how far its reasons point."""
+    use = PLAN_START + timedelta(hours=8)
+    first = next(i for i in app._display_plan.intents if i.device_id == "bat")
+    first.reason = f"Charging from grid at €0.20/kWh for use from {time_marker(use)} (estimated €0.30/kWh)."
+    t = await build_timeline(app, "bat", "short", NOW)
+
+    assert t["reasons_until"] == use.isoformat()
+    assert kinds(t) == ["past", "plan", "outlook"]
+    rows = seg(t, "outlook")["rows"]
+    assert {k for r in rows for k in r} == {"t", "hours", "price", "price_source"}
+    assert any(r["t"] == use.isoformat() and r["price"] == 0.30 and r["price_source"] == "estimated" for r in rows)
+    assert datetime.fromisoformat(t["end"]) > use
+    assert seg(t, "plan")["rows"][0]["reason"] == render_reason(first.reason, NOW)
+    assert "{{" not in seg(t, "plan")["rows"][0]["reason"]
+
+    group = (await build_group_timeline(app, ["bat", "aq"], "short", NOW))["group"]
+    assert group["reasons_until"] == use.isoformat()
+    assert any(r["t"] == use.isoformat() and r["price"] == 0.30 for r in seg(group, "outlook")["rows"])
+
+
+@pytest.mark.parametrize("first_points_h", [None, 7], ids=["only the second", "the second further"])
+async def test_a_groups_price_reaches_the_latest_reason_of_any_device(app, first_points_h) -> None:
+    """Two batteries; the price comes from the first.  The second one's reason
+    points further beyond the plan (or only it does): the group's price
+    reaches that moment too."""
+    app._registry.register(SimpleNamespace(device_id="bat2", category=DeviceCategory.BATTERY))
+    app._storage_constraints.append(StorageConstraints(
+        device_id="bat2", capacity_kwh=30.0, max_charge_kw=3.0, max_discharge_kw=3.0))
+    use = PLAN_START + timedelta(hours=11)
+    app._display_plan.intents.append(ControlIntent(
+        device_id="bat2", timestep=PLAN_START, power_kw=2.0, stored_energy_kwh=10.0,
+        reason=f"Charging for use from {time_marker(use)} (estimated €0.30/kWh)."))
+    if first_points_h is not None:
+        first = next(i for i in app._display_plan.intents if i.device_id == "bat")
+        first.reason = f"Charging for use from {time_marker(PLAN_START + timedelta(hours=first_points_h))}."
+    group = (await build_group_timeline(app, ["bat", "bat2"], "short", NOW))["group"]
+
+    assert group["reasons_until"] == use.isoformat()
+    at = row(group, "outlook", use)
+    assert at["price"] == 0.30 and at["price_source"] == "estimated"
+
+
+async def test_a_reason_within_the_plan_keeps_the_short_view_to_the_plan(app) -> None:
+    first = next(i for i in app._display_plan.intents if i.device_id == "bat")
+    first.reason = f"Charging for use from {time_marker(PLAN_START + timedelta(hours=5))}."
+    t = await build_timeline(app, "bat", "short", NOW)
+    assert kinds(t) == ["past", "plan"] and t["end"] == t["plan_end"]
 
 
 async def test_mid_view_is_hourly_with_the_outlook_in_its_own_steps(app) -> None:

@@ -104,6 +104,9 @@ export interface TimelineData {
   band: { unit: string | null, bottom: number | null, top: number | null } | null
   /** The next charge target of the car (at the charger). */
   car_target: { soc_pct: number, by: string } | null
+  /** The latest moment a plan reason ahead points to (its price is what the
+   *  reason quotes); null without one. */
+  reasons_until?: string | null
   columns: Column[]
   segments: Segment[]
   /** The house: the default tariff and each tariff a load is billed on apart from it. */

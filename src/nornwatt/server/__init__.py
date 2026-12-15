@@ -168,6 +168,7 @@ from ..core.price_curve import PriceCurveHistory, build_price_slots
 from ..core.price_history import TariffPriceHistory, weekly_mean_estimates
 from ..core.price_model import fit_tariff_mapping
 from ..core.projection import ObservedProjection
+from ..core.reason_time import render_reason
 from ..core.registry import DeviceRegistry
 from ..core.savings import (
     BASELINE_VERSION,
@@ -2749,6 +2750,7 @@ class Application:
             outlook=outlook,
             price_low=price_low,
             price_high=price_high,
+            price_estimated=dict(self._last_price_estimated_by_ts),
             battery_cost_basis=self._ledger.all_cost_bases(),
             battery_refill_kwh=battery_refill,
             ev_charging_goals=planned_goals,
@@ -5528,7 +5530,8 @@ class Application:
                         # Why (plugins/milp_highs/explain.py): a sentence,
                         # the constraints that limit the slot and, for
                         # batteries, the value of 1 kWh stored.
-                        "reason": i.reason,
+                        # Its moments named for the reader now (core.reason_time).
+                        "reason": render_reason(i.reason, datetime.now(UTC)),
                         "binding_constraints": i.binding_constraints,
                         "energy_value_eur_per_kwh": i.energy_value_eur_per_kwh,
                     }
@@ -6406,7 +6409,7 @@ class Application:
                         "mode": mode,
                         "planned_kw": planned_kw,
                         "soc_pct": round(energy_kwh / asset.capacity_kwh * 100, 1),
-                        "reason": intent.reason if intent else None,
+                        "reason": render_reason(intent.reason, now) if intent else None,
                     })
 
                 active, from_active = _split_active(steps)
@@ -6443,7 +6446,7 @@ class Application:
                 soc_pct = state.soc_pct if state is not None else None
                 power_w = state.power_w if state is not None else None
 
-                steps = plan_steps(_sorted_intents(sc.device_id), capacity_kwh=sc.capacity_kwh)
+                steps = plan_steps(_sorted_intents(sc.device_id), capacity_kwh=sc.capacity_kwh, now=now)
                 active, from_active = _split_active(steps)
                 current_mode = (
                     active["mode"] if active
@@ -6480,7 +6483,7 @@ class Application:
                     current_value = float(raw) if raw is not None else None
                     power_w = state.power_w
 
-                steps = plan_steps(_sorted_intents(tc.device_id), threshold=True)
+                steps = plan_steps(_sorted_intents(tc.device_id), threshold=True, now=now)
                 active, from_active = _split_active(steps)
                 current_mode = (
                     active["mode"] if active
