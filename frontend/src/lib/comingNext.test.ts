@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { carsComingNext, comingNext, devicesComingNext } from './comingNext'
+import { appliancesComingNext, carsComingNext, comingNext, devicesComingNext } from './comingNext'
 
 const NOW = new Date('2026-12-08T12:05:00Z')
 const at = (h: number) => new Date(Date.UTC(2026, 11, 8, 12) + h * 3_600_000).toISOString()
@@ -57,6 +57,18 @@ describe('coming next', () => {
     const { items } = carsComingNext([battery, car('car1', [[0, 'idle'], [2, 'charge_from_grid', 11, 'Cheapest hours']])], NOW)
     expect(items.map(i => [i.deviceId, i.text, i.to])).toEqual([['car1', 'starts charging from the grid at 11 kW', '/cars/car1']])
     expect(items[0].reason).toBe('Cheapest hours')
+  })
+
+  it('lists the appliances only', () => {
+    const car = device('car1', [[0, 'idle'], [2, 'charge_from_grid', 11]], { category: 'vehicle', vehicle_id: 'car1', device_id: 'cp' })
+    const battery = device('Battery', [[0, 'idle'], [1, 'charge_from_grid', 2]])
+    const washer = device('washer', [[0, 'off'], [3, 'run', 2, 'Cheap hour']], { category: 'consumer' })
+    const { items } = appliancesComingNext([battery, car, washer], ['washer'], NOW)
+    expect(items.map(i => [i.deviceId, i.text])).toEqual([['washer', 'starts running at 2.0 kW']])
+    expect(items[0].reason).toBe('Cheap hour')
+    // A measured-only appliance has no plan: no entries.
+    expect(appliancesComingNext([battery, car], ['tv'], NOW).items).toEqual([])
+    expect(appliancesComingNext([washer], [], NOW).items).toEqual([])
   })
 })
 

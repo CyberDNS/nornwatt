@@ -9,7 +9,9 @@ steps here, so a chart only draws them.
 Three views:
 
 * ``short``: the last 12 hours in 5-minute steps and the plan in its own
-  steps;
+  steps; when a plan reason points beyond the plan (``reasons_until``, the
+  latest moment a reason ahead names), the outlook's price only, up to the
+  end of that local day;
 * ``mid``: the last 7 days and the plan per hour, the outlook in its own
   coarse steps (``hours`` per row);
 * ``long``: the last 12 months, energy per local day; no plan.
@@ -37,6 +39,7 @@ from ..core.models import (
     ForecastQuantity,
     intent_display_mode,
 )
+from ..core.reason_time import moments, render_reason
 
 VIEWS = ("short", "mid", "long")
 SHORT_BACK = timedelta(hours=12)
@@ -59,10 +62,13 @@ Span = tuple[datetime, datetime, Any]
 
 def plan_steps(
     intents: Iterable[ControlIntent], *, capacity_kwh: float | None = None, threshold: bool = False,
+    now: datetime | None = None,
 ) -> list[dict[str, Any]]:
     """The plan of one device, one step per intent, in order: start, mode,
-    planned power and why; a battery's state of charge at the end of the step
-    (with its *capacity_kwh*), a threshold device's expected value."""
+    planned power and why (its moments named for the reader at *now*); a
+    battery's state of charge at the end of the step (with its
+    *capacity_kwh*), a threshold device's expected value."""
+    now = now or datetime.now(UTC)
     steps = []
     for i in sorted(intents, key=lambda i: i.timestep):
         step: dict[str, Any] = {
@@ -77,7 +83,7 @@ def plan_steps(
                 round(i.stored_energy_kwh / capacity_kwh * 100, 1)
                 if i.stored_energy_kwh is not None and capacity_kwh > 0 else None
             )
-        step["reason"] = i.reason
+        step["reason"] = render_reason(i.reason, now)
         steps.append(step)
     return steps
 
@@ -177,12 +183,15 @@ class UnknownDevice(LookupError):
 
 async def build_timeline(
     app: Any, device_id: str, view: str, now: datetime, *, default_price: bool = False,
+    price_until: datetime | None = None,
 ) -> dict[str, Any]:
     """The timeline of *device_id* in *view* (see the module), at *now*.
 
     *app* is the running ``Application``; what it does not have (a plan, a
     storage of savings) is left out of the answer.  *default_price*: the
     price of the default tariff, also for a device billed separately.
+    *price_until*: a moment the short view's price reaches at least, as if
+    a reason of the device pointed to it (a group's: its devices' latest).
     """
     if view not in VIEWS:
         raise ValueError(f"view must be one of {VIEWS}")
@@ -232,6 +241,7 @@ async def build_timeline(
         "band": ({"unit": threshold.unit, "bottom": threshold.bottom_threshold, "top": threshold.top_threshold}
                  if threshold is not None else None),
         "car_target": _car_target(app, device_id, ev_assets, now) if charger or vehicle else None,
+        "reasons_until": None,
         "columns": [],
         "segments": [],
     }
@@ -272,7 +282,7 @@ async def build_timeline(
         mine += [ControlIntent(device_id=power_id, timestep=ts, power_kw=0.0)
                  for ts in sorted({i.timestep for i in plan.intents} - have)]  # type: ignore[union-attr]
     steps = [s for s in plan_steps(mine, capacity_kwh=battery.capacity_kwh if battery else None,
-                                   threshold=threshold is not None)
+                                   threshold=threshold is not None, now=now)
              if datetime.fromisoformat(s["ts"]) + plan_step > now]
     plan_starts = sorted({f.timestep for f in flows} | {datetime.fromisoformat(s["ts"]) for s in steps})
     plan_end: datetime | None = None
@@ -281,11 +291,23 @@ async def build_timeline(
         if flows:
             last = flows[-1]
             plan_end = max(plan_end, last.timestep + timedelta(hours=last.hours or plan_step / _HOUR))
-    outlook = list(plan.outlook) if plan is not None and not short and plan_end is not None else []
+    # The latest moment a reason ahead points to (core/reason_time.py).
+    pointed = [m for i in mine if i.timestep + plan_step > now for m in moments(i.reason)]
+    reasons_until = max(pointed) if pointed else None
+    outlook = list(plan.outlook) if plan is not None and plan_end is not None else []
+    reach = max((t for t in (reasons_until, price_until) if t is not None), default=None)
+    if short:
+        # The short view shows the outlook's price only, and only when a
+        # reason points beyond the plan: up to the end of that day, so the
+        # price the reason quotes is on the page.
+        stop = (_local_midnight(reach.astimezone().date() + timedelta(days=1))
+                if reach is not None and plan_end is not None and reach >= plan_end else None)
+        outlook = [f for f in outlook if stop is not None and f.timestep < stop]
     outlook_end = (outlook[-1].timestep + timedelta(hours=outlook[-1].hours or 1.0)) if outlook else None
     end = max(t for t in (now, plan_end, outlook_end) if t is not None)
     out.update(start=_iso(begin), end=_iso(end), plan_end=_iso(plan_end) if plan_end else None,
-               outlook_end=_iso(outlook_end) if outlook_end else None)
+               outlook_end=_iso(outlook_end) if outlook_end else None,
+               reasons_until=_iso(reasons_until) if reasons_until else None)
 
     # ── past ──
     past_grid = _grid(begin, now, fine)
@@ -402,13 +424,19 @@ async def build_timeline(
                             "step_minutes": int(plan_step / timedelta(minutes=1)) if short else 60,
                             "rows": rows})
 
-    # ── outlook (mid): in its own steps ──
+    # ── outlook: in its own steps (short: the price only) ──
     if outlook:
         rows = []
         for f in outlook:
             hours_ = f.hours or 1.0
             stop = f.timestep + timedelta(hours=hours_)
-            row: dict[str, Any] = {"t": _iso(f.timestep), "hours": hours_, "kw": f.device_kw.get(power_id)}
+            row: dict[str, Any] = {"t": _iso(f.timestep), "hours": hours_}
+            if short:
+                _with_price([row], [_align([f.timestep], stop, schedule, "mean")[0] if own else f.import_price],
+                            "estimated")
+                rows.append(row)
+                continue
+            row["kw"] = f.device_kw.get(power_id)
             if battery is not None:
                 row["soc_pct"] = (round(f.stored_kwh[device_id] / battery.capacity_kwh * 100, 1)
                                   if device_id in f.stored_kwh and battery.capacity_kwh else None)
@@ -454,9 +482,17 @@ async def build_group_timeline(app: Any, device_ids: Sequence[str], view: str, n
 
     owns = {_own_tariff(app, i) for i in ids}
     shared_own = len(owns) == 1 and None not in owns
-    priced = next((t for t, i in zip(devices, ids, strict=True) if shared_own or _own_tariff(app, i) is None), None)
-    if priced is None:
-        priced = await build_timeline(app, ids[0], view, now, default_price=True)
+    # The price reaches the latest moment any device's reason points to
+    # (the short view's outlook price), not only the priced device's.
+    until = [datetime.fromisoformat(t["reasons_until"]) for t in devices if t["reasons_until"]]
+    price_until = max(until) if until else None
+    at = next((k for k, i in enumerate(ids) if shared_own or _own_tariff(app, i) is None), None)
+    priced = devices[at] if at is not None else None
+    if priced is None or (view == "short" and price_until is not None
+                          and (priced["reasons_until"] is None
+                               or datetime.fromisoformat(priced["reasons_until"]) < price_until)):
+        priced = await build_timeline(app, ids[at] if at is not None else ids[0], view, now,
+                                      default_price=at is None, price_until=price_until)
     prices = {(s["kind"], r["t"]): (r.get("price"), r.get("price_source"), r.get("price_low"), r.get("price_high"))
               for s in priced["segments"] for r in s["rows"]}
 
@@ -475,6 +511,7 @@ async def build_group_timeline(app: Any, device_ids: Sequence[str], view: str, n
         "end": latest("end"),
         "plan_end": latest("plan_end"),
         "outlook_end": latest("outlook_end"),
+        "reasons_until": latest("reasons_until"),
         "derived": any(t["derived"] for t in devices),
         "tariff": priced["tariff"],
         "band": None,

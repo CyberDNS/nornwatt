@@ -406,8 +406,7 @@ def test_a_car_and_the_charger_it_is_plugged_in_at_are_shown_together(server, pa
 
 
 def test_heating_and_appliances_show_their_own_devices_when_switching(server, page) -> None:  # noqa: F811
-    """The heating page has its own view, the appliances page keeps its cards:
-    each shows its own devices when switching between them."""
+    """Each page lists its own devices, also when one is opened from the other."""
     expect = sync_api.expect
     appliance = _device("tv", "Television", "consumer", "appliance", power_w=80.0)
     status = {**STATUS, "devices": [*STATUS["devices"], appliance]}
@@ -418,11 +417,70 @@ def test_heating_and_appliances_show_their_own_devices_when_switching(server, pa
     cards = page.locator(".dev-card .dev-label")
     for _ in range(2):
         page.get_by_role("link", name="Appliances").click()
-        expect(cards).to_have_text(["Television"])
+        expect(page.get_by_test_id("appliances-rows").locator('[data-testid^="device-now-"]')).to_have_count(1)
+        expect(page.get_by_test_id("device-now-tv")).to_contain_text("Television")
         expect(page.get_by_test_id("heating-rows")).to_have_count(0)
         page.get_by_role("link", name="Heating & cooling", exact=True).click()
         expect(rows.locator("[data-kind]")).to_have_count(2)
         expect(cards).to_have_count(0)
+    assert page.errors == []
+
+
+def test_the_appliances_page_is_a_glance_like_the_cars_page(server, page) -> None:  # noqa: F811
+    """One row per appliance (running or not, measured or planned), what the
+    appliances do next beside them, the timeline and the savings below; no sections."""
+    expect = sync_api.expect
+    start = datetime.now().astimezone().replace(second=0, microsecond=0)
+    at = lambda h: (start + timedelta(hours=h)).isoformat()
+    tv = _device("tv", "Television", "consumer", "appliance", power_w=80.0)
+    washer = _device("washer", "Washer", "switch", "appliance", control="active", power_w=0.0)
+    appliances = [tv, washer]
+    page.route("**/api/status", lambda route: route.fulfill(json={**STATUS, "devices": [*STATUS["devices"], *appliances]}))
+    plan = lambda dev_id, label, category, steps: {"device_id": dev_id, "label": label, "category": category, "plan": {
+        "current_mode": steps[0][1], "steps": [{"ts": at(h), "mode": m, "planned_kw": kw, "reason": why}
+                                               for h, m, kw, why in steps]}}
+    washer_plan = plan("washer", "Washer", "switch", [(0, "off", 0.0, None), (2, "run", 2.0, "Cheapest hours")])
+    battery_plan = plan("bat", "Battery", "battery", [(0, "idle", 0.0, None), (1, "charge_from_grid", 2.0, "Cheap")])
+    page.route("**/api/controllable", lambda route: route.fulfill(json={"devices": [washer_plan, battery_plan]}))
+    page.set_viewport_size({"width": 1400, "height": 1000})
+    page.goto(f"{server}/#/appliances")
+    rows = page.get_by_test_id("appliances-rows")
+    expect(rows.locator('[data-testid^="device-now-"]')).to_have_count(2)
+    expect(rows.get_by_test_id("device-now-tv")).to_contain_text("Television")
+    expect(rows.get_by_test_id("device-now-washer")).to_contain_text("Washer")
+    expect(rows.locator("button, select")).to_have_count(0)  # no actions
+    coming = page.get_by_test_id("appliances-coming-next").get_by_test_id("coming-item")
+    expect(coming).to_have_count(1)
+    expect(coming).to_contain_text("Washer starts running")
+    expect(page.locator('[data-testid^="section-"]')).to_have_count(0)
+    expect(page.get_by_test_id("purpose-plan")).to_have_count(0)
+    expect(page.get_by_test_id("device-timeline")).to_be_visible()
+    rows_box, next_box = rows.bounding_box(), page.get_by_test_id("appliances-coming-next").bounding_box()
+    timeline_box = page.get_by_test_id("device-timeline").bounding_box()
+    assert next_box["x"] + next_box["width"] <= rows_box["x"], "Coming next is left of the rows"
+    assert timeline_box["y"] >= rows_box["y"] + rows_box["height"], "the timeline is below the rows"
+    savings = page.get_by_test_id("device-savings")
+    expect(savings).to_contain_text("Washer")
+    expect(savings).not_to_contain_text("Television")
+    # The name opens the appliance's page.
+    rows.get_by_test_id("device-now-tv").click()
+    page.wait_for_url("**/#/devices/tv")
+    assert page.errors == []
+
+
+def test_appliances_that_are_only_measured_say_nothing_is_planned(server, page) -> None:  # noqa: F811
+    expect = sync_api.expect
+    tv = _device("tv", "Television", "consumer", "appliance", power_w=80.0)
+    page.route("**/api/status", lambda route: route.fulfill(json={**STATUS, "devices": [*STATUS["devices"], tv]}))
+    page.goto(f"{server}/#/appliances")
+    expect(page.get_by_test_id("device-now-tv")).to_be_visible()
+    expect(page.get_by_test_id("appliances-coming-next")).to_contain_text("only measures these appliances")
+    expect(page.get_by_test_id("appliances-savings-none")).to_contain_text("nothing it could have saved")
+    expect(page.get_by_test_id("device-savings")).to_have_count(0)
+    page.route("**/api/status", lambda route: route.fulfill(json=STATUS))
+    page.goto(f"{server}/#/heating")
+    page.goto(f"{server}/#/appliances")
+    expect(page.get_by_text("No appliances yet")).to_be_visible()
     assert page.errors == []
 
 

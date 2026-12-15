@@ -176,3 +176,36 @@ async def test_a_stored_plan_returns_how_it_was_solved(tmp_path: Path) -> None:
             assert solve["warm_start"] is True and solve["hit_time_limit"] is False
     finally:
         await app._storage.stop()
+
+
+async def test_a_stored_plans_reasons_name_their_moments_for_the_reader(tmp_path: Path) -> None:
+    """A reason keeps its moment as a marker in the stored plan and names it
+    when it is read; a reason of a plan stored before passes unchanged."""
+    import httpx
+
+    from nornwatt.core.config import AppConfig
+    from nornwatt.core.reason_time import render_reason, time_marker
+    from nornwatt.server import Application
+
+    utc = timezone.utc  # noqa: UP017 — the file's style
+    app = Application.__new__(Application)
+    app._cfg = AppConfig()
+    app._storage = SqliteStorageBackend(tmp_path / "h.db")
+    await app._storage.start()
+    try:
+        plan = _plan(T0)
+        marked = f"Charging for use from {time_marker(T0 + timedelta(days=2))} (estimated €0.63/kWh)."
+        old = "Charging for use from tomorrow 17:00 (€0.63/kWh)."
+        plan.intents[0].reason, plan.intents[1].reason = marked, old
+        await app._storage.save_plan_snapshot(plan)
+        transport = httpx.ASGITransport(app=app._build_api(), client=("127.0.0.1", 1))
+        async with httpx.AsyncClient(transport=transport, base_url="http://ea") as c:
+            r = await c.get("/api/plan/snapshot", params={"at": (T0 + timedelta(minutes=1)).isoformat(),
+                                                          "detail": "true"})
+            assert r.status_code == 200, r.text
+            reasons = [i["reason"] for i in r.json()["intents"][:2]]
+        assert reasons[0] == render_reason(marked, datetime.now(utc))
+        assert "{{" not in reasons[0]
+        assert reasons[1] == old
+    finally:
+        await app._storage.stop()

@@ -335,8 +335,11 @@ export const price: SeriesDescriptor = {
     const tariff = d.tariff.label ? ` · ${d.tariff.label}` : ''
     // Each step from its start to its end, one line per source; a run of
     // steps joins up, a gap (or another source) breaks the line.
-    const lines: Record<PriceSource, { x: string[], y: (number | null)[], end: number | null }> = {
-      actual: { x: [], y: [], end: null }, day_ahead: { x: [], y: [], end: null }, estimated: { x: [], y: [], end: null },
+    type Line = { x: string[], y: (number | null)[], range: string[], end: number | null }
+    const lines: Record<PriceSource, Line> = {
+      actual: { x: [], y: [], range: [], end: null },
+      day_ahead: { x: [], y: [], range: [], end: null },
+      estimated: { x: [], y: [], range: [], end: null },
     }
     for (const s of d.segments) {
       for (const r of s.rows) {
@@ -344,9 +347,13 @@ export const price: SeriesDescriptor = {
         const l = lines[r.price_source]
         const from = new Date(r.t).getTime()
         const to = from + rowMs(s, r)
-        if (l.end != null && l.end !== from) { l.x.push(plotTime(new Date(l.end).toISOString())); l.y.push(null) }
+        if (l.end != null && l.end !== from) {
+          l.x.push(plotTime(new Date(l.end).toISOString())); l.y.push(null); l.range.push('')
+        }
         l.x.push(plotTime(r.t), plotTime(new Date(to).toISOString()))
         l.y.push(r.price * 100, r.price * 100)
+        const range = priceRangeText(r)
+        l.range.push(range, range)
         l.end = to
       }
     }
@@ -354,13 +361,20 @@ export const price: SeriesDescriptor = {
       name: PRICE_NAME[k], mode: 'lines', x: lines[k].x, y: lines[k].y,
       // Estimated: dotted, so it reads apart from the published price.
       line: { color: withAlpha(color, TINT[PRICE_LOOK[k]]), width: 1.6, ...(k === 'estimated' ? { dash: 'dot' } : {}) },
-      hovertemplate: `%{x|${when(d)}}  %{y:.1f} ct/kWh<extra>${PRICE_NAME[k]}${tariff}</extra>`,
+      // An estimate with a range names both its edges.
+      ...(k === 'estimated' && lines[k].range.some(Boolean) ? { customdata: lines[k].range } : {}),
+      hovertemplate: `%{x|${when(d)}}  %{y:.1f} ct/kWh${k === 'estimated' && lines[k].range.some(Boolean) ? '%{customdata}' : ''}`
+        + `<extra>${PRICE_NAME[k]}${tariff}</extra>`,
     }))
   },
 }
 
 /** Whether a row carries the range of a learned price estimate. */
 const ranged = (r: Row) => r.price_low != null && r.price_high != null
+
+/** A price's range for its tooltip: "<br>range 54.5–65.4 ct/kWh" (empty without one). */
+export const priceRangeText = (r: Row) =>
+  ranged(r) ? `<br>range ${(r.price_low! * 100).toFixed(1)}–${(r.price_high! * 100).toFixed(1)} ct/kWh` : ''
 
 /** The range 8 of 10 real prices landed in, where the learned price
  *  forecast estimated the price: shaded under the price line, per run of
