@@ -535,13 +535,13 @@ class TestHousekeeping:
 
     def test_resync_takes_over_the_real_cost(self) -> None:
         # Both idle near empty; the uncontrolled battery's remainder was
-        # bought dear.  After the resync both hold the same energy at the
-        # same cost, so the next refill is not valued at the remainder's price.
+        # bought dear.  After the resync both hold their minimum at the same
+        # cost, so the next refill is not valued at the remainder's price.
         tracker = SavingsTracker([BAT], step_minutes=60)
         tracker.tick(_sample(0, 1.0, stored=MIN))
         real = tracker.state.real["bat"]
         tracker.state.unc["bat"] = Ledger(MIN + 0.1, (MIN + 0.1) * 0.60)
-        tracker.tick(_sample(1, 0.0, stored=MIN - 0.05))
+        tracker.tick(_sample(1, 0.0, stored=MIN + 0.05))
         unc = tracker.state.unc["bat"]
         assert unc.stored_kwh == pytest.approx(real.stored_kwh)
         assert unc.value_eur == pytest.approx(real.value_eur)
@@ -551,8 +551,21 @@ class TestHousekeeping:
         tracker = SavingsTracker([BAT], step_minutes=60)
         tracker.tick(_sample(0, 1.0, stored=MIN))
         tracker.state.unc["bat"].resize(MIN + 0.1)
-        tracker.tick(_sample(1, 0.0, stored=MIN - 0.05))  # both idle near empty
-        assert tracker.state.unc["bat"].stored_kwh == pytest.approx(MIN - 0.05)
+        tracker.tick(_sample(1, 0.0, stored=MIN + 0.05))  # both idle near empty
+        assert tracker.state.unc["bat"].stored_kwh == pytest.approx(MIN + 0.05)
+
+    def test_empty_resync_never_takes_the_uncontrolled_battery_below_its_minimum(
+        self,
+    ) -> None:
+        # The real battery reads below its minimum; the uncontrolled one goes
+        # to its minimum (where it rests), at the real ledger's cost per kWh.
+        tracker = SavingsTracker([BAT], step_minutes=60)
+        tracker.tick(_sample(0, 1.0, stored=MIN, basis=0.25))
+        tracker.state.unc["bat"] = Ledger(MIN + 0.1, (MIN + 0.1) * 0.60)
+        tracker.tick(_sample(1, 0.0, stored=MIN - 0.05))
+        unc, real = tracker.state.unc["bat"], tracker.state.real["bat"]
+        assert unc.stored_kwh == pytest.approx(MIN)
+        assert unc.cost_per_kwh == pytest.approx(real.cost_per_kwh)
 
     def test_real_battery_resting_inside_the_band_does_not_refill_the_uncontrolled_one(
         self,
@@ -609,6 +622,124 @@ class TestHousekeeping:
         data = json.loads(json.dumps(tracker.state.to_dict()))
         assert SavingsState.from_dict(data) == tracker.state
         assert SavingsState.from_dict({"stored_kwh": {"bat": 1.0}}) is None  # old format
+
+
+RESTING = BAT.model_copy(update={"self_consumption_w": 50.0})
+LOSS = 0.05  # RESTING's self-consumption per hour (kWh)
+
+
+class TestRestingAtTheMinimum:
+    """An uncontrolled battery rests at its minimum and buys its
+    self-consumption there, as the device tops itself up."""
+
+    def test_days_without_surplus_keep_it_at_its_minimum_and_cost_the_loss(self) -> None:
+        # Three days at 1 kW load, each at its own price; the battery has
+        # nothing to store.  The real battery holds its minimum (its top-ups
+        # stay within the standby draw, household load in both houses).
+        prices = (0.30, 0.40, 0.20)
+        tracker = SavingsTracker([RESTING], step_minutes=60)
+        slots = _run(tracker, [
+            _sample(m, 1.0, stored=MIN, price=prices[min(2, (m - 1) // 1440)] if m else 0.30)
+            for m in range(3 * 1440 + 1)
+        ])
+        assert tracker.state.unc["bat"].stored_kwh == pytest.approx(MIN)
+        assert min(s.uncontrolled_stored["bat"] for s in slots) >= MIN - 1e-9
+        load_cost = sum(24 * 1.0 * p for p in prices)
+        loss_cost = sum(24 * LOSS * p for p in prices)
+        assert sum(s.uncontrolled_cost for s in slots) == pytest.approx(load_cost + loss_cost)
+        assert sum(s.uncontrolled_bill for s in slots) == pytest.approx(load_cost + loss_cost)
+
+    def test_pv_surplus_pays_the_top_up_at_the_feed_in_it_gives_up(self) -> None:
+        # 50 W surplus, all the battery's self-consumption: nothing is bought.
+        tracker = SavingsTracker([RESTING], step_minutes=60)
+        (slot,) = _run(tracker, [_sample(m, -LOSS, stored=MIN) for m in range(62)])[:1]
+        assert tracker.state.unc["bat"].stored_kwh == pytest.approx(MIN)
+        assert slot.uncontrolled_bill == pytest.approx(0.0, abs=1e-9)
+        assert slot.uncontrolled_cost == pytest.approx(0.0, abs=1e-9)
+        assert slot.uncontrolled_wear == 0.0
+        # 30 W surplus: the rest (20 W) comes from the grid.
+        tracker = SavingsTracker([RESTING], step_minutes=60)
+        (slot,) = _run(tracker, [_sample(m, -0.03, stored=MIN) for m in range(62)])[:1]
+        assert tracker.state.unc["bat"].stored_kwh == pytest.approx(MIN)
+        assert slot.uncontrolled_cost == pytest.approx(0.02 * 0.30)
+
+    def test_idle_at_the_minimum_in_both_houses_saves_nothing(self) -> None:
+        # 100 W self-consumption: 2.4 kWh a day, more than the 1 kWh the
+        # battery holds at its minimum.  The real battery's readings fall by
+        # it below the minimum, and each hour it recharges itself at 2 kW for
+        # three minutes.  Both houses pay their standing loss.
+        drained = BAT.model_copy(update={"self_consumption_w": 100.0})
+        top = MIN - 0.001
+
+        def real(m: int) -> LiveSample:
+            k = (m - 1) % 60 + 1 if m else 0   # minutes into the hour
+            if k <= 57:
+                return _sample(m, 0.5, stored=top - 0.1 * k / 60, basis=0.30)
+            stored = top - 0.1 * 57 / 60 + (2.0 - 0.1) * (k - 57) / 60
+            return _sample(m, 2.5, storage_kw=2.0, stored=stored, basis=0.30)
+
+        tracker = SavingsTracker([drained], step_minutes=60)
+        slots = _run(tracker, [real(m) for m in range(1441)])
+        assert sum(s.hours for s in slots) == pytest.approx(24.0)
+        assert sum(s.components.get("batteries", 0.0) for s in slots) == pytest.approx(
+            0.0, abs=1e-6)
+        assert sum(s.saving for s in slots) == pytest.approx(0.0, abs=1e-6)
+        assert tracker.state.unc["bat"].stored_kwh == pytest.approx(MIN)
+
+    @pytest.mark.parametrize(
+        ("start", "out", "topup"),
+        [
+            (MIN + 0.1, 0.1 - LOSS, 0.0),     # above: discharges down to its minimum
+            (MIN + LOSS, 0.0, 0.0),           # just covers its loss above the minimum
+            (MIN, 0.0, LOSS),                 # at: buys its loss
+            (MIN - 0.01, 0.0, LOSS + 0.01),   # below: raised to its minimum
+        ],
+    )
+    def test_an_hour_near_the_minimum(self, start: float, out: float, topup: float) -> None:
+        # 1 kW load for an hour, one tick.  The real battery is far above.
+        tracker = SavingsTracker([RESTING], step_minutes=60)
+        tracker._max_gap_s = float("inf")
+        tracker.tick(_sample(0, 1.0, stored=5.0))
+        tracker.state.unc["bat"] = Ledger(start, start * 0.20)
+        (slot,) = _run(tracker, [_sample(60, 1.0, stored=5.0), _sample(61, 1.0, stored=5.0)])[:1]
+        assert slot.uncontrolled_battery_kwh == pytest.approx(topup - out)
+        assert slot.uncontrolled_bill == pytest.approx((1.0 - out + topup) * 0.30)
+        assert slot.uncontrolled_stored["bat"] == pytest.approx(max(MIN, start - LOSS - out))
+
+    def test_below_the_minimum_the_raise_is_stored_at_the_moments_price(self) -> None:
+        tracker = SavingsTracker([RESTING], step_minutes=60)
+        tracker._max_gap_s = float("inf")
+        tracker.tick(_sample(0, 0.0, stored=5.0))
+        tracker.state.unc["bat"] = Ledger(MIN - 0.5, 0.0)
+        (slot,) = _run(tracker, [_sample(60, 0.0, stored=5.0, price=0.40),
+                                 _sample(61, 0.0, stored=5.0, price=0.40)])[:1]
+        unc = tracker.state.unc["bat"]
+        assert unc.stored_kwh == pytest.approx(MIN)
+        assert unc.value_eur == pytest.approx(0.5 * 0.40)           # nothing for free
+        assert slot.uncontrolled_cost == pytest.approx(LOSS * 0.40)  # the loss is a cost now
+
+    def test_real_recharge_below_the_minimum_is_not_bought_twice(self) -> None:
+        # The real battery reads below its minimum and recharges at 200 W.
+        # The uncontrolled one at its minimum takes only its own loss of it.
+        tracker = SavingsTracker([RESTING], step_minutes=60)
+        slots = _run(tracker, [
+            _sample(m, 1.2, storage_kw=0.2, stored=MIN - 0.01) for m in range(122)
+        ])
+        assert slots[1].real_battery_kwh == pytest.approx(0.2)
+        assert slots[1].uncontrolled_battery_kwh == pytest.approx(LOSS)
+        assert slots[1].uncontrolled_bill == pytest.approx((1.0 + LOSS) * 0.30)
+        assert tracker.state.unc["bat"].stored_kwh == pytest.approx(MIN)
+
+    def test_resting_battery_is_still_resynced_at_the_empty_limit(self) -> None:
+        tracker = SavingsTracker([RESTING], step_minutes=60)
+        tracker.tick(_sample(0, 1.0, stored=MIN, basis=0.25))
+        tracker.state.unc["bat"] = Ledger(MIN, MIN * 0.60)
+        tracker.tick(_sample(1, 1.0, stored=MIN - 0.02, basis=0.25))
+        unc = tracker.state.unc["bat"]
+        assert tracker.state.last_resync["bat"] == (T0 + timedelta(minutes=1)).isoformat()
+        assert unc.stored_kwh == pytest.approx(MIN)
+        assert unc.cost_per_kwh == pytest.approx(tracker.state.real["bat"].cost_per_kwh)
+        assert unc.cost_per_kwh < 0.30
 
 
 class TestDayAheadWindow:

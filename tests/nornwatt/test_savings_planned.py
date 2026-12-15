@@ -71,6 +71,23 @@ def test_holding_for_the_dear_hour_is_a_planned_saving() -> None:
     assert result["total"] == pytest.approx(0.20)
 
 
+def test_uncontrolled_battery_rests_at_its_minimum_in_the_forecast() -> None:
+    """Both batteries at their minimum, 50 W self-consumption, 1 kW load at
+    0.40 €/kWh: the uncontrolled battery buys its loss in each planned hour,
+    as it does in the accounting, and does not run below its minimum."""
+    resting = BAT.model_copy(update={"self_consumption_w": 50.0})
+    tracker = SavingsTracker([resting], step_minutes=60)
+    tracker.tick(_live(-1, 1.0, MIN))
+    tracker.tick(_live(0, 1.0, MIN))
+    steps = [_step(h, load=1.0, battery_kw=0.0, stored=MIN, price=0.40) for h in (1, 2, 3)]
+    slots = tracker.forecast(T0, steps)
+    assert len(slots) == 3
+    for slot in slots:
+        assert slot.uncontrolled_stored["bat"] == pytest.approx(MIN)
+        assert slot.uncontrolled_cost == pytest.approx((1.0 + 0.05) * 0.40)
+        assert slot.uncontrolled_battery_kwh == pytest.approx(0.05)
+
+
 def test_energy_still_held_at_the_end_counts_at_the_plans_value() -> None:
     """The plan ends before the held energy is used: it is worth the plan's
     value of a stored kWh, less what it cost to store."""
