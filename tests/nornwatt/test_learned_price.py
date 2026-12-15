@@ -3,10 +3,13 @@ and Open-Meteo data, the ``learned_price`` plugin and the server's estimates."""
 
 from __future__ import annotations
 
+import asyncio
 import math
+import shutil
 from datetime import UTC, date, datetime, timedelta
 from functools import cache
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlparse
 from zoneinfo import ZoneInfo
 
@@ -66,14 +69,47 @@ def irradiance(ts: datetime) -> float:
     return max(0.0, math.sin((hour - 5.0) / 14.0 * math.pi)) * 700.0 * clouds
 
 
-@cache      # asked for the same quarter hours by every test: computed once
-def power(ts: datetime) -> tuple[float, float, float]:
+def _power_at(ts: datetime) -> tuple[float, float, float]:
     """(load, wind, solar) in MW."""
     local = ts.astimezone(BERLIN)
     off = local.weekday() == 6 or local.date() in german_holidays(local.year)
     load = 52000.0 + 8000.0 * math.sin((local.hour - 6) / 24.0 * 2 * math.pi)
     load -= 9000.0 if off else 5000.0 if local.weekday() == 5 else 0.0
     return load, 45000.0 * float(wind_power_share(np.array(wind_speed(ts)))), 55.0 * irradiance(ts)
+
+
+# The quarter hours the tests ask for, computed at once (one by one they cost seconds).
+_TABLE_START = datetime(2025, 9, 1, tzinfo=UTC)
+_TABLE_END = datetime(2026, 7, 15, tzinfo=UTC)
+
+
+@cache
+def _power_table() -> np.ndarray:
+    """``[quarter hours from _TABLE_START, (load, wind, solar)]``, as ``_power_at``."""
+    n = int((_TABLE_END - _TABLE_START) / QUARTER)
+    seconds = _TABLE_START.timestamp() + 900.0 * np.arange(n)
+    utc = [_TABLE_START + i * QUARTER for i in range(0, n, 4)]           # whole hours
+    local = [t.astimezone(BERLIN) for t in utc]
+    holidays = {y: german_holidays(y) for y in {t.year for t in local}}
+    hour = np.repeat([t.hour for t in local], 4)
+    weekday = np.repeat([t.weekday() for t in local], 4)
+    off = (weekday == 6) | np.repeat([t.date() in holidays[t.year] for t in local], 4)
+    load = 52000.0 + 8000.0 * np.sin((hour - 6) / 24.0 * 2 * np.pi)
+    load -= np.where(off, 9000.0, np.where(weekday == 5, 5000.0, 0.0))
+    wind = 45000.0 * wind_power_share(7.5 + 3.5 * np.sin(seconds / 86400.0 / 2.3))
+    utc_hour = (seconds % 86400.0) / 3600.0
+    clouds = 0.6 + 0.4 * np.sin(seconds / 86400.0 / 3.1)
+    solar = 55.0 * np.maximum(0.0, np.sin((utc_hour - 5.0) / 14.0 * np.pi)) * 700.0 * clouds
+    return np.column_stack([load, wind, solar])
+
+
+def power(ts: datetime) -> tuple[float, float, float]:
+    """(load, wind, solar) in MW."""
+    if ts.tzinfo is UTC and _TABLE_START <= ts < _TABLE_END and ts.second == 0 \
+            and ts.minute % 15 == 0:
+        load, wind, solar = _power_table()[int((ts - _TABLE_START) / QUARTER)]
+        return float(load), float(wind), float(solar)
+    return _power_at(ts)
 
 
 def spot(ts: datetime) -> float:
@@ -276,7 +312,9 @@ def test_history_roundtrip_and_reference_weather(tmp_path: Path) -> None:
     hist.put("price", {start + QUARTER: 80.0, start + timedelta(days=5): 1.0})   # outside: ignored
     hist.put_weather(1, start, np.ones((24, 2)))
     hist.put_weather(2, start, np.ones((12, 2)))
-    hist.put_weather(None, start + timedelta(hours=20), np.full((10, 2), 3.0))
+    fetched = start + timedelta(hours=21)
+    hist.put_weather(None, start + timedelta(hours=20), np.full((10, 2), 3.0), at=fetched)
+    assert hist.live_at == fetched
     assert hist.last("price") == start + QUARTER and hist.last("load") is None
     assert hist.last_weather() == start + timedelta(hours=11)
     ref = hist.reference_weather()
@@ -285,13 +323,21 @@ def test_history_roundtrip_and_reference_weather(tmp_path: Path) -> None:
     hist.save(tmp_path / "h.npz")
     loaded = ZoneHistory.load(tmp_path / "h.npz", 2, (1, 2))
     assert loaded is not None and loaded.start == start and loaded.hours == hist.hours
-    assert np.isnan(loaded.live).all()
+    # The current forecast is saved with the time it was fetched.
+    assert loaded.live_at == fetched and loaded.live[20, 0] == 3.0 and np.isnan(loaded.live[30, 0])
     # Only the weather is saved here; the series are the shared market history's.
     assert np.isnan(loaded.series["price"]).all() and len(loaded.series["price"]) == hist.hours * 4
     assert loaded.weather[1][0, 0] == 1.0
     assert ZoneHistory.load(tmp_path / "h.npz", 3, (1, 2)) is None          # other inputs
     loaded.trim(start + timedelta(hours=24))
     assert loaded.start == start + timedelta(hours=24) and loaded.hours == hist.hours - 24
+
+    # A file from before the current forecast was saved: none, the rest is read.
+    hist.live_at = None
+    hist.save(tmp_path / "old.npz")
+    old = ZoneHistory.load(tmp_path / "old.npz", 2, (1, 2))
+    assert old is not None and old.live_at is None and np.isnan(old.live).all()
+    assert old.weather[1][0, 0] == 1.0
 
 
 # ---------------------------------------------------------------------------
@@ -352,6 +398,8 @@ class _Services:
 
 NOW = _utc("2026-06-10T14:00")
 PUBLISHED_UNTIL = _utc("2026-06-11T22:00")          # tomorrow's prices are out
+HISTORY_DAYS = 55                                    # with MIN_DAYS: a model, and fast
+MIN_DAYS = 20
 
 
 def _market(tmp_path: Path, http: httpx.AsyncClient, zone: str = "DE-LU",
@@ -363,9 +411,24 @@ def _forecast(tmp_path: Path, services: _Services, **kwargs) -> LearnedPriceFore
     http = httpx.AsyncClient(transport=httpx.MockTransport(services))
     return LearnedPriceForecast(
         "spot_price", zone="DE-LU", market=_market(tmp_path, http), spec=SPEC,
-        weather=ZoneWeather(SPEC, http=http, pause_s=0), history_days=70, max_lead=2, min_days=40,
+        weather=ZoneWeather(SPEC, http=http, pause_s=0), history_days=HISTORY_DAYS, max_lead=2, min_days=MIN_DAYS,
         data_dir=tmp_path, clock=lambda: NOW, **kwargs,
     )
+
+
+@pytest.fixture(scope="session")
+def _saved_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """What a fitted forecast saved at NOW (history, model, weather): made once."""
+    path = tmp_path_factory.mktemp("saved_forecast")
+    asyncio.run(_forecast(path, _Services(PUBLISHED_UNTIL)).refresh())
+    return path
+
+
+@pytest.fixture
+def saved(_saved_dir: Path, tmp_path: Path) -> Path:
+    """A data directory as a fitted forecast left it at NOW, before a restart."""
+    shutil.copytree(_saved_dir, tmp_path, dirs_exist_ok=True)
+    return tmp_path
 
 
 class TestLearnedPriceForecast:
@@ -415,20 +478,90 @@ class TestLearnedPriceForecast:
         # prices, load, wind and solar, past weather forecasts, the current forecast
         assert len(services.requests) - first == 5
 
-    async def test_after_a_restart_the_saved_history_gives_the_weekly_mean_at_once(
-        self, tmp_path: Path,
+    async def test_after_a_restart_the_saved_forecast_serves_while_the_sources_fail(
+        self, saved: Path,
     ) -> None:
-        await _forecast(tmp_path, _Services(PUBLISHED_UNTIL)).refresh()
         down = _Services(PUBLISHED_UNTIL)
         down.fail = True
-        forecast = _forecast(tmp_path, down)
+        forecast = _forecast(saved, down)
         curve = await forecast.spot_curve()
-        # The current weather forecast is not saved: the mean until the refresh is through.
-        assert curve is not None and curve.source == "weekly_mean" and len(curve.estimates) == 2 * 96
-        assert forecast.model is not None
-        await forecast._task                                        # the refresh fails, nothing is lost
-        assert forecast.last_error is not None
-        assert (await forecast.spot_curve()) is not None
+        # The saved weather forecast: the model estimates at once.
+        assert curve is not None and curve.source == "model" and len(curve.estimates) == 2 * 96
+        assert {e.source for e in curve.estimates} == {"model"} and curve.weather_at == NOW
+        assert forecast.model is not None and forecast.estimate_problem() is None
+        await forecast._task                                        # the refresh fails …
+        assert forecast.last_error is not None and forecast.refresh_attempts == 1
+        again = await forecast.spot_curve()                         # … and nothing is lost
+        assert again is not None and again.source == "model"
+        assert forecast._next_refresh == NOW + timedelta(minutes=10)
+
+        # Once the sources answer, the next refresh renews it and clears the error.
+        down.fail = False
+        await forecast._guarded_refresh()
+        assert forecast.last_error is None
+        renewed = await forecast.spot_curve()
+        assert renewed is not None and renewed.source == "model" and renewed is not again
+
+    async def test_the_weather_is_fetched_when_entsoe_fails(self, saved: Path) -> None:
+        tmp_path = saved
+        services = _Services(PUBLISHED_UNTIL)
+        http = httpx.AsyncClient(transport=httpx.MockTransport(
+            lambda r: httpx.Response(599, text="Unable to access service within time limit")
+            if "documentType" in str(r.url) else services(r)))
+        clock = [NOW + timedelta(hours=1)]
+        forecast = LearnedPriceForecast(
+            "spot_price", zone="DE-LU", market=_market(tmp_path, http), spec=SPEC,
+            weather=ZoneWeather(SPEC, http=http, pause_s=0), history_days=HISTORY_DAYS, max_lead=2,
+            min_days=MIN_DAYS, data_dir=tmp_path, clock=lambda: clock[0])
+        await forecast._guarded_refresh()
+        assert forecast._last_error_source == "entsoe" and forecast._history is not None
+        assert forecast._history.live_at == clock[0]                # the weather is renewed
+        assert forecast.estimate_problem() is None
+        diag = await forecast.diagnostics(detail=False)
+        assert diag["last_error_source"] == "entsoe"
+
+    @pytest.mark.parametrize(("age", "source"), [
+        (timedelta(hours=48) - timedelta(minutes=1), "model"),
+        (timedelta(hours=48), "model"),
+        (timedelta(hours=48) + timedelta(minutes=1), "weekly_mean"),
+    ])
+    async def test_a_saved_weather_forecast_is_used_for_48_hours(
+        self, saved: Path, age: timedelta, source: str,
+    ) -> None:
+        tmp_path = saved
+        down = _Services(PUBLISHED_UNTIL)
+        down.fail = True
+        http = httpx.AsyncClient(transport=httpx.MockTransport(down))
+        forecast = LearnedPriceForecast(
+            "spot_price", zone="DE-LU", market=_market(tmp_path, http), spec=SPEC,
+            weather=ZoneWeather(SPEC, http=http, pause_s=0), history_days=HISTORY_DAYS, max_lead=2,
+            min_days=MIN_DAYS, data_dir=tmp_path, clock=lambda: NOW + age)
+        forecast._ensure_loaded(NOW + age)
+        curve = forecast._curve
+        assert curve is not None and curve.source == source
+        problem = forecast.estimate_problem()
+        assert (problem is None) == (source == "model")
+        if source != "model":
+            assert problem is not None and "too old" in problem
+
+    async def test_a_failed_update_keeps_the_model_estimates(self, saved: Path) -> None:
+        """The weather forecast is gone and the update fails: the estimates made before stay."""
+        tmp_path = saved
+        clock = [NOW]
+        services = _Services(PUBLISHED_UNTIL)
+        http = httpx.AsyncClient(transport=httpx.MockTransport(services))
+        forecast = LearnedPriceForecast(
+            "spot_price", zone="DE-LU", market=_market(tmp_path, http), spec=SPEC,
+            weather=ZoneWeather(SPEC, http=http, pause_s=0), history_days=HISTORY_DAYS, max_lead=2,
+            min_days=MIN_DAYS, data_dir=tmp_path, clock=lambda: clock[0])
+        forecast._ensure_loaded(NOW)
+        before = forecast._curve
+        assert before is not None and before.source == "model"
+        forecast._history.live[:] = np.nan                         # nothing to estimate from
+        services.fail = True
+        clock[0] = NOW + timedelta(hours=1)
+        await forecast._guarded_refresh()
+        assert forecast._curve is before and forecast.last_error is not None
 
     async def test_a_zone_without_weather_points_uses_the_weekly_mean(self, tmp_path: Path) -> None:
         services = _Services(PUBLISHED_UNTIL)
@@ -461,12 +594,14 @@ class TestLearnedPriceForecast:
         http = httpx.AsyncClient(transport=httpx.MockTransport(limited))
         forecast = LearnedPriceForecast(
             "spot_price", zone="DE-LU", market=_market(tmp_path, http), spec=SPEC,
-            weather=ZoneWeather(SPEC, http=http, pause_s=6, sleep=sleep), history_days=100,
-            max_lead=2, min_days=40, data_dir=tmp_path, clock=lambda: NOW)
+            weather=ZoneWeather(SPEC, http=http, pause_s=6, sleep=sleep), history_days=HISTORY_DAYS,
+            max_lead=2, min_days=MIN_DAYS, data_dir=tmp_path, clock=lambda: NOW)
         await forecast.refresh()
         assert forecast.model is not None and forecast.last_error is None
         assert waits.count(65.0) == 2                       # waited a minute, twice
-        assert waits.count(6) >= 4                          # and spaced the large requests out
+        # … and spaced the large requests out: a pause after each of the past forecasts.
+        runs = services.requests.count("previous-runs-api.open-meteo.com")
+        assert runs >= 2 and waits.count(6) == runs
 
     async def test_nothing_until_the_first_prices_are_in(self, tmp_path: Path) -> None:
         forecast = _forecast(tmp_path, _Services(PUBLISHED_UNTIL))
@@ -491,15 +626,15 @@ class TestLearnedPriceForecast:
 
 
 class TestAccuracy:
-    async def test_estimates_are_scored_once_their_day_is_published(self, tmp_path: Path) -> None:
+    async def test_estimates_are_scored_once_their_day_is_published(self, saved: Path) -> None:
+        tmp_path = saved                                    # fitted and estimated at NOW
         services = _Services(PUBLISHED_UNTIL)
         clock = [NOW]
         http = httpx.AsyncClient(transport=httpx.MockTransport(services))
         forecast = LearnedPriceForecast(
             "spot_price", zone="DE-LU", market=_market(tmp_path, http), spec=SPEC,
-            weather=ZoneWeather(SPEC, http=http, pause_s=0), history_days=70, max_lead=2, min_days=40,
+            weather=ZoneWeather(SPEC, http=http, pause_s=0), history_days=HISTORY_DAYS, max_lead=2, min_days=MIN_DAYS,
             data_dir=tmp_path, clock=lambda: clock[0])
-        await forecast.refresh()
         diag = await forecast.diagnostics()
         assert diag["kind"] == "price" and diag["status"] == "fitted" and diag["accuracy"] == []
         assert [lead["lead"] for lead in diag["model"]["leads"]] == [1, 2]
@@ -712,6 +847,27 @@ class TestApplicationEstimates:
                          if p.timestamp == first - timedelta(days=1))
         assert next(p.price_eur_per_kwh for p in points if p.timestamp == first) == pytest.approx(
             mean + 0.5 * (same_time - mean))
+
+
+    @pytest.mark.parametrize(("source", "diag", "state", "reason"), [
+        (None, {}, "no_plan", "No plan"),
+        ("spot_forecast", {"estimate_problem": None}, "used", None),
+        ("spot_weekly_mean", {"estimate_problem": "ENTSO-E is not reachable: HTTP 599",
+                              "has_weather_model": True}, "weekly_mean", "ENTSO-E"),
+        ("spot_weekly_mean", {"has_weather_model": False}, "weekly_mean", "no weather model"),
+        ("weekly_mean", {"estimate_problem": "The last weather forecast is 50 hours old"},
+         "not_used", "50 hours old"),
+    ])
+    def test_the_learning_page_is_told_whether_the_plan_uses_the_estimates(
+        self, source: str | None, diag: dict, state: str, reason: str | None,
+    ) -> None:
+        app = self._app()
+        app._cfg = SimpleNamespace(default_tariff_id="household")
+        app._plan_price_estimates = ({"household": source} if source else {}, {})
+        app._plan_has_outlook = source == "spot_forecast"
+        use = app._spot_forecast_plan_use(diag)
+        assert use["state"] == state and use["outlook"] == (source == "spot_forecast")
+        assert (use["reason"] is None) if reason is None else reason in use["reason"]
 
 
 # ---------------------------------------------------------------------------

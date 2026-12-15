@@ -24,6 +24,10 @@ plan_time_limit        planning keeps hitting its time limit
 prices_missing         tomorrow's prices are not there after the usual
                        publication time
 pv_forecast_missing    the PV forecast delivers nothing
+price_outlook_missing  the plan has no outlook beyond its horizon although
+                       one is set: the spot price forecast does not estimate
+                       (its source is not reachable, its weather forecast is
+                       too old, the model is still learning)
 soc_jump               a battery's state of charge jumped
 negative_load          a calculated consumer reports negative consumption
 car_not_charging       a car that must charge now for its goal draws nothing
@@ -54,6 +58,7 @@ PLANNING = "planning"
 PLAN_TIME_LIMIT = "plan_time_limit"
 PRICES_MISSING = "prices_missing"
 PV_FORECAST_MISSING = "pv_forecast_missing"
+PRICE_OUTLOOK_MISSING = "price_outlook_missing"
 SOC_JUMP = "soc_jump"
 NEGATIVE_LOAD = "negative_load"
 CAR_NOT_CHARGING = "car_not_charging"
@@ -197,6 +202,9 @@ class PlanningHealth:
     prices_missing_for: str | None = None
     """Local date (text) whose prices should be there by now and are not."""
     pv_forecast_missing: bool = False
+    price_outlook_missing: str | None = None
+    """Why the plan has no outlook although one is set (the spot price forecast
+    does not estimate); ``None``: it has one, or none is set."""
 
 
 @dataclass(frozen=True)
@@ -238,6 +246,7 @@ def catalog(snapshot: HealthSnapshot, settings: HealthSettings) -> list[AlertDef
         one(PLAN_TIME_LIMIT, "Planning hits its time limit"),
         one(PRICES_MISSING, "Tomorrow's prices are missing"),
         one(PV_FORECAST_MISSING, "PV forecast is missing"),
+        one(PRICE_OUTLOOK_MISSING, "Price outlook missing"),
     ]
     defs += [one(CONNECTION, f"{c.label} not connected", c.connection_id)
              for c in snapshot.connections]
@@ -548,6 +557,16 @@ class HealthChecks:
                 "The plan assumes no PV production until the forecast is back. Check the "
                 "forecast under Settings, Forecasts.",
                 raise_after_s=30 * 60.0, link="/settings/forecasts",
+            ))
+        if p.price_outlook_missing:
+            findings.append(Finding(
+                PRICE_OUTLOOK_MISSING, Severity.WARNING,
+                "The plan has no price outlook for the days after its horizon",
+                f"{p.price_outlook_missing} The prices after the published ones are estimated "
+                "from the mean of the last week, so the plan cannot hold stored energy for a "
+                "price peak in the coming days. This clears by itself once the spot price "
+                "forecast estimates again.",
+                clear_after_s=0.0, link="/learning",
             ))
         return findings
 

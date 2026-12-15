@@ -33,6 +33,23 @@ export function learnedKind(item: any): LearnedKind['id'] {
     : 'consumption')
 }
 
+/** Whether the last plan used the spot price forecast's estimates (its ``plan``
+ *  entry): ``used`` null while there is no plan; ``reason`` when it is not used. */
+export function pricePlanUse(item: any): { used: boolean | null, text: string, reason: string | null } {
+  const p = item?.plan
+  if (!p || p.state === 'no_plan') return { used: null, text: 'No plan yet', reason: null }
+  if (p.state === 'used') {
+    return { used: true, text: p.outlook ? 'Used by the plan, also for its outlook' : 'Used by the plan', reason: null }
+  }
+  if (p.state === 'weekly_mean' && !item.has_weather_model) {
+    return { used: true, text: 'Used by the plan (the mean of the last week)', reason: null }
+  }
+  const text = p.state === 'weekly_mean'
+    ? 'Not used by the plan: it gets only the mean of the last week'
+    : 'Not used by the plan'
+  return { used: false, text, reason: p.reason ?? null }
+}
+
 /** The status pill: whether planning uses what was learned. */
 export function learnedStatus(item: any): { cls: string, text: string } {
   const s = item?.status
@@ -56,6 +73,7 @@ export function learnedStatus(item: any): { cls: string, text: string } {
     return { cls: 'pill-off', text: 'Not enough data yet' }
   }
   if (item?.kind === 'price') {
+    if (s === 'fitted' && pricePlanUse(item).used === false) return { cls: 'pill-warn', text: 'Model fitted, not used by the plan' }
     if (s === 'fitted') return { cls: 'pill-ok', text: 'Model active' }
     if (s === 'learning') return { cls: 'pill-warn', text: 'Learning, history is being fetched' }
     if (s === 'weekly_mean') return { cls: 'pill-warn', text: 'Using the mean of the last week' }

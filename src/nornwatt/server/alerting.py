@@ -90,6 +90,10 @@ class AlertService:
         self._dropped_car_goals: tuple[str, ...] = ()
         self._prices_missing_for: str | None = None
         self._pv_forecast_missing = False
+        self._price_outlook_missing: str | None = None
+        # Refreshes of the spot price forecasts when the outlook went missing: it is
+        # reported once one more has been tried (not on the first plan after a start).
+        self._outlook_missing_since: int | None = None
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -119,6 +123,7 @@ class AlertService:
         self._last_error = ""
         self._dropped_car_goals = ()
         self._prices_missing_for, self._pv_forecast_missing = None, False
+        self._price_outlook_missing, self._outlook_missing_since = None, None
 
     def catalog(self) -> list[AlertDef] | None:
         """The alerts that can be raised, for the MQTT entities (None in a
@@ -155,6 +160,26 @@ class AlertService:
             for p in app._forecast_providers
         )
         self._pv_forecast_missing = has_pv_forecast and pv_points == 0
+
+    def price_outlook_seen(self, *, estimate_source: str | None, has_outlook: bool) -> None:
+        """What a planning run got for the days after its horizon: how its estimated
+        prices were made (``spot_forecast``, ``spot_weekly_mean``, …; None without
+        prices) and whether it has an outlook."""
+        app = self._app
+        spot = [p for p in app._forecast_providers
+                if getattr(p, "quantity", None) is ForecastQuantity.SPOT_PRICE
+                and getattr(p, "has_weather_model", False)]
+        cause = None
+        if (spot and getattr(app, "_outlook", timedelta(0)) > timedelta(0) and not has_outlook
+                and estimate_source is not None and estimate_source != "spot_forecast"):
+            cause = next((c for p in spot if (c := p.estimate_problem()) is not None), None)
+        if cause is None:
+            self._price_outlook_missing = self._outlook_missing_since = None
+            return
+        attempts = sum(int(getattr(p, "refresh_attempts", 0)) for p in spot)
+        if self._outlook_missing_since is None:
+            self._outlook_missing_since = attempts
+        self._price_outlook_missing = cause if attempts > self._outlook_missing_since else None
 
     # ------------------------------------------------------------------
     # Snapshot
@@ -339,6 +364,7 @@ class AlertService:
             ),
             prices_missing_for=self._prices_missing_for,
             pv_forecast_missing=self._pv_forecast_missing,
+            price_outlook_missing=self._price_outlook_missing,
         )
 
     # ------------------------------------------------------------------
