@@ -41,6 +41,10 @@ export interface LedgerEntry {
   cost_basis_eur_per_kwh: number
   /** What the energy in the battery cost to store (the savings' ledger). */
   paid_eur_per_kwh?: number | null
+  /** Wear per stored kWh: the share of capacity lost over the rated cycles. */
+  wear_eur_per_kwh?: number
+  /** What a grid trade must gain per stored kWh before it is planned (no cost). */
+  trade_margin_eur_per_kwh?: number
 }
 
 export interface FailSafeEvent {

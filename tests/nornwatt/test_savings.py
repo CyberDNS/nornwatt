@@ -1174,8 +1174,10 @@ class TestWearInTheLedger:
     """Battery wear goes into the savings ledger with the stored energy and
     is a cost of the slot that uses it, in both houses."""
 
-    # 500 € / (1000 cycles × 10 kWh) = 0.05 € per kWh stored; empty at 0 %.
-    WORN = BAT.model_copy(update={"purchase_price_eur": 500.0, "cycle_life": 1000, "min_soc_pct": 0.0})
+    # 500 € / (1000 cycles × 10 kWh) = 0.05 € per kWh stored (no capacity left
+    # after the rated cycles: the whole price is wear); empty at 0 %.
+    WORN = BAT.model_copy(update={"purchase_price_eur": 500.0, "cycle_life": 1000, "min_soc_pct": 0.0,
+    "capacity_left_pct": 0.0})
 
     @staticmethod
     def _charge_then_use() -> list[LiveSample]:
@@ -1213,6 +1215,17 @@ class TestWearInTheLedger:
         read_time = _with_battery_wear(rows, [self.WORN])
         assert read_time[0]["real_wear_eur"] == pytest.approx(4.0 * rate)   # on the charging day
         assert sum(r["saving"] for r in read_time) == pytest.approx(sum(s.saving for s in worn))
+
+    def test_wear_is_the_capacity_lost_and_the_planning_margin_is_no_cost(self) -> None:
+        # The default 70 % left after the rated cycles: 30 % of the whole
+        # price is wear.  The planning margin, however high, is in no figure.
+        default = self.WORN.model_copy(update={"capacity_left_pct": 70.0})
+        margin = default.model_copy(update={"trade_margin_eur_per_kwh": 0.50})
+        assert default.degradation_cost_per_kwh == pytest.approx(0.3 * 0.05)
+        plain = _run(SavingsTracker([default], step_minutes=60), self._charge_then_use())
+        hurdled = _run(SavingsTracker([margin], step_minutes=60), self._charge_then_use())
+        assert sum(s.real_wear for s in plain) == pytest.approx(4.0 * 0.3 * 0.05)
+        assert hurdled == plain
 
     def test_battery_energy_used_by_a_car_leaves_its_wear_with_the_batteries(self) -> None:
         tracker = SavingsTracker([BAT], step_minutes=60)

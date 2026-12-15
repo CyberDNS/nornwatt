@@ -89,6 +89,8 @@ class ZendureDevice:
         maintenance_charge_w: float = 300.0,
         purchase_price_eur: float | None = None,
         cycle_life: int | None = None,
+        capacity_left_pct: float = 70.0,
+        trade_margin_eur_per_kwh: float | None = None,
         smart_mode: bool = False,
         stale_after_s: float = 300.0,
         release_auto_model: int | None = None,
@@ -106,6 +108,8 @@ class ZendureDevice:
         self._maintenance_charge_w = maintenance_charge_w
         self._purchase_price_eur = purchase_price_eur
         self._cycle_life = cycle_life
+        self._capacity_left_pct = capacity_left_pct
+        self._trade_margin_eur_per_kwh = trade_margin_eur_per_kwh
         self._smart_mode = smart_mode
         self._smart_mode_sent = False
         self._stale_after_s = stale_after_s
@@ -139,6 +143,8 @@ class ZendureDevice:
             max_soc_pct=self._max_soc_pct,
             purchase_price_eur=self._purchase_price_eur,
             cycle_life=self._cycle_life,
+            capacity_left_pct=self._capacity_left_pct,
+            trade_margin_eur_per_kwh=self._trade_margin_eur_per_kwh,
         )
 
     @property

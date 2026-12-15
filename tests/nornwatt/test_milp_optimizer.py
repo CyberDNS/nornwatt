@@ -1479,8 +1479,12 @@ class TestEndValueIsCostBasisPlusWear:
     async def test_discharges_only_above_basis_plus_wear(self) -> None:
         # Stored at 0.30 with 0.05 wear: worth 0.35 per stored kWh.  At 0.36
         # a stored kWh saves 0.36 × 0.95 = 0.342 (below), at 0.40 it saves 0.38.
+        # (No capacity left after the rated cycles: the whole price is wear;
+        # no planning margin.)
         now = self._now()
-        bat = _battery("bat").model_copy(update={"purchase_price_eur": 500.0, "cycle_life": 1000})
+        bat = _battery("bat").model_copy(update={
+            "purchase_price_eur": 500.0, "cycle_life": 1000, "capacity_left_pct": 0.0,
+            "trade_margin_eur_per_kwh": 0.0})
         assert bat.degradation_cost_per_kwh == pytest.approx(0.05)
         opt = MilpHigsOptimizer(step_minutes=60)
         below = await opt.optimize(self._ctx(now, [0.36] * 12, bat, basis=0.30))
@@ -1494,7 +1498,8 @@ class TestEndValueIsCostBasisPlusWear:
         # hours too (the old 30th-percentile value, 0.40 here, held it then).
         now = self._now()
         bat = _battery("bat", capacity_kwh=40.0).model_copy(
-            update={"no_grid_charge": True, "purchase_price_eur": 2000.0, "cycle_life": 1000})
+            update={"no_grid_charge": True, "purchase_price_eur": 2000.0, "cycle_life": 1000,
+                    "capacity_left_pct": 0.0})
         assert bat.degradation_cost_per_kwh == pytest.approx(0.05)
         plan = await MilpHigsOptimizer(step_minutes=60).optimize(
             self._ctx(now, [0.10] * 4 + [0.40] * 8, bat, basis=0.0))
@@ -1727,3 +1732,101 @@ class TestSolveStatsAndSpeedups:
         # A plan three days later shares no slot with the last one.
         later = await optimizer.optimize(self._ctx(self._now() + timedelta(hours=72), cooler="freezer"))
         assert later.solve.warm_start is None
+
+
+class TestPlanningMargin:
+    """A grid trade is only planned when its gain per stored kWh clears wear
+    plus the battery's planning margin; storing PV surplus never pays the
+    margin."""
+
+    # 1000 € × 30 % lost / (1000 cycles × 10 kWh) = 0.03 € wear per stored kWh.
+    BAT = _battery("bat").model_copy(update={
+        "purchase_price_eur": 1000.0, "cycle_life": 1000, "charge_efficiency": 1.0,
+        "discharge_efficiency": 1.0, "trade_margin_eur_per_kwh": 0.05})
+
+    @staticmethod
+    def _grid_trade(bat: StorageConstraints, high: float) -> OptimizationContext:
+        # Two hours at 0.20, then four at *high* with a 1 kW load.  A stored
+        # kWh gains high − 0.20 − 0.03 wear; the margin asks for 0.05.
+        now = NOW
+        prices = [0.20] * 2 + [high] * 4
+        return OptimizationContext(
+            device_states={"bat": _state("bat", soc_pct=10.0)},
+            storage_constraints=[bat],
+            forecasts={
+                ForecastQuantity.PRICE: _hourly_prices(now, prices),
+                ForecastQuantity.CONSUMPTION: _hourly_prices(now, [0.0] * 2 + [1.0] * 4),
+            },
+            **site_tariffs(0.20, 0.0),
+            horizon=timedelta(hours=len(prices)),
+            battery_cost_basis={"bat": 0.0},
+        )
+
+    @staticmethod
+    def _charged(plan) -> float:
+        return sum(i.power_kw for i in plan.intents if i.device_id == "bat" and i.power_kw > 0)
+
+    def test_wear_and_margin_of_the_setup(self) -> None:
+        assert self.BAT.degradation_cost_per_kwh == pytest.approx(0.03)
+        assert self.BAT.planning_margin_per_kwh == pytest.approx(0.05)
+
+    async def test_trade_just_below_the_margin_is_not_planned(self) -> None:
+        plan = await MilpHigsOptimizer(step_minutes=60).optimize(self._grid_trade(self.BAT, 0.275))
+        assert self._charged(plan) < 0.01
+
+    async def test_trade_just_above_the_margin_is_planned(self) -> None:
+        plan = await MilpHigsOptimizer(step_minutes=60).optimize(self._grid_trade(self.BAT, 0.285))
+        assert self._charged(plan) > 3.0
+
+    async def test_without_margin_the_same_trade_is_planned(self) -> None:
+        bat = self.BAT.model_copy(update={"trade_margin_eur_per_kwh": 0.0})
+        plan = await MilpHigsOptimizer(step_minutes=60).optimize(self._grid_trade(bat, 0.275))
+        assert self._charged(plan) > 3.0
+
+    async def test_the_reason_names_the_margin(self) -> None:
+        plan = await MilpHigsOptimizer(step_minutes=60).optimize(self._grid_trade(self.BAT, 0.275))
+        first = min((i for i in plan.intents if i.device_id == "bat"), key=lambda i: i.timestep)
+        assert first.reason.startswith("Not charging from grid at €0.20/kWh: it would gain only €0.045/kWh")
+        assert "less than the €0.050/kWh a battery trade must earn" in first.reason
+        assert "Limited by" not in first.reason
+
+    @staticmethod
+    def _summer_day(bat: StorageConstraints) -> OptimizationContext:
+        # PV surplus of 2 kW for 6 hours, fed in at 0.08; the evening load
+        # buys at 0.30.  Storing the surplus gains 0.30 − 0.08 − wear.
+        now = NOW
+        prices = [0.30] * 12
+        pv = [ForecastPoint(timestamp=now + timedelta(hours=h), value=3.0 if h < 6 else 0.0)
+              for h in range(12)]
+        return OptimizationContext(
+            device_states={"bat": _state("bat", soc_pct=10.0)},
+            storage_constraints=[bat],
+            forecasts={
+                ForecastQuantity.PRICE: _hourly_prices(now, prices),
+                ForecastQuantity.PV_GENERATION: pv,
+                ForecastQuantity.CONSUMPTION: _hourly_prices(now, [1.0] * 12),
+            },
+            **site_tariffs(0.30, 0.08),
+            horizon=timedelta(hours=12),
+            battery_cost_basis={"bat": 0.0},
+        )
+
+    async def test_pv_surplus_is_stored_whatever_the_margin(self) -> None:
+        opt = MilpHigsOptimizer(step_minutes=60)
+        high = await opt.optimize(self._summer_day(
+            self.BAT.model_copy(update={"trade_margin_eur_per_kwh": 0.50})))
+        none = await opt.optimize(self._summer_day(
+            self.BAT.model_copy(update={"trade_margin_eur_per_kwh": 0.0})))
+        # Before: the whole price as wear (0.10 €/kWh), no margin.
+        before = await opt.optimize(self._summer_day(
+            self.BAT.model_copy(update={"trade_margin_eur_per_kwh": 0.0, "capacity_left_pct": 0.0})))
+        assert self._charged(high) > 5.0
+        assert self._charged(high) >= self._charged(none) - 1e-3
+        assert self._charged(high) >= self._charged(before) - 1e-3
+
+    async def test_grid_charge_beyond_the_pv_surplus_pays_the_margin(self) -> None:
+        # Surplus 2 kW, charge power 3 kW: the third kW of an hour comes from
+        # the grid at 0.30 and gains nothing, PV is stored up to the surplus.
+        plan = await MilpHigsOptimizer(step_minutes=60).optimize(self._summer_day(self.BAT))
+        pv_hours = [i for i in plan.intents if i.device_id == "bat" and i.timestep < NOW + timedelta(hours=6)]
+        assert all(i.power_kw <= 2.0 + 1e-3 for i in pv_hours)

@@ -180,6 +180,12 @@ const noLearned = computed(() => {
                   <span class="link-row-sub">· value for planning {{ fmt(ledger.cost_basis_eur_per_kwh * 100, 1) }} ct/kWh</span>
                   <RouterLink class="section-link" to="/batteries#ledger">Ledger ›</RouterLink></dd>
               </div>
+              <div v-if="ledger.wear_eur_per_kwh != null" data-testid="device-wear">
+                <dt title="The share of the purchase price that the capacity lost over the rated cycles stands for, per kWh stored">Wear per stored kWh</dt>
+                <dd>{{ fmt(ledger.wear_eur_per_kwh * 100, 1) }} ct/kWh
+                  <span v-if="ledger.trade_margin_eur_per_kwh" class="link-row-sub">· trades must gain {{ fmt(ledger.trade_margin_eur_per_kwh * 100, 1) }} ct/kWh more</span>
+                  <span class="link-row-sub block">Only the capacity lost counts as wear. The margin keeps thin grid trades out of the plan; it is no cost.</span></dd>
+              </div>
             </template>
             <div v-if="defaultCar">
               <dt>Default car</dt>

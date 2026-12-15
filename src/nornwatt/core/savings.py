@@ -53,7 +53,8 @@ used: (price at that moment − ledger cost) × kWh.  Energy still stored is not
 counted in either house until it is used.
 
 Battery wear (each stored kWh costs ``degradation_cost_per_kwh``: purchase
-price ÷ (cycle life × capacity)) is part of what a stored kWh cost: charging
+price × share of capacity lost over the rated cycles ÷ (cycle life ×
+capacity); the plan's planning margin is no cost and is not booked) is part of what a stored kWh cost: charging
 puts it into the ledger with the energy's own cost (``Ledger.wear_eur``) and
 the energy that is used takes it out at the average, so it is a cost of the
 slot that uses the energy, in both houses.  Wear on energy still stored waits
@@ -267,7 +268,7 @@ from .thermal_model import ThermalModel, device_mode
 
 STATE_VERSION = 2
 
-BASELINE_VERSION = 10
+BASELINE_VERSION = 11
 """Version of what the uncontrolled house does.  Slots recorded with an older
 one are recomputed from the history where it reaches (``savings_rebuild``):
 1 = every device on its own logic, baseline per device (#170);
@@ -292,7 +293,9 @@ one are recomputed from the history where it reaches (``savings_rebuild``):
     unmatched energy;
 10 = a car's kWh charged ahead keep their value until they are used, and a
     car no plan valued (no driving habits, a guest) is worth what charging
-    later costs."""
+    later costs;
+11 = battery wear counts only the share of capacity lost over the rated
+    cycles (``capacity_left_pct``), not the whole purchase price."""
 
 # Live samples further apart than this are not bridged: the time in between
 # is left out of both houses instead of being priced with a stale reading.

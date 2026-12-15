@@ -78,7 +78,10 @@ or its value is lost, so over the life of held energy only the booked result
 remains. Use 'saved' to
 judge a window; 'real' alone dips on days the house charges for later.
 Battery wear is a cost in both houses:
-each kWh stored costs purchase price / (cycle life x capacity), booked when
+each kWh stored costs purchase price x (1 - capacity left after the rated
+cycles) / (cycle life x capacity): only the capacity lost is wear. The plan's
+minimum gain per stored kWh for a trade (a battery setting) is a planning
+hurdle, not a cost: it is in no figure here. Wear is booked when
 the stored energy is used (with its energy cost; wear on energy still stored
 waits); it is part of component 'batteries' (their saving is net of wear),
 and the totals carry 'real_wear' / 'uncontrolled_wear' (their difference is
@@ -236,7 +239,11 @@ def build_mcp_server(api: FastAPI) -> MCPServer:
         only above it) and what the energy in it really cost to store
         ('paid_eur_per_kwh': what get_savings charges a used kWh with,
         battery wear included).  The
-        two differ; compare savings with 'paid', plans with 'cost_basis'."""
+        two differ; compare savings with 'paid', plans with 'cost_basis'.
+        'wear_eur_per_kwh': the battery's wear per stored kWh (share of
+        capacity lost over the rated cycles); 'trade_margin_eur_per_kwh':
+        what a grid trade must gain per stored kWh beyond losses and wear
+        before the plan makes it (a planning hurdle, no cost)."""
         return await get("/api/ledger")
 
     @mcp.tool(annotations=_READ_ONLY)

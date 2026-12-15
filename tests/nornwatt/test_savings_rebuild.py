@@ -605,7 +605,8 @@ async def test_the_recompute_values_held_energy_from_the_recorded_plans(tmp_path
 
 # ── A recompute goes on from the state the accounting had at its start ───
 
-WORN = BAT.model_copy(update={"purchase_price_eur": 500.0, "cycle_life": 5000})   # 0.01 €/kWh
+# 0.003 €/kWh: 500 € × 30 % lost / (5000 cycles × 10 kWh)
+WORN = BAT.model_copy(update={"purchase_price_eur": 500.0, "cycle_life": 5000})
 DUE = T0 + timedelta(hours=3)
 
 

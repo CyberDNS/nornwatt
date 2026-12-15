@@ -392,8 +392,9 @@ def _car_default(
 def _with_battery_wear(rows: list[dict], batteries: list[StorageConstraints]) -> list[dict]:
     """Battery wear of both houses on every savings slot.
 
-    Each kWh stored costs ``degradation_cost_per_kwh`` (purchase price ÷
-    (cycle life × capacity)), as in the planner.  Slots recorded now carry it
+    Each kWh stored costs ``degradation_cost_per_kwh`` (purchase price ×
+    share of capacity lost over the rated cycles ÷ (cycle life × capacity)),
+    as in the planner (whose planning margin is no cost and is not here).  Slots recorded now carry it
     already (``detail["wear"]``): the wear goes into the battery's savings
     ledger with the energy and is in the cost of the slot that uses that
     energy (``core/savings``).  For those the row only says how much of its
@@ -4887,6 +4888,9 @@ class Application:
                 ),
                 "stored_energy_kwh": self._ledger.stored_energy(sc.device_id),
                 "capacity_kwh": sc.capacity_kwh,
+                "wear_eur_per_kwh": sc.degradation_cost_per_kwh,
+                # A setting of the plan, not a cost: booked nowhere.
+                "trade_margin_eur_per_kwh": sc.planning_margin_per_kwh,
             }
             for sc in self._storage_constraints
         ]
@@ -5709,7 +5713,11 @@ class Application:
             refilled at, ``core/ledger``) and what the energy in it really
             cost to store (``paid_eur_per_kwh``: the savings accounting's
             ledger, which is what a used kWh is charged with there, battery
-            wear included)."""
+            wear included).  ``wear_eur_per_kwh`` is the battery's wear per
+            stored kWh (the share of capacity lost over the rated cycles);
+            ``trade_margin_eur_per_kwh`` what a grid trade must gain per
+            stored kWh beyond losses and wear before it is planned, a hurdle
+            of the plan and no cost."""
             self._sync_ledger_stored_energy_from_soc()
             return self._ledger_rows()
 

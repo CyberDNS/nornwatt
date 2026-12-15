@@ -78,7 +78,8 @@ watch([loaded, ids], async () => {
       All batteries together: the saving is accounted for the storage as a whole.
       <span v-if="wear != null" data-testid="device-savings-wear">
         Of which battery wear over the last 7 days: <b :class="wear > 0 ? 'ok' : wear < 0 ? 'bad' : ''">{{ fmtEur(wear, true) }}</b>
-        (each kWh stored costs purchase price ÷ (cycle life × capacity), in both houses;
+        (each kWh stored costs the share of the purchase price that the capacity lost over the rated cycles
+        stands for, in both houses; the plan's minimum gain for a trade is no cost and not in it;
         − = the real batteries were cycled more than those without Nornwatt).
       </span>
     </p>
