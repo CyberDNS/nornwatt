@@ -38,10 +38,10 @@ const timelineDevices = computed(() => cars.value.map(c => ({ device_id: c.vehic
 
 <template>
   <div>
-    <div v-if="cars.length" class="cars-grid">
+    <div v-if="cars.length" class="group-grid">
       <DeviceTimeline :devices="timelineDevices" class="area-timeline" />
 
-      <section class="panel area-cars" aria-label="Cars" data-testid="cars-rows">
+      <section class="panel area-rows" aria-label="Cars" data-testid="cars-rows">
         <CarRow
           v-for="c in carRows" :key="c.ev.vehicle_id" :ev="c.ev" :row="c.row" :to="c.to" :chargers="chargers"
           @refresh="refresh"
@@ -76,20 +76,3 @@ const timelineDevices = computed(() => cars.value.map(c => ({ device_id: c.vehic
     </template>
   </div>
 </template>
-
-<style scoped>
-/* The glance first: a phone reads the cars, what comes next, the timeline,
-   the savings; a desktop puts what comes next on the left of the cars. */
-.cars-grid { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr);
-  grid-template-areas: "cars" "next" "timeline" "saved"; }
-@media (min-width: 1000px) {
-  .cars-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr); align-items: start;
-    grid-template-areas: "next cars" "timeline timeline" "saved saved"; }
-}
-.cars-grid > * { min-width: 0; margin-bottom: 0; }
-.cars-grid :deep(.device-timeline), .cars-grid :deep(.panel) { margin-bottom: 0; }
-.area-timeline { grid-area: timeline; }
-.area-cars { grid-area: cars; }
-.area-next { grid-area: next; }
-.area-saved { grid-area: saved; }
-</style>
