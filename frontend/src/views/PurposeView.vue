@@ -17,13 +17,13 @@ import { energyLine } from '../lib/energy'
 import { fmt } from '../lib/format'
 import { controlLevel, purposeOf } from '../lib/purposes'
 
-// The devices with one purpose (heating and cooling, appliances), whether
+// The devices with one purpose (heating and cooling), whether
 // Nornwatt runs them or only measures them: their timeline on top (together
 // and each one), then in the order of time like every device page: what each
 // does now, what is planned (future), what running them at the right time
 // saved (past).
 // A plug and the device behind it are one device.
-const props = defineProps<{ purpose: 'heating_cooling' | 'appliance' }>()
+const props = defineProps<{ purpose: 'heating_cooling' }>()
 
 const status = inject('status') as Ref<Status | null>
 // The same component shows both pages: the list has to follow the purpose
@@ -75,12 +75,6 @@ const WORDS = {
     past: 'what they consumed and what running them at the right time saved',
     emptyTitle: 'No heating or cooling yet',
     empty: 'Add a heater, a boiler or an air conditioner, or mark a consumer (a heat pump that is only measured) as heating or cooling in its settings.',
-  },
-  appliance: {
-    plan: 'When each load is planned to run.',
-    past: 'what they consumed',
-    emptyTitle: 'No appliances yet',
-    empty: 'Add the consumers of the house that have their own meter or plug, so their consumption is forecast one by one.',
   },
 }
 const words = computed(() => WORDS[props.purpose])
