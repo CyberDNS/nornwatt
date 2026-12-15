@@ -75,6 +75,7 @@ def _storage_constraint(
     p = {**(defaults or {}), **spec.params}
     cycle_life = p.get("cycle_life")
     purchase_price = p.get("purchase_price_eur")
+    margin = p.get("trade_margin_eur_per_kwh")
     return StorageConstraints(
         device_id=spec.id,
         capacity_kwh=float(p["capacity_kwh"]),
@@ -86,6 +87,8 @@ def _storage_constraint(
         max_soc_pct=float(p.get("max_soc_pct", 100.0)),
         purchase_price_eur=float(purchase_price) if purchase_price is not None else None,
         cycle_life=int(cycle_life) if cycle_life is not None else None,
+        capacity_left_pct=float(p.get("capacity_left_pct", 70.0)),
+        trade_margin_eur_per_kwh=float(margin) if margin is not None else None,
         no_grid_charge=bool(p.get("no_grid_charge", False)),
         own_meter=str(p.get("own_meter", "zone")),
         standby_w=float(p.get("standby_w", 50.0)),

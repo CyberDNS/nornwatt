@@ -557,6 +557,22 @@ _BATTERY_PARAMS = {
         int, label="Cycle life (full cycles)", minimum=1,
         description="Full charge cycles the manufacturer rates the battery for, from its "
                     "data sheet. With the purchase price it gives the wear cost"),
+    "capacity_left_pct": ParamSpec(
+        float, default=70, label="Capacity left after the rated cycles (%)",
+        minimum=0, maximum=100,
+        description="How much of its capacity the data sheet says the battery still has "
+                    "after the rated cycles, e.g. 70 % for \"6,000 cycles to 70 %\". Only "
+                    "the capacity lost counts as wear: the battery keeps working and keeps "
+                    "its value afterwards"),
+    "trade_margin_eur_per_kwh": ParamSpec(
+        float, default=0.05, label="Minimum gain per stored kWh for a trade (€/kWh)",
+        minimum=0,
+        description="How much a battery trade must earn per stored kWh, after losses and "
+                    "wear, before the plan makes it: charging from the grid to use the energy "
+                    "later. It keeps out trades whose gain is too thin to arrive when the day "
+                    "differs from the forecast. It is not a cost and is not counted in the "
+                    "savings, and storing PV surplus does not need it. Left empty: 0.05 for a "
+                    "battery with a purchase price and cycle life, none without"),
     "no_grid_charge": ParamSpec(
         bool, default=False, label="Charge from PV only",
         description="The battery is only charged from PV surplus, never from the grid"),

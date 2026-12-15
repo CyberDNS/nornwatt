@@ -146,6 +146,10 @@ def charger_behaviour(command: DeviceCommand) -> Behaviour:
     return Behaviour.STOP
 
 
+DEFAULT_TRADE_MARGIN_EUR_PER_KWH = 0.05
+"""Planning margin of a battery with wear configured and no margin set."""
+
+
 class StorageConstraints(BaseModel):
     """Physical limits for a storage device, declared for the MILP optimizer."""
 
@@ -161,6 +165,16 @@ class StorageConstraints(BaseModel):
     """Total purchase price of the battery system in EUR (hardware only, excl. installation)."""
     cycle_life: int | None = None
     """Rated full-cycle lifetime of the battery (manufacturer spec, e.g. 3000 cycles at 80% DoD)."""
+    capacity_left_pct: float = 70.0
+    """Capacity (% of new) the data sheet rates as left after ``cycle_life``
+    cycles.  Only the capacity lost over the rated cycles is wear: the
+    battery still works and has value afterwards."""
+    trade_margin_eur_per_kwh: float | None = None
+    """What a grid trade must gain per stored kWh, beyond losses and wear,
+    before the plan makes it (€/kWh).  A planning hurdle, not a cost: it is
+    booked nowhere.  ``None``: ``DEFAULT_TRADE_MARGIN_EUR_PER_KWH`` for a
+    battery with a purchase price and cycle life, 0 without (see
+    ``planning_margin_per_kwh``)."""
     no_grid_charge: bool = False
     """When True the battery may only charge from local PV surplus, never from grid import."""
     own_meter: Literal["zone", "grid_connection"] = "zone"
@@ -253,17 +267,30 @@ class StorageConstraints(BaseModel):
 
     @property
     def degradation_cost_per_kwh(self) -> float:
-        """Amortised degradation cost per kWh *stored* (€/kWh).
+        """Wear per kWh *stored* (€/kWh): the share of the purchase price
+        that the capacity lost over the rated cycles stands for.
 
-        Computed as ``purchase_price_eur / (cycle_life × capacity_kwh)``.
-        Returns 0.0 when either field is absent or zero.
+        Computed as ``purchase_price_eur × (1 − capacity_left_pct/100)
+        / (cycle_life × capacity_kwh)``.  Returns 0.0 when the price or the
+        cycle life is absent or zero.
 
-        Interpretation: every kWh that passes through the battery costs this
-        much in wear.  The MILP adds this to the charge cost so the optimizer
-        only cycles the battery when the price spread justifies the wear.
+        Every kWh that passes through the battery costs this much in wear:
+        the plan adds it to the charge cost, the savings book it as a cost.
         """
         if self.purchase_price_eur and self.cycle_life and self.capacity_kwh:
-            return self.purchase_price_eur / (self.cycle_life * self.capacity_kwh)
+            lost = min(1.0, max(0.0, 1.0 - self.capacity_left_pct / 100.0))
+            return self.purchase_price_eur * lost / (self.cycle_life * self.capacity_kwh)
+        return 0.0
+
+    @property
+    def planning_margin_per_kwh(self) -> float:
+        """What a grid trade must gain per stored kWh beyond losses and wear
+        before the plan makes it (€/kWh).  Used only inside the plan's
+        objective, never booked as a cost or shown as a value."""
+        if self.trade_margin_eur_per_kwh is not None:
+            return max(0.0, self.trade_margin_eur_per_kwh)
+        if self.purchase_price_eur and self.cycle_life:
+            return DEFAULT_TRADE_MARGIN_EUR_PER_KWH
         return 0.0
 
 

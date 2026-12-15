@@ -95,7 +95,8 @@ def test_a_plan_that_does_what_the_baseline_does_plans_no_saving() -> None:
 
 def test_days_are_local_days_and_wear_counts_when_the_energy_is_used() -> None:
     # 0.10 €/kWh stored, empty at 0 %.
-    worn = BAT.model_copy(update={"purchase_price_eur": 1000.0, "cycle_life": 1000, "min_soc_pct": 0.0})
+    worn = BAT.model_copy(update={"purchase_price_eur": 1000.0, "cycle_life": 1000, "min_soc_pct": 0.0,
+    "capacity_left_pct": 0.0})
     tracker = SavingsTracker([worn], step_minutes=60)
     tracker.tick(_live(-1, 0.0, 0.0))
     tracker.tick(_live(0, 0.0, 0.0))
@@ -118,7 +119,8 @@ def test_days_are_local_days_and_wear_counts_when_the_energy_is_used() -> None:
 
 
 def test_energy_held_at_the_end_is_valued_net_of_its_wear() -> None:
-    worn = BAT.model_copy(update={"purchase_price_eur": 1000.0, "cycle_life": 1000, "min_soc_pct": 0.0})
+    worn = BAT.model_copy(update={"purchase_price_eur": 1000.0, "cycle_life": 1000, "min_soc_pct": 0.0,
+    "capacity_left_pct": 0.0})
     tracker = SavingsTracker([worn], step_minutes=60)
     tracker.tick(_live(-1, 0.0, 0.0))
     tracker.tick(_live(0, 0.0, 0.0))

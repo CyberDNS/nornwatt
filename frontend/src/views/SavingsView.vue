@@ -103,7 +103,7 @@ const dateTime = iso => new Date(iso).toLocaleString(undefined, { day: 'numeric'
       <div v-if="loaded && baseline.length" class="panel full" data-testid="savings-baseline">
         <h2>Compared with: your devices without Nornwatt <InfoHint>
           <p>The same house, load, PV and prices, with every device on its own. What each one does there is a setting of the device: a row opens it.</p>
-          <p>Battery wear counts in both houses. Stored energy is costed when it is used, so charging saves nothing by itself.</p>
+          <p>Battery wear counts in both houses: the capacity a battery loses with each stored kWh, not its whole price. Stored energy is costed when it is used, so charging saves nothing by itself.</p>
         </InfoHint></h2>
         <div class="link-list">
           <RouterLink v-for="b in baseline" :key="b.device_id" class="link-row"

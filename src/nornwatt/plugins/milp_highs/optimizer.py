@@ -92,6 +92,14 @@ when there is one) is worth its cost basis (``context.battery_cost_basis``,
 the planner ledger) plus the battery's wear per stored kWh
 (``degradation_cost_per_kwh``).  Energy the next day's PV surplus would
 replace (``context.battery_refill_kwh``) is worth less, see ``terminal_split``.
+Inside the solver the end value also carries the battery's planning margin.
+
+Planning margin
+---------------
+Energy charged from the grid (beyond the site's forecast PV surplus of the
+step) pays the battery's planning margin (``planning_margin_per_kwh``) per
+stored kWh on top of wear, so a grid trade is only planned when its expected
+gain clears it.  The margin is a hurdle of the plan, never a booked cost.
 
 Output
 ------
@@ -439,6 +447,19 @@ class MilpHigsOptimizer:
             sc.device_id: cost_bases.get(sc.device_id, 0.0) + sc.degradation_cost_per_kwh
             for sc in batteries
         }
+        # Inside the solver only, the end value of a battery that may charge
+        # from the grid also carries its planning margin
+        # (planning_margin_per_kwh): refilling the energy would take a trade
+        # that has to clear it, as charging does in the objective, so the
+        # plan does not give up energy at its end more readily than a trade
+        # would buy it.  A PV-only battery is refilled by PV, which pays no
+        # margin.  Every value reported (explanation, planned saving) is
+        # terminal_value_basis, without the margin.
+        solver_terminal_value: dict[str, float] = {
+            sc.device_id: terminal_value_basis[sc.device_id]
+            + (0.0 if sc.no_grid_charge else sc.planning_margin_per_kwh)
+            for sc in batteries
+        }
         # ── Terminal value above the PV refill ─────────────────────────
         # Energy left at the end that the next day's PV surplus would have
         # stored anyway only pushes that PV out to the grid: above
@@ -456,7 +477,7 @@ class MilpHigsOptimizer:
             keep = max(e_min, e_max - refill)
             low = max(cost_bases.get(sc.device_id, 0.0),
                       export_end / max(sc.charge_efficiency, 1e-6))
-            low = min(low, terminal_value_basis[sc.device_id])
+            low = min(low, solver_terminal_value[sc.device_id])
             terminal_split[sc.device_id] = (keep, low)
         if terminal_split:
             _log.debug(
@@ -492,7 +513,7 @@ class MilpHigsOptimizer:
             t_build = time.monotonic()
             prob, variables = self._build_model(
                 n_steps, step_h, batteries, net_load, prices, export_prices,
-                initial_energy, context.battery_cost_basis, terminal_value_basis,
+                initial_energy, context.battery_cost_basis, solver_terminal_value,
                 terminal_split=terminal_split,
                 ev_goals=ev_goals, timestamps=timestamps,
                 threshold_devices=threshold_devices,
@@ -934,7 +955,8 @@ class MilpHigsOptimizer:
             discharge threshold (the optimizer won't discharge below this).
         terminal_value_basis:
             Value (€/kWh) of energy left in the battery at the END of the
-            horizon: cost basis + wear (``degradation_cost_per_kwh``).
+            horizon: cost basis + wear (``degradation_cost_per_kwh``) +
+            planning margin (``planning_margin_per_kwh``, solver only).
             Storing PV pays when it is above export_price/η_c + wear,
             i.e. when the PV is worth less exported than what the stored
             energy cost.  If None, falls back to battery_cost_basis.
@@ -1260,6 +1282,44 @@ class MilpHigsOptimizer:
             for sc in batteries
             for t in T
         )
+        # Planning margin (planning_margin_per_kwh): a hurdle on grid trades,
+        # not a cost that is booked anywhere.  It applies to the energy
+        # charged beyond the site's forecast PV surplus of the step, so
+        # storing PV that would otherwise be fed in never pays it:
+        #   Σ_b gc[b,t] ≥ Σ_b c[b,t] − surplus[t],   0 ≤ gc[b,t] ≤ c[b,t]
+        # over the batteries that may charge from the grid (a PV-only
+        # battery charges from the surplus by its own constraint).  The
+        # solver puts the grid share where the margin is lowest.
+        margin_cost = 0
+        grid_charge_ids = [sc for sc in batteries if not sc.no_grid_charge]
+        if any(sc.planning_margin_per_kwh > 0 for sc in grid_charge_ids):
+            margin_terms = []
+            for t in T:
+                surplus_wh = max(0.0, -site_net_load_wh[t])
+                if sum(bat_max_charge_w[sc.device_id] for sc in batteries) * dur[t] <= surplus_wh:
+                    continue   # the surplus covers any charging: no grid share
+                if surplus_wh <= 0.0:
+                    # No surplus: all charge is from the grid (no variables needed).
+                    margin_terms += [
+                        sc.planning_margin_per_kwh / _WH * sc.charge_efficiency
+                        * conv.get((sc.device_id, t), (1.0, 1.0))[0] * c[(sc.device_id, t)]
+                        for sc in grid_charge_ids if sc.planning_margin_per_kwh > 0
+                    ]
+                    continue
+                gc = {}
+                for sc in grid_charge_ids:
+                    b = sc.device_id
+                    gc[b] = pulp.LpVariable(f"gc__{b}__{t}", lowBound=0)
+                    prob += gc[b] <= c[(b, t)], f"grid_charge_cap__{b}__{t}"
+                    if sc.planning_margin_per_kwh > 0:
+                        margin_terms.append(
+                            sc.planning_margin_per_kwh / _WH * sc.charge_efficiency
+                            * conv.get((b, t), (1.0, 1.0))[0] * gc[b])
+                prob += (
+                    pulp.lpSum(gc.values())
+                    >= pulp.lpSum(c[(sc.device_id, t)] for sc in batteries) - surplus_wh
+                ), f"grid_charge__{t}"
+            margin_cost = pulp.lpSum(margin_terms)
         # Priority-dispatch tiebreak: when batteries are economically degenerate
         # (swapping which battery fires at which step leaves the total objective
         # unchanged, because Σ deg×d is order-invariant), we need a term that IS
@@ -1325,6 +1385,7 @@ class MilpHigsOptimizer:
             + grid_limit_cost
             + power_cost
             + degradation_cost
+            + margin_cost
             + self_grid_cost
             + priority_tiebreak
             + pv_priority_tiebreak

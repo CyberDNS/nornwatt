@@ -53,6 +53,7 @@ CONSTRAINT_LABELS: dict[str, str] = {
     "no_grid_charge": "charging from PV only",
     "house_load": "house load (feed-in pays too little)",
     "conversion_loss": "inverter loss at low power",
+    "trade_margin": "minimum gain for a battery trade",
     "grid_limit": "grid connection limit",
     "power_charge": "power charge",
     "ev_deadline": "charge deadline",
@@ -296,6 +297,14 @@ def _explain_battery(sc, inp: ExplainInputs, duals, marginal, imports, zone_impo
         s = next((s for s in range(t + 1, n) if c[s] > _EPS_WH), None)
         return "" if s is None else f", next charging at {_when(inp.slot_starts[s], inp.slot_starts[t])}"
 
+    # The highest price the site pays for grid energy after each slot: what
+    # a kWh stored there could save at best (for the planning margin's reason).
+    best_later: list[float | None] = [None] * n
+    for t in range(n - 2, -1, -1):
+        here = inp.prices[t + 1] if imports[t + 1] > _EPS_WH else None
+        later = best_later[t + 1]
+        best_later[t] = here if later is None else (later if here is None else max(here, later))
+
     for t in range(n):
         dur = inp.dur_h[t]
         mu = marginal[t]
@@ -374,6 +383,11 @@ def _explain_battery(sc, inp: ExplainInputs, duals, marginal, imports, zone_impo
                     f"{worth}."
                 )
             binding += site_binding(t)
+        elif margin_reason := _margin_reason(
+            sc, mu if zone_imports[t] > _EPS_WH else inp.prices[t], best_later[t], f_c,
+            exports[t], at_max):
+            binding.append("trade_margin")
+            text = margin_reason
         elif at_min:
             binding.append("min_soc")
             text = f"Idle: battery at minimum state of charge ({sc.min_soc_pct:.0f}%){next_charge(t)}."
@@ -413,11 +427,38 @@ def _explain_battery(sc, inp: ExplainInputs, duals, marginal, imports, zone_impo
                 )
         out.reasons[(b, t)] = SlotReason(
             reason=text + _limited(binding, details)
-            if binding and not text.startswith("Idle") and binding != ["conversion_loss"]
+            if binding and not text.startswith("Idle")
+            and binding not in (["conversion_loss"], ["trade_margin"])
             else text,
             binding=binding,
             energy_value=round(val_t, 4),
         )
+
+
+def _margin_reason(sc, buy: float, best_later: float | None, f_c: float, export_wh: float,
+                   at_max: bool) -> str | None:
+    """The reason for an idle slot when the planning margin is what keeps the
+    battery from charging from the grid: even at the highest later price
+    the site buys at (*best_later*), a kWh bought here gains something after
+    losses and wear, but less than the margin.  Not while the site feeds in:
+    charging then stores PV, which pays no margin."""
+    margin = sc.planning_margin_per_kwh
+    if (margin <= 0 or sc.no_grid_charge or at_max or export_wh > _EPS_WH
+            or best_later is None):
+        return None
+    eta = sc.charge_efficiency * f_c
+    if eta <= 0:
+        return None
+    # Per stored kWh: saves best_later × η_d later, costs buy/η_c here plus
+    # wear (buy: what one more kWh from the grid costs in the slot).
+    gain = best_later * sc.discharge_efficiency - buy / eta - sc.degradation_cost_per_kwh
+    if gain <= 0.0005 or gain >= margin - 0.0005:
+        return None
+    return (
+        f"Not charging from grid at {_eur(buy)}/kWh: it would gain only €{gain:.3f}/kWh "
+        f"stored after losses and wear, less than the €{margin:.3f}/kWh a battery trade "
+        "must earn before it is planned."
+    )
 
 
 def _journey_next(journey: EvJourney, start: datetime, ref: datetime) -> str:
