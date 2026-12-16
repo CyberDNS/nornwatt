@@ -15,6 +15,7 @@ from nornwatt.assets.ev import (
     EvTrip,
     EvWeeklyTarget,
     build_goal_from_parts,
+    later_topoffs,
 )
 from nornwatt.assets.loader import build_journey, journey_soc_pct
 from nornwatt.core.driving_habits import DrivingHabits, WeekdayHabit
@@ -117,8 +118,12 @@ def test_a_car_plugged_in_on_some_evenings_is_counted_on() -> None:
     assert all(t.plugged for t in _journey({}, _habits(plugged_days=2), end_h=72).trips)
 
 
-def test_a_target_above_the_charge_limit_counts_up_to_the_limit() -> None:
-    assert _journey(_weekly({2: 100})).targets[0].soc_pct == 90.0
+def test_a_target_above_the_charge_limit_keeps_its_soc() -> None:
+    journey = _journey(_weekly({2: 100}))
+    assert journey.targets[0].soc_pct == 100
+    # What is worth charging before the next deadline stays at the limit:
+    # nothing above it is charged early.
+    assert journey_soc_pct(journey, MONDAY_6, CAPACITY, 90.0) == 90.0
 
 
 def test_the_soc_worth_having_covers_the_trips_the_targets_and_the_reserve() -> None:
@@ -287,6 +292,90 @@ async def test_the_top_off_above_the_limit_stays_a_fixed_block() -> None:
     plan = await _plan(_goal(journey, target=100.0), CHEAP_NOW)
     assert _kwh(plan, NOW, MONDAY_6) == pytest.approx(0.60 * CAPACITY, abs=0.2)
     assert _kwh(plan, MONDAY_6, END) == pytest.approx(0.0, abs=0.05)
+
+
+# A later target above the limit: 90 % on Monday (the next target), 100 % on
+# Tuesday.  Monday evening is cheap, the hours before Tuesday 06:00 are not.
+MONDAY_22 = MONDAY_17 + timedelta(hours=5)
+CHEAP_EVENING = [0.10] * 12 + [0.40] * 11 + [0.05] * 5 + [0.40] * 20
+TOP_OFF_H = 0.10 * CAPACITY / 11.0   # 7.7 kWh at 11 kW: 42 minutes
+
+
+def _topoff_journey(**kw) -> EvJourney:
+    return _journey(_weekly({1: 90, 2: 100}), **kw)
+
+
+async def test_a_later_target_above_the_limit_is_topped_off_just_before_it() -> None:
+    plan = await _plan(_goal(_topoff_journey(), target=90.0), CHEAP_EVENING)
+    # Up to the limit in the cheapest hours: Monday's driving (18 kWh) on
+    # Monday evening, nothing above the limit there.
+    assert _kwh(plan, MONDAY_17, MONDAY_22) == pytest.approx(18.0, abs=0.2)
+    # The 10 points above the limit in the last 42 minutes before Tuesday
+    # 06:00, at full power, also though that hour is dear.
+    assert _kwh(plan, MONDAY_22, TUESDAY_6 - timedelta(hours=1)) == pytest.approx(0.0, abs=0.05)
+    last = next(f for f in plan.flows if f.timestep == TUESDAY_6 - timedelta(hours=1))
+    assert last.ev_kw["cp"] * last.hours == pytest.approx(7.7, abs=0.05)
+    # The SoC reaches the real target, and the energy is in the plan's grid
+    # import (and so in its cost).
+    assert last.ev_soc_pct["cp"] == pytest.approx(100.0, abs=0.5)
+    assert last.grid_import_kw >= 7.7 - 0.05
+    before = next(f for f in plan.flows if f.timestep == TUESDAY_6 - timedelta(hours=2))
+    assert before.ev_soc_pct["cp"] == pytest.approx(90.0, abs=0.5)
+    # The charger gets the block as an intent with what it is for.
+    block = [i for i in plan.intents if i.device_id == "cp" and i.timestep == last.timestep]
+    assert block and block[0].power_kw == pytest.approx(11.0)
+    assert "100% by" in (block[0].reason or "") and "90% charge limit" in block[0].reason
+
+
+async def test_charging_for_a_later_target_above_the_limit_names_the_target() -> None:
+    plan = await _plan(_goal(_topoff_journey(), target=90.0), CHEAP_EVENING)
+    evening = [i.reason or "" for i in plan.intents
+               if i.device_id == "cp" and MONDAY_17 <= i.timestep < MONDAY_22]
+    assert evening and all("to have 100% by" in r and "90% charge limit" in r for r in evening), evening
+    assert not any("90% by" in (i.reason or "") and i.timestep >= MONDAY_6
+                   for i in plan.intents if i.device_id == "cp")
+
+
+async def test_a_later_top_off_in_the_outlook_is_planned_for() -> None:
+    plan = await _plan(_goal(_topoff_journey(), target=90.0), CHEAP_EVENING, hours=24, outlook=24)
+    last = next(f for f in plan.outlook if f.timestep <= TUESDAY_6 - timedelta(hours=1)
+                < f.timestep + timedelta(hours=f.hours))
+    assert last.ev_soc_pct["cp"] == pytest.approx(100.0, abs=0.5)
+
+
+@pytest.mark.parametrize(("soc", "blocks"), [(89.0, 0), (90.0, 0), (91.0, 1)])
+def test_only_a_later_target_above_the_limit_gets_a_top_off(soc: float, blocks: int) -> None:
+    goal = _goal(_journey(_weekly({1: 90, 2: soc})), target=90.0)
+    out = later_topoffs(goal)
+    assert len(out) == blocks
+    if blocks:
+        assert out[0].end == TUESDAY_6 and out[0].from_soc_pct == 90.0
+        assert out[0].battery_kwh == pytest.approx(0.01 * CAPACITY)
+
+
+def test_a_later_top_off_starts_once_the_car_is_back() -> None:
+    # Back from a trip only 20 minutes before the target: the block is cut.
+    trips = (EvTrip(MONDAY_6 + timedelta(hours=1), TUESDAY_6 - timedelta(minutes=20), 5.0),)
+    journey = EvJourney(trips=trips, targets=(EvLaterTarget(TUESDAY_6, 100.0),),
+                        charge_limit_soc_pct=90.0)
+    (block,) = later_topoffs(_goal(journey, target=90.0))
+    assert block.start == TUESDAY_6 - timedelta(minutes=20)
+    assert block.battery_kwh == pytest.approx(0.10 * CAPACITY * (20 / 60) / TOP_OFF_H, rel=1e-3)
+
+
+def test_a_later_target_already_held_from_an_earlier_one_needs_no_top_off() -> None:
+    # 100 % on Monday, no driving, 95 % on Tuesday: the car is still above it.
+    journey = EvJourney(targets=(EvLaterTarget(TUESDAY_6, 95.0),), charge_limit_soc_pct=90.0)
+    assert later_topoffs(_goal(journey, target=100.0)) == []
+
+
+async def test_without_targets_above_the_limit_the_plan_is_unchanged() -> None:
+    # The same plan with the later target at the limit as without any top-off.
+    journey = _journey(_weekly({1: 90, 2: 90}))
+    plan = await _plan(_goal(journey, target=90.0), CHEAP_EVENING)
+    assert later_topoffs(_goal(journey, target=90.0)) == []
+    assert _kwh(plan, MONDAY_17, MONDAY_22) == pytest.approx(18.0, abs=0.2)
+    assert _kwh(plan, MONDAY_22, TUESDAY_6) == pytest.approx(0.0, abs=0.05)
 
 
 # ---------------------------------------------------------------------------
@@ -498,3 +587,14 @@ async def test_a_journey_soc_reaches_the_target_when_all_of_it_is_mandatory() ->
     plan = await _plan(goal, CHEAP_NOW, step=15)
     at = next(f for f in plan.flows if f.timestep + timedelta(hours=f.hours) >= by)
     assert at.ev_soc_pct["cp"] == pytest.approx(100.0, abs=1.0)
+
+
+def test_the_vehicle_api_shows_the_real_soc_of_later_targets() -> None:
+    from types import SimpleNamespace
+
+    from nornwatt.server import Application
+
+    app = SimpleNamespace(_habits_learners={"ev1": SimpleNamespace(summary=dict)})
+    goal = _goal(_topoff_journey(), target=90.0)
+    out = Application._vehicle_habits(app, "ev1", goal)
+    assert [t["soc_pct"] for t in out["journey"]["targets"]] == [100]

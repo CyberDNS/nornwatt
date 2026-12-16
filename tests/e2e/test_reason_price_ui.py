@@ -68,7 +68,7 @@ def timeline() -> dict:
         "end": end.isoformat(), "plan_end": PLAN_END.isoformat(), "outlook_end": end.isoformat(),
         "reasons_until": USE.isoformat(), "derived": False,
         "tariff": {"id": "spot", "label": "Spot", "variable": True, "estimate": "spot_forecast"},
-        "band": None, "car_target": None, "columns": ["kw", "soc_pct", "price"],
+        "band": None, "car_targets": [], "car_charge_limit_pct": None, "columns": ["kw", "soc_pct", "price"],
         "segments": [
             {"kind": "past", "start": start.isoformat(), "end": NOW.isoformat(), "step_minutes": 5, "rows": past},
             {"kind": "plan", "start": PLAN_START.isoformat(), "end": PLAN_END.isoformat(), "step_minutes": 15,

@@ -137,7 +137,7 @@ def _timeline(device_id: str, view: str) -> dict:
     plan_end = plan_start + timedelta(hours=2)
     iso = lambda t: t.isoformat()
     head = {"device_id": device_id, "view": view, "now": iso(now), "derived": False,
-            "tariff": {"id": "spot", "label": "Spot", "variable": True}, "band": None, "car_target": None}
+            "tariff": {"id": "spot", "label": "Spot", "variable": True}, "band": None, "car_targets": [], "car_charge_limit_pct": None}
     if view == "long":
         days = [now.replace(hour=0, minute=0) - timedelta(days=d) for d in range(3)][::-1]
         return {**head, "start": iso(days[0]), "end": iso(days[-1] + timedelta(days=1)),

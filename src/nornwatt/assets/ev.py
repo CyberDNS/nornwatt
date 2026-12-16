@@ -503,6 +503,82 @@ def build_goal_from_parts(
     )
 
 
+@dataclass(frozen=True)
+class EvTopOff:
+    """The top-off above the charge limit of a later target of a journey:
+    charged at a fixed power in the last hours before the target is due, the
+    same way as the next target's own top-off (``phase2_*`` of the goal).
+    Not a decision of the plan: when it charges follows from the target."""
+
+    start: datetime       # UTC
+    end: datetime         # UTC, the target's time
+    power_kw: float       # wall power
+    battery_kwh: float    # what it adds to the battery
+    target_soc_pct: float
+    from_soc_pct: float   # the SoC it starts at (normally the charge limit)
+
+    @property
+    def hours(self) -> float:
+        return (self.end - self.start).total_seconds() / 3600.0
+
+    @property
+    def wall_kwh(self) -> float:
+        return self.power_kw * self.hours
+
+    def overlap_h(self, slot_start: datetime, slot_h: float) -> float:
+        """Hours of the slot ``[slot_start, slot_start + slot_h)`` inside the block."""
+        lo = max(self.start, slot_start)
+        hi = min(self.end, slot_start + timedelta(hours=slot_h))
+        return max(0.0, (hi - lo).total_seconds() / 3600.0)
+
+
+def later_topoffs(goal: EvChargingGoal) -> list[EvTopOff]:
+    """The top-off of every later target of *goal*'s journey that is above the
+    car's charge limit.
+
+    Each is sized like the next target's own top-off (from the charge limit,
+    or from the SoC the car still has from an earlier target above it, at the
+    most the car takes there) and ends at the target's time.  A block that
+    would start while the car is away, or before the target before it is due,
+    starts once the car is back: the target's floor in the plan takes what it
+    then misses."""
+    journey = goal.journey
+    if journey is None or goal.capacity_kwh <= 0:
+        return []
+    cap = goal.capacity_kwh
+    limit = journey.charge_limit_soc_pct
+    away = journey.away()
+    level = max(goal.target_soc_pct, goal.current_soc_pct)   # SoC after the next deadline
+    prev_by = goal.target_by
+    out: list[EvTopOff] = []
+    for target in sorted(journey.targets, key=lambda t: t.by):
+        if target.by <= prev_by:
+            continue
+        hours_between = (target.by - prev_by).total_seconds() / 3600.0
+        level -= journey.use_kwh(prev_by, hours_between) / cap * 100.0
+        from_soc = max(limit, level)
+        if target.soc_pct > from_soc + 0.05:
+            wall = compute_wall_kwh(from_soc, target.soc_pct, cap, goal.charge_curve)
+            h = _hours_to_charge(from_soc, target.soc_pct, cap, goal.max_charge_kw,
+                                 goal.charge_curve, goal.power_curve)
+            if wall > 0.01 and h > 1e-6:
+                power = min(goal.max_charge_kw, wall / h)
+                start = max(target.by - timedelta(hours=h), prev_by)
+                for lo, hi in away:
+                    if lo < target.by and (hi is None or hi > start):
+                        start = target.by if hi is None else max(start, min(hi, target.by))
+                if start < target.by:
+                    share = (target.by - start).total_seconds() / 3600.0 / h
+                    out.append(EvTopOff(
+                        start=start, end=target.by, power_kw=power,
+                        battery_kwh=(target.soc_pct - from_soc) / 100.0 * cap * share,
+                        target_soc_pct=target.soc_pct, from_soc_pct=from_soc,
+                    ))
+        level = max(level, target.soc_pct)
+        prev_by = target.by
+    return out
+
+
 # ---------------------------------------------------------------------------
 # Control contributor
 # ---------------------------------------------------------------------------

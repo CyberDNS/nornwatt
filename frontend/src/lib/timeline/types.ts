@@ -102,8 +102,11 @@ export interface TimelineData {
   tariff: { id: string | null, label: string | null, variable: boolean, estimate?: PriceEstimate | null }
   /** A device kept between two thresholds: the band of its value. */
   band: { unit: string | null, bottom: number | null, top: number | null } | null
-  /** The next charge target of the car (at the charger). */
-  car_target: { soc_pct: number, by: string } | null
+  /** The targets of the car's charge plan still ahead (at the charger):
+   *  ``source`` "weekly" (the weekly plan) or "override" (a day override). */
+  car_targets: { soc_pct: number, by: string, source: string }[]
+  /** The car's charge limit; a target above it is topped off just before it is due. */
+  car_charge_limit_pct: number | null
   /** The latest moment a plan reason ahead points to (its price is what the
    *  reason quotes); null without one. */
   reasons_until?: string | null

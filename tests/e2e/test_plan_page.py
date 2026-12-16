@@ -118,7 +118,7 @@ def house_timeline(view: str) -> dict:
         "outlook_end": OUTLOOK_END.isoformat() if mid else None, "derived": False,
         "tariff": {"id": "spot", "label": "Spot", "variable": True,
                    "estimate": "spot_forecast" if STATE["band"] else "weekly_mean"},
-        "band": None, "car_target": None,
+        "band": None, "car_targets": [], "car_charge_limit_pct": None,
         "columns": ["solar_kw", "household_kw", "heating_cooling_kw", "mobility_kw", "battery_kw", "soc_pct",
                     "import_kw", "export_kw", "price"],
         "segments": segments,

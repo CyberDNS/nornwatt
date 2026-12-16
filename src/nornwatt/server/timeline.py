@@ -240,7 +240,8 @@ async def build_timeline(
         },
         "band": ({"unit": threshold.unit, "bottom": threshold.bottom_threshold, "top": threshold.top_threshold}
                  if threshold is not None else None),
-        "car_target": _car_target(app, device_id, ev_assets, now) if charger or vehicle else None,
+        **(_car_targets(app, device_id, ev_assets, now) if charger or vehicle
+           else {"car_targets": [], "car_charge_limit_pct": None}),
         "reasons_until": None,
         "columns": [],
         "segments": [],
@@ -515,7 +516,8 @@ async def build_group_timeline(app: Any, device_ids: Sequence[str], view: str, n
         "derived": any(t["derived"] for t in devices),
         "tariff": priced["tariff"],
         "band": None,
-        "car_target": None,
+        "car_targets": [],
+        "car_charge_limit_pct": None,
         "columns": [],
         "segments": [],
     }
@@ -655,13 +657,16 @@ def _vehicle_charger(app: Any, vehicle_id: str, ev_assets: list[Any]) -> str | N
                  and (spec.params or {}).get("default_vehicle") == vehicle_id), None)
 
 
-def _car_target(app: Any, device_id: str, ev_assets: list[Any], now: datetime) -> dict[str, Any] | None:
-    """The next charge target of the car at charger *device_id* (or of the
-    car *device_id*): ``{soc_pct, by}`` from its charge plan."""
+def _car_targets(app: Any, device_id: str, ev_assets: list[Any], now: datetime) -> dict[str, Any]:
+    """The charge plan of the car at charger *device_id* (or of the car
+    *device_id*): ``car_targets``, each target still ahead as ``{soc_pct, by,
+    source}`` (source "weekly" or "override"), and ``car_charge_limit_pct``,
+    the car's charge limit (a target above it is topped off just before it
+    is due)."""
     asset = next((a for a in ev_assets if a.asset_id == device_id), None) or next(
         (a for a in ev_assets if a.device_id == device_id), None)
     if asset is None or not hasattr(asset, "timezone"):
-        return None
+        return {"car_targets": [], "car_charge_limit_pct": None}
     from ..assets.loader import upcoming_days
 
     days = upcoming_days(
@@ -669,9 +674,17 @@ def _car_target(app: Any, device_id: str, ev_assets: list[Any], now: datetime) -
         getattr(app, "_ev_weekly_plans", {}).get(asset.asset_id, {}),
         getattr(app, "_ev_day_overrides", {}).get(asset.asset_id, {}),
         now,
+        days=8,
     )
-    nxt = next((d for d in days if not d["passed"] and d["target_soc_pct"] is not None and d["deadline_utc"]), None)
-    return {"soc_pct": nxt["target_soc_pct"], "by": nxt["deadline_utc"]} if nxt else None
+    return {
+        "car_targets": [
+            {"soc_pct": d["target_soc_pct"], "by": d["deadline_utc"], "source": d["source"]}
+            for d in days
+            if not d["passed"] and d["target_soc_pct"] is not None and d["deadline_utc"]
+        ],
+        "car_charge_limit_pct": (float(limit) if (limit := getattr(asset, "charge_limit_soc_pct", None))
+                                 is not None else None),
+    }
 
 
 async def _consumer_forecast(app: Any, device_id: str, horizon: timedelta) -> list[Span] | None:
@@ -865,7 +878,8 @@ async def build_house_timeline(app: Any, view: str, now: datetime) -> dict[str, 
                "devices": [_device_label(app, d) for d in ids]} for tid, ids in own.items()),
         ],
         "band": None,
-        "car_target": None,
+        "car_targets": [],
+        "car_charge_limit_pct": None,
         "columns": [],
         "segments": [],
     }

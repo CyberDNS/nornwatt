@@ -223,7 +223,46 @@ export const soc: SeriesDescriptor = {
   build: (d, ctx) => socTraces(d, 'soc_pct', ctx.colors.home, 'State of charge'),
 }
 
-// ── a charger or a car: the car's charge level and its next target ──
+// ── a charger or a car: the car's charge level and the targets of its charge plan ──
+const TARGET_SOURCE: Record<string, string> = { weekly: 'Weekly target', override: 'Day override' }
+
+/** Markers for every target of the car's charge plan in the visible range,
+ *  apart from the charge level line: diamonds in the car's colour, filled
+ *  for a day override and open for a weekly target; with a target above the
+ *  charge limit, the limit as a faint dotted line (the part above it is
+ *  charged just before the target is due). */
+export function carTargetTraces(d: TimelineData, ctx: SeriesContext): Trace[] {
+  const lo = new Date(d.start).getTime()
+  const hi = new Date(d.end).getTime()
+  const inView = (d.car_targets ?? []).filter((t) => {
+    const at = new Date(t.by).getTime()
+    return at >= lo && at <= hi
+  })
+  if (!inView.length) return []
+  const limit = d.car_charge_limit_pct
+  const above = limit != null && inView.some(t => t.soc_pct > limit + 0.05)
+  const out: Trace[] = []
+  const label = (t: { soc_pct: number, source: string }) => (TARGET_SOURCE[t.source] ?? 'Target')
+    + (above && limit != null && t.soc_pct > limit + 0.05 ? ` · above the ${limit.toFixed(0)} % limit: topped off just before` : '')
+  const hover = '%{x|%a %d.%m. %H:%M}  %{y:.0f} %<extra>%{customdata}</extra>'
+  const color = ctx.colors.car
+  if (above && limit != null) {
+    out.push({ name: 'Charge limit', mode: 'lines', x: [plotTime(d.start), plotTime(d.end)], y: [limit, limit],
+      line: { color: withAlpha(ctx.colors.neutral, 0.7), width: 1, dash: 'dot' },
+      hovertemplate: `Charge limit ${limit.toFixed(0)} %<extra></extra>` })
+  }
+  for (const source of ['weekly', 'override']) {
+    const mine = inView.filter(t => (t.source === 'override') === (source === 'override'))
+    if (!mine.length) continue
+    const name = source === 'override' ? 'Day override' : 'Weekly target'
+    out.push({ name, mode: 'markers', x: mine.map(t => plotTime(t.by)), y: mine.map(t => t.soc_pct),
+      customdata: mine.map(label),
+      marker: { symbol: source === 'override' ? 'diamond' : 'diamond-open', size: 13, color, line: { width: 2, color } },
+      hovertemplate: hover })
+  }
+  return out
+}
+
 export const carSoc: SeriesDescriptor = {
   key: 'car_soc',
   label: 'Car charge level',
@@ -231,14 +270,7 @@ export const carSoc: SeriesDescriptor = {
   defaultOn: () => true,
   available: d => !isLong(d) && has(d, 'car_soc_pct'),
   build(d, ctx) {
-    const out = socTraces(d, 'car_soc_pct', ctx.colors.home, 'Car charge level')
-    const target = d.car_target
-    if (target && new Date(target.by) <= new Date(d.end)) {
-      out.push({ name: 'Target', mode: 'markers', x: [plotTime(target.by)], y: [target.soc_pct],
-        marker: { symbol: 'line-ew-open', size: 16, color: ctx.colors.home, line: { width: 2.5, color: ctx.colors.home } },
-        hovertemplate: `%{x|%a %d.%m. %H:%M}  %{y:.0f} %<extra>Target</extra>` })
-    }
-    return out
+    return [...socTraces(d, 'car_soc_pct', ctx.colors.home, 'Car charge level'), ...carTargetTraces(d, ctx)]
   },
 }
 

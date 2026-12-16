@@ -141,7 +141,7 @@ from typing import Any
 
 import pulp
 
-from ...assets.ev import EvChargingGoal, compute_wall_kwh
+from ...assets.ev import EvChargingGoal, EvTopOff, compute_wall_kwh, later_topoffs
 from ...core.models import (
     ControlIntent,
     EnergyPlan,
@@ -684,13 +684,12 @@ class MilpHigsOptimizer:
         # charging. Power is the charger's actual draw; reserved_kwh is only
         # the overlapping part of the slot.
         for goal in ev_goals:
-            if not goal.connected or goal.phase2_required_kwh <= 0.01:
-                continue
+            blocks = _topoffs(goal)
             for t, ts in enumerate(timestamps):
-                overlap_h = _mandatory_overlap_h(goal, slot_starts[t], dur_h[t])
-                if overlap_h <= 0:
+                inside = [b for b in blocks if b.overlap_h(slot_starts[t], dur_h[t]) > 0]
+                if not inside:
                     continue
-                mandatory_kwh = goal.phase2_power_kw * overlap_h
+                mandatory_kwh = _topoff_kwh(inside, slot_starts[t], dur_h[t])
                 existing = next(
                     (i for i in ev_intents
                      if i.device_id == goal.device_id and i.timestep == ts),
@@ -704,7 +703,7 @@ class MilpHigsOptimizer:
                 ev_intents.append(ControlIntent(
                     device_id=goal.device_id,
                     timestep=ts,
-                    power_kw=round(goal.phase2_power_kw, 4),
+                    power_kw=round(max(b.power_kw for b in inside), 4),
                     grid_allowed=True,
                     reserved_kwh=round(mandatory_kwh, 4),
                 ))
@@ -761,15 +760,15 @@ class MilpHigsOptimizer:
         def _kw(var: pulp.LpVariable | None, t: int) -> float:
             return (pulp.value(var) or 0.0) / _WH / dur_h[t] if var is not None else 0.0
 
+        blocks_by_car = {goal.asset_id: _topoffs(goal) for goal in ev_goals}
+
         def _ev_kw(t: int) -> dict[str, float]:
             out: dict[str, float] = {}
             for goal in ev_goals:
                 if not goal.connected:
                     continue
                 kw = _kw(variables["ev"].get((goal.asset_id, t)), t)
-                if goal.phase2_required_kwh > 0.01:
-                    overlap_h = _mandatory_overlap_h(goal, slot_starts[t], dur_h[t])
-                    kw += goal.phase2_power_kw * overlap_h / dur_h[t]
+                kw += _topoff_kwh(blocks_by_car[goal.asset_id], slot_starts[t], dur_h[t]) / dur_h[t]
                 if kw > 1e-6:
                     out[goal.device_id] = round(kw, 4)
             return out
@@ -810,7 +809,7 @@ class MilpHigsOptimizer:
                 continue
             cap_wh = goal.capacity_kwh * _WH
             eta = _ev_efficiency(goal)
-            top_wh = _mandatory_battery_wh(goal)
+            blocks = blocks_by_car[goal.asset_id]
             stored = cap_wh * goal.current_soc_pct / 100.0
             series: list[float] = []
             for t in range(len(timestamps)):
@@ -819,9 +818,7 @@ class MilpHigsOptimizer:
                     stored = pulp.value(var) or 0.0
                 else:
                     stored += eta * (pulp.value(variables["ev"].get((goal.asset_id, t))) or 0.0)
-                    if goal.phase2_required_kwh > 0.01 and goal.phase2_duration_h > 1e-6:
-                        stored += top_wh * _mandatory_overlap_h(goal, slot_starts[t], dur_h[t]) \
-                            / goal.phase2_duration_h
+                    stored += sum(b.battery_wh_in(slot_starts[t], dur_h[t]) for b in blocks)
                     stored = min(stored, cap_wh)
                 series.append(round(stored / cap_wh * 100.0, 1))
             ev_soc_pct[goal.device_id] = series
@@ -873,9 +870,14 @@ class MilpHigsOptimizer:
                 mandatory_overlap_h={
                     (goal.device_id, t): h
                     for goal in ev_goals
-                    if goal.connected and goal.phase2_required_kwh > 0.01
                     for t in range(n_steps)
-                    if (h := _mandatory_overlap_h(goal, slot_starts[t], dur_h[t])) > 0
+                    if (h := sum(b.overlap_h(slot_starts[t], dur_h[t])
+                                 for b in blocks_by_car[goal.asset_id])) > 0
+                },
+                later_topoffs={
+                    goal.device_id: [b.later for b in blocks_by_car[goal.asset_id] if b.later]
+                    for goal in ev_goals
+                    if any(b.later for b in blocks_by_car[goal.asset_id])
                 },
             ),
         )
@@ -1185,6 +1187,7 @@ class MilpHigsOptimizer:
         }
         for goal in active_ev_goals:
             steps = journeys.get(goal.asset_id)
+            blocks = _topoffs(goal)
             for t in T:
                 ts = ts_list[t] if t < len(ts_list) else None
                 key = (goal.asset_id, t)
@@ -1206,10 +1209,9 @@ class MilpHigsOptimizer:
                         end = starts[t] + timedelta(hours=dur[t])
                         h = max(0.0, (end - max(starts[t], goal.available_from)).total_seconds() / 3600.0)
                         slot_max_wh = min(slot_max_wh, ev_max_w[goal.asset_id] * min(h, dur[t]))
-                    if goal.phase2_required_kwh > 0.01:
+                    if blocks:
                         slot_max_wh = min(slot_max_wh, max(
-                            0.0,
-                            max_wh - goal.phase2_power_kw * _WH * _mandatory_overlap_h(goal, starts[t], dur[t]),
+                            0.0, max_wh - _WH * _topoff_kwh(blocks, starts[t], dur[t]),
                         ))
                     ev[key]    = pulp.LpVariable(f"ev__{goal.asset_id}__{t}",    lowBound=0, upBound=slot_max_wh)
                     # Outlook steps: no on/off decision (a share of the step).
@@ -1561,14 +1563,12 @@ class MilpHigsOptimizer:
             limit_wh = cap_wh * goal.journey.charge_limit_soc_pct / 100.0
             s0 = cap_wh * goal.current_soc_pct / 100.0
             eta = _ev_efficiency(goal)
-            top_wh = _mandatory_battery_wh(goal)
+            blocks = _topoffs(goal)
             ceiling: list[float] = []
             prev: Any = s0
             prev_ceiling = max(limit_wh, s0)
             for t in T:
-                fixed = 0.0
-                if goal.phase2_required_kwh > 0.01 and goal.phase2_duration_h > 1e-6:
-                    fixed = top_wh * _mandatory_overlap_h(goal, starts[t], dur[t]) / goal.phase2_duration_h
+                fixed = sum(b.battery_wh_in(starts[t], dur[t]) for b in blocks)
                 use = steps.use_wh[t]
                 prev_ceiling = max(limit_wh, prev_ceiling + fixed - use)
                 ceiling.append(prev_ceiling)
@@ -2228,14 +2228,24 @@ def _with_mandatory_load(
     (phase 2, at a fixed power just before the deadline) added."""
     net_load = list(net_load)
     for goal in ev_goals:
+        blocks = _topoffs(goal)
+        for b in blocks:
+            if b.later is None:
+                continue
+            _log.info(
+                "MilpHigsOptimizer: EV %r top-off to %.0f%% %.1f kWh from %s to %s",
+                goal.asset_id, b.later.target_soc_pct, b.later.wall_kwh,
+                b.start.isoformat(), b.end.isoformat(),
+            )
         if not goal.connected or goal.phase2_required_kwh <= 0.01:
+            for t in range(len(net_load)):
+                net_load[t] += _topoff_kwh(blocks, slot_starts[t], dur_h[t])
             continue
         mandatory_slots = 0
         for t in range(len(net_load)):
-            overlap_h = _mandatory_overlap_h(goal, slot_starts[t], dur_h[t])
-            if overlap_h > 0:
-                net_load[t] += goal.phase2_power_kw * overlap_h
+            if _mandatory_overlap_h(goal, slot_starts[t], dur_h[t]) > 0:
                 mandatory_slots += 1
+            net_load[t] += _topoff_kwh(blocks, slot_starts[t], dur_h[t])
         # overdue goals have phase2_start_time == now, target_by in the
         # past — there's no sensible future window to inject, and the
         # contributor forces full power regardless (see EvChargerContributor).
@@ -2849,6 +2859,55 @@ def _mandatory_overlap_h(goal: EvChargingGoal, slot_start: datetime, slot_h: flo
     lo = max(goal.phase2_start_time, slot_start)
     hi = min(goal.target_by, slot_end)
     return max(0.0, (hi - lo).total_seconds() / 3600.0)
+
+
+@dataclass(frozen=True)
+class _TopOff:
+    """A block of charging at a fixed power the plan does not decide on: the
+    next target's mandatory top-off (``phase2_*``), or the top-off above the
+    charge limit of a later target of the journey (``later``)."""
+
+    start: datetime
+    end: datetime
+    power_kw: float
+    battery_wh: float
+    hours: float
+    later: EvTopOff | None = None
+
+    def overlap_h(self, slot_start: datetime, slot_h: float) -> float:
+        lo = max(self.start, slot_start)
+        hi = min(self.end, slot_start + timedelta(hours=slot_h))
+        return max(0.0, (hi - lo).total_seconds() / 3600.0)
+
+    def battery_wh_in(self, slot_start: datetime, slot_h: float) -> float:
+        """Battery energy (Wh) the block adds in the slot."""
+        if self.hours <= 1e-6:
+            return 0.0
+        return self.battery_wh * self.overlap_h(slot_start, slot_h) / self.hours
+
+
+def _topoffs(goal: EvChargingGoal) -> list[_TopOff]:
+    """*goal*'s fixed top-off blocks: its own (the next target's) and, for a
+    car followed over its journey, the one of each later target above the
+    charge limit (``assets/ev.later_topoffs``)."""
+    out: list[_TopOff] = []
+    if goal.connected and goal.phase2_required_kwh > 0.01:
+        out.append(_TopOff(
+            start=goal.phase2_start_time, end=goal.target_by, power_kw=goal.phase2_power_kw,
+            battery_wh=_mandatory_battery_wh(goal), hours=goal.phase2_duration_h,
+        ))
+    if _has_journey(goal):
+        out += [
+            _TopOff(start=b.start, end=b.end, power_kw=b.power_kw,
+                    battery_wh=b.battery_kwh * _WH, hours=b.hours, later=b)
+            for b in later_topoffs(goal)
+        ]
+    return out
+
+
+def _topoff_kwh(blocks: list[_TopOff], slot_start: datetime, slot_h: float) -> float:
+    """Wall energy (kWh) the fixed blocks draw in the slot."""
+    return sum(b.power_kw * b.overlap_h(slot_start, slot_h) for b in blocks)
 
 
 def _extract_intents(
