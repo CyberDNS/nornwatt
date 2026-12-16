@@ -52,6 +52,7 @@ from typing import Any
 
 from .savings import (
     _MAX_GAP_S,
+    BATTERIES,
     DeviceLive,
     DeviceSim,
     EvLive,
@@ -203,10 +204,11 @@ def state_from_slot(
 
     What the slot records is all there is: each battery's stored energy,
     ledger value and the wear in it in both houses (a slot recorded before
-    the wear was: none, it then counts as energy cost); per car what the real one held beyond the uncontrolled one
-    and what that cost, in its open session or carried; per threshold
-    device the uncontrolled thermostat's value and the energy one house
-    still has to catch up.  A session's energy counts from here, so the
+    the wear was: none, it then counts as energy cost) and the batteries'
+    open money (one entry for what they held); per car what the real one
+    held beyond the uncontrolled one and what that cost, in its open session
+    or carried; per threshold device the uncontrolled thermostat's value and
+    the energy one house still has to catch up, at its open money.  A session's energy counts from here, so the
     uncontrolled car owes what the real one held ahead plus what its goal
     asks for after.  Returns the state and the last measured value per
     threshold device (``SavingsTracker.resume``).
@@ -224,6 +226,13 @@ def state_from_slot(
         state.last_resync[device_id] = row["slot_start"].isoformat()
 
     held = row.get("held") or {}
+    batteries = held.get(BATTERIES) or {}
+    kwh = float(batteries.get("kwh") or 0.0)
+    if batteries.get("open_eur") is not None and abs(kwh) > 1e-6:
+        state.battery_open[BATTERIES] = [[abs(kwh), float(batteries["open_eur"])]]
+    for key, e in held.items():
+        if e.get("since"):
+            state.held_since[key] = [e["since"], 1 if float(e.get("kwh") or 0.0) >= 0 else -1]
     cars = {e.get("charger_id"): e for e in held.values()
             if e.get("kind") == "car" and e.get("charger_id") is not None}
     for charger_id, session in sessions.items():
@@ -259,7 +268,8 @@ def state_from_slot(
         sim = DeviceSim(value=rec.get("unc_value"), since=end.isoformat())
         entry = held.get(device_id) or {}
         if entry.get("kind") == "device":
-            _seed_queues(sim, float(entry.get("kwh") or 0.0), float(entry.get("cost_eur") or 0.0))
+            paid = entry.get("open_eur", entry.get("cost_eur"))
+            _seed_queues(sim, float(entry.get("kwh") or 0.0), float(paid or 0.0))
         state.devices[device_id] = sim
         if rec.get("real_value") is not None:
             values[device_id] = float(rec["real_value"])
@@ -282,11 +292,9 @@ def rebuild_slots(
     bucket: timedelta,
     max_kw: Mapping[str, float],
     goals: Mapping[str, Sequence[tuple[datetime, Mapping[str, Any]]]] | None = None,
-    held_values: Sequence[tuple[datetime, Mapping[str, Any]]] | None = None,
     start: datetime | None = None,
     checkpoints: dict[datetime, dict[str, Any]] | None = None,
     keep: Callable[[datetime], bool] = is_checkpoint,
-    forecasts: Sequence[tuple[datetime, datetime, Sequence[LiveSample]]] | None = None,
 ) -> list[SavingsSlot]:
     """Run *tracker* (with the baseline to apply) over *buckets*, oldest
     first; returns the closed slots.  The tracker is left as the accounting
@@ -309,15 +317,8 @@ def rebuild_slots(
     its time, if a session of that charger covers it; a session with such
     goals does without its own (``RebuildSession.need_kwh``).
 
-    *held_values*: ``(time, keyword arguments of set_held_values)``: what a
-    held kWh was expected to bring from that time on (the plan made then, or
-    the fallback without one), given once the replay reaches its time, so
-    the slots record the expected value of what they hold as live ones do.
-
-    *forecasts*: ``(time, start, steps)`` of ``SavingsTracker.forecast`` of the plans
-    made then: once the replay reaches a plan's time, after its held values,
-    a car holding energy ahead is valued from the plan's forecast run from
-    the replayed state, as live (``forecast_car_values``).
+    The slots record their open money as live ones do (neutral holding):
+    run from the same state, a recompute books and sets aside the same.
     """
     tracker._max_gap_s = bucket.total_seconds() * 1.5
     live_regulation, tracker.regulation_error = tracker.regulation_error, "net"
@@ -326,8 +327,6 @@ def rebuild_slots(
     previous_end: datetime | None = None
     goals = goals or {}
     pending = {cid: sorted(g, key=lambda x: x[0]) for cid, g in goals.items()}
-    values = sorted(held_values or (), key=lambda x: x[0])
-    plans = sorted(forecasts or (), key=lambda x: x[0])
     if start is not None:
         tracker.resume(at=start)
         previous_end = start
@@ -383,19 +382,6 @@ def rebuild_slots(
         )
 
     for b in buckets:
-        # A plan values what is held from the moment it is made, as live.
-        while values and values[0][0] <= b.start:
-            tracker.set_held_values(**values.pop(0)[1])
-        plan = None
-        while plans and plans[0][0] <= b.start:
-            plan = plans.pop(0)
-        if plan is not None:
-            _at, plan_start, steps = plan
-            if steps and tracker.holds_car_energy():
-                tracker.forecast(plan_start, steps)
-                tracker.set_held_values(car_forecast=tracker.forecast_car_values)
-            else:
-                tracker.set_held_values(car_forecast={})
         if previous_end is None or b.start - previous_end > bucket / 2:
             slots += tick(b.start, b)      # after a gap: start level, book nothing
         slots += tick(b.start + bucket, b)

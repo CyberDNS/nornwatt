@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { LaneKind, LaneSeries } from '../lib/savings'
+import type { Lane, LaneKind } from '../lib/savings'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { fetchSavingsTimeline } from '../api.js'
 import { planVersion } from '../composables/useStatus.js'
@@ -7,20 +7,22 @@ import { isDark } from '../composables/useTheme'
 import { colorway, series, withAlpha } from '../lib/chartTheme'
 import { fmtEur } from '../lib/format'
 import { plotTime } from '../lib/plotTime'
-import { changeBars, eurTickFormat, hourlyFor, laneColour, LANES, laneTitle, nowLabel, signed, splitAtZero } from '../lib/savings'
+import { changeBars, eurTickFormat, hourlyFor, laneColour, LANES, laneTitle, nowLabel, openWords, signed, splitAtZero } from '../lib/savings'
 import { laneLayout } from '../lib/timeline/build'
 import InfoHint from './InfoHint.vue'
 import PlotlyChart from './PlotlyChart.js'
 import RangeButtons from './RangeButtons.vue'
 
-// The savings timeline: the saved figure as a line over the window (solid up
-// to now, dotted where the active plan continues it), its change per day or
-// hour as bars in a lane of their own (the plan's outlined), the energy held for
-// later in a lane per kind of controlled device (each on its own kWh scale)
-// and the import price in a quiet strip, all on one time axis.  Every lane
-// has its title in a row of its own above it; the cars' row names each car
-// with its colour.  *groups*: the savings groups to show (ids as in
-// /api/savings `groups`), all by default.
+// The savings timeline: the settled saving as a line up to now, its change
+// per day or hour as bars in a lane of their own, the money held for later
+// (paid by one house before the other, not yet booked) in a lane per kind of
+// controlled device, each on its own € scale and shown also when nothing is
+// open, and the import price in a quiet strip that runs on into the active
+// plan's prices; nothing else is forecast.  Every lane has its title in a
+// row of its own above it; the cars' row names each car with its colour.
+// *groups*: the savings groups to show (ids as in /api/savings `groups`), all
+// by default.  A lane draws a step line per battery group, car or device
+// over the kind's total as a quiet area.
 const props = withDefaults(defineProps<{ groups?: string[] | null }>(), { groups: null })
 
 interface Range { label: string, days: number }
@@ -29,7 +31,6 @@ const RANGES: Range[] = [
   { label: '30 d', days: 30 }, { label: '90 d', days: 90 }, { label: '1 y', days: 365 },
 ]
 
-interface Lane { kind: LaneKind, series: LaneSeries[] }
 interface Timeline {
   start: string
   now: string
@@ -38,7 +39,7 @@ interface Timeline {
   t: string[]
   saved: number[]
   price: (number | null)[]
-  plan: { t: string[], saved: number[], price: (number | null)[] }
+  plan: { t: string[], price: (number | null)[] }
   lanes: Lane[]
 }
 
@@ -72,7 +73,7 @@ watch(planVersion, () => load())
 watch(() => (props.groups ?? []).join(','), () => load())
 
 const ms = (iso: string) => new Date(iso).getTime()
-/** The whole window: its start to where the plan ends. */
+/** The whole window: its start to where the plan's prices end. */
 const wholeSpan = computed(() => {
   const d = data.value
   if (!d) return 0
@@ -95,7 +96,7 @@ const BOTTOM_PX = 48
 
 const bars = computed(() => {
   const d = data.value
-  return d ? changeBars(d.t, d.saved, d.plan.t, d.plan.saved, hourly.value) : []
+  return d ? changeBars(d.t, d.saved, [], [], hourly.value) : []
 })
 const barLane = computed(() => bars.value.length > 0)
 
@@ -169,73 +170,56 @@ const traces = computed(() => {
   const hover = (texts: (string | null)[]) =>
     ({ hovertext: texts.map(t => t ?? ''), hovertemplate: '%{hovertext}<extra></extra>' })
   const eur = (name: string, ys: (number | null)[]) => ys.map(v => (v == null ? null : `${name} ${signed(v, 2)} €`))
-  // Change bars: per day, per hour when the span shown is short, in their
-  // own lane; the plan's outlined.
-  for (const plan of [false, true]) {
-    const mine = bars.value.filter(b => b.plan === plan)
-    if (!mine.length) continue
+  // Change bars: per day, per hour when the span shown is short, in their own lane.
+  if (bars.value.length) {
+    const mine = bars.value
     const colour = (v: number) => (v >= 0 ? c.saving : c.import)
     out.push({
-      type: 'bar', name: plan ? 'Change (plan)' : 'Change', yaxis: yRef(1),
+      type: 'bar', name: 'Change', yaxis: yRef(1),
       x: mine.map(b => plotTime(new Date((b.start.getTime() + b.end.getTime()) / 2).toISOString())),
       width: mine.map(b => (b.end.getTime() - b.start.getTime()) * 0.86),
       y: mine.map(b => b.change),
-      marker: {
-        color: mine.map(b => (plan ? 'rgba(0,0,0,0)' : withAlpha(colour(b.change), 0.28))),
-        line: { color: mine.map(b => withAlpha(colour(b.change), plan ? 0.8 : 0)), width: plan ? 1.2 : 0 },
-      },
-      ...hover(mine.map(b => `${signed(b.change, 2)} € ${hourly.value ? 'this hour' : 'this day'}${plan ? ', plan' : ''}`)),
+      marker: { color: mine.map(b => withAlpha(colour(b.change), 0.28)) },
+      ...hover(mine.map(b => `${signed(b.change, 2)} € ${hourly.value ? 'this hour' : 'this day'}`)),
     })
   }
-  // The saved line: green above zero, red below; dotted after now.
-  const parts: [string[], number[], boolean][] = [
-    [d.t, d.saved, false],
-    [d.plan.t.length ? [d.t.at(-1)!, ...d.plan.t] : [], d.plan.t.length ? [d.saved.at(-1) ?? 0, ...d.plan.saved] : [], true],
-  ]
-  for (const [t, y, plan] of parts) {
-    if (!t.length) continue
-    const split = splitAtZero(t.map(ms), y)
-    const x = split.x.map(v => plotTime(new Date(v).toISOString()))
-    for (const [ys, colour] of [[split.above, c.saving], [split.below, c.import]] as const) {
-      if (!ys.some(v => v != null && v !== 0)) continue
-      out.push({
-        type: 'scatter', mode: 'lines', name: plan ? 'Saved (plan)' : 'Saved', yaxis: 'y', x, y: ys,
-        line: { color: colour, width: 2.5, dash: plan ? 'dot' : 'solid' },
-        connectgaps: false, showlegend: false,
-        ...hover(eur(plan ? 'Saved (plan)' : 'Saved', ys)),
-      })
-    }
+  // The saved line: green above zero, red below; up to now only.
+  const split = splitAtZero(d.t.map(ms), d.saved)
+  const sx = split.x.map(v => plotTime(new Date(v).toISOString()))
+  for (const [ys, colour] of [[split.above, c.saving], [split.below, c.import]] as const) {
+    if (!ys.some(v => v != null && v !== 0)) continue
+    out.push({
+      type: 'scatter', mode: 'lines', name: 'Saved', yaxis: 'y', x: sx, y: ys,
+      line: { color: colour, width: 2.5 }, connectgaps: false, showlegend: false,
+      ...hover(eur('Saved', ys)),
+    })
   }
   // A line at zero for a window without any change keeps the axis.
   if (!out.some(t => t.type === 'scatter')) {
     out.push({ type: 'scatter', mode: 'lines', name: 'Saved', yaxis: 'y', x: d.t.map(plotTime), y: d.t.map(() => 0),
                line: { color: c.neutral, width: 2 }, ...hover(d.t.map(() => 'Saved 0.00 €')) })
   }
-  // Held for later: one lane per kind.
+  // Held for later: one lane per kind, in €.  Its crosshair: per battery
+  // group, car or device the money, who paid first, the kWh, a device's
+  // own difference and since when.
+  // The kind's total as a quiet area behind, a step line per battery
+  // group, car or device in front.
+  const x = d.t.map(plotTime)
   rows.value.forEach((row, i) => {
     if (!row.lane) return
     const lane = row.lane
     const yaxis = yRef(i)
+    out.push({
+      type: 'scatter', mode: 'lines', name: `${laneTitle(lane.kind)} (total)`, yaxis, x, y: lane.eur,
+      line: { width: 0, shape: 'hv' }, fill: 'tozeroy', fillcolor: withAlpha(c.neutral, 0.16),
+      showlegend: false, hoverinfo: 'skip',
+    })
     for (const { s, colour, label } of drawn(lane)) {
-      const unit = s.unit ? ` ${s.unit}` : ''
-      const words = (name: string, kwh: number[], deltas?: (number | null)[] | null) => kwh.map((v, k) => {
-        const delta = deltas?.[k]
-        return `${name} ${signed(v, 1)} kWh${delta == null ? '' : ` (${signed(delta, 1)}${unit})`}`
-      })
       out.push({
-        type: 'scatter', mode: 'lines', name: label, yaxis, x: d.t.map(plotTime), y: s.kwh,
-        line: { color: colour, width: 1.8, shape: 'hv' }, fill: lane.series.length === 1 ? 'tozeroy' : 'none',
-        fillcolor: withAlpha(colour, 0.12), showlegend: false,
-        ...hover(words(label, s.kwh, s.delta)),
+        type: 'scatter', mode: 'lines', name: label, yaxis, x, y: s.eur,
+        line: { color: colour, width: 1.8, shape: 'hv' }, showlegend: false,
+        ...hover(s.eur.map((_, k) => openWords(s, k, label))),
       })
-      if (s.plan_kwh.length) {
-        out.push({
-          type: 'scatter', mode: 'lines', name: `${label} (plan)`, yaxis,
-          x: [d.t.at(-1)!, ...d.plan.t].map(plotTime), y: [s.kwh.at(-1) ?? 0, ...s.plan_kwh],
-          line: { color: colour, width: 1.5, shape: 'hv', dash: 'dot' }, showlegend: false,
-          ...hover(words(`${label} (plan)`, [s.kwh.at(-1) ?? 0, ...s.plan_kwh], [null, ...(s.plan_delta ?? [])])),
-        })
-      }
     }
   })
   // The price, quiet, in ct/kWh.
@@ -250,6 +234,15 @@ const traces = computed(() => {
   return out
 })
 const PRICE = 'Import price'
+
+/** A small lane's range: zero and every value, with room above and below. */
+function padded(values: number[]): [number, number] {
+  const lo = Math.min(0, ...values)
+  const hi = Math.max(0, ...values)
+  if (hi - lo < 0.01) return [-1, 1]
+  const pad = (hi - lo) * 0.15
+  return [lo - pad, hi + pad]
+}
 
 const layout = computed(() => {
   const d = data.value
@@ -284,11 +277,15 @@ const layout = computed(() => {
     },
   }
   rows.value.forEach((row, i) => {
-    const eur = row.key === 'saved' ? [...d.saved, ...d.plan.saved]
-      : row.key === 'change' ? bars.value.map(b => b.change) : null
-    out[yKey(i)] = axis(s.lanes[i], eur
-      ? { title: { text: '€', standoff: 4 }, tickformat: eurTickFormat(eur), ...(row.key === 'change' ? { nticks: 2 } : {}) }
-      : { title: { text: 'kWh', standoff: 4 } })
+    const eur = row.key === 'saved' ? d.saved
+      : row.key === 'change' ? bars.value.map(b => b.change)
+        : [...(row.lane?.eur ?? []), ...(row.lane?.series.flatMap(x => x.eur) ?? [])]
+    // The small lanes keep zero off their edges (its label would stand in
+    // the next lane's title row); one with nothing open a scale around zero.
+    out[yKey(i)] = axis(s.lanes[i], {
+      title: { text: '€', standoff: 4 }, tickformat: eurTickFormat(eur),
+      ...(row.key === 'saved' ? {} : { nticks: 2, range: padded(eur) }),
+    })
   })
   out[yKey(rows.value.length)] = axis(s.price!, { title: { text: 'ct', standoff: 4 }, zeroline: false, nticks: 2 })
   // Now: a line through every lane, and each lane's value there, inside the
@@ -312,7 +309,7 @@ const layout = computed(() => {
     rows.value.forEach((row, i) => {
       if (!row.lane) return
       annotations.push({ x: nowX.value, y: 1, xref: 'x', yref: `${yRef(i)} domain`,
-                         text: `<b>${nowLabel(row.lane.kind, row.lane.series)}</b>`,
+                         text: `<b>${nowLabel(row.lane)}</b>`,
                          ...side, yanchor: 'top', font: { size: 11 } })
     })
   }

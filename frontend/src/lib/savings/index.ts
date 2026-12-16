@@ -1,6 +1,7 @@
 // The words and shapes of the saved figure (server: core/savings.saved_series,
-// /api/savings `figures`, /api/savings/timeline): how a figure reads, the
-// what each held-for-later lane means, and the change bars of the timeline.
+// /api/savings `figures`, /api/savings/timeline): how a figure reads, what
+// each held-for-later lane means and how its open money reads, and the
+// change bars of the timeline.  Every figure comes from the server.
 import { fmtEur } from '../format'
 
 /** Within this much of zero (€) a figure reads "about even". */
@@ -28,16 +29,21 @@ export function toneClass(tone: Tone | null): string {
   return tone === 'gain' ? 'ok' : tone === 'loss' ? 'bad' : ''
 }
 
-/** One window's figure as the server gives it (`/api/savings` `figures`). */
+/** The open money of one group (`held_by_group`): what one house paid
+ *  ahead of the other (€, > 0: the real house paid first), for how many kWh
+ *  (< 0: the real house is behind), a device's difference in its own unit and
+ *  since when. */
+export interface Open { kind: LaneKind, eur: number, kwh: number, cost_eur: number, delta?: number | null, since?: string | null }
+
+/** One window's figure as the server gives it (`/api/savings` `figures`):
+ *  the settled saving and, beside it, never in it, the money still open. */
 export interface Figure {
   days: number
   start: string
   saved: number
-  booked: number
-  expected_change: number
-  expected: number
-  held_kwh: Record<string, number>
-  held_by_group?: Record<string, { kwh: number, expected: number, delta?: number }>
+  open: number
+  open_by_kind: Record<LaneKind, number>
+  held_by_group?: Record<string, Open>
   by_group: Record<string, number>
 }
 
@@ -56,23 +62,25 @@ export type LaneKind = 'batteries' | 'car' | 'device'
 interface LaneText { title: string, info: string }
 
 /** The lanes: all "Held for later", each says in two or three sentences
- *  what it holds. */
+ *  what it holds.  A lane shows money: what one house paid before the other
+ *  for energy it holds; it is booked as saved once the other house buys or
+ *  uses its kWh, or the held energy loses its use. */
 export const LANES: Record<LaneKind, LaneText> = {
   batteries: {
     title: 'Held for later: batteries',
-    info: 'Energy in the batteries beyond what they would hold without Nornwatt. It is paid for already; '
-      + 'without Nornwatt the house would still have to buy it. Below zero: the batteries hold less.',
+    info: 'Money paid before the house without Nornwatt for energy the batteries still hold. It counts as saved '
+      + 'once that energy is used and the other house buys its kWh, or when it loses its use. Below zero: the '
+      + 'house without Nornwatt paid first.',
   },
   car: {
     title: 'Held for later: cars',
-    info: 'Energy each car got earlier than it would have without Nornwatt. '
-      + 'Below zero: the car is behind and still has to charge it.',
+    info: 'Money paid for energy a car got earlier than without Nornwatt. It counts as saved once the car '
+      + 'without Nornwatt charges it too, or as a loss when it is not needed. Below zero: the car is behind.',
   },
   device: {
     title: 'Held for later: heating & cooling',
-    info: 'How far a heating or cooling device is ahead of the same device on its own thermostat, in the kWh '
-      + 'that head start is worth; next to it the difference in the device\'s own unit. '
-      + 'Below zero: the device is behind and has to catch up.',
+    info: 'Money paid for the head start of a heating or cooling device over the same device on its own '
+      + 'thermostat. It counts as saved once the other one catches up. Below zero: the device is behind.',
   },
 }
 
@@ -94,30 +102,61 @@ export function eurTickFormat(values: (number | null | undefined)[]): string {
   return Math.max(0, ...known) - Math.min(0, ...known) >= 2 ? ',.0f' : '.2f'
 }
 
-/** A lane series of the timeline (`lanes[].series[]`). */
+/** A lane series of the timeline (`lanes[].series[]`), per step: the open
+ *  money (€), the kWh it waits for, a device's difference in its own unit
+ *  and since when (ISO, null when nothing is open). */
 export interface LaneSeries {
   id: string
   label: string
   unit?: string | null
+  eur: number[]
   kwh: number[]
-  plan_kwh: number[]
   delta?: (number | null)[]
-  plan_delta?: (number | null)[]
+  since?: (string | null)[]
 }
+
+/** A lane of the timeline: its kind, its total open money per step and its series. */
+export interface Lane { kind: LaneKind, eur: number[], series: LaneSeries[] }
 
 /** A number with its sign, a real minus and *digits* decimals. */
 export function signed(v: number, digits: number): string {
   return `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v).toFixed(digits)}`
 }
 
-/** The value a lane shows at "now": its kWh, for heating & cooling also the
- *  device's own difference when the lane holds one device. */
-export function nowLabel(kind: LaneKind, series: LaneSeries[]): string {
-  const kwh = series.reduce((a, s) => a + (s.kwh.at(-1) ?? 0), 0)
-  const text = `${signed(kwh, Math.abs(kwh) < 10 ? 1 : 0)} kWh`
-  if (kind !== 'device' || series.length !== 1) return text
-  const delta = series[0].delta?.at(-1)
-  return delta == null ? text : `${text} · ${signed(delta, 1)} ${series[0].unit ?? ''}`.trim()
+/** The value a lane shows at "now": the money open in it. */
+export function nowLabel(lane: Lane): string {
+  return `${signed(lane.eur.at(-1) ?? 0, 2)} €`
+}
+
+/** Who paid first, in the crosshair's words (> 0: the real house). */
+export const PAID_FIRST = { real: 'paid ahead', uncontrolled: 'paid ahead without Nornwatt' }
+
+/** Below this (€ and kWh) nothing is open. */
+const OPEN_EMPTY = 0.005
+
+/** Since when, briefly: "since 13:15" today, "since Mon 13:15" before. */
+export function sinceWords(iso: string | null | undefined, now: Date = new Date()): string {
+  if (!iso) return ''
+  const t = new Date(iso)
+  const hm = `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`
+  if (t.toDateString() === now.toDateString()) return `since ${hm}`
+  return `since ${t.toLocaleDateString('en-GB', { weekday: 'short' })} ${hm}`
+}
+
+/** The crosshair's words for one series at step *k*: "Car 1.20 € paid ahead
+ *  · 6.0 kWh · since 13:15"; a device adds its difference in its own unit.
+ *  Nothing open: "Car nothing open".  No forecast in it. */
+export function openWords(s: LaneSeries, k: number, name: string = s.label, now?: Date): string {
+  const eur = s.eur[k] ?? 0
+  const kwh = s.kwh[k] ?? 0
+  if (Math.abs(eur) < OPEN_EMPTY && Math.abs(kwh) < OPEN_EMPTY) return `${name} nothing open`
+  const who = eur >= 0 ? PAID_FIRST.real : PAID_FIRST.uncontrolled
+  const parts = [`${name} ${Math.abs(eur).toFixed(2)} € ${who}`, `${signed(kwh, 1)} kWh`]
+  const delta = s.delta?.[k]
+  if (delta != null) parts.push(`${signed(delta, 1)} ${s.unit ?? ''}`.trim())
+  const since = sinceWords(s.since?.[k], now)
+  if (since) parts.push(since)
+  return parts.join(' · ')
 }
 
 // ── The change bars ─────────────────────────────────────────────────────────
@@ -135,8 +174,8 @@ function bucketStart(t: Date, hourly: boolean): Date {
 
 /** The change of the saved line per local hour (*hourly*) or day, from the
  *  line's points (end of each step, ISO; the first is where it starts)
- *  and those of the plan after them.  A bar that reaches into the plan is
- *  a plan bar.  The bars add up to the line's change. */
+ *  and, where given, those of a forecast after them (a bar that reaches
+ *  into it is marked).  The bars add up to the line's change. */
 export function changeBars(
   t: string[], saved: number[], planT: string[] = [], planSaved: number[] = [], hourly = false,
 ): Bar[] {

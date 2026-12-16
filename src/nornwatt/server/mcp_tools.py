@@ -50,35 +50,34 @@ a heat pump on its own tariff), a car charges as its charger would (by default
 at once when plugged in) and reaches its charge plan's target by its time at
 the latest. Battery energy is costed when used, at
 its own house's ledger cost (charging moves the cost into the ledger), so
-charging slots save nothing and the saving shows when stored energy is used.
-So a house holding more stored energy looks worse until it uses it. What that
-energy is expected to bring is the planned saving: get_savings 'planned' is
-what the active plan expects per local day ('stored_at_end': energy the real
-house still holds beyond the uncontrolled one when the plan ends, at the
-plan's value of stored energy), and 'days' sets realized next to planned per
-day ('day_ahead': what the plan made as the day began expected of it;
-'components': the same per group, ids as in 'groups'). A
-planned saving is a forecast of hours the next plan forecasts again: never
-add it to a total. Held for later: every slot records ('held', per group:
-batteries, each car by vehicle, each heating/cooling device) what the real
-house holds beyond the uncontrolled one at its end: 'kwh' (negative = behind;
-for a device the energy its thermostat needs to catch up, 'delta' the value
-difference in the device's unit), 'cost_eur' (real minus uncontrolled; for a
-device what the house that is ahead paid for the held kWh), 'value_eur_per_kwh' (what the plan active then expects of a
-held kWh; a car's energy charged ahead is worth what the uncontrolled car pays
-for it in the plan's forecast, at the prices of the hours it buys in, re-estimated
-with every plan; what the forecast does not see bought keeps the value it was
-charged ahead for, a car without one, also a guest, what charging later costs)
-and 'expected_eur' = kwh x value - cost (in both directions: a
-device that is behind can show a gain when its thermostat paid more than
-catching up is expected to cost). 'saved' (the figure the UI shows) =
-'real' (booked) + the change of expected_eur over the window: energy bought
-for later does not read as a loss on the day it is bought. The expectation
-is entered and released per group: energy held before it had a value enters
-without a jump, and whatever was counted is released when the energy is used
-or its value is lost, so over the life of held energy only the booked result
-remains. Use 'saved' to
-judge a window; 'real' alone dips on days the house charges for later.
+charging slots save nothing. Neutral holding: a saving is booked only when
+it is realized. While one house has used (battery) or bought (car,
+heating/cooling device) energy whose counterpart the other house still has
+ahead of it, the cost difference of those kWh is not booked but set aside as
+open money of the group; it is booked in the slot where the other house uses
+or buys the counterpart, or when the held energy loses its use (shrinks
+without a counterpart: self-consumption, calibration, PV filling the other
+battery, a resync; a car's charge-ahead cut back to what its battery holds;
+a car that leaves for good), as a loss if it is one. Over the life of held
+energy the booked total is the same; only when it is booked changes. No plan
+value or forecast is in 'saved' or 'real' (the same settled figure). Every
+slot records ('held', per group: batteries, each car by vehicle, each
+heating/cooling device) at its end: 'kwh' (energy the real house holds
+beyond the uncontrolled one, negative = behind; for a device the energy its
+thermostat needs to catch up, 'delta' the value difference in the device's
+unit), 'cost_eur' (what that energy cost, real minus uncontrolled),
+'open_eur' (the cost difference set aside and not booked yet: > 0 the real
+house paid in advance, < 0 the uncontrolled one did; for a device only what
+belongs to the head start, energy beyond it has no counterpart and is booked
+as it occurs) and 'since' (since when it holds in that direction). Open money
+is shown next to the saved figure, never added to it. What the plan expects
+is the planned saving: get_savings 'planned' is what the active plan expects
+per local day ('stored_at_end': energy the real house still holds beyond the
+uncontrolled one when the plan ends, at the plan's value of stored energy),
+and 'days' sets saved next to planned per day ('day_ahead': what the plan
+made as the day began expected of it; 'components': the same per group, ids
+as in 'groups'). A planned saving is a forecast of hours the next plan
+forecasts again: never add it to a total.
 Battery wear is a cost in both houses:
 each kWh stored costs purchase price x (1 - capacity left after the rated
 cycles) / (cycle life x capacity): only the capacity lost is wear. The plan's
@@ -163,27 +162,25 @@ def build_mcp_server(api: FastAPI) -> MCPServer:
         """Savings over the last *days* local calendar days (today included;
         what the UI shows) or else the rolling window of the last *hours*:
         totals, one row per *bucket* ('hour', 'day' or 'week', local time;
-        default by window length) and all-time totals. 'real' is the booked
-        saving (uncontrolled cost - real cost); 'saved' adds the change of
-        what the energy held for later is expected to bring ('expected', and
-        'held_kwh' per kind, held at the end). 'figures': saved for today,
-        the last 3 and 7 days, per group in 'by_group'. 'days': realized,
-        saved, held and planned per local day for the last week and the days
-        the plan reaches ('held_by_kind': held per kind, which do not net).
-        For a day to come 'saved' is what the active plan adds to the saved
-        figure that day (forecast saving + change of what is held then; the
-        UI's forecast), today's rest is 'saved_rest'; 'planned' is the plan's
-        booked saving alone and reads negative on a day that charges for
-        later. 'planned': the active plan's expected saving in detail."""
+        default by window length) and all-time totals. 'real' and 'saved' are
+        the settled saving (uncontrolled cost - real cost, completed
+        comparisons only); 'open' / 'open_by_kind': money one house paid ahead
+        of the other, not booked yet, at the end. 'figures': saved for today,
+        the last 3 and 7 days, per group in 'by_group', with what is open now
+        ('open', 'open_by_kind', 'held_by_group': eur, kwh, cost_eur, delta,
+        since). 'days': saved and open (at the day's end) per local day for
+        the last week, and 'planned' for today and the days the plan reaches.
+        'planned': the active plan's expected saving in detail (a forecast,
+        never part of a total)."""
         return await get("/api/savings", hours=hours, bucket=bucket, days=days)
 
     @mcp.tool(annotations=_READ_ONLY)
     async def get_savings_slots(start: str, end: str | None = None) -> dict[str, Any]:
         """Per accounting slot in [start, end) (max 31 days): ledger-based
         cost of the real and the uncontrolled house, both plain grid bills,
-        the saving and the part booked for cars, and 'held': what the real
-        house held beyond the uncontrolled one at the slot's end and what it
-        was expected to bring. Use it to find *when* savings were made or
+        the settled saving and the part booked for cars, and 'held': what the
+        real house held beyond the uncontrolled one at the slot's end and the
+        money open for it. Use it to find *when* savings were made or
         lost."""
         return await get("/api/savings/slots", start=start, end=end)
 

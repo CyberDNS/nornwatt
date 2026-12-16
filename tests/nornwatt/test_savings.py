@@ -446,8 +446,11 @@ class TestThresholdDevices:
     def test_planner_running_early_and_cheap_saves_against_the_thermostat(self) -> None:
         # Real: the planner runs the cooler for the first 30 min at 0.10.
         # Uncontrolled: from 19.5 °C it drifts +1 °C/h, hits 20 °C after
-        # 30 min and runs (net −2 °C/h) at 0.30 until 18 °C.
+        # 30 min and runs (net −2 °C/h) at 0.30 until 18 °C.  The measured
+        # value is held constant, so the matching is checked without neutral
+        # holding's head start (see test_savings_held.py for that).
         tracker = SavingsTracker([BAT], step_minutes=60, devices=[COOLER])
+        tracker.neutral = False
         samples = [self._sample(m, on=m <= 30, price=0.10 if m <= 30 else 0.30) for m in range(0, 122)]
         slots = _run(tracker, samples)
         total = sum(s.saving for s in slots)
@@ -489,7 +492,9 @@ class TestThresholdDevices:
         # After a 2 h gap the thermostat is set to the measured 18.7 °C; it is
         # behind by (simulated − 18.7) °C, which is that many hours of running
         # (/ gain) at 1 kW for the uncontrolled house, at the price of then.
+        # Plain matching: the measured values do not follow the real cooler.
         tracker = SavingsTracker([BAT], step_minutes=60, devices=[COOLER])
+        tracker.neutral = False
         for m in range(21):
             tracker.tick(self._sample(m, on=True, price=0.3))
         sim = tracker.state.devices["cooler"]
@@ -953,10 +958,12 @@ class TestServerWiring:
 
             (row,) = await app._storage.query_savings_slots(T0, T0 + timedelta(hours=1))
             # Real: 1 kW household at 0.30 + 0.5 kW heat pump at 0.18, for 15 min.
-            assert row["real_cost"] == pytest.approx(0.25 * (0.30 + 0.09))
             # Uncontrolled: its battery covers the household (0.20 ledger cost),
-            # not the heat pump.
+            # not the heat pump.  The real battery still holds that energy: what
+            # the real house paid more is set aside (open), not booked.
             assert row["uncontrolled_cost"] == pytest.approx(0.25 * (0.20 + 0.09))
+            assert row["real_cost"] == pytest.approx(row["uncontrolled_cost"])
+            assert row["held"]["batteries"]["open_eur"] == pytest.approx(0.25 * (0.30 - 0.20))
             saved = (await app._storage.load_savings_state())[1]
             assert saved["unc"]["bat"]["stored_kwh"] < 5.0
         finally:
@@ -999,10 +1006,11 @@ class TestServerWiring:
             await app._storage.stop()
 
 
-    async def test_api_saved_over_local_days_with_what_is_held(self, tmp_path: Path) -> None:
-        """``days=1`` starts at local midnight; the saved figure is what was
-        booked since plus the change of what is held.  The Home figures, the
-        Savings totals and the timeline agree."""
+    async def test_api_saved_is_settled_and_the_open_money_is_beside_it(self, tmp_path: Path) -> None:
+        """``days=1`` starts at local midnight; the saved figure is the
+        settled saving booked since (neutral holding), and what is open is
+        shown next to it, never added.  The Home figures, the Savings totals
+        and the timeline agree, and the timeline's lanes are in euros."""
         import httpx
 
         from nornwatt.core.savings import window_start
@@ -1012,17 +1020,16 @@ class TestServerWiring:
             now = datetime.now(UTC)
             midnight = window_start(1, now)
 
-            def held(expected: float) -> dict:
+            def held(open_eur: float, since: str | None = None) -> dict:
                 return {"batteries": {"kind": "batteries", "kwh": 2.0, "cost_eur": 0.4,
-                                      "value_eur_per_kwh": 0.2 + expected / 2,
-                                      "expected_eur": expected}}
+                                      "open_eur": open_eur, "since": since}}
 
             await app._storage.save_savings_slot(SavingsSlot(
                 midnight - timedelta(minutes=15), 0.25, 0.30, 0.50, 0.30, 0.50, 0.0,
                 components={"batteries": 0.20}, held=held(0.10)))
             await app._storage.save_savings_slot(SavingsSlot(
                 midnight, 0.25, 0.30, 0.35, 0.30, 0.35, 0.0,
-                components={"batteries": 0.05}, held=held(0.40)))
+                components={"batteries": 0.05}, held=held(0.40, midnight.isoformat())))
             transport = httpx.ASGITransport(app=app._build_api(), client=("127.0.0.1", 1))
             async with httpx.AsyncClient(transport=transport, base_url="http://ea") as c:
                 today = (await c.get("/api/savings", params={"days": 1})).json()
@@ -1031,28 +1038,34 @@ class TestServerWiring:
                 only = (await c.get("/api/savings/timeline",
                                     params={"days": 1, "groups": "nothing"})).json()
             assert datetime.fromisoformat(today["start"]) == midnight
-            # Booked today 0.05, held went from 0.10 to 0.40.
-            assert today["totals"]["saved"] == pytest.approx(0.05 + 0.30)
-            assert today["totals"]["expected"] == pytest.approx(0.40)
-            assert today["totals"]["held_kwh"] == {"batteries": pytest.approx(2.0)}
-            # The 7 days hold both slots and began with nothing held.
-            assert week["totals"]["saved"] == pytest.approx(0.25 + 0.40)
+            # Booked today 0.05; the open money is not in it.
+            assert today["totals"]["saved"] == pytest.approx(0.05)
+            assert today["totals"]["saved"] == pytest.approx(today["totals"]["real"])
+            assert today["totals"]["open"] == pytest.approx(0.40)
+            assert today["totals"]["open_by_kind"]["batteries"] == pytest.approx(0.40)
+            assert week["totals"]["saved"] == pytest.approx(0.25)
             figures = {f["days"]: f for f in today["figures"]}
             assert list(figures) == [1, 3, 7]
             assert figures[1]["saved"] == pytest.approx(today["totals"]["saved"])
             assert figures[7]["saved"] == pytest.approx(week["totals"]["saved"])
-            assert figures[1]["by_group"] == {"batteries": pytest.approx(0.35)}
-            assert figures[1]["held_by_group"] == {
-                "batteries": {"kwh": pytest.approx(2.0), "expected": pytest.approx(0.40)}}
+            assert figures[1]["by_group"] == {"batteries": pytest.approx(0.05)}
+            assert figures[1]["open"] == pytest.approx(0.40)
+            group = figures[1]["held_by_group"]["batteries"]
+            assert group["eur"] == pytest.approx(0.40) and group["kwh"] == pytest.approx(2.0)
+            assert group["since"] == midnight.isoformat()
+            assert "expected" not in figures[1]
             assert timeline["figures"] == today["figures"]          # Home = Savings
 
             assert datetime.fromisoformat(timeline["start"]) == midnight
-            assert timeline["saved"] == [0.0, pytest.approx(0.35)]
+            assert timeline["saved"] == [0.0, pytest.approx(0.05)]
             assert len(timeline["t"]) == len(timeline["price"]) == 2
-            assert timeline["plan"] == {"t": [], "saved": [], "price": []}
+            assert timeline["plan"] == {"t": [], "price": []}
             (lane,) = timeline["lanes"]
             assert lane["kind"] == "batteries"
+            assert lane["eur"] == [0.1, 0.4]
+            assert lane["series"][0]["eur"] == [0.1, 0.4]
             assert lane["series"][0]["kwh"] == [2.0, 2.0]
+            assert lane["series"][0]["since"] == [None, midnight.isoformat()]
             # Groups: only those asked for; no battery group, no lane.
             assert [g["id"] for g in timeline["groups"]] == ["batteries"]
             assert only["groups"] == [] and only["lanes"] == []
@@ -1069,17 +1082,16 @@ class TestServerWiring:
             async with httpx.AsyncClient(transport=transport, base_url="http://ea") as c:
                 timeline = (await c.get("/api/savings/timeline", params={"days": 3})).json()
             (lane,) = timeline["lanes"]
-            assert lane["kind"] == "batteries" and lane["series"][0]["kwh"] == [0.0]
+            assert lane["kind"] == "batteries" and lane["series"][0]["eur"] == [0.0]
+            assert lane["eur"] == [0.0]
             assert timeline["saved"] == [0.0]
             assert [f["saved"] for f in timeline["figures"]] == [0.0, 0.0, 0.0]
         finally:
             await app._storage.stop()
 
-    async def test_api_plan_days_are_what_the_timeline_bars_show(self, tmp_path: Path) -> None:
-        """The days to come of ``/api/savings`` carry the change the active
-        plan adds to the saved line per local day: the timeline's plan bars.
-        A day that charges for later reads as what the energy is expected to
-        bring, not as the loss of its booked saving."""
+    async def test_api_the_plan_is_a_forecast_of_its_own(self, tmp_path: Path) -> None:
+        """The active plan adds its prices to the timeline and its planned
+        saving to the days, nothing to the saved line or figure."""
         import httpx
 
         from nornwatt.core.savings import slot_start, window_start
@@ -1090,27 +1102,13 @@ class TestServerWiring:
             midnight = window_start(1, now)
             first = slot_start(now, 15) + timedelta(minutes=15)
             tomorrow = midnight + timedelta(days=1)
-
-            def held(kwh: float) -> dict:
-                return {"batteries": {"kind": "batteries", "kwh": kwh, "cost_eur": 0.1 * kwh,
-                                      "value_eur_per_kwh": 0.3, "expected_eur": 0.2 * kwh}}
-
             await app._storage.save_savings_slot(SavingsSlot(
                 slot_start(now, 15) - timedelta(minutes=15), 0.25, 0.30, 0.35, 0.30, 0.35, 0.0,
-                components={"batteries": 0.05}, held=held(1.0)))
-
-            def point(start: datetime, saving: float, kwh: float) -> dict:
-                return {"slot_start": start, "end": start + timedelta(minutes=15), "saving": saving,
-                        "components": {"batteries": saving}, "held": held(kwh), "import_price": 0.3}
-
-            # Today's rest uses the kWh held (booked +0.25, held 0.2 → 0);
-            # tomorrow charges 5 kWh for later (booked −0.10, held 0 → 1.0)
-            # and uses 2 of them (booked +0.50, held 1.0 → 0.6).
+                components={"batteries": 0.05}))
             app._plan_points = [
-                point(first, 0.25, 0.0),
-                point(tomorrow + timedelta(hours=3), -0.10, 5.0),
-                point(tomorrow + timedelta(hours=18), 0.50, 3.0),
-            ]
+                {"slot_start": start, "end": start + timedelta(minutes=15), "saving": 0.5,
+                 "components": {"batteries": 0.5}, "held": {}, "import_price": 0.3}
+                for start in (first, tomorrow + timedelta(hours=3))]
             app._planned_saving = {"created_at": now.isoformat(), "total": 0.65, "days": [
                 {"date": midnight.astimezone().date().isoformat(), "planned": 0.25,
                  "components": {"batteries": 0.25}},
@@ -1124,31 +1122,23 @@ class TestServerWiring:
             days = {d["date"]: d for d in savings["days"]}
             today = days[midnight.astimezone().date().isoformat()]
             coming = days[tomorrow.astimezone().date().isoformat()]
-            assert today["saved_rest"] == pytest.approx(0.25 - 0.2)
-            assert coming["saved"] == pytest.approx(0.40 + 0.6)
-            assert coming["components"]["batteries"]["saved"] == pytest.approx(coming["saved"])
-            assert coming["realized"] is None and coming["planned"] == pytest.approx(0.40)
-
-            # The bars: the change of the plan's line per local day.
-            line = [timeline["saved"][-1], *timeline["plan"]["saved"]]
-            bars: dict[str, float] = {}
-            for i, end in enumerate(timeline["plan"]["t"]):
-                day = (datetime.fromisoformat(end) - timedelta(seconds=1)).astimezone().date().isoformat()
-                bars[day] = bars.get(day, 0.0) + line[i + 1] - line[i]
-            assert bars == {today["date"]: pytest.approx(today["saved_rest"], abs=1e-4),
-                            coming["date"]: pytest.approx(coming["saved"], abs=1e-4)}
-            # Home and the Savings page: the same figures.
+            assert today["saved"] == pytest.approx(0.05) and today["planned"] == pytest.approx(0.25)
+            assert coming["saved"] is None and coming["realized"] is None
+            assert coming["planned"] == pytest.approx(0.40)
+            assert timeline["plan"]["price"] == [0.3, 0.3]
+            assert set(timeline["plan"]) == {"t", "price"}
+            assert timeline["saved"][-1] == pytest.approx(0.05)
             assert timeline["figures"] == savings["figures"]
-            assert [f["days"] for f in savings["figures"]] == [1, 3, 7]
+            assert savings["figures"][0]["saved"] == pytest.approx(0.05)
         finally:
             await app._storage.stop()
 
-    async def test_api_no_jump_where_slots_start_to_carry_the_expected_value(
+    async def test_api_slots_recorded_with_an_expectation_count_what_they_booked(
         self, tmp_path: Path,
     ) -> None:
-        """Slots recorded with the kWh held but without a value per kWh,
-        then one with it: the stock is no gain of that slot, in any window,
-        and the days still add up."""
+        """Slots recorded before neutral holding (an expected value, no open
+        money): only their booked saving counts, no jump anywhere; group
+        figures add up to the total and the days to the window."""
         import httpx
 
         from nornwatt.core.savings import window_start
@@ -1158,32 +1148,33 @@ class TestServerWiring:
             now = datetime.now(UTC)
             midnight = window_start(1, now)
 
-            def held(value: float | None, kwh: float = 5.0) -> dict:
+            def old(value: float | None, kwh: float = 5.0) -> dict:
                 return {"batteries": {"kind": "batteries", "kwh": kwh, "cost_eur": 0.5,
                                       "value_eur_per_kwh": value,
                                       "expected_eur": kwh * value - 0.5 if value is not None else 0.0}}
 
             for start, booked, entry in (
-                (midnight - timedelta(days=1), -0.15, held(None)),       # charged for later
-                (midnight - timedelta(minutes=15), 0.0, held(None)),
-                (midnight, 0.05, held(0.25)),                            # +0.75 € appear
-                (midnight + timedelta(minutes=15), 0.0, held(0.25, 6.0)),
+                (midnight - timedelta(days=1), -0.15, old(None)),
+                (midnight - timedelta(minutes=15), 0.0, old(None)),
+                (midnight, 0.05, old(0.25)),
+                (midnight + timedelta(minutes=15), 0.0, old(0.25, 6.0)),
             ):
                 await app._storage.save_savings_slot(SavingsSlot(
-                    start, 0.25, 0.30, 0.30 + booked, 0.30, 0.30 + booked, 0.0,
-                    components={"batteries": booked}, held=entry))
+                    start, 0.25, 0.30, 0.31 + booked, 0.30, 0.31 + booked, 0.0,
+                    components={"batteries": booked, "cp": 0.01}, held=entry))
             transport = httpx.ASGITransport(app=app._build_api(), client=("127.0.0.1", 1))
             async with httpx.AsyncClient(transport=transport, base_url="http://ea") as c:
                 savings = (await c.get("/api/savings", params={"days": 7})).json()
                 timeline = (await c.get("/api/savings/timeline", params={"days": 1})).json()
-            figures = {f["days"]: f["saved"] for f in savings["figures"]}
-            # Today: booked 0.05 and the kWh added since the value is there.
-            assert figures[1] == pytest.approx(0.05 + 0.25)
-            assert figures[3] == pytest.approx(-0.15 + 0.05 + 0.25)
-            assert timeline["saved"] == [0.0, pytest.approx(0.05), pytest.approx(0.30)]
+            figures = {f["days"]: f for f in savings["figures"]}
+            assert figures[1]["saved"] == pytest.approx(0.05 + 0.02)
+            assert figures[3]["saved"] == pytest.approx(-0.15 + 0.05 + 0.04)
+            assert timeline["saved"] == [0.0, pytest.approx(0.06), pytest.approx(0.07)]
+            assert figures[1]["open"] == 0.0
+            for f in figures.values():
+                assert sum(f["by_group"].values()) == pytest.approx(f["saved"])
             days = {d["date"]: d["saved"] for d in savings["days"] if d["realized"] is not None}
-            assert sum(days.values()) == pytest.approx(figures[7])
-            assert days[midnight.astimezone().date().isoformat()] == pytest.approx(figures[1])
+            assert sum(days.values()) == pytest.approx(figures[7]["saved"])
         finally:
             await app._storage.stop()
 
@@ -1371,7 +1362,10 @@ class TestWearInTheLedger:
         assert slot.ev_saving == pytest.approx(-0.40)
         # … and the wear of those 2 kWh stays with the batteries.
         assert slot.uncontrolled_wear == pytest.approx(0.10)
-        assert slot.components["batteries"] == pytest.approx(0.10)   # the real battery rests
+        # The real battery rests and still holds those 2 kWh: the wear the
+        # uncontrolled house paid for them first is open, not booked.
+        assert slot.components["batteries"] == pytest.approx(0.0, abs=1e-9)
+        assert slot.held["batteries"]["open_eur"] == pytest.approx(-0.10)
         assert tracker.state.unc["bat"].wear_eur == pytest.approx(0.15, abs=0.005)  # + the next minute
 
     def test_self_consumption_takes_its_share_of_wear(self) -> None:

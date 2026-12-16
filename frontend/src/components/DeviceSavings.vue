@@ -11,8 +11,8 @@ import { figureWords, toneClass, windowName } from '../lib/savings'
 // group (*group*: the batteries together, a charger id or a device id) on a
 // device's page, or the page's devices together (*members*: [{ id, label, to,
 // anchor }], one figure row each linking to its page) on a group page.  The
-// figures are the Savings page's: what was booked plus what the energy held for
-// later is expected to bring.  A device Nornwatt does not control has nothing
+// figures are the Savings page's: what is settled, and beside it the money
+// held for later (paid by one house before the other, not counted yet).  A device Nornwatt does not control has nothing
 // to show here; the section then says so (`reason`).
 const props = defineProps({
   // The group id of /api/savings: "batteries", a charger id or a device id.
@@ -41,6 +41,7 @@ const rows = computed(() => shown.value.map(m => ({
     const f = figures.value.find(x => x.days === days)
     return { days, name: windowName(days) === 'today' ? 'Today' : `Last ${windowName(days)}`, words: figureWords(f?.by_group?.[m.id] ?? 0) }
   }),
+  open: fmtEur(figures.value.find(x => x.days === 1)?.held_by_group?.[m.id]?.eur ?? 0, true),
 })))
 // The batteries' saving is net of their wear; this is that part of it over the
 // last 7 days, as on the Savings page (+ = cycled less than without Nornwatt).
@@ -69,6 +70,10 @@ watch([loaded, ids], async () => {
           <div v-for="f in m.figures" :key="f.days" :data-testid="`device-savings-figure-${f.days}d`">
             <dt>{{ f.name }}</dt>
             <dd :class="toneClass(f.words.tone)">{{ f.words.text }}</dd>
+          </div>
+          <div class="savings-row-open" data-testid="device-savings-open">
+            <dt>Held for later</dt>
+            <dd>{{ m.open }}</dd>
           </div>
         </dl>
         <ChevronRight v-if="m.to" class="savings-row-chevron" :size="16" />
@@ -99,5 +104,6 @@ a.savings-row:hover .savings-row-name { text-decoration: underline; }
 .savings-row-figures { display: flex; gap: 8px 22px; margin: 0; flex-wrap: wrap; flex: 2 1 auto; }
 .savings-row-figures dt { color: var(--muted-foreground); font-size: .76rem; }
 .savings-row-figures dd { font-size: 1.1rem; font-weight: 650; font-variant-numeric: tabular-nums; margin: 0; }
+.savings-row-open dd { color: var(--muted-foreground); font-weight: 500; }
 .savings-row-chevron { color: var(--muted-foreground); flex: none; }
 </style>

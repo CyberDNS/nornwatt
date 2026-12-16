@@ -26,7 +26,7 @@ import { PURPOSE_ICONS } from '../lib/purposes'
 // figures and where the energy went.  Every device has its own page.
 const status = inject('status') as Ref<Status | null>
 const { tiles, batterySocPct } = usePowerFlow(status)
-const { energy, tariffs, cost, savings, selfSufficiency, controllable } = useToday(status)
+const { energy, tariffs, cost, savings, open, selfSufficiency, controllable } = useToday(status)
 const { cars, chargers } = useCars()
 
 // ── nothing configured yet: the first steps instead of empty charts ──
@@ -179,6 +179,9 @@ const tariffRows = computed(() => tariffs.value.map(t => ({ ...t, ...tariffRow(t
               </span>
               <span v-if="!savings.length" class="text-muted-foreground text-sm">—</span>
             </dd>
+            <dd v-if="open != null && Math.abs(open) >= 0.005" class="link-row-sub saving-open" data-testid="saving-open">
+              Held for later, not counted yet: {{ fmtEur(open, true) }}
+            </dd>
           </div>
         </dl>
       </section>
@@ -189,6 +192,7 @@ const tariffRows = computed(() => tariffs.value.map(t => ({ ...t, ...tariffRow(t
 </template>
 
 <style scoped>
+.saving-open { margin: 4px 0 0; }
 /* A phone reads it in order: now, the devices, the house, today, the flows.
    A desktop puts today's figures next to "Right now". */
 .home-grid { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr);

@@ -89,7 +89,9 @@ def row_position(row: Mapping[str, Any]) -> float:
                          - sum((stored.get(f"{house}_wear") or {}).values()))
     for entry in (row.get("held") or {}).values():
         if entry.get("kind") in ("car", "device"):
-            total += float(entry.get("cost_eur") or 0.0)
+            total += float(entry.get("open_eur", entry.get("cost_eur")) or 0.0)
+        elif entry.get("kind") == "batteries":
+            total += float(entry.get("open_eur") or 0.0)   # set aside, not booked
     return total
 
 
