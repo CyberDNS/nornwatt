@@ -4,7 +4,7 @@ its segment's steps, the price marked by where it comes from."""
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from itertools import pairwise
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from nornwatt.assets.ev import EvWeeklyTarget
+from nornwatt.assets.ev import EvDayOverride, EvWeeklyTarget
 from nornwatt.core.config import AppConfig
 from nornwatt.core.device_model import DeviceCategory, DeviceSpec
 from nornwatt.core.execution_log import DeviceTick, ExecutionLog
@@ -100,7 +100,7 @@ async def app(tmp_path: Path):
     app._threshold_constraints = [ThresholdConstraints(
         device_id="aq", unit="°C", direction="reduces", rated_power_kw=0.15,
         bottom_threshold=18.0, top_threshold=20.5, active_rate_per_h=4.0, drift_rate_per_h=2.0)]
-    app._ev_assets = [SimpleNamespace(device_id="cp", asset_id="car", timezone="UTC")]
+    app._ev_assets = [SimpleNamespace(device_id="cp", asset_id="car", timezone="UTC", charge_limit_soc_pct=90.0)]
     # Every day: 80 % by 07:00.
     app._ev_weekly_plans = {"car": {wd: EvWeeklyTarget(wd, True, 80.0, "07:00") for wd in range(1, 8)}}
     app._ev_day_overrides = {}
@@ -305,13 +305,22 @@ async def test_a_charger_gets_zero_steps_its_outlook_and_the_cars_soc_and_target
     assert "car_soc_pct" in t["columns"] and "soc_pct" not in t["columns"]
     assert row(t, "past", PLAN_START)["car_soc_pct"] == 38.0
     assert [p["car_soc_pct"] for p in plan[7:9]] == [40.0, 45.0]
-    # The next target of its charge plan: today's 07:00 has passed.
-    assert t["car_target"] == {"soc_pct": 80.0, "by": datetime(2026, 12, 9, 7, tzinfo=UTC).isoformat()}
+    # The targets of its charge plan: today's 07:00 has passed.
+    assert t["car_targets"][0] == {"soc_pct": 80.0, "by": datetime(2026, 12, 9, 7, tzinfo=UTC).isoformat(),
+                                   "source": "weekly"}
+    assert t["car_charge_limit_pct"] == 90.0
+    # Every later one too, each with where it comes from.
+    assert len(t["car_targets"]) == 7 and {x["source"] for x in t["car_targets"]} == {"weekly"}
+    day = date(2026, 12, 10)
+    app._ev_day_overrides = {"car": {day: EvDayOverride(day, target_soc_pct=100.0, target_by="06:00")}}
+    later = (await build_timeline(app, "cp", "short", NOW))["car_targets"][1]
+    assert later == {"soc_pct": 100.0, "by": datetime(2026, 12, 10, 6, tzinfo=UTC).isoformat(),
+                     "source": "override"}
 
     mid = await build_timeline(app, "cp", "mid", NOW)
     assert [o["kw"] for o in seg(mid, "outlook")["rows"]] == [7.0] * 6
     assert seg(mid, "outlook")["rows"][-1]["car_soc_pct"] == 75.0
-    assert (await build_timeline(app, "bat", "short", NOW))["car_target"] is None
+    assert (await build_timeline(app, "bat", "short", NOW))["car_targets"] == []
 
 
 async def test_the_car_shows_its_soc_and_the_plan_of_its_charger(app) -> None:
@@ -319,7 +328,7 @@ async def test_the_car_shows_its_soc_and_the_plan_of_its_charger(app) -> None:
     t = await build_timeline(app, "car", "short", NOW)
     assert row(t, "past", PLAN_START)["car_soc_pct"] == 39.0
     assert seg(t, "plan")["rows"][8]["car_soc_pct"] == 45.0
-    assert t["car_target"]["soc_pct"] == 80.0
+    assert t["car_targets"][0]["soc_pct"] == 80.0
 
 
 async def test_the_cars_power_comes_from_its_charger_and_its_soc_stays_its_own(app) -> None:

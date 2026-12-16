@@ -2,7 +2,7 @@ import type { Lane, Row, SeriesContext, TimelineData } from './types'
 import { describe, expect, it } from 'vitest'
 import { plotTime } from '../plotTime'
 import { buildLanes, buildTimeline, chips, defaultChips, laneChips, laneLayout, MAX_LANES, PRICE_DOMAIN, visibleLanes } from './build'
-import { COMBINED, LAYERS, laneSeries, lineStyle, price, seriesFor, TINT } from './series'
+import { carTargetTraces, COMBINED, LAYERS, laneSeries, lineStyle, price, seriesFor, TINT } from './series'
 
 const COLORS = {
   solar: '#b86e00', battery: '#2a78d6', import: '#e34948', export: '#e87ba4', home: '#6250d6',
@@ -22,7 +22,7 @@ function data(extra: Partial<TimelineData> = {}): TimelineData {
     derived: false,
     tariff: { id: 'spot', label: 'Spot', variable: true },
     band: null,
-    car_target: null,
+    car_targets: [], car_charge_limit_pct: null,
     columns: ['kw', 'soc_pct', 'intended_kw', 'price'],
     segments: [
       past([
@@ -173,7 +173,8 @@ describe('chips', () => {
   it('show the car charge level with its target on a charger', () => {
     const cp = data({
       columns: ['kw', 'car_soc_pct', 'price'],
-      car_target: { soc_pct: 80, by: '2026-12-08T17:00:00+00:00' },
+      car_targets: [{ soc_pct: 80, by: '2026-12-08T17:00:00+00:00', source: 'weekly' }],
+      car_charge_limit_pct: 90,
       segments: [
         past([{ t: '2026-12-08T12:00:00+00:00', kw: 0, car_soc_pct: 40 }]),
         plan([{ t: '2026-12-08T12:00:00+00:00', kw: 11, car_soc_pct: 45 }]),
@@ -181,12 +182,52 @@ describe('chips', () => {
     })
     expect(chips(cp, seriesFor('charger'), {}).map(c => c.key)).toEqual(['car_soc', 'price'])
     const { traces, layout } = buildTimeline(cp, seriesFor('charger'), {}, ctx('charger'))
-    expect(names(traces)).toEqual(expect.arrayContaining(['Car charge level', 'Planned car charge level', 'Target']))
-    expect(traces.find(t => t.name === 'Target')!.y).toEqual([80])
-    expect(traces.find(t => t.name === 'Target')!.yaxis).toBe('y2')
+    expect(names(traces)).toEqual(expect.arrayContaining(['Car charge level', 'Planned car charge level', 'Weekly target']))
+    expect(traces.find(t => t.name === 'Weekly target')!.y).toEqual([80])
+    expect(traces.find(t => t.name === 'Weekly target')!.yaxis).toBe('y2')
     expect((layout.yaxis2 as { title: string }).title).toBe('%')
     // Without a car there is no chip.
     expect(chips(data({ columns: ['kw'] }), seriesFor('charger'), {}).map(c => c.key)).toEqual([])
+  })
+
+  describe('the targets of the car\'s charge plan', () => {
+    // 90 % tonight (weekly), 100 % tomorrow morning (override), one after the range.
+    const plans = data({
+      columns: ['kw', 'car_soc_pct'],
+      end: '2026-12-09T19:00:00+00:00',
+      car_charge_limit_pct: 90,
+      car_targets: [
+        { soc_pct: 90, by: '2026-12-08T17:00:00+00:00', source: 'weekly' },
+        { soc_pct: 100, by: '2026-12-09T06:00:00+00:00', source: 'override' },
+        { soc_pct: 80, by: '2026-12-10T06:00:00+00:00', source: 'weekly' },
+      ],
+    })
+    it('marks every target in range, an override apart from a weekly one', () => {
+        const traces = carTargetTraces(plans, ctx('charger'))
+        const weekly = traces.find(t => t.name === 'Weekly target')!
+        const override = traces.find(t => t.name === 'Day override')!
+        expect(weekly.x).toEqual([plotTime('2026-12-08T17:00:00+00:00')])
+        expect(override.y).toEqual([100])
+        expect(weekly.marker).not.toEqual(override.marker)
+        // Not in the charge level's colour, and not a line like it.
+        expect(weekly.marker.color).not.toBe(COLORS.home)
+        expect(weekly.mode).toBe('markers')
+        // Hover: the source, and for the top-off that it comes just before.
+        expect(weekly.customdata).toEqual(['Weekly target'])
+        expect(override.customdata[0]).toContain('Day override')
+        expect(override.customdata[0]).toContain('above the 90 % limit')
+        // Above the limit: the limit as a reference.
+        expect(traces.find(t => t.name === 'Charge limit')!.y).toContain(90)
+        expect(weekly.marker.symbol).toBe('diamond-open')
+        expect(override.marker.symbol).toBe('diamond')
+    })
+
+    it('show no limit without a target above it, and nothing out of range', () => {
+      const atLimit = { ...plans, car_targets: plans.car_targets.slice(0, 1) }
+      expect(names(carTargetTraces(atLimit, ctx('charger')))).toEqual(['Weekly target'])
+      const outside = { ...plans, car_targets: plans.car_targets.slice(2) }
+      expect(carTargetTraces(outside, ctx('charger'))).toEqual([])
+    })
   })
 
   it('offer the expected consumption of a load, off at first', () => {

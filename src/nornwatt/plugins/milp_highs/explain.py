@@ -30,7 +30,7 @@ from datetime import datetime, timedelta
 
 import pulp
 
-from ...assets.ev import EvChargingGoal, EvJourney
+from ...assets.ev import EvChargingGoal, EvJourney, EvTopOff
 from ...core.models import StorageConstraints, ThresholdConstraints
 from ...core.reason_time import time_marker
 
@@ -192,6 +192,8 @@ class ExplainInputs:
     terminal_value: dict[str, float]
     mandatory_overlap_h: dict[tuple[str, int], float]
     """Per (ev device_id, slot): hours of the forced phase-2 window."""
+    later_topoffs: dict[str, list[EvTopOff]] = field(default_factory=dict)
+    """Per ev device_id: the top-offs of its later targets (``assets/ev.later_topoffs``)."""
     price_up: list[float] | None = None
     """Per slot: what a battery's grid charging was counted above the import
     price (the caution with an estimated price, €/kWh); None = no caution."""
@@ -550,6 +552,12 @@ def _journey_next(journey: EvJourney, start: datetime) -> str:
     target = next((t for t in journey.targets if t.by > start), None)
     trip = next((t for t in journey.trips if t.depart >= start), None)
     if target is not None and (trip is None or target.by <= trip.depart):
+        if target.soc_pct > journey.charge_limit_soc_pct + 0.05:
+            return (
+                f"to have {target.soc_pct:.0f}% by {_when(target.by)} (up to the "
+                f"{journey.charge_limit_soc_pct:.0f}% charge limit; the rest is charged "
+                "just before departure)"
+            )
         return f"to have {target.soc_pct:.0f}% by {_when(target.by)}"
     if trip is not None:
         reserve = (
@@ -589,6 +597,22 @@ def _explain_ev(goal: EvChargingGoal, inp: ExplainInputs, duals, marginal, site_
         ev_var = v["ev"].get((a, t))
         ev_wh = (pulp.value(ev_var) or 0.0) if ev_var is not None else 0.0
         mu = marginal[t]
+        later = next(
+            (b for b in inp.later_topoffs.get(goal.device_id, ())
+             if b.overlap_h(inp.slot_starts[t], inp.dur_h[t]) > 0),
+            None,
+        )
+        if later is not None:
+            out.reasons[(goal.device_id, t)] = SlotReason(
+                reason=(
+                    f"Instant charging from {_when(later.start)} to reach "
+                    f"{later.target_soc_pct:.0f}% by {_when(later.end)} "
+                    f"(the last {later.wall_kwh:.1f} kWh above the "
+                    f"{later.from_soc_pct:.0f}% charge limit, charged just before departure)."
+                ),
+                binding=["ev_mandatory"],
+            )
+            continue
         if overlap > 0:
             out.reasons[(goal.device_id, t)] = SlotReason(
                 reason=(

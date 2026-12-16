@@ -5839,8 +5839,8 @@ class Application:
             ``now``, ``plan_end`` and ``outlook_end`` mark the segments;
             ``columns`` names the values the rows carry: ``kw`` (+ =
             consumes/charges), ``soc_pct`` (battery), ``car_soc_pct`` (the
-            car at a charger, or the car itself; ``car_target`` its next
-            target), ``value`` (a threshold device's temperature, ``band``
+            car at a charger, or the car itself; ``car_targets`` the
+            targets of its charge plan, ``car_charge_limit_pct`` its limit), ``value`` (a threshold device's temperature, ``band``
             its thresholds), ``intended_kw`` (what the plan wanted in the
             past, execution log), ``pv_forecast_kw`` (a PV system's, when it
             is the only one), ``forecast_kw`` (a consumer's learned

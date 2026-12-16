@@ -15,7 +15,7 @@ function house(rows: Partial<Row>[], extra: Partial<TimelineData> = {}): Timelin
   return {
     device_id: null, view: 'short', now: '2026-12-08T12:00:00+00:00', start: '2026-12-08T00:00:00+00:00',
     end: '2026-12-08T13:00:00+00:00', plan_end: '2026-12-08T13:00:00+00:00', outlook_end: null, derived: false,
-    tariff: { id: 'spot', label: 'Spot', variable: true }, band: null, car_target: null,
+    tariff: { id: 'spot', label: 'Spot', variable: true }, band: null, car_targets: [], car_charge_limit_pct: null,
     columns: ['solar_kw', 'household_kw', 'battery_kw', 'soc_pct', 'import_kw', 'price'],
     segments: [{ kind: 'plan', start: '2026-12-08T12:00:00+00:00', end: '2026-12-08T13:00:00+00:00', step_minutes: 15,
       rows: rows.map(full) }],

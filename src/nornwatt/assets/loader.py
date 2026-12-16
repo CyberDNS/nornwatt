@@ -389,9 +389,11 @@ def build_journey(
     unless it rarely is on that weekday (a share of evenings below
     *rarely_plugged_below*) and no target is due before it leaves again:
     counting on a cheaper night that then cannot be used costs less than
-    charging for it up front at a higher price every time.  A target above
-    the charge limit counts up to the limit: its top-off is planned once it
-    is the next target.
+    charging for it up front at a higher price every time.  Each target keeps
+    its own SoC, also above the charge limit: the plan charges the part
+    above the limit as a top-off just before it is due
+    (``assets/ev.later_topoffs``), and nothing above the limit earlier
+    (``journey_soc_pct``).
     """
     first_day = start.astimezone(tz).date()
     last_day = end.astimezone(tz).date()
@@ -425,7 +427,7 @@ def build_journey(
         raw.append((depart, arrive, max(0.0, habit.need_kwh(quantile)), weekday_plug_share(habit)))
 
     targets = tuple(
-        EvLaterTarget(by=by, soc_pct=min(soc, charge_limit_soc_pct))
+        EvLaterTarget(by=by, soc_pct=soc)
         for by, soc in sorted(deadlines.values()) if after < by <= end
     )
     trips: list[EvTrip] = []
