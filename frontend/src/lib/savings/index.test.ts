@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { changeBars, eurTickFormat, figureWords, hourlyFor, LANES, nowLabel, savedWords, splitAtZero } from './index'
+import { changeBars, eurTickFormat, figureWords, hourlyFor, LANES, nowLabel, openWords, savedWords, sinceWords, splitAtZero } from './index'
 
 describe('the saved figure in words', () => {
   it('reads about even within 10 cents', () => {
@@ -19,14 +19,31 @@ describe('the saved figure in words', () => {
 })
 
 describe('the held-for-later lanes', () => {
-  it('shows a lane at 0 and the device unit only when asked and alone', () => {
-    expect(nowLabel('batteries', [{ id: 'batteries', label: 'B', kwh: [0, 0], plan_kwh: [] }])).toBe('0.0 kWh')
-    const heater = { id: 'h', label: 'H', unit: '°C', kwh: [0.5, 2.4], plan_kwh: [], delta: [0.2, 0.8] }
-    expect(nowLabel('device', [heater])).toBe('+2.4 kWh · +0.8 °C')
-    expect(nowLabel('device', [{ ...heater, delta: undefined }])).toBe('+2.4 kWh')
-    expect(nowLabel('device', [heater, { ...heater, id: 'c' }])).toBe('+4.8 kWh')
-    expect(nowLabel('car', [{ id: 'c', label: 'C', kwh: [-1.25], plan_kwh: [] }])).toBe('−1.3 kWh')
+  it('show the money open at now, also when nothing is', () => {
+    expect(nowLabel({ kind: 'batteries', eur: [0, 0], series: [] })).toBe('0.00 €')
+    expect(nowLabel({ kind: 'car', eur: [0.4, 1.204], series: [] })).toBe('+1.20 €')
+    expect(nowLabel({ kind: 'device', eur: [-0.025], series: [] })).toBe('−0.03 €')
     expect(Object.keys(LANES)).toEqual(['batteries', 'car', 'device'])
+    expect(Object.values(LANES).every(l => l.info.startsWith('Money'))).toBe(true)
+  })
+
+  it('say in the crosshair who paid first, the kWh, the unit and since when', () => {
+    const now = new Date(2026, 11, 16, 15, 0)
+    const since = new Date(2026, 11, 16, 13, 15).toISOString()
+    const car = { id: 'ev1', label: 'Car', eur: [0, 1.2], kwh: [0, 6], since: [null, since] }
+    expect(openWords(car, 1, 'Car', now)).toBe('Car 1.20 € paid ahead · +6.0 kWh · since 13:15')
+    expect(openWords(car, 0, 'Car', now)).toBe('Car nothing open')
+    const cooler = { id: 'c', label: 'Cooler', unit: '°C', eur: [-0.025], kwh: [-0.065], delta: [0.24], since: [null] }
+    expect(openWords(cooler, 0, 'Cooler', now)).toBe('Cooler 0.03 € paid ahead without Nornwatt · −0.1 kWh · +0.2 °C')
+    // Just above and below "nothing open" (half a cent).
+    expect(openWords({ ...car, eur: [0.005], kwh: [0] }, 0, 'Car', now)).toMatch(/paid ahead/)
+    expect(openWords({ ...car, eur: [0.004], kwh: [0.004] }, 0, 'Car', now)).toBe('Car nothing open')
+  })
+
+  it('name the day when the money has been open since before today', () => {
+    const now = new Date(2026, 11, 16, 15, 0)
+    expect(sinceWords(new Date(2026, 11, 14, 22, 5).toISOString(), now)).toBe('since Mon 22:05')
+    expect(sinceWords(null, now)).toBe('')
   })
 })
 

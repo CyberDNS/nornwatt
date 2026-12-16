@@ -73,8 +73,12 @@ def test_battery_at_the_grid_connection_also_discharges_for_the_other_tariff() -
     (slot,) = _run(tracker, samples)[:1]
     assert slot.uncontrolled_battery_kwh == pytest.approx(-1.0)
     assert slot.uncontrolled_bill == pytest.approx(0.0)
-    assert slot.uncontrolled_cost == pytest.approx(0.20)   # 1 kWh at its ledger cost
-    assert slot.real_cost == pytest.approx(0.18)            # the real one holds: heat pump from the grid
+    # 1 kWh at its ledger cost (0.20) where the real one holds and buys for
+    # the heat pump (0.18): the uncontrolled house paid 0.02 in advance,
+    # open until the real battery uses its kWh (neutral holding).
+    assert slot.real_cost == pytest.approx(0.18)
+    assert slot.uncontrolled_cost == pytest.approx(0.18)
+    assert slot.held["batteries"]["open_eur"] == pytest.approx(-0.02)
     assert tracker.state.unc["bat"].stored_kwh == pytest.approx(5.0 - 61 / 60, abs=1e-6)
 
     tracker = SavingsTracker([BAT], step_minutes=60)
@@ -96,9 +100,16 @@ def test_keeping_the_energy_for_the_dear_tariff_is_a_saving() -> None:
         for m in range(61, 122)
     ]
     first, second = _run(tracker, samples)[:2]
-    assert first.saving == pytest.approx(4.0 * (0.20 - 0.18))        # ledger cost vs. heat pump price
+    # Hour 1: the uncontrolled battery used 4 kWh (ledger 0.20) where the real
+    # one keeps them (heat pump at 0.18): open, not booked.
+    assert first.saving == pytest.approx(0.0, abs=1e-9)
+    assert first.held["batteries"]["open_eur"] == pytest.approx(-4.0 * (0.20 - 0.18))
     assert second.uncontrolled_bill == pytest.approx(0.40, abs=0.01)   # empty: 1 kWh from the grid
-    assert second.saving == pytest.approx(0.40 - 0.20, abs=0.01)       # real: 1 kWh at its ledger cost
+    # Hour 2: the real battery uses 1 kWh of them (ledger 0.20 against 0.40
+    # bought), and a quarter of the open money is booked with it: the pair
+    # costs the uncontrolled house 0.20 + 0.40, the real one 0.18 + 0.20.
+    assert second.saving == pytest.approx((0.20 + 0.40) - (0.18 + 0.20), abs=0.01)
+    assert second.held["batteries"]["open_eur"] == pytest.approx(-0.06, abs=0.002)
 
 
 # ── Chargers ─────────────────────────────────────────────────────────────────

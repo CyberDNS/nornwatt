@@ -131,9 +131,12 @@ _SITE_DEVICE = {
     "manufacturer": "Nornwatt",
     "model": "KPIs",
 }
-# (key in the state payload, unique-id suffix, entity name)
+# (key in the state payload, unique-id suffix, entity name).  "real" is the
+# settled saving (neutral holding: completed comparisons only, what one house
+# paid ahead of the other is open and not in it), so its total never moves
+# with a plan.
 _SAVINGS_SENSORS = (
-    ("real", "savings_real", "Real savings"),
+    ("real", "savings_real", "Settled savings"),
 )
 # What the active plan expects (a forecast, replaced with every plan): no
 # state class, so Home Assistant keeps no sum of them.

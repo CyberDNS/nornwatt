@@ -126,7 +126,9 @@ REAL = tuple(_sample(m, 0.04, storage_kw=-0.96, stored=5.0 - 0.96 * m / 60) for 
 class TestUncontrolledHouse:
 
     def test_a_perfect_uncontrolled_battery_makes_the_real_one_look_worse(self) -> None:
-        slot = _hour(SavingsTracker([BAT], step_minutes=60), list(REAL))
+        tracker = SavingsTracker([BAT], step_minutes=60)
+        tracker.neutral = False      # the plain difference, not when it is booked
+        slot = _hour(tracker, list(REAL))
         assert slot.uncontrolled_bill == pytest.approx(0.0, abs=1e-9)
         assert slot.saving == pytest.approx(-0.04 * (0.50 - 0.20), abs=1e-6)
 

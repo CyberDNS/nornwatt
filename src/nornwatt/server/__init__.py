@@ -50,7 +50,7 @@ import logging
 import os
 import time
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from datetime import UTC, date, datetime, timedelta, timezone, tzinfo
 from itertools import pairwise
 from pathlib import Path
@@ -173,21 +173,21 @@ from ..core.registry import DeviceRegistry
 from ..core.savings import (
     BASELINE_VERSION,
     BATTERIES,
-    CAR_DEFAULT,
+    KINDS,
     ChargerBaseline,
     DeviceLive,
     EvLive,
-    HeldExpectation,
     LiveSample,
     SavingsSlot,
     SavingsState,
     SavingsTracker,
-    car_default_value,
     day_ahead_window_end,
-    fallback_held_values,
-    held_expected,
-    held_values_of,
+    open_by_group,
+    open_by_kind,
+    open_total,
     planned_saving,
+    saved_days,
+    saved_figures,
     saved_series,
     slot_start,
     window_start,
@@ -369,28 +369,6 @@ def _fold_wear(components: Mapping[str, float] | None) -> dict[str, float] | Non
     return out
 
 
-CAR_DEFAULT_PAST = timedelta(days=8)
-"""How far back the prices go that ``car_default_value`` takes."""
-
-
-def _car_default(
-    rows: Sequence[Mapping], at: datetime, prices: Sequence[float],
-    starts: Sequence[datetime] | None = None,
-) -> float | None:
-    """``car_default_value`` at *at*: from the recorded savings slots *rows*
-    (oldest first; *starts*: their ``slot_start``) of the ``CAR_DEFAULT_PAST``
-    before it, and the plan's import *prices*."""
-    if starts is None:
-        starts = [r["slot_start"] for r in rows]
-    lo = bisect.bisect_left(starts, at - CAR_DEFAULT_PAST)
-    past = []
-    for r in rows[lo:]:
-        if r["slot_start"] >= at:
-            break
-        past.append((r["slot_start"], r.get("hours", 0.0), r.get("import_price")))
-    return car_default_value(past, prices)
-
-
 def _with_battery_wear(rows: list[dict], batteries: list[StorageConstraints]) -> list[dict]:
     """Battery wear of both houses on every savings slot.
 
@@ -456,23 +434,6 @@ def _with_battery_wear(rows: list[dict], batteries: list[StorageConstraints]) ->
         new["uncontrolled_wear_eur"] = wear["uncontrolled"]
         out.append(new)
         prev = row
-    return out
-
-
-SAVED_WINDOWS = (1, 3, 7)
-"""Windows (local days, today included) of the saved figures on the Home and
-Savings pages."""
-
-
-def _held_kwh_by_kind(
-    held: Mapping[str, Mapping[str, Any]] | None, groups: set[str] | None = None,
-) -> dict[str, float]:
-    """Energy held for later (kWh) per kind (``batteries`` / ``car`` /
-    ``device``) of a slot's ``held``, of *groups* when given."""
-    out: dict[str, float] = {}
-    for key, e in (held or {}).items():
-        if groups is None or e.get("group", key) in groups:
-            out[e["kind"]] = out.get(e["kind"], 0.0) + float(e.get("kwh") or 0.0)
     return out
 
 
@@ -3592,104 +3553,33 @@ class Application:
 
     def _saved_figures(
         self, rows: list[dict], now: datetime, groups: set[str] | None = None,
-        windows: tuple[int, ...] = SAVED_WINDOWS,
     ) -> list[dict[str, Any]]:
-        """The saved figure of each window of local days (today, the last 3,
-        the last 7): booked plus what the energy held now is expected to bring
-        beyond what was held as the window began.  ``by_group``: the same per
-        savings group (and ``power_charges``), for the cause of a loss;
-        ``held_kwh`` per kind and ``expected`` (€): what is held now, and
-        ``held_by_group`` the same per group ({kwh, expected, delta})."""
-        held = rows[-1].get("held") if rows else None
-        held_by_group: dict[str, dict[str, float]] = {}
-        for key, e in (held or {}).items():
-            gid = e.get("group", key)
-            if groups is not None and gid not in groups:
-                continue
-            g = held_by_group.setdefault(gid, {"kwh": 0.0, "expected": 0.0})
-            g["kwh"] += float(e.get("kwh") or 0.0)
-            g["expected"] += float(e.get("expected_eur") or 0.0)
-            if e.get("delta") is not None:
-                g["delta"] = g.get("delta", 0.0) + float(e["delta"])
-        out = []
-        for days in windows:
-            start = window_start(days, now)
-            total = saved_series(rows, start, self._savings._step_minutes, groups)
-            if groups is None:
-                ids = sorted({g["id"] for g in self._savings_groups()} | {
-                    k for r in rows if r["slot_start"] >= start for k in (r.get("components") or {})})
-            else:
-                ids = sorted(groups)
-            out.append({
-                "days": days, "start": start.isoformat(), "saved": total["saved"],
-                "booked": total["booked"], "expected_change": total["expected_change"],
-                "expected": held_expected(held, groups), "held_kwh": _held_kwh_by_kind(held, groups),
-                "held_by_group": held_by_group,
-                "by_group": {gid: saved_series(rows, start, self._savings._step_minutes, {gid})["saved"]
-                             for gid in ids},
-            })
-        return out
-
-    def _plan_saved(
-        self, rows: list[dict], last_end: datetime, saved: float = 0.0,
-        groups: set[str] | None = None,
-    ) -> list[dict[str, Any]]:
-        """The saved line continued by the active plan from *last_end* (the
-        end of the recorded slots *rows*) on, starting at *saved*: per plan
-        step ``{"start", "end", "price", "held", "saved"}``.  Each step adds
-        the saving the plan forecasts for it and the change of what is held
-        then (``HeldExpectation``, continued from the recorded slots: an
-        expectation they counted is released when the plan uses its energy)."""
-        state = HeldExpectation(groups)
-        for row in rows:
-            state.step(row.get("held"))
-        out: list[dict[str, Any]] = []
-        for p in self._plan_points:
-            if p["slot_start"] < last_end:
-                continue
-            held = self._with_held_groups([{"held": p["held"]}])[0]["held"]
-            if groups is None:
-                saved += p["saving"]
-            else:
-                saved += sum(v for k, v in p["components"].items() if k in groups)
-            saved += state.step(held)
-            out.append({"start": p["slot_start"], "end": p["end"], "price": p["import_price"],
-                        "held": held, "saved": saved})
-        return out
-
-    def _plan_saved_days(
-        self, rows: list[dict], groups: set[str] | None = None,
-    ) -> dict[str, float]:
-        """What the active plan adds to the saved line per local day (ISO
-        date), today's being the rest of the day: the plan part of the
-        timeline's bars (``_plan_saved``)."""
-        step = timedelta(minutes=self._savings._step_minutes)
-        last_end = rows[-1]["slot_start"] + step if rows else datetime.min.replace(tzinfo=UTC)
-        out: dict[str, float] = defaultdict(float)
-        before = 0.0
-        for p in self._plan_saved(rows, last_end, 0.0, groups):
-            out[p["start"].astimezone().date().isoformat()] += p["saved"] - before
-            before = p["saved"]
-        return dict(out)
+        """The saved figures of the windows (``core/savings.saved_figures``),
+        with ``by_group`` for every savings group shown."""
+        ids = [g["id"] for g in self._savings_groups()] if groups is None else sorted(groups)
+        return saved_figures(rows, now, ids, self._savings._step_minutes, groups)
 
     async def _savings_timeline(self, days: int, groups: set[str] | None = None) -> dict[str, Any]:
-        """The savings timeline of the last *days* local days and the active
-        plan, of *groups* (savings group ids; None: all)::
+        """The savings timeline of the last *days* local days, of *groups*
+        (savings group ids; None: all)::
 
             {"start", "now", "days", "step_minutes",       # per slot, per hour beyond 7 days
              "groups": [...],                               # as in /api/savings, those shown
              "t": [ISO end of each step], "saved": [€], "price": [€/kWh],
-             "plan": {"t", "saved", "price"},               # the active plan's forecast
-             "lanes": [{"kind": "batteries" | "car" | "device",
-                        "series": [{"id", "label", "unit", "kwh": [...], "delta": [...],
-                                    "plan_kwh": [...], "plan_delta": [...]}]}],
+             "plan": {"t", "price"},                        # the active plan's prices ahead
+             "lanes": [{"kind": "batteries" | "car" | "device", "eur": [€],
+                        "series": [{"id", "label", "unit", "eur": [...], "kwh": [...],
+                                    "cost": [...], "delta": [...], "since": [...]}]}],
              "figures": [...]}                              # today, 3 and 7 days
 
-        ``saved`` starts at 0 at the start of the window (``saved_series``);
-        the plan part continues it with the saving the plan forecasts and the
-        change of what is held then.  A lane per kind of controlled device,
-        even when nothing is held; values in kWh, < 0 where the real house is
-        behind; ``delta``: a device's value difference in its own unit."""
+        ``saved`` is the settled saving since the start of the window
+        (``core/savings.saved_series``).  A lane per kind of controlled
+        device, even when nothing is open: its open money (€, > 0 where the
+        real house paid in advance), in total (``eur``) and per battery
+        group, car and device, with the kWh it waits for (< 0 where the real
+        house is behind), what they cost (real minus uncontrolled), a
+        device's value difference in its own unit and since when.  Nothing
+        of the open part is forecast: the plan gives only its prices."""
         now = datetime.now(UTC)
         step_min = self._savings._step_minutes
         step = timedelta(minutes=step_min)
@@ -3706,8 +3596,10 @@ class Application:
             row = by_start[pt["start"]]
             past.append({"start": pt["start"], "end": pt["end"], "saved": pt["saved"],
                          "price": row.get("import_price"), "held": row.get("held")})
-        # The plan, from where the recorded slots end.
-        plan = self._plan_saved(rows, past[-1]["end"], series["saved"], groups)
+        last_end = past[-1]["end"]
+        plan = [{"start": p["slot_start"], "end": p["end"], "price": p["import_price"],
+                 "saved": None, "held": None}
+                for p in self._plan_points if p["slot_start"] >= last_end]
 
         hourly = days > 7
         if hourly:
@@ -3717,7 +3609,7 @@ class Application:
         # battery group, car and device.
         vehicles = getattr(getattr(self, "_fleet", None), "vehicles", {}) or {}
         chargers = getattr(getattr(self, "_fleet", None), "chargers", {}) or {}
-        series_of: dict[str, dict[str, dict[str, Any]]] = {"batteries": {}, "car": {}, "device": {}}
+        series_of: dict[str, dict[str, dict[str, Any]]] = {kind: {} for kind in KINDS}
         for g in shown:
             if g["kind"] == "batteries":
                 series_of["batteries"]["batteries"] = {"id": "batteries", "label": g["label"]}
@@ -3726,36 +3618,44 @@ class Application:
                 series_of["car"][sid] = {"id": sid, "label": g["label"]}
             elif g["kind"] == "device":
                 series_of["device"][g["id"]] = {"id": g["id"], "label": g["label"], "unit": g.get("unit")}
-        car_groups = {g["id"] for g in shown if g["kind"] == "car"}
-        for p in past + plan:
-            for key, e in (p["held"] or {}).items():
-                if e.get("kind") == "car" and key not in series_of["car"] and e.get("group", key) in car_groups:
-                    label = (vehicles[key].display_name if key in vehicles
-                             else chargers[key].display_name if key in chargers else key)
-                    series_of["car"][key] = {"id": key, "label": label}
+        ids = {g["id"] for g in shown}
+        opened = [open_by_group(p["held"], ids) for p in past]
+        for by_group in opened:
+            for g in by_group.values():
+                if g["kind"] != "car":
+                    continue
+                for key in g["entries"]:
+                    if key not in series_of["car"]:
+                        label = (vehicles[key].display_name if key in vehicles
+                                 else chargers[key].display_name if key in chargers else key)
+                        series_of["car"][key] = {"id": key, "label": label}
 
-        def values(points: list[dict[str, Any]], kind: str, sid: str, field: str) -> list[float | None]:
-            out: list[float | None] = []
-            for p in points:
-                e = (p["held"] or {}).get(sid)
-                if e is None or e.get("kind") != kind:
-                    out.append(0.0 if field == "kwh" else None)
+        def values(kind: str, sid: str, field_: str) -> list[Any]:
+            out: list[Any] = []
+            for by_group in opened:
+                e = next((g["entries"][sid] for g in by_group.values()
+                          if sid in g["entries"] and g["entries"][sid]["kind"] == kind), None)
+                if e is None:
+                    out.append(0.0 if field_ in ("eur", "kwh", "cost_eur") else None)
+                elif field_ in ("eur", "kwh", "cost_eur", "delta"):
+                    out.append(round(float(e[field_]), 4) if e[field_] is not None else None)
                 else:
-                    out.append(round(float(e.get(field) or 0.0), 4) if e.get(field) is not None else None)
+                    out.append(e[field_])
             return out
 
         lanes = []
-        for kind in ("batteries", "car", "device"):
+        for kind in KINDS:
             if not series_of[kind]:
                 continue
             lane = []
             for sid, info in series_of[kind].items():
-                item = {**info, "kwh": values(past, kind, sid, "kwh"), "plan_kwh": values(plan, kind, sid, "kwh")}
+                item = {**info, "eur": values(kind, sid, "eur"), "kwh": values(kind, sid, "kwh"),
+                        "cost": values(kind, sid, "cost_eur"), "since": values(kind, sid, "since")}
                 if kind == "device":
-                    item["delta"] = values(past, kind, sid, "delta")
-                    item["plan_delta"] = values(plan, kind, sid, "delta")
+                    item["delta"] = values(kind, sid, "delta")
                 lane.append(item)
-            lanes.append({"kind": kind, "series": lane})
+            total = [round(open_by_kind(p["held"], ids)[kind], 4) for p in past]
+            lanes.append({"kind": kind, "eur": total, "series": lane})
 
         def iso(points: list[dict[str, Any]]) -> list[str]:
             return [p["end"].isoformat() for p in points]
@@ -3766,127 +3666,67 @@ class Application:
             "groups": shown,
             "t": iso(past), "saved": [round(p["saved"], 4) for p in past],
             "price": [p["price"] for p in past],
-            "plan": {"t": iso(plan), "saved": [round(p["saved"], 4) for p in plan],
-                     "price": [p["price"] for p in plan]},
+            "plan": {"t": iso(plan), "price": [p["price"] for p in plan]},
             "lanes": lanes,
             "figures": self._saved_figures(rows, now, groups),
         }
 
     async def _savings_days(self, rows: list[dict], now: datetime) -> list[dict[str, Any]]:
-        """Realized and planned saving per local day, for today, the days the
+        """Settled and planned saving per local day, for today, the days the
         active plan reaches and the last week::
 
-            {"date", "realized", "planned", "day_ahead",
-             "components": {id: {"realized", "planned", "day_ahead"}}}
+            {"date", "realized", "saved", "open", "planned", "day_ahead",
+             "components": {id: {"realized", "saved", "open", "planned", "day_ahead"}}}
 
-        ``realized``: booked so far that day (None for a day to come).
+        ``realized`` / ``saved``: the settled saving booked that day (the
+        same figure; None for a day to come).  ``open``: what was open at
+        the day's end (€, None for a day to come), never part of it.
         ``planned``: what the active plan expects of the rest of that day
         (None for a past day).  ``day_ahead``: what the plan made as the day
-        began expected of the whole day (None when it was not recorded) — to
-        hold against ``realized`` once the day is over.  ``components``: the
-        same three per component (batteries, each car and device, battery
-        wear, power charges); a figure the day has none of is None, and the
+        began expected of the whole day (None when it was not recorded) -- to
+        hold against ``saved`` once the day is over.  ``components``: the
+        same per component (batteries, each car and device, battery wear,
+        power charges); a figure the day has none of is None, and the
         day-ahead one also where it was kept before components were recorded.
-        A past day without any record is left out.
-
-        Up to today, a day (and each component) also has ``saved``: its
-        booked saving plus the change of what the energy held for later is
-        expected to bring (``core/savings.saved_series``), ``held_kwh``:
-        the energy held at its end (kWh, for a device the energy its value
-        difference stands for, ``delta`` the difference in its own unit;
-        the day also has it per kind, ``held_by_kind``: ``{"batteries",
-        "car", "device"}``, which is what to show, as kinds that are ahead
-        and behind do not net) and ``expected``: what that is
-        expected to bring (€); None for a day to come, and for held energy of
-        a day recorded before it was.
-
-        For a day to come ``saved`` is what the active plan adds to the
-        saved figure that day: its forecast saving plus the change of what is
-        held then, as the timeline's outlined bars (``_plan_saved``).  Today
-        has that for the rest of the day as ``saved_rest`` (the bar of today
-        is ``saved + saved_rest``).  A forecast like ``planned``: never added
-        to a total."""
+        A past day without any record is left out.  ``planned`` and
+        ``day_ahead`` are forecasts: never added to a total."""
         today = now.astimezone().date()
         first = today - timedelta(days=7)
-        realized: dict[str, float] = defaultdict(float)
-        realized_by: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
-        held_end: dict[str, dict] = {}
-        for row in rows:
-            day = row["slot_start"].astimezone().date()
-            if day >= first:
-                key = day.isoformat()
-                realized[key] += row["uncontrolled_cost"] - row["real_cost"]
-                for cid, value in (row.get("components") or {}).items():
-                    realized_by[key][cid] += value
-                if row.get("held") is not None:
-                    held_end[key] = row["held"]
-                else:
-                    held_end.pop(key, None)
         start = window_start(8, now)
-        step = self._savings._step_minutes
-        saved = {d["date"]: d["change"] for d in saved_series(rows, start, step)["days"]}
-        saved_by: dict[str, dict[str, float]] = defaultdict(dict)
-        for cid in {c for by in realized_by.values() for c in by} | {
-                e.get("group", k) for h in held_end.values() for k, e in h.items()}:
-            for d in saved_series(rows, start, step, {cid})["days"]:
-                saved_by[d["date"]][cid] = d["change"]
-
-        def held_of(key: str, cid: str | None = None) -> dict[str, Any]:
-            held = held_end.get(key)
-            if held is None:
-                return {"held_kwh": None, "expected": None}
-            mine = {k: e for k, e in held.items() if cid is None or e.get("group", k) == cid}
-            out = {"held_kwh": sum(float(e.get("kwh") or 0.0) for e in mine.values()),
-                   "expected": sum(float(e.get("expected_eur") or 0.0) for e in mine.values())}
-            if cid is None:
-                out["held_by_kind"] = _held_kwh_by_kind(held)
-            deltas = [e["delta"] for e in mine.values() if e.get("delta") is not None]
-            if cid is not None and deltas:
-                out["delta"] = sum(deltas)
-            return out
+        recent = [r for r in rows if r["slot_start"] >= start]
+        ids = sorted({c for r in recent for c in (r.get("components") or {})}
+                     | {g for r in recent for g in open_by_group(r.get("held"))})
+        settled = saved_days(rows, start, ids, self._savings._step_minutes)
         plan_days = {d["date"]: d for d in (self._planned_saving or {}).get("days", [])}
-        # What the plan adds to the saved figure per day (the outlined bars).
-        ahead_saved = self._plan_saved_days(rows)
-        ahead_by: dict[str, dict[str, float]] = defaultdict(dict)
-        for cid in {c for p in self._plan_points for c in p["components"]} | {
-                e.get("group", k) for p in self._with_held_groups(
-                    [{"held": p["held"]} for p in self._plan_points])
-                for k, e in (p["held"] or {}).items()}:
-            for key, value in self._plan_saved_days(rows, {cid}).items():
-                ahead_by[key][cid] = value
         last = max([today.isoformat(), *plan_days])
         day_ahead = await self._storage.query_planned_savings(first, date.fromisoformat(last))
         out = []
         day = first
         while day.isoformat() <= last:
             key = day.isoformat()
-            if day < today and key not in realized and key not in day_ahead:
+            if day < today and key not in settled and key not in day_ahead:
                 day += timedelta(days=1)
                 continue  # nothing was recorded that day
-            got = realized_by.get(key, {}) if day <= today else None
+            past = day <= today
+            got = settled.get(key) or {"saved": 0.0, "open": None, "components": {}}
             plan = (plan_days.get(key) or {}).get("components") if day >= today else None
             ahead = _fold_wear((day_ahead.get(key) or {}).get("components"))
-            mine = saved_by.get(key, {}) if day <= today else ahead_by.get(key, {})
-            rest = ahead_by.get(key, {}) if day == today else None
-            ids = sorted({*(got or {}), *(plan or {}), *(ahead or {}), *(mine or {}), *(rest or {})})
-            past = day <= today
+            ids_day = sorted({*(got["components"] if past else {}), *(plan or {}), *(ahead or {})})
             out.append({
                 "date": key,
-                "realized": realized.get(key, 0.0) if past else None,
+                "realized": got["saved"] if past else None,
+                "saved": got["saved"] if past else None,
+                "open": got["open"] if past else None,
                 "planned": plan_days[key]["planned"] if day >= today and key in plan_days else None,
                 "day_ahead": day_ahead[key]["planned"] if key in day_ahead else None,
-                "saved": saved.get(key, 0.0) if past else ahead_saved.get(key),
-                **({"saved_rest": ahead_saved.get(key)} if day == today else {}),
-                **(held_of(key) if past else {"held_kwh": None, "expected": None}),
                 "components": {
                     cid: {
-                        "realized": got.get(cid, 0.0) if got is not None else None,
+                        "realized": got["components"].get(cid, {}).get("saved", 0.0) if past else None,
+                        "saved": got["components"].get(cid, {}).get("saved", 0.0) if past else None,
+                        "open": got["components"].get(cid, {}).get("open") if past else None,
                         "planned": plan.get(cid, 0.0) if plan is not None else None,
                         "day_ahead": ahead.get(cid, 0.0) if ahead is not None else None,
-                        "saved": mine.get(cid, 0.0) if past else mine.get(cid),
-                        **({"saved_rest": rest.get(cid)} if rest is not None else {}),
-                        **(held_of(key, cid) if past else {"held_kwh": None, "expected": None}),
-                    } for cid in ids
+                    } for cid in ids_day
                 },
             })
             day += timedelta(days=1)
@@ -3899,13 +3739,7 @@ class Application:
         saving): both houses run over its steps, the real one as planned.
         Kept for the API; the day-ahead plan's figure for the coming day is
         stored, to hold against what that day realises."""
-        now = datetime.now(UTC)
-        try:
-            past = await self._storage.query_savings_slots(now - CAR_DEFAULT_PAST, now)
-        except Exception as exc:  # noqa: BLE001 — without past prices the plan's
-            _log.debug("Savings: no past prices: %s", exc)
-            past = []
-        self._planned_saving = self._planned_saving_of(plan, device_states, past)
+        self._planned_saving = self._planned_saving_of(plan, device_states)
         await self._publish_savings()
         if self._planned_saving is None or not day_ahead:
             return
@@ -3916,11 +3750,10 @@ class Application:
                     coming, plan.created_at, day["planned"], day["components"])
 
     def _planned_saving_of(
-        self, plan: EnergyPlan, device_states: dict[str, Any], past: Sequence[Mapping] = (),
+        self, plan: EnergyPlan, device_states: dict[str, Any],
     ) -> dict[str, Any] | None:
         """``planned_saving`` of *plan*, or None when it carries no economics.
-        *past*: the savings slots of the days before, for what charging a car
-        later costs (``car_default_value``)."""
+        A forecast of its own: nothing of it enters the saved figure."""
         flows = [f for f in plan.flows if f.load_kw is not None and f.hours and f.hours > 0
                  and f.import_price is not None]
         if not flows:
@@ -3945,18 +3778,7 @@ class Application:
         # learned driving habits) is worth what charging it later costs.
         ev_values = {g.asset_id: g.learned_value_eur_per_kwh for g in getattr(self, "_last_ev_goals", [])
                      if g.learned_value_eur_per_kwh > 0}
-        # What energy held now is expected to bring (``SavingsTracker.held``).
-        held_values = held_values_of(
-            plan, self._storage_constraints,
-            [tc.device_id for tc in getattr(self, "_threshold_constraints", [])], ev_values,
-            _car_default(past, plan.created_at, [f.import_price for f in flows]))
-        for tracker in self._savings_trackers():
-            tracker.set_held_values(**(held_values or {}))
         slots = self._savings.forecast(flows[0].timestep, steps)
-        # A car's energy ahead: what the uncontrolled car pays for it in the
-        # forecast (both accountings, from the real one's forecast).
-        for tracker in self._savings_trackers():
-            tracker.set_held_values(car_forecast=self._savings.forecast_car_values)
         step = timedelta(minutes=self._savings._step_minutes)
         self._plan_points = [
             {"slot_start": slot.start, "end": slot.start + step, "saving": slot.saving,
@@ -4175,11 +3997,7 @@ class Application:
                     row["vehicle_id"], plugged, ended, ZoneInfo)
                 sessions.append(RebuildSession(row["charger_id"], plugged, ended))
             sessions = session_goals(sessions, energy, deadlines)
-            ev_values: dict[datetime, dict[str, float]] = {}
-            goals = await self._recorded_ev_goals(sessions, begin, end, ev_values)
-            forecasts: list[tuple[datetime, datetime, list[LiveSample]]] = []
-            held_values = await self._recorded_held_values(
-                old_rows, begin, end, ev_values, sessions, forecasts)
+            goals = await self._recorded_ev_goals(sessions, begin, end)
 
             # The state the accounting had at the window's start.
             device_values: dict[str, float] = {}
@@ -4210,8 +4028,8 @@ class Application:
             slots = rebuild_slots(
                 tracker, buckets, sessions, bucket,
                 {cid: contrib.asset.max_charge_kw for cid, contrib in self._fleet.contributors.items()},
-                goals=goals, held_values=held_values, start=start_at if seeded else None,
-                checkpoints=checkpoints, forecasts=forecasts,
+                goals=goals, start=start_at if seeded else None,
+                checkpoints=checkpoints,
             )
             before = after = 0.0
             fixed = {"batteries", WEAR_COMPONENT, POWER_COMPONENT, *chargers}
@@ -4330,17 +4148,11 @@ class Application:
 
     async def _recorded_ev_goals(
         self, sessions: list[Any], begin: datetime, end: datetime,
-        ev_values: dict[datetime, dict[str, float]] | None = None,
     ) -> dict[str, list[tuple[datetime, dict[str, Any]]]]:
         """Per charger the goals the recorded plans of ``[begin, end)`` gave
         its car while it was plugged in (``rebuild_slots``' *goals*): the
         time each plan was made and the arguments of ``set_ev_goal``, as
-        live.  Plans without recorded inputs (older ones) give none.
-
-        *ev_values* is filled, per plan with recorded inputs, with what a
-        kWh charged ahead was worth to each car then (vehicle id: the
-        learned value of its charge plan, as ``_planned_saving_of`` takes
-        it live)."""
+        live.  Plans without recorded inputs (older ones) give none."""
         from ..replay.inputs import load_inputs
 
         out: dict[str, list[tuple[datetime, dict[str, Any]]]] = {}
@@ -4349,7 +4161,7 @@ class Application:
                 continue
             created = _as_utc(datetime.fromisoformat(snap["created_at"]))
             plugged = {s.charger_id for s in sessions if s.covers(created)}
-            if not plugged and ev_values is None:
+            if not plugged:
                 continue
             try:
                 blob = await self._storage.load_plan_inputs(created)
@@ -4359,78 +4171,11 @@ class Application:
             except Exception as exc:  # noqa: BLE001 — an unreadable plan gives no goal
                 _log.debug("Savings: no goals from the plan of %s: %s", snap["created_at"], exc)
                 continue
-            if ev_values is not None:
-                ev_values[created] = {g.asset_id: g.learned_value_eur_per_kwh
-                                      for g in ctx.ev_charging_goals
-                                      if g.learned_value_eur_per_kwh > 0}
             for cid in plugged:
                 goal = next((g for g in ctx.ev_charging_goals
                              if g.device_id == cid and not g.predicted), None)
                 out.setdefault(cid, []).append((created, self._ev_goal_args(goal)))
         return out
-
-    async def _recorded_held_values(
-        self, old_rows: list[dict], begin: datetime, end: datetime,
-        ev_values: Mapping[datetime, Mapping[str, float]],
-        sessions: Sequence[Any] = (),
-        forecasts: list[tuple[datetime, datetime, list[LiveSample]]] | None = None,
-    ) -> list[tuple[datetime, dict[str, Any]]]:
-        """What a held kWh was expected to bring over ``[begin, end)``
-        (``rebuild_slots``' *held_values*): from each recorded plan as live
-        (``held_values_of``; a car's value from the plan's recorded inputs,
-        *ev_values*, kept by a plan without one; for a car without one what
-        charging later cost by the prices of the days before), and before
-        the first of them, hour by hour, from the import prices of the 24
-        hours that followed (*old_rows*: the recorded slots) — what the live
-        accounting takes when a plan gives no value.
-
-        *forecasts* is filled, per plan with economics, with its time, start
-        and the steps of its forecast (``_plan_steps``; a charger is plugged
-        in where one of *sessions* covers the plan's time), which value a
-        car's energy ahead as live (``rebuild_slots``' *forecasts*)."""
-        threshold_ids = [tc.device_id for tc in self._threshold_constraints]
-        batteries = self._savings.batteries
-        out: list[tuple[datetime, dict[str, Any]]] = []
-        row_starts = [r["slot_start"] for r in old_rows]
-        for snap in await self._storage.list_plan_snapshots(begin, end):
-            created = _as_utc(datetime.fromisoformat(snap["created_at"]))
-            try:
-                plan = await self._storage.load_plan_snapshot(created)
-            except Exception as exc:  # noqa: BLE001 — an unreadable plan gives no value
-                _log.debug("Savings: no values from the plan of %s: %s", snap["created_at"], exc)
-                continue
-            values = held_values_of(
-                plan, batteries, threshold_ids, ev_values.get(created, {}),
-                _car_default(old_rows, created, [f.import_price for f in plan.flows
-                                                 if f.import_price is not None], row_starts),
-            ) if plan is not None else None
-            if values is None:
-                continue
-            out.append((created, values))
-            if forecasts is not None:
-                plugged = {cid: any(s.charger_id == cid and s.covers(created) for s in sessions)
-                           for cid in self._fleet.contributors}
-                start, steps = self._plan_steps(plan, plugged)
-                if start is not None:
-                    forecasts.append((created, start, steps))
-        first = out[0][0] if out else end
-        hours = self._savings._step_minutes / 60.0
-        priced = [(r["slot_start"], r["import_price"]) for r in old_rows
-                  if r.get("import_price") is not None]
-        starts = [at for at, _price in priced]
-        fallback: list[tuple[datetime, dict[str, Any]]] = []
-        at = begin
-        while at < first:
-            ahead = [(price, hours) for _at, price in priced[
-                bisect.bisect_left(starts, at):bisect.bisect_left(starts, at + timedelta(hours=24))]]
-            values = fallback_held_values(ahead, ahead, batteries, threshold_ids)
-            car = _car_default(old_rows, at, [price for price, _h in ahead], row_starts)
-            if car is not None:
-                values["cars"] = {CAR_DEFAULT: car}
-            if values:
-                fallback.append((at, values))
-            at += timedelta(hours=1)
-        return fallback + out
 
     def _session_deadline(
         self, vehicle_id: str | None, plugged: datetime, ended: datetime | None, zone: Any,
@@ -5619,10 +5364,11 @@ class Application:
             length).  Also the energy still stored in both houses and the
             all-time totals.  All values in €.
 
-            ``totals.saved``: the booked saving (``real``) plus the change of
-            what the energy held for later is expected to bring;
-            ``totals.expected`` / ``held_kwh``: that held at the end.
-            ``figures``: the saved figure of today, the last 3 and 7 days."""
+            ``totals.saved``: the settled saving (``real``: neutral holding,
+            completed comparisons only); ``totals.open`` / ``open_by_kind``:
+            what one house paid ahead of the other and is not booked yet, at
+            the end (never part of the saved figure).  ``figures``: the
+            saved figure of today, the last 3 and 7 days."""
             end = datetime.now(timezone.utc)
             if days is not None:
                 days = max(1, min(days, 3660))
@@ -5649,8 +5395,8 @@ class Application:
                 "end": end.isoformat(),
                 "bucket": bucket,
                 "totals": {**_savings_totals(rows), "saved": window["saved"],
-                           "expected": held_expected(held_now),
-                           "held_kwh": _held_kwh_by_kind(held_now)},
+                           "open": open_total(held_now),
+                           "open_by_kind": open_by_kind(held_now)},
                 "figures": self._saved_figures(all_rows, end),
                 "buckets": [
                     {"start": b.isoformat(), **_savings_totals([all_rows[i] for i in idx])}

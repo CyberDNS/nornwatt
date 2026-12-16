@@ -367,10 +367,12 @@ def _battery_c() -> StorageConstraints:
     )
 
 
-def _saving(mirrored: bool) -> float:
+def _saving(mirrored: bool, neutral: bool = True) -> tuple[float, list]:
     """House load 1 kW, no PV.  The battery charges 1 kW for 2 min, then
-    discharges 1 kW for 2 min (the self-test)."""
+    discharges 1 kW for 2 min (the self-test).  *neutral*: with neutral
+    holding (False: plain accounting)."""
     tracker = SavingsTracker([_battery_c()], step_minutes=15)
+    tracker.neutral = neutral
     stored = 5.0
     slots = []
     flows = [0.0] + [1.0] * 24 + [-1.0] * 24 + [0.0] * 132
@@ -390,9 +392,13 @@ def test_a_mirrored_self_test_is_neither_saving_nor_loss() -> None:
     saving, slots = _saving(mirrored=True)
     assert saving == pytest.approx(0.0, abs=1e-6)
     assert slots[0].mirrored_kwh["bat"] == pytest.approx(0.0667, abs=0.002)
-    # Without the mirror, the uncontrolled battery covers the load and the
-    # test looks like a loss.
-    assert _saving(mirrored=False)[0] < -0.001
+    assert sum(s.held["batteries"]["open_eur"] for s in slots[-1:]) == pytest.approx(0.0, abs=1e-6)
+    # Without the mirror, the uncontrolled battery covers the load while the
+    # real one holds: the real house paid first, so the difference is open
+    # money of the batteries, not booked; plain accounting books it as a loss.
+    _booked, unmirrored = _saving(mirrored=False)
+    assert unmirrored[-1].held["batteries"]["open_eur"] > 0.001
+    assert _saving(mirrored=False, neutral=False)[0] < -0.001
 
 
 # ── storage and restart ──────────────────────────────────────────────────────

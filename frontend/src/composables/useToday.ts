@@ -55,6 +55,9 @@ export function useToday(_status: Ref<Status | null>) {
   const cost = ref<number | null>(null)
   /** The saved figure of today, the last 3 and the last 7 days. */
   const savings = ref<SavingWindow[]>([])
+  /** The money held for later now (€): paid by one house before the other,
+   *  not in the saved figures; null before the first figures. */
+  const open = ref<number | null>(null)
   const controllable = ref<any[]>([])
   const loaded = ref(false)
   let timer: ReturnType<typeof setInterval> | undefined
@@ -79,6 +82,9 @@ export function useToday(_status: Ref<Status | null>) {
     savings.value = week.status === 'fulfilled' && week.value?.figures?.length
       ? savingWindows(week.value.figures)
       : []
+    open.value = week.status === 'fulfilled'
+      ? week.value?.figures?.find((f: { days: number }) => f.days === 1)?.open ?? null
+      : null
   }
 
   async function refresh() {
@@ -101,5 +107,5 @@ export function useToday(_status: Ref<Status | null>) {
     return own + e.imported > 0.05 ? own / (own + e.imported) : null
   })
 
-  return { energy, tariffs, cost, savings, selfSufficiency, controllable, loaded, refresh }
+  return { energy, tariffs, cost, savings, open, selfSufficiency, controllable, loaded, refresh }
 }

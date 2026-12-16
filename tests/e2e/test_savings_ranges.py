@@ -53,12 +53,14 @@ def _now() -> datetime:
 
 
 def _figure(days: int, saved: float, by_group: dict) -> dict:
-    return {"days": days, "start": _now().isoformat(), "saved": saved, "booked": saved - 0.3,
-            "expected_change": 0.3, "expected": 0.9,
-            "held_kwh": {"batteries": 2.0, "car": 1.5, "device": 0.6},
-            "held_by_group": {"batteries": {"kwh": 2.0, "expected": 0.5},
-                              "cp": {"kwh": 1.5, "expected": 0.3},
-                              "aq": {"kwh": 0.6, "expected": 0.1, "delta": 0.8}},
+    since = (_now() - timedelta(hours=2)).isoformat()
+    return {"days": days, "start": _now().isoformat(), "saved": saved, "open": 0.77,
+            "open_by_kind": {"batteries": 0.5, "car": 0.3, "device": -0.03},
+            "held_by_group": {"batteries": {"kind": "batteries", "eur": 0.5, "kwh": 2.0, "cost_eur": 0.5,
+                                            "since": since},
+                              "cp": {"kind": "car", "eur": 0.3, "kwh": 1.5, "cost_eur": 0.3, "since": since},
+                              "aq": {"kind": "device", "eur": -0.03, "kwh": -0.6, "cost_eur": -0.03,
+                                     "delta": 0.8, "since": since}},
             "by_group": by_group}
 
 
@@ -104,19 +106,17 @@ def _savings(hours: float = 168, n_slots: int = 0) -> dict:
         # Yesterday is over, today is half realized and half planned, tomorrow is planned.
         "days": [
             {"date": day(-1), "realized": 0.31, "planned": None, "day_ahead": 0.40,
-             "saved": 0.45, "held_kwh": 1.0, "expected": 0.20, "held_by_kind": {"batteries": 1.0},
+             "saved": 0.31, "open": 0.20,
              "components": {"batteries": {"realized": 0.21, "planned": None, "day_ahead": 0.33,
-                                          "saved": 0.35, "held_kwh": 1.0, "expected": 0.20}}},
+                                          "saved": 0.21, "open": 0.20}}},
             {"date": day(0), "realized": 0.12, "planned": 0.25, "day_ahead": 0.30,
-             "saved": 0.62, "saved_rest": 0.21, "held_kwh": 4.1, "expected": 0.90,
-             "held_by_kind": {"batteries": 4.6, "car": -0.5, "device": 0.02},
+             "saved": 0.12, "open": 0.77,
              "components": {"batteries": {"realized": 0.08, "planned": 0.19, "day_ahead": 0.24,
-                                          "saved": 0.42, "held_kwh": 2.0, "expected": 0.50},
+                                          "saved": 0.08, "open": 0.50},
                             "aq": {"realized": 0.0, "planned": 0.0, "day_ahead": 0.0,
-                                   "saved": 0.11, "held_kwh": 0.6, "expected": 0.10,
-                                   "delta": 0.8}}},
+                                   "saved": 0.0, "open": -0.03}}},
             {"date": day(1), "realized": None, "planned": 0.55, "day_ahead": None,
-             "saved": 0.37, "held_kwh": None, "expected": None, "components": {}},
+             "saved": None, "open": None, "components": {}},
         ],
         "planned": {"created_at": now.isoformat(), "total": 0.80, "stored_at_end": 0.10,
                     "days": [{"date": day(0), "planned": 0.25, "components": {}},
@@ -128,26 +128,29 @@ def _savings(hours: float = 168, n_slots: int = 0) -> dict:
 
 def _timeline(days: int, n_slots: int) -> dict:
     """A /api/savings/timeline response: *n_slots* recent 15-minute steps
-    (no more than the window holds) and a day of plan."""
+    (no more than the window holds) and a day of the plan's prices."""
     now = _now()
     n = max(1, min(n_slots, days * 96))
     t = [(now - timedelta(minutes=15 * (n - 1 - i))).isoformat() for i in range(n)]
     saved = [0.02 * i - 0.5 + 0.3 * ((i % 9) - 4) / 4 for i in range(n)]
     plan_t = [(now + timedelta(minutes=15 * (i + 1))).isoformat() for i in range(96)]
-    plan_saved = [saved[-1] + 0.01 * (i + 1) for i in range(96)]
+    since = (now - timedelta(hours=2)).isoformat()
     series = lambda sid, label, base, unit=None: {
         "id": sid, "label": label, "unit": unit,
+        "eur": [round(0.25 * base + 0.002 * (i % 30), 4) for i in range(n)],
         "kwh": [base + 0.01 * (i % 30) for i in range(n)],
-        "plan_kwh": [base * (1 - i / 96) for i in range(96)],
-        "delta": [0.8] * n if unit else None, "plan_delta": [0.5] * 96 if unit else None,
+        "cost": [round(0.25 * base, 4)] * n, "since": [since] * n,
+        **({"delta": [0.8] * n} if unit else {}),
     }
+    lane = lambda kind, items: {"kind": kind, "series": items,
+                                "eur": [round(sum(x["eur"][i] for x in items), 4) for i in range(n)]}
     return {
         "groups": GROUPS, "t": t, "saved": saved, "price": [0.30 + 0.05 * (i % 4) for i in range(n)],
-        "plan": {"t": plan_t, "saved": plan_saved, "price": [0.28] * 96},
+        "plan": {"t": plan_t, "price": [0.28] * 96},
         "lanes": [
-            {"kind": "batteries", "series": [series("batteries", "Batteries", 2.0)]},
-            {"kind": "car", "series": [series("cp", "Family car", 1.5), series("cp2", "Runabout", -0.4)]},
-            {"kind": "device", "series": [series("aq", "Aquarium", 0.6, "°C")]},
+            lane("batteries", [series("batteries", "Batteries", 2.0)]),
+            lane("car", [series("cp", "Family car", 1.5), series("cp2", "Runabout", -0.4)]),
+            lane("device", [series("aq", "Aquarium", -0.6, "°C")]),
         ],
         "figures": FIGURES,
     }
@@ -237,15 +240,16 @@ def test_switching_ranges_is_fast_and_draws_the_timeline(server, page) -> None:
 @pytest.mark.parametrize("server", [288], indirect=True, ids=["three_days"])
 def test_the_figures_and_the_lanes(server, page) -> None:
     """No sentence above the timeline, which comes first; today / 3 / 7 days
-    next to the groups; one lane per kind with its explanation, the price
-    below; no stored-at-end text."""
+    next to the groups and the money held for later beside them, never in
+    them; one lane per kind in € with its explanation, the price below; no
+    stored-at-end text."""
     expect = sync_api.expect
     page.goto(f"{server}/#/savings")
     # The timeline shows the same: no sentence, no cause line, no held line.
     expect(page.get_by_test_id("savings-timeline")).to_be_visible()
     for gone in ("savings-sentence", "savings-cause"):
         expect(page.get_by_test_id(gone)).to_have_count(0)
-    assert "Held for later" not in page.get_by_test_id("savings-summary").inner_text()
+    expect(page.get_by_test_id("savings-open")).to_contain_text("Held for later, not counted yet: +0.77 €")
     expect(page.get_by_test_id("savings-figure-1d")).to_contain_text("0.04 €")
     assert "about even" not in page.locator("body").inner_text()
     expect(page.get_by_test_id("savings-figure-3d")).to_contain_text("−1.30")
@@ -261,10 +265,12 @@ def test_the_figures_and_the_lanes(server, page) -> None:
     lane.get_by_test_id("info-hint").click()
     expect(page.get_by_text("Below zero: the car is behind").first).to_be_visible()
     page.keyboard.press("Escape")
-    # The value of each lane at now is on the chart; for the one heating or
-    # cooling device also in its own unit.
-    expect(timeline.locator(".annotation-text", has_text="kWh")).to_have_count(3)
-    expect(timeline.locator(".annotation-text", has_text="+0.8 °C")).to_have_count(1)
+    # The money open in each lane at now is on the chart, in € (the saved
+    # figure is the fourth); no kWh there, no forecast of the lanes or the line.
+    expect(timeline.locator(".annotation-text", has_text="€")).to_have_count(4)
+    expect(timeline.locator(".annotation-text", has_text="kWh")).to_have_count(0)
+    names = page.evaluate("() => document.querySelector('.js-plotly-plot').data.map(t => t.name)")
+    assert not any("plan" in n for n in names), names
 
     body = page.locator("body").inner_text()
     assert "pending" not in body.lower()
@@ -274,16 +280,19 @@ def test_the_figures_and_the_lanes(server, page) -> None:
 
 
 @pytest.mark.parametrize("server", [288], indirect=True, ids=["three_days"])
-def test_groups_saved_held_and_expected(server, page) -> None:
-    """Where it comes from: saved, held for later, expected per group."""
+def test_groups_saved_and_held_for_later(server, page) -> None:
+    """Where it comes from: saved, and the money held for later with its
+    kWh, a device's own difference and since when, per group."""
     page.goto(f"{server}/#/savings")
     breakdown = page.get_by_test_id("savings-breakdown")
     breakdown.wait_for()
     batteries = breakdown.get_by_test_id("savings-group-batteries").inner_text()
-    assert "+2.50" in batteries and "2.00 kWh" in batteries and "0.50" in batteries
+    assert "+2.50" in batteries and "2.00 kWh" in batteries and "0.50" in batteries and "since" in batteries
     assert "of which wear" in batteries and "0.02" in batteries
     aquarium = breakdown.get_by_test_id("savings-group-aq").inner_text()
-    assert "0.10 €" in aquarium and "about even" not in aquarium and "0.60 kWh" in aquarium and "+0.8 °C" in aquarium
+    assert "0.10 €" in aquarium and "about even" not in aquarium and "−0.03 €" in aquarium
+    assert "0.60 kWh" in aquarium and "+0.8 °C" in aquarium
+    assert "Expected" not in breakdown.inner_text()
 
     # No table per day: the timeline's bars show the days.
     assert page.get_by_test_id("savings-days").count() == 0
@@ -400,7 +409,7 @@ def test_on_a_phone_titles_and_labels_keep_clear_of_each_other(server, phone) ->
     titles = _boxes(timeline.locator(".lane-title-text"))
     assert len(titles) == 6          # saved, its change as bars, three kinds, the price
     sync_api.expect(timeline.get_by_test_id("savings-lane-change")).to_contain_text("Change per")
-    # Every bar, booked or planned, is in that lane; the saved lane has the line alone.
+    # Every bar is in that lane; the saved lane has the line alone.
     assert timeline.locator(".subplot.xy .barlayer .point").count() == 0
     assert timeline.locator(".subplot.xy2 .barlayer .point").count() > 3
     chart = timeline.locator(".savings-timeline-chart").bounding_box()
@@ -416,6 +425,7 @@ def test_on_a_phone_titles_and_labels_keep_clear_of_each_other(server, phone) ->
     for label in labels:
         assert label["x"] >= plot["x"] and label["x"] + label["width"] <= plot["x"] + plot["width"], label
 
+    # A line per car, named with its colour.
     legend = timeline.get_by_test_id("savings-car-legend")
     sync_api.expect(legend).to_be_visible()
     assert legend.locator(".lane-legend-item").all_inner_texts() == ["Family car", "Runabout"]
@@ -444,11 +454,27 @@ def test_on_a_phone_a_tap_reads_a_rounded_value_on_an_opaque_label(server, phone
     assert hover.count() == 1                            # the nearest point, not a list of all lanes
     text = hover.first.text_content()
     import re
-    assert re.fullmatch(r"Batteries [+−]\d+\.\d kWh", text), text
+    assert re.fullmatch(r"Batteries \d+\.\d\d € paid ahead( without Nornwatt)? · [+−]\d+\.\d kWh · since .+", text), text
     assert not re.search(r"\d\.\d{3,}", text), text     # nothing with three decimals or more
     fill = hover.first.locator("path").first.evaluate(
         "e => [getComputedStyle(e).fill, getComputedStyle(e).fillOpacity]")
     assert fill[0] in ("rgb(255, 255, 255)", "rgb(31, 36, 48)") and float(fill[1]) == 1.0, fill
+
+    # Opaque too on a car's line (in front of the lane's total area) and on a
+    # change bar (drawn half transparent).
+    for nth, words in ((3, r"Family car|Runabout"), (1, r"this (day|hour)")):
+        lane = timeline.locator(".nsewdrag").nth(nth)
+        lane.evaluate("e => e.scrollIntoView({block: 'center'})")
+        box = lane.bounding_box()
+        for fx, fy in ((0.62, 0.35), (0.62, 0.75), (0.4, 0.6), (0.62, 0.55)):
+            page.touchscreen.tap(box["x"] + box["width"] * fx, box["y"] + box["height"] * fy)
+            page.wait_for_timeout(150)
+            if hover.count() and re.search(words, hover.first.text_content() or ""):
+                break
+        assert re.search(words, hover.first.text_content()), hover.first.text_content()
+        fill = hover.first.locator("path").first.evaluate(
+            "e => [getComputedStyle(e).fill, getComputedStyle(e).fillOpacity, getComputedStyle(e).opacity]")
+        assert fill[0] in ("rgb(255, 255, 255)", "rgb(31, 36, 48)") and float(fill[1]) == 1.0 == float(fill[2]), fill
     assert page.errors == []
 
 

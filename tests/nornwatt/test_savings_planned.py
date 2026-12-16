@@ -216,17 +216,12 @@ async def test_planned_saving_of_a_plan_and_the_day_ahead_record(tmp_path: Path)
 
         days = await app._savings_days([], T0)
         row = next(d for d in days if d["date"] == today.isoformat())
-        # The rest of today as the plan's bars show it: the forecast saving
-        # and the change of what is held over the plan's steps.
-        first, last = (p["held"]["batteries"]["expected_eur"] for p in app._plan_points)
-        rest = 0.20 + last - first + first
-        assert row == {"date": today.isoformat(), "realized": 0.0,
+        # The plan's forecast is 'planned' only: nothing of it in 'saved'.
+        assert row == {"date": today.isoformat(), "realized": 0.0, "saved": 0.0, "open": None,
                        "planned": pytest.approx(0.20), "day_ahead": pytest.approx(0.20),
-                       "saved": 0.0, "saved_rest": pytest.approx(rest), "held_kwh": None, "expected": None,
-                       "components": {"batteries": {"realized": 0.0, "planned": pytest.approx(0.20),
-                                                    "day_ahead": pytest.approx(0.20), "saved": 0.0,
-                                                    "saved_rest": pytest.approx(rest),
-                                                    "held_kwh": None, "expected": None}}}
+                       "components": {"batteries": {"realized": 0.0, "saved": 0.0, "open": None,
+                                                    "planned": pytest.approx(0.20),
+                                                    "day_ahead": pytest.approx(0.20)}}}
         # Days before without any record are left out.
         assert [d["date"] for d in days] == [today.isoformat()]
     finally:
@@ -253,19 +248,18 @@ async def test_savings_days_per_component(tmp_path: Path) -> None:
         past = days[yesterday.isoformat()]
         assert past["realized"] == pytest.approx(0.4)
         assert past["day_ahead"] == pytest.approx(0.5)
-        none = {"held_kwh": None, "expected": None}
         assert past["components"] == {
             "batteries": {"realized": pytest.approx(0.3), "planned": None, "day_ahead": None,
-                          "saved": pytest.approx(0.3), **none},
+                          "saved": pytest.approx(0.3), "open": 0.0},
             "car": {"realized": pytest.approx(0.1), "planned": None, "day_ahead": None,
-                    "saved": pytest.approx(0.1), **none},
+                    "saved": pytest.approx(0.1), "open": 0.0},
         }
         now = days[today.isoformat()]
         assert now["components"] == {
             "batteries": {"realized": 0.0, "planned": pytest.approx(0.20), "day_ahead": None,
-                          "saved": 0.0, "saved_rest": pytest.approx(now["saved_rest"]), **none},
+                          "saved": 0.0, "open": 0.0},
             "car": {"realized": pytest.approx(0.05), "planned": 0.0, "day_ahead": None,
-                    "saved": pytest.approx(0.05), "saved_rest": None, **none},
+                    "saved": pytest.approx(0.05), "open": 0.0},
         }
     finally:
         await app._storage.stop()
@@ -276,28 +270,5 @@ async def test_a_plan_without_economics_has_no_planned_saving(tmp_path: Path) ->
     try:
         await app._update_planned_saving(EnergyPlan(created_at=T0), {}, day_ahead=False)
         assert app._planned_saving is None
-    finally:
-        await app._storage.stop()
-
-
-async def test_a_plan_values_the_cars_energy_ahead_from_its_forecast_in_both_accountings(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """What the plan's forecast expects of each car's energy ahead is given
-    to the accounting and to the projected one (observe mode) alike."""
-    app = await _app(tmp_path)
-    try:
-        app._projected_savings = _tracker(stored=2.0)
-        forecast = app._savings.forecast
-
-        def with_car(start: datetime, steps: list[LiveSample]):
-            slots = forecast(start, steps)
-            app._savings.forecast_car_values = {"ev1": 0.31}
-            return slots
-
-        monkeypatch.setattr(app._savings, "forecast", with_car)
-        await app._update_planned_saving(_plan(), {}, day_ahead=False)
-        for tracker in (app._savings, app._projected_savings):
-            assert tracker.state.held_values["car_forecast"] == {"ev1": 0.31}
     finally:
         await app._storage.stop()

@@ -67,8 +67,9 @@ SECTIONS: tuple[Section, ...] = (
                               "slot, and what each plan was made from (prices, forecasts, limits)."),
     Section("execution", "Execution", "Per slot and device: planned power, setpoint sent and "
                                       "measured power."),
-    Section("savings", "Savings", "Savings slots of the time window with all cost components and "
-                                  "the energy held for later, and the savings timeline."),
+    Section("savings", "Savings", "Savings slots of the time window with all cost components, the "
+                                  "energy held for later and its open money, and the savings "
+                                  "timeline."),
     Section("logs", "Log", "Log lines of the time window."),
     Section("scenario", "Replay scenario", "Measured power and state of charge per device and the "
                                            "day-ahead prices and PV forecast, to replay the window."),
