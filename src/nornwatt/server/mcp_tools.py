@@ -32,6 +32,8 @@ Good starting points:
   with a reason per device and slot (why it charges, discharges or holds).
 - get_savings / get_savings_slots: savings against a simulated uncontrolled
   house, per rolling window or per accounting slot with all cost components.
+  Each comparison profile (get_savings_profiles) is an uncontrolled house of
+  its own with its own slots; default: the profile the UI starts with.
 - get_history: measured power/SoC per 5 minutes (kept ~2 weeks) or per hour
   (kept for good), and the battery-ledger history (kept ~8 days).
 - get_alerts: what is wrong right now and was in the last days: devices
@@ -44,7 +46,9 @@ Good starting points:
 Savings: saving = uncontrolled cost - real cost. Both houses run on the same
 measured load, PV and prices; the uncontrolled one is the same devices without
 optimisation, each on its own logic (its baseline behaviour, a setting per
-device; get_savings 'groups' names it): batteries store PV surplus and cover
+device in the comparison profile; get_savings 'groups' names it; a profile
+can leave out the PV, whose value is then its 'pv' component, or a battery):
+batteries store PV surplus and cover
 the load at the meter they regulate on (one at the grid connection also feeds
 a heat pump on its own tariff), a car charges as its charger would (by default
 at once when plugged in) and reaches its charge plan's target by its time at
@@ -158,6 +162,7 @@ def build_mcp_server(api: FastAPI) -> MCPServer:
     @mcp.tool(annotations=_READ_ONLY)
     async def get_savings(
         hours: float = 720.0, bucket: str | None = None, days: int | None = None,
+        profile: int | None = None,
     ) -> dict[str, Any]:
         """Savings over the last *days* local calendar days (today included;
         what the UI shows) or else the rolling window of the last *hours*:
@@ -171,18 +176,34 @@ def build_mcp_server(api: FastAPI) -> MCPServer:
         since). 'days': saved and open (at the day's end) per local day for
         the last week, and 'planned' for today and the days the plan reaches.
         'planned': the active plan's expected saving in detail (a forecast,
-        never part of a total)."""
-        return await get("/api/savings", hours=hours, bucket=bucket, days=days)
+        never part of a total). *profile*: id of the comparison profile
+        (get_savings_profiles; default: the default one); 'since': its first
+        recorded slot, nothing before."""
+        return await get("/api/savings", hours=hours, bucket=bucket, days=days, profile=profile)
 
     @mcp.tool(annotations=_READ_ONLY)
-    async def get_savings_slots(start: str, end: str | None = None) -> dict[str, Any]:
+    async def get_savings_slots(
+        start: str, end: str | None = None, profile: int | None = None,
+    ) -> dict[str, Any]:
         """Per accounting slot in [start, end) (max 31 days): ledger-based
         cost of the real and the uncontrolled house, both plain grid bills,
         the settled saving and the part booked for cars, and 'held': what the
         real house held beyond the uncontrolled one at the slot's end and the
         money open for it. Use it to find *when* savings were made or
-        lost."""
-        return await get("/api/savings/slots", start=start, end=end)
+        lost. *profile*: as for get_savings."""
+        return await get("/api/savings/slots", start=start, end=end, profile=profile)
+
+    @mcp.tool(annotations=_READ_ONLY)
+    async def get_savings_profiles() -> dict[str, Any]:
+        """The comparison profiles: each an uncontrolled house the real one is
+        compared with ('kind': 'builtin' levels from no PV and no battery up,
+        or 'user'), what every device does in it ('devices'; 'added': the
+        device came after the profile and runs with its default), its Home
+        Assistant entities and since when it has data ('since'; 'pending':
+        being filled from the history). A built-in that is the same house as
+        a user profile is not listed (still recorded). 'default': the profile
+        used when none is given."""
+        return await get("/api/savings/profiles")
 
     @mcp.tool(annotations=_READ_ONLY)
     async def get_history(

@@ -263,7 +263,7 @@ async def _app(tmp_path: Path):
     app._ledger.initialise("bat", 5.0, 0.20)
     app._pv_opportunity_price = 0.08
     app._mqtt_publisher = None
-    app._planned_saving = None
+    app._planned_savings = {}
     app._dry_run_log_gate = ChangeGate()
     app._tariff_price_cache = (float("inf"), {"household": 0.40, "heatpump": 0.18})
     app._savings = SavingsTracker([sma], step_minutes=60)
@@ -755,3 +755,96 @@ def test_what_a_car_carried_and_lost_at_a_recompute_is_booked_at_its_next_sessio
     assert corr.uncontrolled_ev_kwh == pytest.approx(10.0)
     assert corr.uncontrolled_cost == pytest.approx(10.0 * 0.25)
     assert corr.real_cost == pytest.approx(2.0)
+
+
+async def test_a_new_profile_is_filled_from_the_history(tmp_path: Path) -> None:
+    """The scenario above for a new profile without the battery: its slots
+    are filled from the history, the inputs the history lacks (prices as
+    booked, the cooler's part) come from profile 1, whose rows stay."""
+    app = await _app(tmp_path)
+    db = app._storage
+    try:
+        app._optimizer = SimpleNamespace(_step_min=60)
+        now = T0 + timedelta(hours=2, minutes=7)
+        t = T0
+        while t < now:
+            for device_id, power, soc in (("grid", 2000.0, None), ("hp", 2000.0, None), ("bat", 0.0, 50.0)):
+                await db.write(Measurement(device_id=device_id, timestamp=t, power_w=power, soc_pct=soc))
+            t += timedelta(seconds=30)
+        for hour in range(2):
+            await db.save_savings_slot(SavingsSlot(
+                start=T0 + timedelta(hours=hour), hours=1.0, real_cost=0.36,
+                uncontrolled_cost=0.41, price_hours=0.40, components={"batteries": 0.0, "cooler": 0.05}))
+        await app._setup_profiles()
+        app._savings.state.baseline = BASELINE_VERSION
+        made = await app.create_profile("No battery", "no_battery", {"batteries": {"bat": False}})
+        pid = made["id"]
+        assert app._profile_trackers[pid].state.baseline == 0
+        before = await db.query_savings_slots(T0 - timedelta(days=1), now)
+
+        await app._rebuild_savings(now, pid)
+
+        rows = await db.query_savings_slots(T0 - timedelta(days=1), now, profile=pid)
+        assert [r["slot_start"] for r in rows] == [T0, T0 + timedelta(hours=1)]
+        for row in rows:
+            assert row["uncontrolled_battery_kwh"] == pytest.approx(0.0)
+            assert row["components"]["batteries"] == pytest.approx(0.0, abs=1e-6)
+            assert row["components"]["cooler"] == pytest.approx(0.05)
+            assert row["import_price"] == pytest.approx(0.40)
+            assert "batteries" not in row["held"]
+        assert app._profile_trackers[pid].state.baseline == BASELINE_VERSION
+        assert await db.query_savings_slots(T0 - timedelta(days=1), now) == before
+    finally:
+        await db.stop()
+
+
+async def test_a_builtin_like_a_user_profile_is_recorded_but_not_listed(tmp_path: Path) -> None:
+    """Profile 1 as it is on most installations is the level "PV + battery":
+    that level is left out of the list but keeps its tracker; it is listed
+    again once no user profile is like it."""
+    app = await _app(tmp_path)
+    try:
+        app._optimizer = SimpleNamespace(_step_min=60)
+        await app._setup_profiles()
+        by_key = {p.key: pid for pid, p in app._profiles.items()}
+        listed = {p["id"] for p in (await app._profiles_json())["profiles"]}
+        twin = by_key["pv_battery"]
+        assert twin not in listed and twin in app._profile_trackers
+        assert set(app._profiles) - listed == {twin}
+        # Profile 1 without the battery: now the other level is its twin.
+        app._profiles[1].settings = {"batteries": {"bat": False}}
+        listed = {p["id"] for p in (await app._profiles_json())["profiles"]}
+        assert twin in listed and set(app._profiles) - listed == {by_key["without_pv_and_battery"]}
+    finally:
+        await app._storage.stop()
+
+
+async def test_past_prices_stay_when_profile_one_is_deleted(tmp_path: Path) -> None:
+    """The booked import prices the timelines and the forecast check read are
+    the same in every profile: deleting user profile 1 does not take them
+    along, also while the next profile of one's own is still being filled."""
+    from nornwatt.server.forecast_accuracy import _actuals
+    from nornwatt.server.timeline import booked_slots
+
+    app = await _app(tmp_path)
+    db = app._storage
+    try:
+        app._optimizer = SimpleNamespace(_step_min=60)
+        app._mqtt_publisher = None
+        app._registry.by_category = lambda _category: []
+        app._registry.all = list
+        await app._setup_profiles()
+        for tracker in app._profile_trackers.values():
+            tracker.state.baseline = BASELINE_VERSION
+        for pid in app._profiles:
+            await db.save_savings_slot(SavingsSlot(
+                start=T0, hours=1.0, real_cost=0.31, uncontrolled_cost=0.31, price_hours=0.31,
+                components={}), profile=pid)
+        made = await app.create_profile("Mine", "mine", {})
+        await app.delete_profile(1)
+        assert app._primary_profile() == made["id"]   # pending: nothing of its own yet
+        end = T0 + timedelta(hours=1)
+        assert [r["import_price"] for r in await booked_slots(app, T0, end)] == [pytest.approx(0.31)]
+        assert (await _actuals(app, T0, end))["price"] == {T0: pytest.approx(0.31)}
+    finally:
+        await db.stop()

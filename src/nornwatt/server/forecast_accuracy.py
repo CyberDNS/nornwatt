@@ -16,7 +16,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from ..core.forecast_archive import compare, day_hours, local_midnight
-from .timeline import _HOUR, _RECENT, _floor, _hour_rows, _measured
+from .timeline import _HOUR, _RECENT, _floor, _hour_rows, _measured, booked_slots
 
 _log = logging.getLogger(__name__)
 
@@ -55,7 +55,7 @@ async def _actuals(app: Any, begin: datetime, end: datetime) -> dict[str, dict[d
     """Per metric the real value per complete hour in ``[begin, end)``."""
     price: dict[datetime, list[float]] = defaultdict(lambda: [0.0, 0.0])
     step = timedelta(minutes=getattr(getattr(app, "_savings", None), "_step_minutes", 15) or 15)
-    for s in await app._storage.query_savings_slots(begin, end):
+    for s in await booked_slots(app, begin, end):
         p = s.get("import_price")
         if p is None:
             continue

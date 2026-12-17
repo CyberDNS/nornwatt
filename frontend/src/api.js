@@ -1,3 +1,5 @@
+import { profileQuery } from './lib/savingsProfile'
+
 // The app root, so API calls work both directly (http://host:8088/) and behind
 // Home Assistant ingress (https://ha-host/api/hassio_ingress/<token>/): the page
 // itself is served at the root, so its own URL without file, query and hash is it.
@@ -54,13 +56,21 @@ export const fetchLearned  = ({ summary = false, deviceId = null } = {}) => {
 }
 // How well the forecasts the planner used worked, over the last *days* days.
 export const fetchForecastAccuracy = (days) => call(`/api/forecast/accuracy?days=${days}`)
+// The savings calls below are of the comparison profile chosen in this
+// browser (lib/savingsProfile), the default one when none is.
+const _profile = () => (profileQuery() ? `&${profileQuery()}` : '')
+// Of the default profile: what `projected` (observe mode) is compared with.
 export const fetchSavings  = (hours)      => call(`/api/savings?hours=${hours}`)
 // The last *days* local calendar days, today included.
-export const fetchSavingsDays = (days)   => call(`/api/savings?days=${days}`)
+export const fetchSavingsDays = (days)   => call(`/api/savings?days=${days}${_profile()}`)
 // The savings timeline (server: _savings_timeline); *groups*: ids, or all.
 /** @param {number} days @param {string[] | null} [groups] */
 export const fetchSavingsTimeline = (days, groups = null) =>
-  call(`/api/savings/timeline?days=${days}${groups ? `&groups=${encodeURIComponent(groups.join(','))}` : ''}`)
+  call(`/api/savings/timeline?days=${days}${groups ? `&groups=${encodeURIComponent(groups.join(','))}` : ''}${_profile()}`)
+// The comparison profiles; creating one, deleting one (a user profile).
+export const fetchSavingsProfiles = () => call('/api/savings/profiles')
+export const createSavingsProfile = (body) => call('/api/savings/profiles', _json('POST', body))
+export const deleteSavingsProfile = (id) => call(`/api/savings/profiles/${id}`, { method: 'DELETE' })
 export const refitLearned  = (id)         => call(`/api/learned/${encodeURIComponent(id)}/refit`, { method: 'POST' })
 // Past data from Home Assistant (core/history_import).
 export const fetchHistoryImport  = (id) => call(`/api/history/import/${encodeURIComponent(id)}`)
@@ -155,7 +165,8 @@ export const saveConfigText = (text, revision) =>
 // Small and cheap: whether config.yaml on disk differs from what is running.
 export const fetchConfigState = () => call('/api/config/state')
 // Savings slots since `start` (a Date), with their totals.
-export const fetchSavingsSince = (start) => call(`/api/savings/slots?start=${encodeURIComponent(start.toISOString())}`)
+export const fetchSavingsSince = (start) =>
+  call(`/api/savings/slots?start=${encodeURIComponent(start.toISOString())}${_profile()}`)
 
 // Support page (server/support_api.py): sections, defaults and the issue form.
 export const fetchSupport = () => call('/api/support')

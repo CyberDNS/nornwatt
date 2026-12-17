@@ -904,7 +904,7 @@ class TestServerWiring:
         app._dry_run_log_gate = ChangeGate()
         app._tariff_price_cache = (float("inf"), {"household": 0.30, "heatpump": 0.18})
         app._savings = SavingsTracker([BAT], step_minutes=15)
-        app._planned_saving = None
+        app._planned_savings = {}
         app._plan_points = []
         app._storage = SqliteStorageBackend(tmp_path / "h.db")
         await app._storage.start()
@@ -996,7 +996,7 @@ class TestServerWiring:
             assert day["groups"] == [{
                 "id": "batteries", "kind": "batteries", "label": "Batteries", "wear": False,
                 "baseline": [{
-                    "device_id": "bat", "label": "Bat",
+                    "device_id": "bat", "label": "Bat", "setting": "present",
                     "text": "stores the PV surplus and covers the load at the meter it sits behind",
                 }],
             }]
@@ -1109,12 +1109,12 @@ class TestServerWiring:
                 {"slot_start": start, "end": start + timedelta(minutes=15), "saving": 0.5,
                  "components": {"batteries": 0.5}, "held": {}, "import_price": 0.3}
                 for start in (first, tomorrow + timedelta(hours=3))]
-            app._planned_saving = {"created_at": now.isoformat(), "total": 0.65, "days": [
+            app._planned_savings = {1: {"created_at": now.isoformat(), "total": 0.65, "days": [
                 {"date": midnight.astimezone().date().isoformat(), "planned": 0.25,
                  "components": {"batteries": 0.25}},
                 {"date": tomorrow.astimezone().date().isoformat(), "planned": 0.40,
                  "components": {"batteries": 0.40}},
-            ]}
+            ]}}
             transport = httpx.ASGITransport(app=app._build_api(), client=("127.0.0.1", 1))
             async with httpx.AsyncClient(transport=transport, base_url="http://ea") as c:
                 savings = (await c.get("/api/savings", params={"days": 7})).json()

@@ -58,6 +58,17 @@ COLUMNS = (
 Span = tuple[datetime, datetime, Any]
 
 
+async def booked_slots(app: Any, begin: datetime, end: datetime) -> list[dict]:
+    """The savings slots in ``[begin, end)`` for what is the same in every
+    comparison profile (the import price as booked, the energy): those of
+    the default profile (``_inputs_profile``), not of user profile 1, which
+    can be deleted."""
+    pick = getattr(app, "_inputs_profile", None)
+    if not callable(pick):
+        return await app._storage.query_savings_slots(begin, end)
+    return await app._storage.query_savings_slots(begin, end, profile=pick())
+
+
 # ── the plan's steps of one device (also /api/controllable) ─────────────────
 
 def plan_steps(
@@ -346,7 +357,7 @@ async def build_timeline(
     for row, v in zip(past, _align(past_grid, now, intended, "mean"), strict=True):
         row["intended_kw"] = v
 
-    slots = await app._storage.query_savings_slots(begin, now)
+    slots = await booked_slots(app, begin, now)
     if threshold is not None:
         seen = [
             (s["slot_start"].astimezone(UTC), s["slot_start"].astimezone(UTC) + _slot(s, plan_step), v)
@@ -946,7 +957,7 @@ async def build_house_timeline(app: Any, view: str, now: datetime) -> dict[str, 
         import_kw=on_past(spans(lambda b: b.get("import_kw"))),
         export_kw=on_past(spans(lambda b: b.get("export_kw"))),
     )
-    slots = await app._storage.query_savings_slots(begin, now)
+    slots = await booked_slots(app, begin, now)
     paid = [(t := s["slot_start"].astimezone(UTC), t + _slot(s, plan_step), s["import_price"])
             for s in slots if s.get("import_price") is not None]
     _with_price(past, on_past(paid), "actual")

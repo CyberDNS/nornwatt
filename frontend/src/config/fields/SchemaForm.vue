@@ -16,6 +16,7 @@ export { applies, selected }
 //                  (`context` adds values from outside this mapping)
 //   spec.advanced  under "More settings"
 //   spec.legacy    only where the file already uses it
+//   spec.hidden    never (kept in the file as it is)
 //   spec.selector  a switch between alternative sets of fields (one entity or
 //                  import + export): never written to the file; its value is
 //                  the choice whose fields are set, else what was picked here,
@@ -77,7 +78,7 @@ export default defineComponent({
     }
     const isSet = (name) => !props.specs[name]?.selector && holds(values.value[name])
     const visible = computed(() => Object.entries(props.specs).filter(([name, spec]) =>
-      isSet(name) || (!spec.legacy && applies(spec, shown.value, props.specs))))
+      !spec.hidden && (isSet(name) || (!spec.legacy && applies(spec, shown.value, props.specs)))))
     // A selector shows its derived value; everything else the file's.
     const valueOf = (name) => (props.specs[name]?.selector ? shown.value[name] : values.value[name])
     const main = computed(() => visible.value.filter(([, spec]) => !spec.advanced))

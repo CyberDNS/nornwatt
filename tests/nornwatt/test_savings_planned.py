@@ -189,7 +189,7 @@ async def _app(tmp_path: Path):
     app._storage_constraints = [BAT]
     app._fleet = VehicleFleet({})
     app._savings = _tracker(stored=2.0)
-    app._planned_saving = None
+    app._planned_savings = {}
     app._mqtt_publisher = None
     app._storage = SqliteStorageBackend(tmp_path / "h.db")
     await app._storage.start()
@@ -200,7 +200,7 @@ async def test_planned_saving_of_a_plan_and_the_day_ahead_record(tmp_path: Path)
     app = await _app(tmp_path)
     try:
         await app._update_planned_saving(_plan(), {}, day_ahead=False)
-        planned = app._planned_saving
+        planned = app._planned_savings.get(1)
         assert planned["created_at"] == T0.isoformat()
         assert planned["total"] == pytest.approx(0.20)
         assert planned["days"][0]["components"]["batteries"] == pytest.approx(0.20)
@@ -269,6 +269,6 @@ async def test_a_plan_without_economics_has_no_planned_saving(tmp_path: Path) ->
     app = await _app(tmp_path)
     try:
         await app._update_planned_saving(EnergyPlan(created_at=T0), {}, day_ahead=False)
-        assert app._planned_saving is None
+        assert app._planned_savings.get(1) is None
     finally:
         await app._storage.stop()

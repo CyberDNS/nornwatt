@@ -1,7 +1,7 @@
 // The categories of the Settings area.  `sections` are config.yaml sections
 // shown as forms; `panel` picks a dedicated editor.
 import type { Component } from 'vue'
-import { ArchiveRestore, BellRing, Cable, CloudSun, Cpu, FileCode, KeyRound, Palette, PlugZap, ReceiptEuro } from '@lucide/vue'
+import { ArchiveRestore, BellRing, Cable, CloudSun, Cpu, FileCode, KeyRound, Palette, PiggyBank, PlugZap, ReceiptEuro } from '@lucide/vue'
 
 export interface SettingsPage {
   id: string
@@ -10,7 +10,7 @@ export interface SettingsPage {
   icon: Component
   /** Tailwind classes of the icon tile. */
   tone: string
-  panel: 'devices' | 'collection' | 'sections' | 'secrets' | 'interface' | 'text' | 'backup'
+  panel: 'devices' | 'collection' | 'sections' | 'secrets' | 'interface' | 'text' | 'backup' | 'profiles'
   sections?: string[]
   /** Stored in this browser rather than in config.yaml. */
   local?: boolean
@@ -32,6 +32,8 @@ export const SETTINGS_PAGES: SettingsPage[] = [
   { id: 'system', title: 'System', icon: Cpu, tone: 'bg-slate-600', panel: 'sections',
     sections: ['optimizer', 'controller', 'energy_dashboard', 'server', 'logging'],
     description: 'Optimizer, control loop and dry run, web server and logging' },
+  { id: 'comparison-profiles', title: 'Comparison profiles', icon: PiggyBank, tone: 'bg-lime-600', panel: 'profiles',
+    description: 'The houses without Nornwatt the savings are compared with: the built-in levels and your own' },
   { id: 'secrets', title: 'Secrets', icon: KeyRound, tone: 'bg-rose-600', panel: 'secrets',
     description: 'Passwords and tokens kept in secrets.yaml' },
   { id: 'file', title: 'config.yaml', icon: FileCode, tone: 'bg-zinc-600', panel: 'text',

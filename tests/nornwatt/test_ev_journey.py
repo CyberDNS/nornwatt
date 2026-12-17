@@ -494,7 +494,7 @@ def test_a_journey_survives_the_recorded_plan_inputs() -> None:
 def _app(habits, weekly, *, in_use: bool = True, lookahead_days: int = 7):
     from types import SimpleNamespace
 
-    async def no_slots(*_a):
+    async def no_slots(*_a, **_k):
         return []
 
     learner = SimpleNamespace(habits=habits, in_use=in_use, tz=TZ, plug_in_threshold=0.7,

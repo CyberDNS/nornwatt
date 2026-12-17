@@ -210,6 +210,9 @@ class ParamSpec:
     """Rarely needed: the config UI keeps it under "More settings"."""
     legacy: bool = False
     """Still accepted, but only offered by the config UI where it is in use."""
+    hidden: bool = False
+    """Still accepted and kept in the file, but never offered by the config UI
+    nor documented: a setting of before that only a migration reads."""
     selector: bool = False
     """A choice between alternative sets of keys that only the config UI
     shows (e.g. one signed entity or separate import and export entities):
@@ -343,6 +346,8 @@ class ParamSpec:
             out["advanced"] = True
         if self.legacy:
             out["legacy"] = True
+        if self.hidden:
+            out["hidden"] = True
         if self.selector:
             out["selector"] = True
         if self.kind is object:
@@ -798,12 +803,15 @@ _CHARGER_PARAMS = {
         },
         description="What your charger would do with the car on its own, for the savings. "
                     "Whatever you choose, the car reaches the planned charge level by the "
-                    "planned time: what is missing is charged at the last moment"),
+                    "planned time: what is missing is charged at the last moment. Read once "
+                    "into the first comparison profile; set in the comparison profiles now",
+        hidden=True),
     "baseline_start": ParamSpec(
         str, default="22:00", label="It starts at", validator=_check_time_of_day,
         when={"baseline": "start_at"},
         description="Time of day the charger starts on its own. A car plugged in up to "
-                    "8 hours later starts at once"),
+                    "8 hours later starts at once. Read once into the first comparison profile",
+        hidden=True),
     "guest_mode": ParamSpec(
         str, default="pv_only", label="Guest car charging", choices=GUEST_MODES,
         choice_labels={"pv_only": "PV surplus only", "instant": "Full power at once",

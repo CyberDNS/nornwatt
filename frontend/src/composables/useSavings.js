@@ -1,5 +1,6 @@
-import { ref, computed } from 'vue'
+import { ref, computed, watch } from 'vue'
 import { fetchSavingsDays } from '../api.js'
+import { chosenProfile } from '../lib/savingsProfile'
 
 // The saved figures against a simulated uncontrolled house (see
 // core/savings.py): today, the last 3 and 7 days in total and per group
@@ -36,14 +37,20 @@ export function useSavings(initial = RANGES[2]) {
     if (mine === request) loaded.value = true
   }
 
+  // Another comparison profile chosen: its figures.
+  watch(chosenProfile, () => { if (loaded.value) load() })
+
   const totals = computed(() => data.value?.totals ?? null)
   // The saved figure of today, the last 3 and the last 7 days.
   const figures = computed(() => data.value?.figures ?? [])
   // Slots recomputed after the baseline changed ({from, to, at, …}), or null.
   const recomputed = computed(() => data.value?.recomputed ?? null)
   const groups = computed(() => data.value?.groups ?? [])
+  // The profile the figures are of, and its first recorded slot.
+  const profile = computed(() => data.value?.profile ?? null)
+  const since = computed(() => data.value?.since ?? null)
 
-  return { RANGES, range, loaded, error, load, totals, figures, recomputed, groups }
+  return { RANGES, range, loaded, error, load, totals, figures, recomputed, groups, profile, since, data }
 }
 
 export { RANGES }

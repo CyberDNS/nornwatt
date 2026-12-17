@@ -420,7 +420,7 @@ def test_heating_and_appliances_show_their_own_devices_when_switching(server, pa
     cards = page.locator(".dev-card .dev-label")
     for _ in range(2):
         page.get_by_role("link", name="Appliances").click()
-        expect(page.get_by_test_id("appliances-rows").locator('[data-testid^="device-now-"]')).to_have_count(1)
+        expect(page.get_by_test_id("appliances-rows").locator('[data-testid^="device-now-"][data-kind]')).to_have_count(1)
         expect(page.get_by_test_id("device-now-tv")).to_contain_text("Television")
         expect(page.get_by_test_id("heating-rows")).to_have_count(0)
         page.get_by_role("link", name="Heating & cooling", exact=True).click()
@@ -445,10 +445,18 @@ def test_the_appliances_page_is_a_glance_like_the_cars_page(server, page) -> Non
     washer_plan = plan("washer", "Washer", "switch", [(0, "off", 0.0, None), (2, "run", 2.0, "Cheapest hours")])
     battery_plan = plan("bat", "Battery", "battery", [(0, "idle", 0.0, None), (1, "charge_from_grid", 2.0, "Cheap")])
     page.route("**/api/controllable", lambda route: route.fulfill(json={"devices": [washer_plan, battery_plan]}))
+
+    def savings_with_the_washer(route) -> None:
+        url = urlparse(route.request.url)
+        data = _answer(url.path, parse_qs(url.query))
+        data["groups"] = [*GROUPS, {"id": "washer", "kind": "device", "label": "Washer"}]
+        route.fulfill(json=data)
+
+    page.route(lambda url: urlparse(url).path == "/api/savings", savings_with_the_washer)
     page.set_viewport_size({"width": 1400, "height": 1000})
     page.goto(f"{server}/#/appliances")
     rows = page.get_by_test_id("appliances-rows")
-    expect(rows.locator('[data-testid^="device-now-"]')).to_have_count(2)
+    expect(rows.locator('[data-testid^="device-now-"][data-kind]')).to_have_count(2)
     expect(rows.get_by_test_id("device-now-tv")).to_contain_text("Television")
     expect(rows.get_by_test_id("device-now-washer")).to_contain_text("Washer")
     expect(rows.locator("button, select")).to_have_count(0)  # no actions
@@ -483,6 +491,7 @@ def test_appliances_that_are_only_measured_say_nothing_is_planned(server, page) 
     page.route("**/api/status", lambda route: route.fulfill(json=STATUS))
     page.goto(f"{server}/#/heating")
     page.goto(f"{server}/#/appliances")
+    page.reload()  # a new hash alone does not load the status again
     expect(page.get_by_text("No appliances yet")).to_be_visible()
     assert page.errors == []
 

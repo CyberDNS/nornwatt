@@ -83,10 +83,14 @@ those of alerts that can no longer occur (a removed device) are removed.
 Savings KPIs
 ------------
 With ``savings_kpis=True`` one more HA device, "Nornwatt", carries
-a cumulative monetary total (``state_class: total``): the real savings
-against the simulated uncontrolled house.  Home Assistant's long-term statistics turn
-those into any period (utility meter, statistics cards).  See
-``core/savings.py`` for how the numbers are computed.
+a cumulative monetary total (``state_class: total``) per comparison profile
+(``core/savings_profiles``): the real savings against that profile's
+simulated uncontrolled house, and what the active plan expects of today and
+tomorrow.  Each profile has its own state topic and entities, named after
+its entity id (``savings_entity_ids``); user profile 1 (entity id
+``savings``) has those of before profiles.  Home Assistant's long-term
+statistics turn the totals into any period (utility meter, statistics
+cards).  See ``core/savings.py`` for how the numbers are computed.
 """
 
 from __future__ import annotations
@@ -121,7 +125,9 @@ _BASE = "nornwatt/vehicle"
 _CHARGING_W = 100.0
 _DISC = "homeassistant"
 _STATUS_TOPIC = "nornwatt/status"
-_SAVINGS_TOPIC = "nornwatt/kpi/savings"
+_KPI_BASE = "nornwatt/kpi"
+_FIRST_ENTITY = "savings"
+"""Entity id of user profile 1: topic and unique ids of before profiles."""
 _PRICE_TOPIC = "nornwatt/prices/state"
 _PRICE_ATTR_TOPIC = "nornwatt/prices/curve"
 # The site-wide "Nornwatt" device shared by KPI and price sensors.
@@ -267,8 +273,11 @@ class EvMqttPublisher:
         # Discovery configs of device sensors seen so far (topic → payload)
         # — created lazily as readings appear, re-published on reconnect.
         self._device_configs: dict[str, str] = {}
-        # Last published KPI payload — re-published on every (re)connect.
-        self._savings_payload: str | None = None
+        # Last published KPI payload per profile entity id — re-published on
+        # every (re)connect.
+        self._savings_payloads: dict[str, str] = {}
+        # (entity id, name) of every comparison profile.
+        self._savings_profiles: list[tuple[str, str]] = [(_FIRST_ENTITY, "")]
         # Last price curve — attributes re-published on reconnect; the state
         # topic goes through _live_states like the other live values.
         self._price_slots: list[PriceSlot] = []
@@ -427,12 +436,34 @@ class EvMqttPublisher:
             for msg in _weekly_state_messages(asset, self._weekly_plans.get(asset.asset_id, {})):
                 await self._queue.put(msg)
 
+    async def set_savings_profiles(self, profiles: list[tuple[str, str]]) -> None:
+        """The comparison profiles to publish: ``(entity id, name)`` each.
+        New ones get their entities now (and on every reconnect)."""
+        new = [p for p in profiles if p[0] not in {e for e, _ in self._savings_profiles}]
+        self._savings_profiles = list(profiles)
+        if not self._savings_kpis:
+            return
+        for entity_id, name in new:
+            for topic, payload in _savings_discovery_configs(entity_id, name):
+                await self._queue.put((topic, json.dumps(payload), True))
+
+    async def remove_savings_profile(self, entity_id: str) -> None:
+        """Remove a deleted profile's entities from Home Assistant."""
+        self._savings_profiles = [p for p in self._savings_profiles if p[0] != entity_id]
+        self._savings_payloads.pop(entity_id, None)
+        if not self._savings_kpis:
+            return
+        for topic, _payload in _savings_discovery_configs(entity_id, ""):
+            await self._queue.put((topic, "", True))
+        await self._queue.put((_savings_topic(entity_id), "", True))
+
     async def publish_savings(
         self, totals: dict[str, float], planned: dict[str, float | None] | None = None,
+        entity_id: str = _FIRST_ENTITY,
     ) -> None:
-        """Publish the cumulative savings totals (€, ``_SAVINGS_SENSORS``) and
-        what the active plan expects of today and tomorrow
-        (``_PLANNED_SENSORS``; None: not known)."""
+        """Publish a profile's cumulative savings totals (€,
+        ``_SAVINGS_SENSORS``) and what the active plan expects of today and
+        tomorrow (``_PLANNED_SENSORS``; None: not known)."""
         if not self._savings_kpis:
             return
         payload: dict[str, float | None] = {
@@ -441,8 +472,8 @@ class EvMqttPublisher:
         for key, _, _ in _PLANNED_SENSORS:
             value = (planned or {}).get(key)
             payload[key] = None if value is None else round(float(value), 4)
-        self._savings_payload = json.dumps(payload)
-        await self._queue.put((_SAVINGS_TOPIC, self._savings_payload, True))
+        self._savings_payloads[entity_id] = json.dumps(payload)
+        await self._queue.put((_savings_topic(entity_id), self._savings_payloads[entity_id], True))
 
     async def publish_price_curve(self, slots: list[PriceSlot], step_minutes: int) -> None:
         """Publish the price curve — current prices as state, the curve as attributes."""
@@ -502,8 +533,8 @@ class EvMqttPublisher:
                 await self._remove_legacy_entities(client)
             await self._publish_discovery(client)
             await client.publish(_STATUS_TOPIC, "online", qos=1, retain=True)
-            if self._savings_payload is not None:
-                await client.publish(_SAVINGS_TOPIC, self._savings_payload, retain=True)
+            for entity_id, savings_payload in list(self._savings_payloads.items()):
+                await client.publish(_savings_topic(entity_id), savings_payload, retain=True)
             if self._price_attrs is not None:
                 await client.publish(_PRICE_ATTR_TOPIC, self._price_attrs, retain=True)
             # Live states change rarely and are deduped, so the broker may
@@ -735,8 +766,9 @@ class EvMqttPublisher:
         for config_topic, config_payload in _price_discovery_configs():
             await client.publish(config_topic, json.dumps(config_payload), retain=True)
         if self._savings_kpis:
-            for config_topic, config_payload in _savings_discovery_configs():
-                await client.publish(config_topic, json.dumps(config_payload), retain=True)
+            for entity_id, name in self._savings_profiles:
+                for config_topic, config_payload in _savings_discovery_configs(entity_id, name):
+                    await client.publish(config_topic, json.dumps(config_payload), retain=True)
             for uid in _REMOVED_SAVINGS_UIDS:
                 await client.publish(f"{_DISC}/sensor/nw_{uid}/config", "", retain=True)
         for config_topic, payload in list(self._device_configs.items()):
@@ -1244,21 +1276,56 @@ def _alert_discovery_configs(defs: list[AlertDef]) -> list[tuple[str, dict]]:
     return configs
 
 
-def _savings_discovery_configs() -> list[tuple[str, dict]]:
-    """Cumulative savings totals as monetary ``total`` sensors.
+def _savings_topic(entity_id: str) -> str:
+    """State topic of a comparison profile's savings sensors."""
+    return f"{_KPI_BASE}/{entity_id}"
+
+
+def _savings_uid(entity_id: str, uid: str) -> str:
+    """Unique-id suffix of one savings sensor of a profile: ``savings_real``
+    … for user profile 1 (as before profiles), ``<entity id>_real`` … else."""
+    return uid if entity_id == _FIRST_ENTITY else f"{entity_id}_{uid.removeprefix('savings_')}"
+
+
+def savings_entities(entity_id: str) -> list[dict[str, str | None]]:
+    """A profile's savings sensors: ``name``, ``unique_id`` and the
+    ``entity_id`` Home Assistant creates it with (None for user profile 1,
+    whose entities Home Assistant named from their names before profiles)."""
+    return [
+        {"name": name, "unique_id": f"nw_{_savings_uid(entity_id, uid)}",
+         "entity_id": None if entity_id == _FIRST_ENTITY
+         else f"sensor.nornwatt_{_savings_uid(entity_id, uid)}"}
+        for _key, uid, name in (*_SAVINGS_SENSORS, *_PLANNED_SENSORS)
+    ]
+
+
+def _savings_discovery_configs(entity_id: str = _FIRST_ENTITY, profile: str = "") -> list[tuple[str, dict]]:
+    """A comparison profile's cumulative savings totals as monetary
+    ``total`` sensors, and its planned saving.  User profile 1 keeps the
+    unique ids, names and topic of before profiles, so its entities and
+    their statistics go on; every other profile's names carry the profile's
+    name and its entity ids are set from its entity id.
 
     ``total`` rather than ``total_increasing``: a single slot can lose money,
     and a decreasing value must not be read as a meter reset.
     """
     device = _SITE_DEVICE
+    first = entity_id == _FIRST_ENTITY
+
+    def named(name: str, uid: str) -> dict[str, str]:
+        if first:
+            return {"name": name}
+        return {"name": f"{name} ({profile})" if profile else name,
+                "default_entity_id": f"sensor.nornwatt_{_savings_uid(entity_id, uid)}"}
+
     return [
         (
-            f"{_DISC}/sensor/nw_{uid}/config",
+            f"{_DISC}/sensor/nw_{_savings_uid(entity_id, uid)}/config",
             {
-                "unique_id": f"nw_{uid}",
-                "name": name,
+                "unique_id": f"nw_{_savings_uid(entity_id, uid)}",
+                **named(name, uid),
                 "device": device,
-                "state_topic": _SAVINGS_TOPIC,
+                "state_topic": _savings_topic(entity_id),
                 "value_template": f"{{{{ value_json.{key} }}}}",
                 "availability_topic": _STATUS_TOPIC,
                 "unit_of_measurement": "EUR",
@@ -1270,12 +1337,12 @@ def _savings_discovery_configs() -> list[tuple[str, dict]]:
         for key, uid, name in _SAVINGS_SENSORS
     ] + [
         (
-            f"{_DISC}/sensor/nw_{uid}/config",
+            f"{_DISC}/sensor/nw_{_savings_uid(entity_id, uid)}/config",
             {
-                "unique_id": f"nw_{uid}",
-                "name": name,
+                "unique_id": f"nw_{_savings_uid(entity_id, uid)}",
+                **named(name, uid),
                 "device": device,
-                "state_topic": _SAVINGS_TOPIC,
+                "state_topic": _savings_topic(entity_id),
                 # A plan without economics: "None", which Home Assistant reads as unknown.
                 "value_template": f"{{{{ value_json.{key} }}}}",
                 "availability_topic": _STATUS_TOPIC,

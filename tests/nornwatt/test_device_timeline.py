@@ -112,7 +112,7 @@ async def app(tmp_path: Path):
 
 
 def _slots(rows: list[dict]):
-    async def query(start: datetime, end: datetime, projected: bool = False) -> list[dict]:
+    async def query(start: datetime, end: datetime, projected: bool = False, profile: int = 1) -> list[dict]:
         return [r for r in rows if start <= r["slot_start"] < end]
     return query
 

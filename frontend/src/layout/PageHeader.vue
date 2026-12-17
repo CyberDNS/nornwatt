@@ -5,9 +5,12 @@ import { RouterLink, useRoute } from 'vue-router'
 import { SidebarTrigger } from '@/components/ui/sidebar'
 import { pageCrumbs, pageTitle } from '@/composables/usePageTitle'
 import { planning } from '@/composables/useStatus.js'
+import ProfileSelector from '@/components/profiles/ProfileSelector.vue'
 
 const route = useRoute()
 const title = computed(() => pageTitle.value ?? route.meta.title ?? '')
+// The comparison profile of the savings figures, on the pages that show them.
+const withProfile = computed(() => Boolean(route.meta.profile))
 </script>
 
 <template>
@@ -29,6 +32,7 @@ const title = computed(() => pageTitle.value ?? route.meta.title ?? '')
       <h1 class="truncate text-base font-semibold tracking-tight" data-testid="page-title">{{ title }}</h1>
     </nav>
     <span class="flex-1" />
+    <ProfileSelector v-if="withProfile" compact class="shrink" />
     <transition name="fade">
       <span v-if="planning" class="plan-busy" role="status">
         <span class="spinner" /> <span class="hidden sm:inline">Recalculating plan…</span><span class="sm:hidden">Planning…</span>
