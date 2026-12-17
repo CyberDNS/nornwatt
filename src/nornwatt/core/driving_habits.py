@@ -30,7 +30,9 @@ Pure computation on plain Python data (no backend), in three steps:
 The planner uses the model through ``assets/loader.build_journey``: the
 trips a car is expected to make over the next days, between the targets of
 its week.  ``expected_arrival`` says when a car that is away is expected
-back, with which SoC and how likely it is plugged in then.
+back, with which SoC and how likely it is plugged in then;
+``likely_arrival`` walks evening by evening to the first one it is likely
+plugged in (an expected session).
 """
 
 from __future__ import annotations
@@ -613,6 +615,95 @@ def expected_arrival(
         probability=plug_in_probability(habits, local.isoweekday(), soc),
         used_kwh=round(left, 2),
     )
+
+
+@dataclass(frozen=True)
+class Evening:
+    """One evening of a car that is away (``likely_arrival``)."""
+
+    at: datetime
+    """Expected arrival (UTC)."""
+    soc_pct: float
+    """Expected SoC on arrival, after the use of this day and of every day
+    before it that it was not plugged in."""
+    probability: float
+    """Chance it is plugged in that evening, at that SoC."""
+    likely: bool
+    """At least the threshold, or a day override needs the car this night."""
+    for_override: bool = False
+    """Likely only because a day override needs the car (``sure_before``)."""
+
+
+@dataclass(frozen=True)
+class ArrivalWalk:
+    """The evenings looked at until the first likely one."""
+
+    arrival: Evening | None
+    """The first likely evening; None when there is none before *until*."""
+    skipped: tuple[Evening, ...] = ()
+    """The evenings before it, each below the threshold: the car is assumed
+    to stay unplugged and keep driving."""
+
+
+def _arrival_on(habits: DrivingHabits, day: date, tz: tzinfo) -> datetime:
+    """The learned arrival of *day*, local; the start of the evening when its
+    weekday has none (it rarely drives that day)."""
+    habit = habits.weekdays.get(day.isoweekday())
+    arrival = _parse_hhmm(habit.arrival if habit else None) or EVENING[0]
+    return datetime.combine(day, arrival, tz)
+
+
+def likely_arrival(
+    habits: DrivingHabits,
+    now: datetime,
+    tz: tzinfo,
+    soc_pct: float,
+    capacity_kwh: float,
+    *,
+    until: datetime,
+    threshold: float,
+    used_today_kwh: float | None = None,
+    sure_before: Iterable[datetime] = (),
+) -> ArrivalWalk:
+    """The first evening from today on a car that is away is likely plugged
+    in, before *until*.
+
+    Evening by evening: the SoC on arrival is *soc_pct* less the typical use
+    (P50) of that day and of every day before it (today: less
+    *used_today_kwh*, what it used since it left; None: unknown, the whole
+    day).  An evening whose plug-in probability at that SoC is below
+    *threshold* is skipped: the car stays unplugged and drives on.  The
+    evening before a deadline in *sure_before* (a day override) counts as
+    likely: the car is needed by then.  A day without a learned arrival
+    takes the start of the evening; an arrival that has passed while the car
+    is still away moves to *now* (it is late), also late at night.
+    """
+    local = now.astimezone(tz)
+    deadlines = sorted(d for d in sure_before if d > now)
+    out_tz = now.tzinfo or tz
+    soc = soc_pct
+    skipped: list[Evening] = []
+    day = local.date()
+    while True:
+        habit = habits.weekdays.get(day.isoweekday())
+        p50 = habit.p50_kwh if habit is not None else 0.0
+        if day == local.date() and used_today_kwh is not None:
+            p50 = max(0.0, p50 - used_today_kwh)
+        if capacity_kwh > 0:
+            soc = max(0.0, soc - p50 / capacity_kwh * 100.0)
+        at = max(_arrival_on(habits, day, tz), now)
+        if at >= until:
+            return ArrivalWalk(None, tuple(skipped))
+        nxt = _arrival_on(habits, day + timedelta(days=1), tz)
+        probability = plug_in_probability(habits, day.isoweekday(), soc)
+        sure = any(at < d <= nxt for d in deadlines)
+        evening = Evening(at=at.astimezone(out_tz), soc_pct=round(soc, 1), probability=probability,
+                          likely=probability >= threshold or sure,
+                          for_override=sure and probability < threshold)
+        if evening.likely:
+            return ArrivalWalk(evening, tuple(skipped))
+        skipped.append(evening)
+        day += timedelta(days=1)
 
 
 def next_departure(habits: DrivingHabits, after: datetime, tz: tzinfo) -> datetime | None:
