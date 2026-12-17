@@ -277,7 +277,7 @@ async def test_the_comparison_against_what_was_measured(app) -> None:
         await app._storage.write(Measurement(device_id="aq", timestamp=t + timedelta(seconds=10), power_w=400.0))
         t += timedelta(minutes=5)
 
-    async def slots(start: datetime, end: datetime, projected: bool = False) -> list[dict]:
+    async def slots(start: datetime, end: datetime, projected: bool = False, profile: int = 1) -> list[dict]:
         out, s = [], local_midnight(d8)
         while s < NOW:
             if start <= s < end:

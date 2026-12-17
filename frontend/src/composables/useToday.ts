@@ -6,6 +6,7 @@ import type { Status } from './usePowerFlow'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { fetchControllable, fetchEnergy, fetchSavingsDays, fetchSavingsSince } from '../api.js'
 import { startOfToday } from '../lib/plotTime'
+import { chosenProfile } from '../lib/savingsProfile'
 import { planVersion } from './useStatus.js'
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -95,6 +96,7 @@ export function useToday(_status: Ref<Status | null>) {
   onMounted(() => { refresh(); timer = setInterval(refresh, 5 * 60_000) })
   onUnmounted(() => clearInterval(timer))
   watch(planVersion, () => { loadControllable() })
+  watch(chosenProfile, () => { loadSavings() })
 
   /** Share of the energy the house took in today that was its own solar
    *  production: what it produced and kept, against that plus the import.

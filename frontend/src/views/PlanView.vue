@@ -5,6 +5,7 @@ import type { PlanGroup } from '../lib/timeline/series'
 import { computed, inject, onMounted, onUnmounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import { fetchControllable, fetchPlan, fetchSavingsDays, triggerPlanRefresh } from '../api.js'
+import { chosenProfile } from '../lib/savingsProfile'
 import ComingNextList from '../components/ComingNextList.vue'
 import DeviceTimeline from '../components/DeviceTimeline.vue'
 import { useLiveDevices } from '../composables/useLiveDevices'
@@ -51,6 +52,7 @@ onMounted(() => { refresh(); timer = setInterval(refresh, 60_000) })
 onUnmounted(() => clearInterval(timer))
 // Refetch the moment the server publishes a new plan.
 watch(planVersion, refresh)
+watch(chosenProfile, refresh)
 
 const planMeta = computed(() => (plan.value?.created_at
   ? `Plan created: ${fmtDateTime(plan.value.created_at)} · step ${plan.value.step_minutes} min`

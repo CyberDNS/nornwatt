@@ -44,6 +44,8 @@ export interface SavingsGroup {
 export function savingsLink(group: SavingsGroup): string {
   if (group.kind === 'batteries') return '/batteries#saved'
   if (group.kind === 'power') return '/#power-charges'
+  // What the PV saved, in a comparison profile without it.
+  if (group.kind === 'pv') return '/savings#profile'
   if (group.kind === 'car' && group.vehicle_id) return `/cars/${encodeURIComponent(group.vehicle_id)}#saved`
   return `/devices/${encodeURIComponent(group.id)}#saved`
 }

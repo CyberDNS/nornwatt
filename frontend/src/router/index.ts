@@ -8,20 +8,22 @@ declare module 'vue-router' {
     title?: string
     /** The sidebar item (nav.ts) this page belongs to. */
     nav?: string
+    /** Shows savings figures: the comparison profile selector goes in its header. */
+    profile?: boolean
   }
 }
 
 const routes: RouteRecordRaw[] = [
-  { path: '/', component: () => import('../views/HomeView.vue'), meta: { title: 'Home', nav: 'home' } },
+  { path: '/', component: () => import('../views/HomeView.vue'), meta: { profile: true, title: 'Home', nav: 'home' } },
   { path: '/plan', component: () => import('../views/PlanView.vue'), meta: { title: 'Plan', nav: 'plan' } },
   { path: '/cars', component: () => import('../views/CarsView.vue'), meta: { title: 'Cars', nav: 'cars' } },
-  { path: '/cars/:vehicle', component: () => import('../views/CarView.vue'), meta: { nav: 'cars' } },
+  { path: '/cars/:vehicle', component: () => import('../views/CarView.vue'), meta: { profile: true, nav: 'cars' } },
   { path: '/devices', component: () => import('../views/DevicesView.vue'), meta: { title: 'All devices', nav: 'devices' } },
-  { path: '/devices/:id', component: () => import('../views/DeviceView.vue'), meta: { nav: 'devices' } },
-  { path: '/batteries', component: () => import('../views/BatteriesView.vue'), meta: { title: 'Batteries', nav: 'batteries' } },
-  { path: '/heating', component: () => import('../views/HeatingView.vue'), meta: { title: 'Heating & cooling', nav: 'heating' } },
-  { path: '/appliances', component: () => import('../views/AppliancesView.vue'), meta: { title: 'Appliances', nav: 'appliances' } },
-  { path: '/savings', component: () => import('../views/SavingsView.vue'), meta: { title: 'Savings', nav: 'savings' } },
+  { path: '/devices/:id', component: () => import('../views/DeviceView.vue'), meta: { profile: true, nav: 'devices' } },
+  { path: '/batteries', component: () => import('../views/BatteriesView.vue'), meta: { profile: true, title: 'Batteries', nav: 'batteries' } },
+  { path: '/heating', component: () => import('../views/HeatingView.vue'), meta: { profile: true, title: 'Heating & cooling', nav: 'heating' } },
+  { path: '/appliances', component: () => import('../views/AppliancesView.vue'), meta: { profile: true, title: 'Appliances', nav: 'appliances' } },
+  { path: '/savings', component: () => import('../views/SavingsView.vue'), meta: { profile: true, title: 'Savings', nav: 'savings' } },
   { path: '/learning', component: () => import('../views/LearningView.vue'), meta: { title: 'Learning', nav: 'learning' } },
   { path: '/learning/prices/:id', component: () => import('../views/PriceLearningView.vue'), meta: { title: 'Electricity prices', nav: 'learning' } },
   { path: '/alerts', component: () => import('../views/AlertsView.vue'), meta: { title: 'Alerts', nav: 'alerts' } },

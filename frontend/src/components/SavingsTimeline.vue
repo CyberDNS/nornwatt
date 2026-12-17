@@ -3,6 +3,7 @@ import type { Lane, LaneKind } from '../lib/savings'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { fetchSavingsTimeline } from '../api.js'
 import { planVersion } from '../composables/useStatus.js'
+import { chosenProfile } from '../lib/savingsProfile'
 import { isDark } from '../composables/useTheme'
 import { colorway, series, withAlpha } from '../lib/chartTheme'
 import { fmtEur } from '../lib/format'
@@ -41,6 +42,8 @@ interface Timeline {
   price: (number | null)[]
   plan: { t: string[], price: (number | null)[] }
   lanes: Lane[]
+  /** The comparison profile's first recorded slot: no data before it. */
+  since?: string | null
 }
 
 const range = ref<Range>(RANGES[2])
@@ -70,9 +73,20 @@ async function load(r: Range = range.value) {
 onMounted(() => { load(); timer = setInterval(() => load(), 5 * 60_000) })
 onUnmounted(() => clearInterval(timer))
 watch(planVersion, () => load())
+watch(chosenProfile, () => load())
 watch(() => (props.groups ?? []).join(','), () => load())
 
 const ms = (iso: string) => new Date(iso).getTime()
+/** The window starts before the profile has data: say so, never show another profile's. */
+const noDataBefore = computed(() => {
+  const d = data.value
+  if (!d) return null
+  if (!d.since) return 'No data for this profile yet.'
+  const first = d.start ?? d.t[0]
+  if (first == null || ms(d.since) <= ms(first)) return null
+  const at = new Date(d.since).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+  return `No data for this profile before ${at}.`
+})
 /** The whole window: its start to where the plan's prices end. */
 const wholeSpan = computed(() => {
   const d = data.value
@@ -341,6 +355,7 @@ const active = computed(() => pending.value ?? range.value)
 <template>
   <div class="savings-timeline" data-testid="savings-timeline">
     <RangeButtons :ranges="RANGES" :active="active" @pick="(r: Range) => load(r)" />
+    <p v-if="noDataBefore" class="panel-hint" style="margin:6px 0 0" data-testid="savings-no-data-before">{{ noDataBefore }}</p>
     <div v-if="data" class="savings-timeline-chart">
       <div v-for="t in titles" :key="t.key" class="lane-title" :style="{ top: t.top }"
            :data-testid="`savings-lane-${t.key}`">

@@ -232,6 +232,17 @@ books (``settled − change of open = the slot's own differences``); only
 when it is booked changes.  Every slot's ``saving`` and ``components`` are
 settled; ``open`` and the open money per group (``held``) are what waits.
 
+Comparison profiles
+-------------------
+The uncontrolled house need not have every device (``UncontrolledHouse``,
+one per comparison profile, ``core/savings_profiles``): without PV its load
+is the measured load alone and what the PV is worth to it (its bill with the
+PV against without, on the flows it had) is the ``PV`` component, so it does
+not end up in the batteries' figure; a battery it does not have stores
+nothing there (no wear, no open money), and what the real one saves is booked
+when its energy is used.  Each profile runs its own tracker on the same
+samples.
+
 Planned saving
 --------------
 What the plan expects is the **planned saving**: ``SavingsTracker.forecast``
@@ -334,6 +345,11 @@ reality (nothing is booked for the gap)."""
 
 BATTERIES = "batteries"
 """Component key of the battery part of the saving."""
+
+PV = "pv"
+"""Component key of what the measured PV saved, in a comparison house without
+PV (``UncontrolledHouse.pv``); otherwise PV is in both houses and saves
+nothing against the other."""
 
 DRIFT_BAND_PCT = 2.0
 """Unexplained difference between the SoC readings and the modelled flows (%
@@ -629,6 +645,24 @@ def _peek(queue: Sequence[Sequence[float]], kwh: float) -> float:
         cost += q_cost * take / q_kwh if q_kwh > 0 else 0.0
         kwh -= take
     return cost
+
+
+@dataclass(frozen=True)
+class UncontrolledHouse:
+    """Which devices the uncontrolled house has (a comparison profile,
+    ``core/savings_profiles``).  The real house always has all of them.
+
+    *pv* False: the measured PV is not there, the uncontrolled house's
+    household energy is the measured load alone (no production, no feed-in),
+    and what the PV was worth there is booked as the ``PV`` component.  An
+    interval without a PV reading is a gap for such a house (nothing is
+    booked, in neither house), not a guess.
+
+    *absent*: batteries the uncontrolled house does not have: no storage, no
+    wear and no open money for them; the real house keeps its ledgers."""
+
+    pv: bool = True
+    absent: frozenset[str] = frozenset()
 
 
 @dataclass
@@ -993,8 +1027,10 @@ class SavingsTracker:
         devices: Sequence[ThresholdConstraints] = (),
         power_charges: PowerCharges | None = None,
         chargers: Mapping[str, ChargerBaseline] | None = None,
+        house: UncontrolledHouse | None = None,
     ) -> None:
         self._batteries = {sc.device_id: sc for sc in batteries}
+        self.house = house or UncontrolledHouse()
         # Baseline behaviour per charger; one not named: PV surplus, then the
         # last moment.
         self._chargers = dict(chargers or {})
@@ -1015,6 +1051,9 @@ class SavingsTracker:
         }
         self._step_minutes = step_minutes
         self.state = state or SavingsState()
+        for device_id in self.house.absent:
+            # A battery this house does not have holds nothing in it.
+            self.state.unc.pop(device_id, None)
         self._slot: SavingsSlot | None = None
         self._last_ts: datetime | None = None
         # Import price of recent closed slots (for early-unplug recalculation)
@@ -1073,7 +1112,7 @@ class SavingsTracker:
         twin = SavingsTracker(
             self.batteries, self._step_minutes,
             state=SavingsState.from_dict(self.state.to_dict()),
-            power_charges=self._power, chargers=self._chargers,
+            power_charges=self._power, chargers=self._chargers, house=self.house,
         )
         twin.state.devices = {}
         twin._held_fixed = {k: v for k, v in self.held().items() if v["kind"] == "device"}
@@ -1201,8 +1240,10 @@ class SavingsTracker:
             return {"kind": kind, "kwh": round(kwh, 5), "cost_eur": round(cost, 5),
                     "open_eur": round(open_eur, 5), "since": mark[0] if mark else None, **extra}
 
-        # Batteries: usable energy above the minimum SoC, at its ledger cost.
-        if self._batteries and self.state.real:
+        # Batteries: usable energy above the minimum SoC, at its ledger cost
+        # (only those the uncontrolled house has: what a battery it does not
+        # have saves is realized when the real one uses the energy).
+        if any(d not in self.house.absent for d in self._batteries) and self.state.real:
             kwh = cost = 0.0
             for device_id, sc in self._batteries.items():
                 real, unc = self.state.real.get(device_id), self.state.unc.get(device_id)
@@ -1320,7 +1361,9 @@ class SavingsTracker:
         usable0 = self._usable_before()
         previous, self._last_ts = self._last_ts, sample.timestamp
         gap_s = (sample.timestamp - previous).total_seconds() if previous else None
-        if previous is None or gap_s <= 0 or gap_s > self._max_gap_s:
+        # A house without PV needs the PV reading to know the load.
+        no_pv_reading = not self.house.pv and sample.pv_kw is None
+        if previous is None or gap_s <= 0 or gap_s > self._max_gap_s or no_pv_reading:
             if previous is not None and gap_s > RESET_AFTER_GAP.total_seconds():
                 self._reset(sample)
             self._sync_real(sample)
@@ -1392,14 +1435,18 @@ class SavingsTracker:
         )
 
         # ── Uncontrolled house: simulated flows ───────────────────────────
+        # Without PV its household energy is the load alone: the measured
+        # (net) household plus what the PV produced.
+        pv_kwh = 0.0 if self.house.pv else max(0.0, sample.pv_kw or 0.0) * hours
+        u_household = household if self.house.pv else max(0.0, household + pv_kwh)
         self._update_sessions(sample, previous)
         u_dev = self._step_devices(sample, previous, hours)
         u_charge, u_discharge, u_ev, u_churn, u_topup, u_spent = self._simulate(
-            sample, household, forced, hours, extra_load=sum(u_dev.values()),
+            sample, u_household, forced, hours, extra_load=sum(u_dev.values()),
             mirrored=mirrored,
         )
         unc = _house_costs(
-            household, secondary, *prices, self._batteries, self.state.unc,
+            u_household, secondary, *prices, self._batteries, self.state.unc,
             u_charge, u_discharge, {**u_ev, **{_dev(d): e for d, e in u_dev.items()}},
             hours, churn_kwh=u_churn, topup_kwh=u_topup, spent_kwh=u_spent,
         )
@@ -1418,6 +1465,14 @@ class SavingsTracker:
             if sc is not None and u_led is not None:
                 u_led.resize(min(u_led.stored_kwh, sc.capacity_kwh * sc.max_soc_pct / 100.0))
         battery_diff = unc.cost - real.cost
+        if pv_kwh > 0:
+            # What the PV is worth to the uncontrolled house as it ran: its
+            # bill with the PV production against its bill without.  The rest
+            # of the difference is what the batteries and control add.
+            pv_value = (settle(unc.net_kwh, secondary, *prices)
+                        - settle(unc.net_kwh - pv_kwh, secondary, *prices))
+            slot.add_component(PV, pv_value)
+            battery_diff -= pv_value
         slot.add_component(BATTERIES, battery_diff)
 
         # ── Power charges: each house's 15-minute import and month peak ──
@@ -1688,7 +1743,7 @@ class SavingsTracker:
             if device_id not in self.state.real:
                 basis = sample.cost_basis.get(device_id, 0.0)
                 self.state.real[device_id] = Ledger(stored, stored * basis)
-            if device_id not in self.state.unc:
+            if device_id not in self.state.unc and device_id not in self.house.absent:
                 led = self.state.real[device_id]
                 self.state.unc[device_id] = Ledger(led.stored_kwh, led.value_eur, wear_eur=led.wear_eur)
                 self.state.last_resync[device_id] = sample.timestamp.isoformat()
@@ -1935,7 +1990,9 @@ class SavingsTracker:
                     mirrored_out += give
 
         surplus = max(0.0, -(household + extra_load))
-        if sample.pv_kw is not None:
+        if not self.house.pv:
+            surplus = 0.0
+        elif sample.pv_kw is not None:
             surplus = min(surplus, max(0.0, sample.pv_kw) * hours)
         # A mirrored charge takes the surplus first, as it does in the real house.
         surplus = max(0.0, surplus - sum(kwh for kwh in mirrored.values() if kwh > 0))

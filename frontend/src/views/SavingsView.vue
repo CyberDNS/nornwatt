@@ -1,8 +1,9 @@
 <script setup>
-import { ChevronRight, Settings } from '@lucide/vue'
+import { ChevronRight } from '@lucide/vue'
 import { computed, onMounted } from 'vue'
 import { RouterLink } from 'vue-router'
 import InfoHint from '../components/InfoHint.vue'
+import ProfileSummary from '../components/profiles/ProfileSummary.vue'
 import SavingsTimeline from '../components/SavingsTimeline.vue'
 import { savingsLink } from '../lib/deviceLinks'
 import { fmtEur, fmtKwh } from '../lib/format'
@@ -19,10 +20,6 @@ const { RANGES, loaded, error, load, recomputed, groups, figures, totals } = use
 onMounted(() => load(RANGES[2]))   // the last 7 days: the figures and the groups
 
 const week = computed(() => figures.value.find(f => f.days === 7) ?? null)
-
-// What "without Nornwatt" means: each device on its own logic, as set per
-// device (its baseline behaviour) — one line per device.
-const baseline = computed(() => groups.value.flatMap(g => g.baseline ?? []))
 
 // Per group: saved over the last 7 days, and the money open now with its kWh.
 const byGroup = computed(() => groups.value.map(g => ({
@@ -106,26 +103,11 @@ const dateTime = iso => new Date(iso).toLocaleString(undefined, { day: 'numeric'
     </div>
     </div>
 
-      <div v-if="loaded && baseline.length" class="panel full" data-testid="savings-baseline">
-        <h2>Compared with: your devices without Nornwatt <InfoHint>
-          <p>The same house, load, PV and prices, with every device on its own. What each one does there is a setting of the device: a row opens it.</p>
-          <p>Battery wear counts in both houses: the capacity a battery loses with each stored kWh, not its whole price. Stored energy is costed when it is used, so charging saves nothing by itself.</p>
-        </InfoHint></h2>
-        <div class="link-list">
-          <RouterLink v-for="b in baseline" :key="b.device_id" class="link-row"
-                      :to="{ path: '/settings/devices', query: { device: b.device_id } }">
-            <span class="link-row-main">
-              {{ b.label }}
-              <span class="link-row-sub" style="white-space:normal">· {{ b.text }}</span>
-            </span>
-            <span class="link-row-action"><Settings :size="14" /> Change in settings</span>
-          </RouterLink>
-        </div>
-        <p v-if="recomputed" class="panel-hint" style="margin:10px 0 0" data-testid="savings-recomputed">
-          Savings from {{ dateTime(recomputed.from) }} to {{ dateTime(recomputed.to) }} were recomputed against these
-          settings from the 5-minute measurements. Earlier ones were compared with what the settings were then.
-        </p>
-      </div>
+      <ProfileSummary />
+      <p v-if="recomputed" class="panel-hint" style="margin:-4px 0 14px" data-testid="savings-recomputed">
+        Savings from {{ dateTime(recomputed.from) }} to {{ dateTime(recomputed.to) }} were recomputed for this profile
+        from the 5-minute measurements.
+      </p>
   </div>
 </template>
 

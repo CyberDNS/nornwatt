@@ -50,7 +50,7 @@ import logging
 import os
 import time
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta, timezone, tzinfo
 from itertools import pairwise
 from pathlib import Path
@@ -109,7 +109,6 @@ from ..core.device_model import (
     Purpose,
     controlled_devices,
     device_purpose,
-    parse_time_of_day,
 )
 from ..core.device_model import Capability as _Capability
 from ..core.energy_flows import (
@@ -174,11 +173,9 @@ from ..core.savings import (
     BASELINE_VERSION,
     BATTERIES,
     KINDS,
-    ChargerBaseline,
     DeviceLive,
     EvLive,
     LiveSample,
-    SavingsSlot,
     SavingsState,
     SavingsTracker,
     day_ahead_window_end,
@@ -192,7 +189,25 @@ from ..core.savings import (
     slot_start,
     window_start,
 )
+from ..core.savings import PV as PV_COMPONENT
 from ..core.savings_bridge import bill_bridge
+from ..core.savings_profiles import (
+    BUILTIN,
+    FIRST_ENTITY,
+    FIRST_PROFILE,
+    MAX_USER_PROFILES,
+    USER,
+    Profile,
+    Resolved,
+    Site,
+    applicable_builtins,
+    check_entity_id,
+    check_settings,
+    device_text,
+    from_charger_params,
+    resolve,
+    same_as_user,
+)
 from ..core.savings_rebuild import CHECKPOINT_KEEP, is_checkpoint
 from ..core.tariff import TariffModel, direction_of, feed_in_price_now, feed_in_schedule
 from ..core.tariff_resolution import (
@@ -239,6 +254,7 @@ from .support_api import mount_support_api
 from .timeline import (
     NoDevices,
     UnknownDevice,
+    booked_slots,
     build_group_timeline,
     build_house_timeline,
     build_timeline,
@@ -286,14 +302,15 @@ def _regulation_text(reg: Any) -> str:
     return "; like the real one it leaves a little at the meter (" + ", ".join(parts) + ")"
 
 
-_LAST_MOMENT = "; what is missing for the plan is charged at the last moment"
-_CHARGER_BASELINE_TEXT = {
-    "plug_in": "charges at once when the car is plugged in, up to the planned level",
-    "pv_surplus": "charges from the PV surplus the house battery leaves" + _LAST_MOMENT,
-    "pv_car_first": "charges from the PV surplus before the house battery" + _LAST_MOMENT,
-    "min_pv": "charges with its lowest power, more with PV surplus" + _LAST_MOMENT,
-    "start_at": "starts charging at {time}, up to the planned level" + _LAST_MOMENT,
-    "last_moment": "charges at the last moment that still reaches the plan",
+# What a charger can do without Nornwatt in a comparison profile, as the
+# profile editor offers it.
+_CHARGER_BEHAVIOUR_LABELS = {
+    "plug_in": "At once, when the car is plugged in",
+    "pv_surplus": "From PV surplus the house battery leaves",
+    "pv_car_first": "From PV surplus, before the house battery",
+    "min_pv": "With its lowest power, more with PV surplus",
+    "start_at": "From a set time of day",
+    "last_moment": "At the last moment only",
 }
 
 _SOC_PUSH_MIN_INTERVAL_S = 60.0
@@ -971,6 +988,14 @@ class WeeklyPlanBody(BaseModel):
     weekly: list[WeeklyPlanRow]
 
 
+class ProfileBody(BaseModel):
+    """A new user comparison profile (core/savings_profiles)."""
+
+    name: str = ""
+    entity_id: str = ""
+    settings: dict[str, Any] = {}
+
+
 class DayOverrideBody(BaseModel):
     skip: bool = False
     target_soc_pct: float | None = None
@@ -1042,8 +1067,13 @@ class Application:
         self._history_retention: timedelta
         self._execution_log: ExecutionLog | None = None
         self._day_ahead_flagged: date | None = None
-        # Planned saving of the active plan (see _update_planned_saving).
-        self._planned_saving: dict[str, Any] | None = None
+        # Planned saving of the active plan per comparison profile (see
+        # _update_planned_saving).
+        self._planned_savings: dict[int, dict[str, Any] | None] = {}
+        # Comparison profiles (core/savings_profiles): those recorded, in the
+        # order they are listed, and the tracker of each.
+        self._profiles: dict[int, Profile] = {}
+        self._profile_trackers: dict[int, SavingsTracker] = {}
         # The slots of that forecast (booked saving with wear, held energy,
         # price), for the plan part of the savings timeline.
         self._plan_points: list[dict[str, Any]] = []
@@ -1432,17 +1462,11 @@ class Application:
         # (core/power_charge.py); the meter is set up in step 9.
         self._power_charges = self._parse_power_charges(cfg)
 
-        # 7b' — Savings accounting: the real house vs. a simulated
-        # uncontrolled house (core/savings.py).
-        charger_baselines = self._charger_baselines()
-        self._savings = SavingsTracker(
-            self._storage_constraints,
-            step_minutes=self._optimizer._step_min,
-            state=await self._load_savings_state(),
-            devices=self._threshold_constraints,
-            power_charges=self._power_charges,
-            chargers=charger_baselines,
-        )
+        # 7b' — Savings accounting: the real house vs. simulated uncontrolled
+        # houses, one per comparison profile (core/savings.py,
+        # core/savings_profiles.py).
+        await self._setup_profiles()
+        charger_baselines = self._savings._chargers
         # Projected savings: the same accounting for the house in which the
         # observed devices follow the control loop (core/projection.py).
         projected_state = await self._load_projected_state()
@@ -1550,7 +1574,7 @@ class Application:
                 alerts=self._alerts.catalog(),
             )
             await self._mqtt_publisher.publish_weekly_plans(self._ev_weekly_plans)
-            await self._publish_savings()
+            await self._publish_savings_profiles()
             await self._mqtt_publisher.start()
             _log.info("MQTT publisher started")
 
@@ -1793,7 +1817,9 @@ class Application:
         # so it must not overwrite the stored savings state.
         if not self._config_problems:
             try:
-                await self._storage.save_savings_state(self._savings.state.to_dict())
+                async with self._storage.batch():
+                    for pid, tracker in self._trackers().items():
+                        await self._storage.save_savings_state(tracker.state.to_dict(), profile=pid)
                 await self._save_projected_state()
             except Exception as exc:  # noqa: BLE001
                 _log.warning("Could not save the savings state before the reload: %s", exc)
@@ -3199,9 +3225,10 @@ class Application:
     # Savings accounting
     # ------------------------------------------------------------------
 
-    async def _load_savings_state(self) -> SavingsState | None:
-        """Restore the savings state, unless it is stale or of an older format."""
-        saved = await self._storage.load_savings_state()
+    async def _load_savings_state(self, pid: int = FIRST_PROFILE) -> SavingsState | None:
+        """Restore the savings state of profile *pid*, unless it is stale or
+        of an older format."""
+        saved = await self._storage.load_savings_state(profile=pid)
         if saved is None:
             return None
         saved_at, data = saved
@@ -3355,28 +3382,55 @@ class Application:
         sample = await self._savings_sample(now, import_price, device_states)
         if sample is None:
             return
-        if self._savings.state.baseline < BASELINE_VERSION:
-            await self._rebuild_savings(now)
+        # A profile recorded with an older baseline, or new: recomputed (or
+        # filled) from the history first, one profile per tick.
+        pending = [pid for pid, t in self._trackers().items()
+                   if t.state.baseline < BASELINE_VERSION]
+        if pending:
+            await self._rebuild_savings(now, pending[0])
         await self._track_projected_savings(sample)
-        finished = self._savings.tick(sample)
-        for slot in finished:
-            await self._save_savings_slot(slot)
-            # A recompute goes on from the state the accounting had then (the
-            # state is that of the last slot finished).
-            end = slot.start + timedelta(minutes=self._savings._step_minutes)
-            if slot is finished[-1] and is_checkpoint(end):
-                await self._storage.save_savings_checkpoint(end, self._savings.state.to_dict())
-        corrections = self._savings.pop_corrections()
-        for corr in corrections:
-            if not await self._storage.apply_savings_correction(corr):
-                _log.info("Savings: no stored slot %s for a car correction", corr.start.isoformat())
-        if corrections:
-            _log.info(
-                "Savings: car unplugged before its deadline — uncontrolled car recalculated"
-                " back from unplug: %.2f kWh in %d earlier slot(s), %+.3f €",
-                sum(c.uncontrolled_ev_kwh for c in corrections), len(corrections),
-                sum(c.ev_saving for c in corrections),
-            )
+        primary = self._primary_profile()
+        started = time.perf_counter()
+        booked = False
+        async with self._storage.batch():
+            for pid, tracker in list(self._trackers().items()):
+                if tracker.state.baseline < BASELINE_VERSION:
+                    continue   # waits for its recompute
+                finished = tracker.tick(sample)
+                for slot in finished:
+                    booked = True
+                    await self._storage.save_savings_slot(slot, profile=pid)
+                    # A recompute goes on from the state the accounting had
+                    # then (the state is that of the last slot finished).
+                    end = slot.start + timedelta(minutes=tracker._step_minutes)
+                    if slot is finished[-1] and is_checkpoint(end):
+                        await self._storage.save_savings_checkpoint(
+                            end, tracker.state.to_dict(), profile=pid)
+                    if pid == primary:
+                        _log.info(
+                            "Savings %s: %+.3f € (uncontrolled %.3f €, real %.3f €, of which cars "
+                            "%+.3f €)", slot.start.astimezone().strftime("%H:%M"), slot.saving,
+                            slot.uncontrolled_cost, slot.real_cost, slot.ev_saving,
+                        )
+                if finished:
+                    await self._storage.save_savings_state(tracker.state.to_dict(), profile=pid)
+                corrections = tracker.pop_corrections()
+                for corr in corrections:
+                    if not await self._storage.apply_savings_correction(corr, profile=pid):
+                        _log.info("Savings: no stored slot %s for a car correction",
+                                  corr.start.isoformat())
+                if corrections:
+                    booked = True
+                    if pid == primary:
+                        _log.info(
+                            "Savings: car unplugged before its deadline — uncontrolled car "
+                            "recalculated back from unplug: %.2f kWh in %d earlier slot(s), %+.3f €",
+                            sum(c.uncontrolled_ev_kwh for c in corrections), len(corrections),
+                            sum(c.ev_saving for c in corrections),
+                        )
+        if booked:
+            _log.info("Savings: %d comparison profiles booked in %.0f ms",
+                      len(self._trackers()), (time.perf_counter() - started) * 1000.0)
             await self._publish_savings()
 
     async def _track_projected_savings(self, sample: LiveSample) -> None:
@@ -3511,21 +3565,27 @@ class Application:
             out.append(row)
         return out
 
-    async def _saved_rows(self, end: datetime) -> list[dict]:
-        """All savings slots before *end*, with battery wear and the groups
-        of their held energy: what ``saved_series`` runs on."""
-        rows = await self._storage.query_savings_slots(datetime.min.replace(tzinfo=UTC), end)
+    async def _saved_rows(self, end: datetime, pid: int | None = None) -> list[dict]:
+        """All savings slots of profile *pid* (None: the default one) before
+        *end*, with battery wear and the groups of their held energy: what
+        ``saved_series`` runs on."""
+        pid = self._primary_profile() if pid is None else pid
+        rows = await self._storage.query_savings_slots(
+            datetime.min.replace(tzinfo=UTC), end, profile=pid)
         return self._with_held_groups(_with_battery_wear(rows, self._savings.batteries))
 
     def _saved_figures(
         self, rows: list[dict], now: datetime, groups: set[str] | None = None,
+        pid: int | None = None,
     ) -> list[dict[str, Any]]:
         """The saved figures of the windows (``core/savings.saved_figures``),
         with ``by_group`` for every savings group shown."""
-        ids = [g["id"] for g in self._savings_groups()] if groups is None else sorted(groups)
+        ids = [g["id"] for g in self._savings_groups(pid)] if groups is None else sorted(groups)
         return saved_figures(rows, now, ids, self._savings._step_minutes, groups)
 
-    async def _savings_timeline(self, days: int, groups: set[str] | None = None) -> dict[str, Any]:
+    async def _savings_timeline(
+        self, days: int, groups: set[str] | None = None, pid: int | None = None,
+    ) -> dict[str, Any]:
         """The savings timeline of the last *days* local days, of *groups*
         (savings group ids; None: all)::
 
@@ -3550,8 +3610,9 @@ class Application:
         step_min = self._savings._step_minutes
         step = timedelta(minutes=step_min)
         start = window_start(days, now)
-        rows = await self._saved_rows(now)
-        shown = [g for g in self._savings_groups() if groups is None or g["id"] in groups]
+        pid = self._primary_profile() if pid is None else pid
+        rows = await self._saved_rows(now, pid)
+        shown = [g for g in self._savings_groups(pid) if groups is None or g["id"] in groups]
         series = saved_series(rows, start, step_min, groups)
         prev = next((r for r in reversed(rows) if r["slot_start"] < start), None)
         by_start = {r["slot_start"]: r for r in rows if r["slot_start"] >= start}
@@ -3634,10 +3695,14 @@ class Application:
             "price": [p["price"] for p in past],
             "plan": {"t": iso(plan), "price": [p["price"] for p in plan]},
             "lanes": lanes,
-            "figures": self._saved_figures(rows, now, groups),
+            "figures": self._saved_figures(rows, now, groups, pid),
+            "profile": pid,
+            "since": rows[0]["slot_start"].isoformat() if rows else None,
         }
 
-    async def _savings_days(self, rows: list[dict], now: datetime) -> list[dict[str, Any]]:
+    async def _savings_days(
+        self, rows: list[dict], now: datetime, pid: int | None = None,
+    ) -> list[dict[str, Any]]:
         """Settled and planned saving per local day, for today, the days the
         active plan reaches and the last week::
 
@@ -3662,10 +3727,12 @@ class Application:
         recent = [r for r in rows if r["slot_start"] >= start]
         ids = sorted({c for r in recent for c in (r.get("components") or {})}
                      | {g for r in recent for g in open_by_group(r.get("held"))})
+        pid = self._primary_profile() if pid is None else pid
         settled = saved_days(rows, start, ids, self._savings._step_minutes)
-        plan_days = {d["date"]: d for d in (self._planned_saving or {}).get("days", [])}
+        plan_days = {d["date"]: d for d in (self._planned_of(pid) or {}).get("days", [])}
         last = max([today.isoformat(), *plan_days])
-        day_ahead = await self._storage.query_planned_savings(first, date.fromisoformat(last))
+        day_ahead = await self._storage.query_planned_savings(
+            first, date.fromisoformat(last), profile=pid)
         out = []
         day = first
         while day.isoformat() <= last:
@@ -3705,25 +3772,28 @@ class Application:
         saving): both houses run over its steps, the real one as planned.
         Kept for the API; the day-ahead plan's figure for the coming day is
         stored, to hold against what that day realises."""
-        self._planned_saving = self._planned_saving_of(plan, device_states)
+        self._planned_savings = self._planned_saving_of(plan, device_states)
         await self._publish_savings()
-        if self._planned_saving is None or not day_ahead:
+        if not day_ahead:
             return
         coming = (plan.created_at.astimezone() + timedelta(hours=12)).date()
-        for day in self._planned_saving["days"]:
-            if day["date"] == coming.isoformat():
-                await self._storage.save_planned_saving(
-                    coming, plan.created_at, day["planned"], day["components"])
+        async with self._storage.batch():
+            for pid, planned in self._planned_savings.items():
+                for day in (planned or {}).get("days", []):
+                    if day["date"] == coming.isoformat():
+                        await self._storage.save_planned_saving(
+                            coming, plan.created_at, day["planned"], day["components"], profile=pid)
 
     def _planned_saving_of(
         self, plan: EnergyPlan, device_states: dict[str, Any],
-    ) -> dict[str, Any] | None:
-        """``planned_saving`` of *plan*, or None when it carries no economics.
-        A forecast of its own: nothing of it enters the saved figure."""
+    ) -> dict[int, dict[str, Any] | None]:
+        """``planned_saving`` of *plan* per comparison profile, None when it
+        carries no economics (or the profile waits for its recompute).  A
+        forecast of its own: nothing of it enters the saved figure."""
         flows = [f for f in plan.flows if f.load_kw is not None and f.hours and f.hours > 0
                  and f.import_price is not None]
         if not flows:
-            return None
+            return {pid: None for pid in self._trackers()}
         battery_ids = {sc.device_id for sc in self._storage_constraints}
         value: dict[str, float] = {}
         for intent in plan.intents:
@@ -3744,16 +3814,25 @@ class Application:
         # learned driving habits) is worth what charging it later costs.
         ev_values = {g.asset_id: g.learned_value_eur_per_kwh for g in getattr(self, "_last_ev_goals", [])
                      if g.learned_value_eur_per_kwh > 0}
-        slots = self._savings.forecast(flows[0].timestep, steps)
-        step = timedelta(minutes=self._savings._step_minutes)
-        self._plan_points = [
-            {"slot_start": slot.start, "end": slot.start + step, "saving": slot.saving,
-             "components": dict(slot.components), "held": slot.held, "import_price": slot.import_price}
-            for slot in slots
-        ]
-        return {"created_at": plan.created_at.isoformat(),
-                **planned_saving(slots, self._savings.batteries, value,
-                                 ev_ahead=self._savings.forecast_ev_ahead, ev_values=ev_values)}
+        out: dict[int, dict[str, Any] | None] = {}
+        primary = self._primary_profile()
+        for pid, tracker in self._trackers().items():
+            if pid != primary and tracker.state.baseline < BASELINE_VERSION:
+                out[pid] = None     # waits for its recompute
+                continue
+            slots = tracker.forecast(flows[0].timestep, steps)
+            if pid == primary:
+                step = timedelta(minutes=tracker._step_minutes)
+                self._plan_points = [
+                    {"slot_start": slot.start, "end": slot.start + step, "saving": slot.saving,
+                     "components": dict(slot.components), "held": slot.held,
+                     "import_price": slot.import_price}
+                    for slot in slots
+                ]
+            out[pid] = {"created_at": plan.created_at.isoformat(),
+                        **planned_saving(slots, tracker.batteries, value,
+                                         ev_ahead=tracker.forecast_ev_ahead, ev_values=ev_values)}
+        return out
 
     def _plan_steps(
         self, plan: EnergyPlan, plugged: Mapping[str, bool | None],
@@ -3793,19 +3872,27 @@ class Application:
         return (flows[0].timestep if flows else None), steps
 
     def _savings_trackers(self) -> list[SavingsTracker]:
-        """The savings accounting and the projected one (observe mode): both
-        run on the same batteries, car plans and thermal models."""
-        out = [self._savings]
+        """The savings accounting of every comparison profile and the
+        projected one (observe mode): all run on the same batteries, car
+        plans and thermal models."""
+        out = list(getattr(self, "_profile_trackers", {}).values()) or [self._savings]
         if getattr(self, "_projected_savings", None) is not None:
             out.append(self._projected_savings)
         return out
 
-    async def _rebuild_savings(self, now: datetime) -> None:
+    async def _rebuild_savings(self, now: datetime, pid: int = FIRST_PROFILE) -> None:
         """Once after the baseline of the savings accounting changed: run
-        both houses again over the 5-minute history and replace the recorded
-        slots of that time (``core/savings_rebuild``), so the page shows one
-        baseline from its first day on.  Older slots stay as they are.  The
-        rebuilt accounting goes on live from where the history ends.
+        both houses of comparison profile *pid* again over the 5-minute
+        history and replace the recorded slots of that time
+        (``core/savings_rebuild``), so the page shows one baseline from its
+        first day on.  Older slots stay as they are.  The rebuilt accounting
+        goes on live from where the history ends.
+
+        A profile without slots (new) is filled the same way, both houses
+        starting level where the history begins.  What the history does not
+        hold (prices as booked, the thermostats' recorded energy, charges a
+        battery did on its own) is taken from the default profile's slots:
+        it is the same in every profile.
 
         Both houses go on from the state the accounting had at the window's
         start (``_rebuild_start``), so nothing either held there is dropped.
@@ -3828,14 +3915,21 @@ class Application:
         )
         from ..storage.sqlite import HISTORY_5M_RETENTION, HISTORY_BUCKET
 
-        old_state = self._savings.state
+        old_state = self._tracker_of(pid).state
         old_state.baseline = BASELINE_VERSION
+        profile = self._profile(pid)
         try:
-            old_rows = await self._storage.query_savings_slots(
-                datetime.min.replace(tzinfo=UTC), now)
-            if not old_rows or not self._grid_meter_id:
+            own_rows = await self._storage.query_savings_slots(
+                datetime.min.replace(tzinfo=UTC), now, profile=pid)
+            source = self._inputs_profile()
+            old_rows = own_rows
+            if pid != source and (inputs := await self._storage.query_savings_slots(
+                    datetime.min.replace(tzinfo=UTC), now, profile=source)):
+                old_rows = inputs
+            if not old_rows or not self._grid_meter_id or profile is None:
                 return
             by_start = {r["slot_start"]: r for r in old_rows}
+            own_by_start = {r["slot_start"]: r for r in own_rows}
             step = self._savings._step_minutes
             bucket = HISTORY_BUCKET
             begin = max(old_rows[0]["slot_start"], now - HISTORY_5M_RETENTION)
@@ -3847,7 +3941,7 @@ class Application:
             grid = await series(self._grid_meter_id)
             # From where the history begins (it can begin after the retention).
             start_at, checkpoint, seed_row = await self._rebuild_start(
-                old_rows, min(grid, default=begin), end, step)
+                own_rows, min(grid, default=begin), end, step, pid)
 
             # What earlier recomputes dropped at their start, in the slots
             # before this one's window.
@@ -3859,8 +3953,8 @@ class Application:
             ]
             repaired = 0.0
             for corr in dropped_positions(
-                    [r for r in old_rows if r["slot_start"] < start_at], timedelta(minutes=step), past):
-                if await self._storage.apply_savings_correction(corr):
+                    [r for r in own_rows if r["slot_start"] < start_at], timedelta(minutes=step), past):
+                if await self._storage.apply_savings_correction(corr, profile=pid):
                     repaired += corr.ev_saving
                     _log.info(
                         "Savings: %.2f kWh a car held ahead at %s were dropped by an earlier "
@@ -3977,10 +4071,7 @@ class Application:
                     {s.charger_id: s for s in sessions if s.covers(start_at) and s.charger_id in energy},
                     last_goal,
                 )
-            tracker = SavingsTracker(
-                batteries, step_minutes=step, state=checkpoint, devices=self._threshold_constraints,
-                power_charges=self._power_charges, chargers=self._charger_baselines(),
-            )
+            tracker = self._new_tracker(profile, checkpoint, batteries, step)
             seeded = checkpoint is not None
             if seeded:
                 tracker.state.baseline = BASELINE_VERSION
@@ -3998,11 +4089,15 @@ class Application:
                 checkpoints=checkpoints,
             )
             before = after = 0.0
-            fixed = {"batteries", WEAR_COMPONENT, POWER_COMPONENT, *chargers}
+            fixed = {"batteries", PV_COMPONENT, WEAR_COMPONENT, POWER_COMPONENT, *chargers}
             for slot in slots:
-                old = by_start.get(slot.start)
+                # A new profile has no row of its own: what is the same in
+                # every profile comes from the default profile's.
+                own = own_by_start.get(slot.start)
+                old = own if own is not None else by_start.get(slot.start)
+                if own is not None:
+                    before += own["uncontrolled_cost"] - own["real_cost"]
                 if old is not None:
-                    before += old["uncontrolled_cost"] - old["real_cost"]
                     # Threshold devices were booked again from their recorded
                     # energy; one without a record in this slot keeps what
                     # was booked for it (its energy is in the load of both
@@ -4014,26 +4109,29 @@ class Application:
                             slot.uncontrolled_cost += value
                     slot.devices = {**old_devices, **slot.devices}
                 after += slot.saving
-                await self._storage.save_savings_slot(slot)
+                await self._storage.save_savings_slot(slot, profile=pid)
             if not slots:
                 return
             # Cars unplugged before their deadline, recalculated backwards
             # (not into the slots before the window: the accounting that
             # recorded them booked that unplug already).
             for corr in tracker.pop_corrections():
-                if corr.start >= start_at and await self._storage.apply_savings_correction(corr):
+                if corr.start >= start_at and await self._storage.apply_savings_correction(
+                        corr, profile=pid):
                     after += corr.ev_saving
 
             # The rebuilt energy queues go on; the thermostat itself (its
-            # value and on/off state) runs on where the live one stands.
-            for device_id, live_sim in old_state.devices.items():
+            # value and on/off state) runs on where the live one stands (the
+            # same in every profile).
+            for device_id, live_sim in (old_state.devices or self._savings.state.devices).items():
                 sim = tracker.state.devices.get(device_id)
                 if sim is None:
                     tracker.state.devices[device_id] = live_sim
                     continue
                 sim.value, sim.running, sim.since = live_sim.value, live_sim.running, live_sim.since
                 sim.last_resync = live_sim.last_resync
-            tracker.state.power = old_state.power      # the month's peaks as metered live
+            if old_state.power:
+                tracker.state.power = old_state.power      # the month's peaks as metered live
             if not seeded:
                 # What a car charged ahead: as rebuilt for the cars whose goals
                 # were replayed from the plans, as live for the others.
@@ -4051,14 +4149,19 @@ class Application:
             }
             for device_id, (model, ambient) in self._savings._thermal.items():
                 tracker.set_thermal_model(device_id, model, ambient)
-            self._savings = tracker
+            if pid in self.__dict__.get("_profile_trackers", {}):
+                self._profile_trackers[pid] = tracker
+            if pid == source:
+                self._savings = tracker
             # The replayed states replace the checkpoints of the window.
-            await self._storage.delete_savings_checkpoints(start_at)
-            for at, state in checkpoints.items():
-                await self._storage.save_savings_checkpoint(at, state)
+            async with self._storage.batch():
+                await self._storage.delete_savings_checkpoints(start_at, profile=pid)
+                for at, state in checkpoints.items():
+                    await self._storage.save_savings_checkpoint(at, state, profile=pid)
 
             rows = _with_battery_wear(
-                await self._storage.query_savings_slots(datetime.min.replace(tzinfo=UTC), now),
+                await self._storage.query_savings_slots(
+                    datetime.min.replace(tzinfo=UTC), now, profile=pid),
                 batteries)
             first = next((i for i, r in enumerate(rows) if r["slot_start"] >= slots[0].start), len(rows))
             window = bill_bridge(rows[first:], rows[first - 1] if first > 0 else None)
@@ -4066,11 +4169,11 @@ class Application:
             started_from = ("a checkpoint" if seeded and seed_row is None
                             else "the last slot before" if seeded else "both houses level")
             _log.info(
-                "Savings: %d slots from %s on recomputed against the baseline of each device "
+                "Savings (%s): %d slots from %s on recomputed against the baseline of each device "
                 "(from the 5-minute history, starting from %s): %+.2f € before, %+.2f € now; "
                 "residual of the bill bridge %+.2f € (all time: saving %+.2f €, bill difference %+.2f €, "
                 "held %+.2f €, wear %+.2f €, residual %+.2f €)",
-                len(slots), slots[0].start.astimezone().strftime("%Y-%m-%d %H:%M"),
+                profile.name, len(slots), slots[0].start.astimezone().strftime("%Y-%m-%d %H:%M"),
                 started_from, before, after, window.residual,
                 all_time.saving, all_time.bill_difference, all_time.held_change,
                 all_time.wear_difference, all_time.residual,
@@ -4078,10 +4181,11 @@ class Application:
         except Exception as exc:  # noqa: BLE001 — reporting must never stop the control tick
             _log.warning("Savings: could not recompute the recorded slots: %s", exc, exc_info=True)
         finally:
-            await self._storage.save_savings_state(self._savings.state.to_dict())
+            await self._storage.save_savings_state(self._tracker_of(pid).state.to_dict(), profile=pid)
 
     async def _rebuild_start(
         self, rows: list[dict], begin: datetime, end: datetime, step: int,
+        pid: int = FIRST_PROFILE,
     ) -> tuple[datetime, SavingsState | None, dict | None]:
         """Where a recompute of the recorded slots (*rows*, all of them)
         starts, at *begin* (where the 5-minute history begins) or after:
@@ -4098,7 +4202,7 @@ class Application:
 
         slot = timedelta(minutes=step)
         by_start = {r["slot_start"]: r for r in rows}
-        for at, data in await self._storage.query_savings_checkpoints(begin, end):
+        for at, data in await self._storage.query_savings_checkpoints(begin, end, profile=pid):
             state = SavingsState.from_dict(data)
             row = by_start.get(at - slot)
             if state is None or row is None or (row.get("detail") or {}).get("position") is None:
@@ -4167,16 +4271,6 @@ class Application:
             return ended if ended is not None and ended < due else due.astimezone(UTC)
         return None
 
-    async def _save_savings_slot(self, slot: SavingsSlot) -> None:
-        await self._storage.save_savings_slot(slot)
-        await self._storage.save_savings_state(self._savings.state.to_dict())
-        _log.info(
-            "Savings %s: %+.3f € (uncontrolled %.3f €, real %.3f €, of which cars %+.3f €)",
-            slot.start.astimezone().strftime("%H:%M"), slot.saving,
-            slot.uncontrolled_cost, slot.real_cost, slot.ev_saving,
-        )
-        await self._publish_savings()
-
     async def _publish_price_curve(self) -> None:
         """Push import, feed-in and effective price per slot to Home Assistant.
 
@@ -4207,20 +4301,36 @@ class Application:
         curve = self._price_history.update(slots, datetime.now(timezone.utc), past)
         await self._mqtt_publisher.publish_price_curve(curve, int(fc["step_minutes"]))
 
-    async def _publish_savings(self) -> None:
-        """Push the all-time savings totals to Home Assistant."""
+    async def _publish_savings_profiles(self) -> None:
+        """Tell Home Assistant which profiles there are (their entities)."""
         if self._mqtt_publisher is None:
             return
-        rows = await self._storage.query_savings_slots(
-            datetime.min.replace(tzinfo=timezone.utc), datetime.max.replace(tzinfo=timezone.utc)
-        )
-        rows = _with_battery_wear(rows, self._savings.batteries)
+        await self._mqtt_publisher.set_savings_profiles(
+            [(p.entity_id, p.name) for p in self._profiles.values()])
+        await self._publish_savings()
+
+    async def _publish_savings(self) -> None:
+        """Push each profile's all-time savings totals and planned saving to
+        Home Assistant, whatever the UI shows."""
+        if self._mqtt_publisher is None:
+            return
         today = datetime.now(UTC).astimezone().date()
-        by_day = {d["date"]: d["planned"] for d in (self._planned_saving or {}).get("days", [])}
-        await self._mqtt_publisher.publish_savings(_savings_totals(rows), {
-            "planned_today": by_day.get(today.isoformat()),
-            "planned_tomorrow": by_day.get((today + timedelta(days=1)).isoformat()),
-        })
+        profiles = self.__dict__.get("_profiles") or {FIRST_PROFILE: self._profile(FIRST_PROFILE)}
+        for pid, profile in profiles.items():
+            if pid == FIRST_PROFILE:
+                # Slots from before wear was booked with them get it here.
+                rows = await self._storage.query_savings_slots(
+                    datetime.min.replace(tzinfo=timezone.utc),
+                    datetime.max.replace(tzinfo=timezone.utc))
+                totals = _savings_totals(_with_battery_wear(rows, self._savings.batteries))
+            else:
+                totals = {"real": await self._storage.savings_total(pid)}
+            planned = self._planned_of(pid)
+            by_day = {d["date"]: d["planned"] for d in (planned or {}).get("days", [])}
+            await self._mqtt_publisher.publish_savings(totals, {
+                "planned_today": by_day.get(today.isoformat()),
+                "planned_tomorrow": by_day.get((today + timedelta(days=1)).isoformat()),
+            }, entity_id=profile.entity_id)
 
     def _update_savings_ev_needs(
         self, ev_goals: list[EvChargingGoal], device_states: dict[str, Any]
@@ -4523,7 +4633,7 @@ class Application:
             # for a day's use; without them, the lower quarter of the plan's prices.
             if slots is None:
                 try:
-                    slots = await self._storage.query_savings_slots(now - timedelta(days=8), now)
+                    slots = await booked_slots(self, now - timedelta(days=8), now)
                 except Exception as exc:  # noqa: BLE001
                     _log.debug("Learned habits: no past prices: %s", exc)
                     slots = []
@@ -4735,18 +4845,256 @@ class Application:
             "controls": controlled_devices(spec.id, specs),
         }
 
-    def _charger_baselines(self) -> dict[str, ChargerBaseline]:
-        """What each charger does with a planned car in the uncontrolled house
-        of the savings accounting (the charger's ``baseline`` setting)."""
-        out: dict[str, ChargerBaseline] = {}
-        for cid, spec in self._fleet.chargers.items():
-            start = parse_time_of_day(spec.params.get("baseline_start", "22:00"))
-            out[cid] = ChargerBaseline(
-                profile=str(spec.params.get("baseline", "plug_in")),
-                start_minute=22 * 60 if start is None else start,
-                min_kw=float(spec.params.get("min_power_kw", 1.38)),
-            )
-        return out
+    # -- comparison profiles (core/savings_profiles) -------------------------
+
+    def _profile_site(self) -> Site:
+        """The devices comparison profiles are resolved against."""
+        specs = getattr(getattr(self, "_cfg", None), "devices", {}) or {}
+        thresholds = getattr(self, "_threshold_constraints", []) or []
+        chargers = getattr(getattr(self, "_fleet", None), "chargers", {}) or {}
+        labels = {i: spec.display_name for i, spec in specs.items()}
+        labels.update({tc.device_id: tc.label or tc.device_id for tc in thresholds})
+        return Site(
+            pv=getattr(self, "_pv_device_id", None),
+            batteries=[sc.device_id for sc in getattr(self, "_storage_constraints", []) or []],
+            chargers={cid: float(spec.params.get("min_power_kw", 1.38))
+                      for cid, spec in chargers.items()},
+            devices=[tc.device_id for tc in thresholds],
+            labels=labels,
+        )
+
+    def _trackers(self) -> dict[int, SavingsTracker]:
+        """The tracker of every comparison profile recorded."""
+        return self.__dict__.get("_profile_trackers") or {FIRST_PROFILE: self._savings}
+
+    def _planned_of(self, pid: int) -> dict[str, Any] | None:
+        """The active plan's planned saving in profile *pid*."""
+        return (self.__dict__.get("_planned_savings") or {}).get(pid)
+
+    def _profile(self, pid: int) -> Profile | None:
+        """Stored profile *pid*; user profile 1 as the chargers' settings
+        make it while none is stored yet."""
+        profile = (self.__dict__.get("_profiles") or {}).get(pid)
+        if profile is None and pid == FIRST_PROFILE and not self.__dict__.get("_profiles"):
+            fleet = getattr(self, "_fleet", None)
+            chargers = getattr(fleet, "chargers", {}) or {}
+            profile = Profile(
+                FIRST_PROFILE, "Without Nornwatt", USER, FIRST_ENTITY, datetime.now(UTC),
+                settings=from_charger_params(
+                    self._profile_site(), {cid: spec.params for cid, spec in chargers.items()}))
+        return profile
+
+    def _resolved(self, pid: int) -> Resolved:
+        profile = self._profile(pid)
+        if profile is None:
+            raise KeyError(pid)
+        return resolve(profile, self._profile_site())
+
+    def _primary_profile(self) -> int:
+        """The profile shown and asked for by default: the first user
+        profile, else the first profile."""
+        profiles = self.__dict__.get("_profiles") or {}
+        users = [pid for pid, p in profiles.items() if p.kind == USER]
+        if users:
+            return min(users)
+        return next(iter(profiles), FIRST_PROFILE)
+
+    def _inputs_profile(self) -> int:
+        """The profile whose slots carry what every profile shares (the
+        import price as booked, the energy): the default one, unless it is
+        still being filled while another one is complete."""
+        primary = self._primary_profile()
+        trackers = self.__dict__.get("_profile_trackers") or {}
+        if primary in trackers and trackers[primary].state.baseline < BASELINE_VERSION:
+            ready = [pid for pid, t in trackers.items() if t.state.baseline >= BASELINE_VERSION]
+            if ready:
+                return ready[0]
+        return primary
+
+    def _profile_id(self, profile: int | None) -> int:
+        """*profile* as asked for by the API (None: the default one)."""
+        if profile is None:
+            return self._primary_profile()
+        if profile not in self._trackers():
+            raise HTTPException(status_code=404, detail=f"no comparison profile {profile}")
+        return profile
+
+    def _tracker_of(self, pid: int) -> SavingsTracker:
+        return self._trackers().get(pid) or self._savings
+
+    def _new_tracker(
+        self, profile: Profile, state: SavingsState | None,
+        batteries: Sequence[StorageConstraints] | None = None, step: int | None = None,
+    ) -> SavingsTracker:
+        """The accounting of *profile*'s uncontrolled house."""
+        resolved = resolve(profile, self._profile_site())
+        current = getattr(self, "_savings", None)
+        tracker = SavingsTracker(
+            batteries if batteries is not None
+            else current.batteries if current is not None else self._storage_constraints,
+            step_minutes=step or (current._step_minutes if current is not None
+                                  else self._optimizer._step_min),
+            state=state,
+            devices=self._threshold_constraints,
+            power_charges=self._power_charges,
+            chargers=resolved.chargers,
+            house=resolved.house,
+        )
+        if current is not None:
+            for device_id, (model, ambient) in current._thermal.items():
+                tracker.set_thermal_model(device_id, model, ambient)
+        return tracker
+
+    async def _setup_profiles(self) -> None:
+        """Load the comparison profiles and build a tracker for each.
+
+        On the first start with profiles, the uncontrolled house of before
+        (the chargers' ``baseline`` / ``baseline_start`` settings, which are
+        read only here) becomes user profile 1 with everything recorded for
+        it.  The built-ins that apply to the devices and are missing are
+        added; one that no longer applies is kept but not recorded."""
+        site = self._profile_site()
+        rows = await self._storage.load_savings_profiles()
+        now = datetime.now(UTC)
+        if not rows:
+            first = await self._storage.query_savings_slots(
+                datetime.min.replace(tzinfo=UTC), now, limit=1)
+            settings = from_charger_params(
+                site, {cid: spec.params for cid, spec in self._fleet.chargers.items()})
+            await self._storage.add_savings_profile(
+                "Without Nornwatt", USER, FIRST_ENTITY, settings,
+                first[0]["slot_start"] if first else now, profile_id=FIRST_PROFILE)
+            _log.info("Savings: the uncontrolled house of the device settings is now user "
+                      "profile 1 (%s)", ", ".join(
+                          f"{cid}: {c['baseline']}" for cid, c in settings["chargers"].items()) or "-")
+        have = {r["key"] for r in rows if r["kind"] == BUILTIN}
+        applicable = applicable_builtins(site)
+        for spec in applicable:
+            if spec.key not in have:
+                await self._storage.add_savings_profile(
+                    spec.name, BUILTIN, spec.entity_id, {}, now, key=spec.key)
+                _log.info("Savings: built-in comparison profile %r added", spec.name)
+        rows = await self._storage.load_savings_profiles()
+        order = {spec.key: i for i, spec in enumerate(applicable)}
+        builtins = sorted((Profile(**r) for r in rows if r["kind"] == BUILTIN and r["key"] in order),
+                          key=lambda p: order[p.key or ""])
+        users = [Profile(**r) for r in rows if r["kind"] == USER]
+        self._profiles = {p.id: p for p in [*users, *builtins]}
+        self._profile_trackers = {}
+        self._savings = None  # type: ignore[assignment]
+        for profile in self._profiles.values():
+            self._profile_trackers[profile.id] = self._new_tracker(
+                profile, await self._load_savings_state(profile.id))
+        self._savings = self._profile_trackers[self._primary_profile()]
+
+    async def _since(self, pid: int) -> datetime | None:
+        """Start of the first slot recorded for profile *pid*."""
+        first = await self._storage.query_savings_slots(
+            datetime.min.replace(tzinfo=UTC), datetime.now(UTC), profile=pid, limit=1)
+        return first[0]["slot_start"] if first else None
+
+    async def _profiles_json(self) -> dict[str, Any]:
+        """Every comparison profile with what each device does in it and
+        since when it has data (``/api/savings/profiles``)."""
+        site = self._profile_site()
+        # A built-in that is the same house as a user profile is recorded
+        # but not listed: it would show the same figures twice.
+        duplicates = same_as_user(self._profiles.values(), site)
+        out = []
+        for pid, profile in self._profiles.items():
+            if pid in duplicates:
+                continue
+            resolved = resolve(profile, site)
+            since = await self._since(pid)
+            out.append({
+                "id": pid, "name": profile.name, "kind": profile.kind,
+                "key": profile.key, "entity_id": profile.entity_id,
+                "entities": self._profile_entities(profile.entity_id),
+                "created_at": profile.created_at.isoformat(),
+                "since": since.isoformat() if since else None,
+                "pending": self._tracker_of(pid).state.baseline < BASELINE_VERSION,
+                "devices": [{**d, "text": self._device_profile_text(d)} for d in resolved.devices],
+                "settings": profile.settings,
+            })
+        return {
+            "default": self._primary_profile(),
+            "max_user_profiles": MAX_USER_PROFILES,
+            "profiles": out,
+            # What a new user profile can choose per device.
+            "devices": [
+                {"device_id": d["device_id"], "kind": d["kind"], "label": d["label"]}
+                for d in resolve(Profile(0, "", USER, "", datetime.now(UTC)), site).devices
+            ],
+            "charger_behaviours": [
+                {"value": v, "label": label, "needs_pv": v in ("pv_surplus", "pv_car_first", "min_pv")}
+                for v, label in _CHARGER_BEHAVIOUR_LABELS.items()
+            ],
+        }
+
+    @staticmethod
+    def _profile_entities(entity_id: str) -> list[dict[str, str | None]]:
+        """The Home Assistant entities a profile publishes."""
+        from ..plugins.mqtt_publisher import savings_entities
+        return savings_entities(entity_id)
+
+    def _device_profile_text(self, entry: Mapping[str, Any]) -> str:
+        """What a device does in a profile, for the page: a present battery
+        with its meter and what it leaves there."""
+        if entry["kind"] == "battery" and entry["setting"] == "present":
+            sc = next((x for x in self._storage_constraints if x.device_id == entry["device_id"]), None)
+            if sc is not None:
+                text = (_BATTERY_BASELINE_TEXT.get(sc.own_meter, _BATTERY_BASELINE_TEXT["zone"])
+                        + _regulation_text(self._regulation_of(sc)))
+                return text + (" (added after the profile was made: its default)"
+                               if entry.get("added") else "")
+        return device_text(entry)
+
+    async def create_profile(self, name: Any, entity_id: Any, settings: Any) -> dict[str, Any]:
+        """Save a new user profile; it is recorded from now on and filled
+        from the history still there with the next control tick.  Raises
+        ValueError with what is wrong."""
+        name = str(name or "").strip()
+        problems: list[str] = []
+        if not name or len(name) > 60:
+            problems.append("name: 1 to 60 characters")
+        users = [p for p in self._profiles.values() if p.kind == USER]
+        if len(users) >= MAX_USER_PROFILES:
+            problems.append(f"at most {MAX_USER_PROFILES} user profiles: delete one first")
+        stored = await self._storage.load_savings_profiles()
+        if (problem := check_entity_id(entity_id, [r["entity_id"] for r in stored])) is not None:
+            problems.append(problem)
+        clean, setting_problems = check_settings(self._profile_site(), settings)
+        problems += setting_problems
+        if problems:
+            raise ValueError("; ".join(problems))
+        now = datetime.now(UTC)
+        pid = await self._storage.add_savings_profile(name, USER, str(entity_id), clean, now)
+        profile = Profile(pid, name, USER, str(entity_id), now, settings=clean)
+        self._profiles[pid] = profile
+        # Its state starts at baseline 0: the next tick fills it from the
+        # history (``_rebuild_savings``).
+        self._profile_trackers[pid] = self._new_tracker(profile, None)
+        self._savings = self._profile_trackers[self._primary_profile()]
+        _log.info("Savings: user profile %d %r created", pid, name)
+        await self._publish_savings_profiles()
+        return next(p for p in (await self._profiles_json())["profiles"] if p["id"] == pid)
+
+    async def delete_profile(self, pid: int) -> None:
+        """Delete a user profile with its slots, state and entities."""
+        profile = self._profiles.get(pid)
+        if profile is None:
+            raise KeyError(pid)
+        if profile.kind != USER:
+            raise ValueError("built-in profiles cannot be deleted")
+        await self._storage.delete_savings_profile(pid)
+        del self._profiles[pid]
+        self._profile_trackers.pop(pid, None)
+        self._planned_savings.pop(pid, None)
+        self._savings = self._profile_trackers[self._primary_profile()]
+        _log.info("Savings: user profile %d %r deleted", pid, profile.name)
+        if self._mqtt_publisher is not None:
+            await self._mqtt_publisher.remove_savings_profile(profile.entity_id)
+        await self._publish_savings_profiles()
 
     def _ledger_rows(self) -> list[dict[str, Any]]:
         """Per battery: stored energy, the planner's value of a stored kWh and
@@ -4770,23 +5118,41 @@ class Application:
             for sc in self._storage_constraints
         ]
 
-    def _savings_groups(self) -> list[dict[str, Any]]:
-        """Controlled device groups the Savings tab shows one panel each for:
-        the batteries together, each car, each threshold device.  ``id`` is
-        the key in a slot's ``components`` / ``detail``; ``baseline`` says
-        what the device does in the uncontrolled house (one line per device)."""
+    def _savings_groups(self, pid: int | None = None) -> list[dict[str, Any]]:
+        """Controlled device groups the Savings tab shows one panel each for,
+        in comparison profile *pid* (None: the default one): PV where the
+        profile has none, the batteries together, each car, each threshold
+        device.  ``id`` is the key in a slot's ``components`` / ``detail``;
+        ``baseline`` says what the device does in the profile's uncontrolled
+        house (one line per device)."""
+        pid = self._primary_profile() if pid is None else pid
+        devices = ({d["device_id"]: d for d in self._resolved(pid).devices}
+                   if self._profile(pid) is not None else {})
+        specs = self._cfg.devices
+
+        def line(device_id: str, label: str, fallback: str) -> dict[str, Any]:
+            entry = devices.get(device_id)
+            return {"device_id": device_id, "label": label,
+                    "setting": entry["setting"] if entry else None,
+                    "text": self._device_profile_text(entry) if entry else fallback}
+
         groups: list[dict[str, Any]] = []
+        pv = devices.get(getattr(self, "_pv_device_id", None) or "")
+        if pv is not None and pv["setting"] == "absent":
+            groups.append({
+                "id": PV_COMPONENT, "kind": "pv", "label": "PV",
+                "baseline": [line(pv["device_id"], pv["label"], "")],
+            })
         if self._storage_constraints:
-            specs = self._cfg.devices
             groups.append({
                 "id": "batteries", "kind": "batteries", "label": "Batteries",
                 # Their saving is net of wear; the totals say how much that is.
                 "wear": any(sc.degradation_cost_per_kwh > 0 for sc in self._storage_constraints),
                 "baseline": [
-                    {"device_id": sc.device_id,
-                     "label": specs[sc.device_id].display_name if sc.device_id in specs else sc.device_id,
-                     "text": _BATTERY_BASELINE_TEXT.get(sc.own_meter, _BATTERY_BASELINE_TEXT["zone"])
-                             + _regulation_text(self._regulation_of(sc))}
+                    line(sc.device_id,
+                         specs[sc.device_id].display_name if sc.device_id in specs else sc.device_id,
+                         _BATTERY_BASELINE_TEXT.get(sc.own_meter, _BATTERY_BASELINE_TEXT["zone"])
+                         + _regulation_text(self._regulation_of(sc)))
                     for sc in self._storage_constraints
                 ],
             })
@@ -4794,27 +5160,21 @@ class Application:
             groups.append({"id": POWER_COMPONENT, "kind": "power", "label": "Power charges"})
         # Savings are kept per charger (whichever car charged there), named
         # after the charger's default vehicle.
-        baselines = self._charger_baselines()
         for cid, spec in self._fleet.chargers.items():
             default = spec.params.get("default_vehicle")
             label = (self._fleet.vehicles[default].display_name if default else spec.display_name)
             # ``vehicle_id``: the car whose page shows this group (none for a
             # charger without a default car: the charger's own page).
-            base = baselines[cid]
-            text = _CHARGER_BASELINE_TEXT.get(base.profile, _CHARGER_BASELINE_TEXT["pv_surplus"])
-            if base.profile == "start_at":
-                text = text.format(time=f"{base.start_minute // 60:02d}:{base.start_minute % 60:02d}")
             groups.append({"id": cid, "kind": "car", "label": label, "vehicle_id": default,
                            "charger_id": cid,
-                           "baseline": [{"device_id": cid, "label": spec.display_name,
-                                         "text": text}]})
+                           "baseline": [line(cid, spec.display_name, "")]})
         for tc in self._threshold_constraints:
             groups.append({
                 "id": tc.device_id, "kind": "device", "label": tc.label or tc.device_id,
                 "unit": tc.unit, "bottom_threshold": tc.bottom_threshold,
                 "top_threshold": tc.top_threshold,
-                "baseline": [{"device_id": tc.device_id, "label": tc.label or tc.device_id,
-                              "text": "a plain thermostat: on at one threshold, off at the other"}],
+                "baseline": [line(tc.device_id, tc.label or tc.device_id,
+                                  "a plain thermostat: on at one threshold, off at the other")],
             })
         return groups
 
@@ -5441,8 +5801,10 @@ class Application:
         @api.get("/api/savings")
         async def get_savings(
             hours: float = 24.0 * 30, bucket: str | None = None, days: int | None = None,
+            profile: int | None = None,
         ) -> dict:
-            """Savings against the simulated uncontrolled house over the
+            """Savings against the simulated uncontrolled house of comparison
+            profile *profile* (default: the first user profile) over the
             last *days* local calendar days (today included), or else the
             rolling window of the last *hours*, totalled and per *bucket*
             (``hour`` / ``day`` / ``week``, local time; default by window
@@ -5465,7 +5827,8 @@ class Application:
                 bucket = "hour" if hours <= 72 else "day" if hours <= 24 * 31 else "week"
             if bucket not in _BUCKETS:
                 raise HTTPException(status_code=400, detail=f"bucket must be one of {_BUCKETS}")
-            all_rows = await self._saved_rows(end)
+            pid = self._profile_id(profile)
+            all_rows = await self._saved_rows(end, pid)
             first = next(
                 (i for i, r in enumerate(all_rows) if r["slot_start"] >= start), len(all_rows)
             )
@@ -5482,7 +5845,7 @@ class Application:
                 "totals": {**_savings_totals(rows), "saved": window["saved"],
                            "open": open_total(held_now),
                            "open_by_kind": open_by_kind(held_now)},
-                "figures": self._saved_figures(all_rows, end),
+                "figures": self._saved_figures(all_rows, end, pid=pid),
                 "buckets": [
                     {"start": b.isoformat(), **_savings_totals([all_rows[i] for i in idx])}
                     for b, idx in sorted(by_bucket.items())
@@ -5490,12 +5853,18 @@ class Application:
                 "all_time": _savings_totals(all_rows),
                 # Realized and planned, per local day: today and the days the
                 # plan reaches.  A planned saving is a forecast and in no total.
-                "days": await self._savings_days(all_rows, end),
+                "days": await self._savings_days(all_rows, end, pid),
                 # Slots recomputed after a change of the baseline (None: none).
-                "recomputed": self._savings.state.rebuilt,
-                "planned": self._planned_saving,
-                "groups": self._savings_groups(),
-                "projected": await self._projected_savings_summary(start),
+                "recomputed": self._tracker_of(pid).state.rebuilt,
+                "planned": self._planned_of(pid),
+                "groups": self._savings_groups(pid),
+                # The comparison profile these figures are of, and since when
+                # it has slots (before that: no data for it).
+                "profile": pid,
+                "since": all_rows[0]["slot_start"].isoformat() if all_rows else None,
+                # Observe mode: of the first user profile only.
+                "projected": (await self._projected_savings_summary(start)
+                              if pid == self._primary_profile() else None),
                 # Per-slot detail (what batteries and cars did in both
                 # houses) for windows short enough to chart it.
                 "slots": [
@@ -5504,43 +5873,85 @@ class Application:
             }
 
         @api.get("/api/savings/timeline")
-        async def get_savings_timeline(days: int = 7, groups: str | None = None) -> dict:
+        async def get_savings_timeline(
+            days: int = 7, groups: str | None = None, profile: int | None = None,
+        ) -> dict:
             """The savings timeline of the last *days* local days (today
             included) and the active plan: see ``_savings_timeline``.
-            *groups*: comma-separated savings group ids (default: all)."""
+            *groups*: comma-separated savings group ids (default: all);
+            *profile*: the comparison profile (default: the first user one)."""
             ids = {g.strip() for g in (groups or "").split(",") if g.strip()} or None
-            return await self._savings_timeline(max(1, min(days, 366)), ids)
+            return await self._savings_timeline(
+                max(1, min(days, 366)), ids, self._profile_id(profile))
+
+        @api.get("/api/savings/profiles")
+        async def get_savings_profiles() -> dict:
+            """Every comparison profile: its name, kind (``builtin`` /
+            ``user``), Home Assistant entities, what each device does in it
+            and since when it has data; ``default``: the one shown unless
+            another is chosen.  Also what a new user profile can choose."""
+            return await self._profiles_json()
+
+        @api.post("/api/savings/profiles")
+        async def post_savings_profile(body: ProfileBody) -> dict:
+            """Save a new user profile (``name``, ``entity_id``,
+            ``settings``).  Profiles cannot be edited: a changed profile is
+            saved as a new one, the old one stays until it is deleted."""
+            try:
+                return await self.create_profile(body.name, body.entity_id, body.settings)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        @api.delete("/api/savings/profiles/{profile_id}")
+        async def delete_savings_profile(profile_id: int) -> dict:
+            """Delete a user profile with its recorded slots and entities."""
+            try:
+                await self.delete_profile(profile_id)
+            except KeyError as exc:
+                raise HTTPException(status_code=404, detail=f"no profile {profile_id}") from exc
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            return {"deleted": profile_id}
 
         @api.get("/api/savings/slots")
-        async def get_savings_slots(start: datetime, end: datetime | None = None) -> dict:
-            """Every savings slot in ``[start, end)``: ledger-based cost of the
-            real and the uncontrolled house, both grid bills and the car part
-            (€).  Naive times are read as UTC; *end* defaults to now."""
+        async def get_savings_slots(
+            start: datetime, end: datetime | None = None, profile: int | None = None,
+        ) -> dict:
+            """Every savings slot of comparison profile *profile* (default:
+            the first user profile) in ``[start, end)``: ledger-based cost of
+            the real and the uncontrolled house, both grid bills and the car
+            part (€).  Naive times are read as UTC; *end* defaults to now."""
             start = _as_utc(start)
             end = _as_utc(end) if end is not None else datetime.now(timezone.utc)
             if end - start > timedelta(days=31):
                 raise HTTPException(status_code=400, detail="window is limited to 31 days")
+            pid = self._profile_id(profile)
             all_rows = await self._storage.query_savings_slots(
-                datetime.min.replace(tzinfo=UTC), end
+                datetime.min.replace(tzinfo=UTC), end, profile=pid
             )
             all_rows = _with_battery_wear(all_rows, self._savings.batteries)
             rows = [r for r in all_rows if r["slot_start"] >= start]
             return {
                 "start": start.isoformat(),
                 "end": end.isoformat(),
+                "profile": pid,
                 "totals": _savings_totals(rows),
                 "slots": [{**r, "slot_start": r["slot_start"].isoformat()} for r in rows],
             }
 
         @api.get("/api/savings/bridge")
-        async def get_savings_bridge(start: datetime | None = None, end: datetime | None = None) -> dict:
+        async def get_savings_bridge(
+            start: datetime | None = None, end: datetime | None = None, profile: int | None = None,
+        ) -> dict:
             """How the saving and the two grid bills fit together
             (``core/savings_bridge``), for support: all time and, given
             *start*, for ``[start, end)``.  The last recompute of the
             recorded slots as ``recomputed``."""
             end = _as_utc(end) if end is not None else datetime.now(UTC)
+            pid = self._profile_id(profile)
             rows = _with_battery_wear(
-                await self._storage.query_savings_slots(datetime.min.replace(tzinfo=UTC), end),
+                await self._storage.query_savings_slots(
+                    datetime.min.replace(tzinfo=UTC), end, profile=pid),
                 self._savings.batteries,
             )
             out: dict[str, Any] = {"all_time": bill_bridge(rows).to_dict()}
@@ -5551,7 +5962,7 @@ class Application:
                     "start": start.isoformat(), "end": end.isoformat(),
                     **bill_bridge(rows[first:], rows[first - 1] if first > 0 else None).to_dict(),
                 }
-            out["recomputed"] = self._savings.state.rebuilt
+            out["recomputed"] = self._tracker_of(pid).state.rebuilt
             return out
 
         @api.post("/api/plan/refresh")
@@ -7256,7 +7667,7 @@ class Application:
         # Prices: the default tariff's per accounting slot as it was booked,
         # the others from their tariff; the current price where neither knows.
         current = await self._fetch_tariff_prices(now)
-        slots = await self._storage.query_savings_slots(start - timedelta(hours=1), end)
+        slots = await booked_slots(self, start - timedelta(hours=1), end)
         step = self._savings._step_minutes
         booked = {r["slot_start"]: r["import_price"] for r in slots if r.get("import_price")}
         hour_price: dict[tuple[str, datetime], float | None] = {}

@@ -6,6 +6,7 @@ import SavingsTimeline from './SavingsTimeline.vue'
 import { useSavings } from '../composables/useSavings.js'
 import { fmtEur } from '../lib/format'
 import { figureWords, toneClass, windowName } from '../lib/savings'
+import { useSavingsProfiles } from '../lib/savingsProfile'
 
 // What savings groups saved, the Savings page's timeline limited to them: one
 // group (*group*: the batteries together, a charger id or a device id) on a
@@ -31,6 +32,9 @@ const { loaded, load, figures, groups, totals } = useSavings()
 onMounted(() => load())
 
 const known = id => groups.value.some(g => g.id === id)
+// What the devices of these groups do in the comparison profile shown.
+const { shown: profile } = useSavingsProfiles()
+const behaviour = computed(() => groups.value.filter(g => ids.value.includes(g.id)).flatMap(g => g.baseline ?? []))
 const shown = computed(() => (props.members ?? (props.group ? [{ id: props.group }] : [])).filter(m => known(m.id)))
 const ids = computed(() => shown.value.map(m => m.id))
 
@@ -79,6 +83,11 @@ watch([loaded, ids], async () => {
         <ChevronRight v-if="m.to" class="savings-row-chevron" :size="16" />
       </component>
     </div>
+    <ul v-if="behaviour.length" class="savings-behaviour" data-testid="device-savings-profile">
+      <li v-for="b in behaviour" :key="b.device_id">
+        Compared with <template v-if="profile">“{{ profile.name }}”</template><template v-else>the house without Nornwatt</template>: there <b>{{ b.label }}</b> {{ b.text }}
+      </li>
+    </ul>
     <p v-if="group === 'batteries'" class="footnote">
       All batteries together: the saving is accounted for the storage as a whole.
       <span v-if="wear != null" data-testid="device-savings-wear">
@@ -106,4 +115,7 @@ a.savings-row:hover .savings-row-name { text-decoration: underline; }
 .savings-row-figures dd { font-size: 1.1rem; font-weight: 650; font-variant-numeric: tabular-nums; margin: 0; }
 .savings-row-open dd { color: var(--muted-foreground); font-weight: 500; }
 .savings-row-chevron { color: var(--muted-foreground); flex: none; }
+.savings-behaviour { list-style: none; margin: 8px 0 0; padding: 8px 0 0; border-top: 1px solid var(--border);
+  font-size: .82rem; color: var(--muted-foreground); }
+.panel-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 </style>

@@ -57,6 +57,16 @@ uv run pytest tests/nornwatt/test_*_api.py tests/nornwatt/test_zero_config_start
 uv run pytest --durations=15                                                       # the slowest tests
 ```
 
+### Comparison profiles and the tick time
+
+Every savings comparison profile (`core/savings_profiles`) runs its own tracker on every control tick, and
+the log says how long they took once per slot ("Savings: N comparison profiles booked in … ms"). Measured
+on the development VM with two batteries: 8 trackers take about 0.6 ms per tick (0.075 ms each), the
+slot rows of all of them go to the database in one commit (`storage.batch()`). A new profile is filled
+from the 5-minute history on the ticks after it is made, one profile per tick. `MAX_USER_PROFILES` (5,
+next to up to 5 built-ins) keeps that well under a second per slot; check the logged time on a real
+installation before raising it.
+
 ## Support bundles
 
 Problem reports from the Support page come with a support bundle

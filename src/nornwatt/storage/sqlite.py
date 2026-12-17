@@ -50,11 +50,13 @@ Call ``start()`` before the first write/query and ``stop()`` on shutdown::
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import sqlite3
 import time
 import zlib
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta, timezone
 from pathlib import Path
@@ -68,6 +70,7 @@ from ..core.execution_log import ExecutionSlot
 from ..core.forecast_archive import ForecastHour
 from ..core.models import EnergyPlan, Measurement
 from ..core.savings import SavingsSlot, SlotCorrection
+from ..core.savings_profiles import FIRST_PROFILE
 
 _log = logging.getLogger(__name__)
 
@@ -327,7 +330,7 @@ SAVINGS_KEEP_DAYS = 400
 # midnight, core/savings_bridge.CHECKPOINT_KEEP): a recompute of recorded
 # slots goes on from the state the accounting had at its window start.
 _CREATE_SAVINGS_CHECKPOINTS_TABLE = """
-CREATE TABLE IF NOT EXISTS savings_checkpoints (
+CREATE TABLE IF NOT EXISTS {table} (
     at    TEXT PRIMARY KEY,
     state TEXT NOT NULL
 )
@@ -366,7 +369,7 @@ CREATE TABLE IF NOT EXISTS plan_snapshots (
 # What the day-ahead plan expected a day to save (the planned saving of that
 # day, frozen when the day began), to hold against what the day realised.
 _CREATE_PLANNED_SAVINGS_TABLE = """
-CREATE TABLE IF NOT EXISTS planned_savings (
+CREATE TABLE IF NOT EXISTS {table} (
     day        TEXT PRIMARY KEY,
     created_at TEXT NOT NULL,
     planned    REAL NOT NULL,
@@ -418,10 +421,23 @@ _CONTROL_EXECUTION_ADDED_COLUMNS = {"observed": "INTEGER NOT NULL DEFAULT 0"}
 # which the devices in observe mode follow the control loop.
 _PROJECTED = "projected_savings_slots"
 
-_PURGE_SAVINGS_SQL = (
-    ("DELETE FROM savings_slots WHERE slot_start < ?", SAVINGS_KEEP_DAYS),
-    (f"DELETE FROM {_PROJECTED} WHERE slot_start < ?", SAVINGS_KEEP_DAYS),
+# Comparison profiles (core/savings_profiles.py): one row per profile.  Each
+# profile has its own slots, state, checkpoints and planned savings, in tables
+# of the same shape named after it (``_profile_table``); user profile 1 keeps
+# the tables of before profiles, so its history and an older Nornwatt reading
+# it are untouched.
+_CREATE_SAVINGS_PROFILES_TABLE = """
+CREATE TABLE IF NOT EXISTS savings_profiles (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    name       TEXT NOT NULL,
+    kind       TEXT NOT NULL,
+    key        TEXT,
+    entity_id  TEXT NOT NULL,
+    settings   TEXT NOT NULL,
+    created_at TEXT NOT NULL
 )
+"""
+_PROFILE_TABLES = ("savings_slots", "savings_state", "savings_checkpoints", "planned_savings")
 
 # Alerts (core/alerts.py): one row per occurrence, keyed by the alert and
 # when its problem was first seen.  cleared_at NULL = still active.
@@ -583,6 +599,7 @@ class SqliteStorageBackend:
         # is polled many times with the same reading.
         self._last_seen: dict[str, datetime] = {}
         self._has_raw = False
+        self._batching = False
 
     @staticmethod
     async def _open_db(path: Path) -> aiosqlite.Connection:
@@ -625,19 +642,18 @@ class SqliteStorageBackend:
         # The accounting before #82; its rows were only kept for debugging.
         await self._db.execute("DROP TABLE IF EXISTS savings_actual")
         await self._db.execute("DROP TABLE IF EXISTS savings_predicted")
-        for state_table in ("savings_state", "projected_savings_state"):
-            await self._db.execute(_CREATE_SAVINGS_STATE_TABLE.format(table=state_table))
-        await self._db.execute(_CREATE_SAVINGS_CHECKPOINTS_TABLE)
+        await self._db.execute(_CREATE_SAVINGS_STATE_TABLE.format(table="projected_savings_state"))
         await self._db.execute(_CREATE_POWER_CHARGE_STATE_TABLE)
-        for slots_table in ("savings_slots", _PROJECTED):
-            await self._db.execute(_CREATE_SAVINGS_SLOTS_TABLE.format(table=slots_table))
-            await self._add_missing_columns(slots_table, _SAVINGS_SLOTS_ADDED_COLUMNS)
+        await self._db.execute(_CREATE_SAVINGS_SLOTS_TABLE.format(table=_PROJECTED))
+        await self._add_missing_columns(_PROJECTED, _SAVINGS_SLOTS_ADDED_COLUMNS)
+        await self._db.execute(_CREATE_SAVINGS_PROFILES_TABLE)
+        await self._create_profile_tables(FIRST_PROFILE)
+        async with self._db.execute("SELECT id FROM savings_profiles") as cursor:
+            for (profile_id,) in await cursor.fetchall():
+                await self._create_profile_tables(int(profile_id))
         await self._db.execute(_CREATE_PLAN_SNAPSHOTS_TABLE)
         # The optimizer's inputs of the plan (replay/inputs.py, #68).
         await self._add_missing_columns("plan_snapshots", {"inputs": "BLOB"})
-        await self._db.execute(_CREATE_PLANNED_SAVINGS_TABLE)
-        # Per component (batteries, each car and device), JSON.
-        await self._add_missing_columns("planned_savings", {"components": "TEXT"})
         await self._db.execute(_CREATE_FORECAST_ARCHIVE_TABLE)
         await self._db.execute(_CREATE_FORECAST_ARCHIVE_INDEX)
         await self._db.execute(_CREATE_CONTROL_EXECUTION_TABLE)
@@ -653,6 +669,40 @@ class SqliteStorageBackend:
         if row is None or int(row[0]) < SCHEMA_VERSION:
             await self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             await self._db.commit()
+
+    async def _create_profile_tables(self, profile: int) -> None:
+        """The savings tables of comparison profile *profile*."""
+        assert self._db is not None
+        slots = _profile_table("savings_slots", profile)
+        await self._db.execute(_CREATE_SAVINGS_SLOTS_TABLE.format(table=slots))
+        await self._add_missing_columns(slots, _SAVINGS_SLOTS_ADDED_COLUMNS)
+        await self._db.execute(
+            _CREATE_SAVINGS_STATE_TABLE.format(table=_profile_table("savings_state", profile)))
+        await self._db.execute(_CREATE_SAVINGS_CHECKPOINTS_TABLE.format(
+            table=_profile_table("savings_checkpoints", profile)))
+        planned = _profile_table("planned_savings", profile)
+        await self._db.execute(_CREATE_PLANNED_SAVINGS_TABLE.format(table=planned))
+        # Per component (batteries, each car and device), JSON.
+        await self._add_missing_columns(planned, {"components": "TEXT"})
+
+    async def _commit(self) -> None:
+        """Commit, unless within ``batch`` (which commits once at its end)."""
+        assert self._db is not None
+        if not self._batching:
+            await self._db.commit()
+
+    @contextlib.asynccontextmanager
+    async def batch(self) -> AsyncIterator[None]:
+        """Writes within are committed together at the end (one control
+        tick's savings of every profile)."""
+        assert self._db is not None
+        outer, self._batching = self._batching, True
+        try:
+            yield
+        finally:
+            self._batching = outer
+            if not outer:
+                await self._db.commit()
 
     @property
     def db_path(self) -> Path:
@@ -1370,12 +1420,15 @@ class SqliteStorageBackend:
     # Savings accounting
     # ------------------------------------------------------------------
 
-    async def save_savings_slot(self, slot: SavingsSlot, projected: bool = False) -> None:
-        """Persist the result of one accounting slot (*projected*: of the
-        projected house, see core/projection.py)."""
+    async def save_savings_slot(
+        self, slot: SavingsSlot, projected: bool = False, profile: int = FIRST_PROFILE,
+    ) -> None:
+        """Persist the result of one accounting slot of comparison profile
+        *profile* (*projected*: of the projected house, see
+        core/projection.py)."""
         assert self._db is not None, "Call start() before save_savings_slot()"
         await self._db.execute(
-            f"INSERT OR REPLACE INTO {_slots_table(projected)} (slot_start, hours, real_cost,"
+            f"INSERT OR REPLACE INTO {_slots_table(projected, profile)} (slot_start, hours, real_cost,"
             " uncontrolled_cost, real_bill, uncontrolled_bill, ev_saving,"
             " real_battery_kwh, uncontrolled_battery_kwh, real_ev_kwh, uncontrolled_ev_kwh,"
             " real_stored_kwh, uncontrolled_stored_kwh, import_price, stored_detail,"
@@ -1404,15 +1457,15 @@ class SqliteStorageBackend:
                 json.dumps(slot.held),
             ),
         )
-        await self._db.commit()
+        await self._commit()
 
     async def apply_savings_correction(
-        self, correction: SlotCorrection, projected: bool = False
+        self, correction: SlotCorrection, projected: bool = False, profile: int = FIRST_PROFILE,
     ) -> bool:
         """Add a correction to a stored slot; False if the slot is not stored."""
         assert self._db is not None, "Call start() before apply_savings_correction()"
         key = _utc_iso(correction.start)
-        table = _slots_table(projected)
+        table = _slots_table(projected, profile)
         async with self._db.execute(
             f"SELECT components, detail FROM {table} WHERE slot_start = ?", (key,)
         ) as cursor:
@@ -1449,22 +1502,25 @@ class SqliteStorageBackend:
                 json.dumps(components), json.dumps(detail), key,
             ),
         )
-        await self._db.commit()
+        await self._commit()
         return True
 
     async def query_savings_slots(
-        self, start: datetime, end: datetime, projected: bool = False
+        self, start: datetime, end: datetime, projected: bool = False,
+        profile: int = FIRST_PROFILE, limit: int | None = None,
     ) -> list[dict]:
-        """Savings slots in ``[start, end)``, oldest first (*projected*: of
-        the projected house)."""
+        """Savings slots of comparison profile *profile* in ``[start, end)``,
+        oldest first (*projected*: of the projected house; *limit*: the
+        first that many)."""
         assert self._db is not None, "Call start() before query_savings_slots()"
         async with self._db.execute(
             "SELECT slot_start, hours, real_cost, uncontrolled_cost, real_bill,"
             " uncontrolled_bill, ev_saving, real_battery_kwh, uncontrolled_battery_kwh,"
             " real_ev_kwh, uncontrolled_ev_kwh, real_stored_kwh, uncontrolled_stored_kwh,"
             " import_price, stored_detail, components, detail, held"
-            f" FROM {_slots_table(projected)}"
-            " WHERE slot_start >= ? AND slot_start < ? ORDER BY slot_start",
+            f" FROM {_slots_table(projected, profile)}"
+            " WHERE slot_start >= ? AND slot_start < ? ORDER BY slot_start"
+            + (f" LIMIT {int(limit)}" if limit is not None else ""),
             (_utc_iso(start), _utc_iso(end)),
         ) as cursor:
             rows = await cursor.fetchall()
@@ -1514,70 +1570,107 @@ class SqliteStorageBackend:
                 out[table] = {str(r[0]) for r in await cursor.fetchall() if r[0] is not None}
         return out
 
+    async def savings_total(self, profile: int) -> float:
+        """All-time settled saving of a profile whose slots all carry their
+        wear (every profile but user profile 1, whose oldest slots may not):
+        the sum of ``uncontrolled_cost - real_cost``."""
+        assert self._db is not None, "Call start() before savings_total()"
+        async with self._db.execute(
+            f"SELECT COALESCE(SUM(uncontrolled_cost - real_cost), 0)"
+            f" FROM {_profile_table('savings_slots', profile)}"
+        ) as cursor:
+            row = await cursor.fetchone()
+        return float(row[0]) if row else 0.0
+
+    async def _profile_ids(self) -> list[int]:
+        """Comparison profiles with tables: every stored one and user profile 1."""
+        assert self._db is not None
+        async with self._db.execute("SELECT id FROM savings_profiles") as cursor:
+            ids = {int(r[0]) for r in await cursor.fetchall()}
+        return sorted(ids | {FIRST_PROFILE})
+
     async def purge_savings(self, now: datetime) -> int:
-        """Delete savings slots past their retention.  Returns the number of
-        rows deleted."""
+        """Delete savings slots past their retention (of every profile).
+        Returns the number of rows deleted."""
         assert self._db is not None, "Call start() before purge_savings()"
         deleted = 0
-        for sql, days in _PURGE_SAVINGS_SQL:
-            cutoff = _utc_iso(now - timedelta(days=days))
-            async with self._db.execute(sql, (cutoff,)) as cursor:
+        cutoff = _utc_iso(now - timedelta(days=SAVINGS_KEEP_DAYS))
+        tables = [_profile_table("savings_slots", p) for p in await self._profile_ids()]
+        for table in [*tables, _PROJECTED]:
+            async with self._db.execute(
+                f"DELETE FROM {table} WHERE slot_start < ?", (cutoff,)
+            ) as cursor:
                 deleted += max(cursor.rowcount, 0)
         await self._db.commit()
         return deleted
 
-    async def save_savings_checkpoint(self, at: datetime, state: dict) -> None:
+    async def save_savings_checkpoint(
+        self, at: datetime, state: dict, profile: int = FIRST_PROFILE,
+    ) -> None:
         """Keep the savings accounting's state as it was at *at* (the end of
         a slot), replacing one stored for the same time."""
         assert self._db is not None, "Call start() before save_savings_checkpoint()"
         await self._db.execute(
-            "INSERT OR REPLACE INTO savings_checkpoints VALUES (?, ?)",
+            f"INSERT OR REPLACE INTO {_profile_table('savings_checkpoints', profile)} VALUES (?, ?)",
             (_utc_iso(at), json.dumps(state)),
         )
-        await self._db.commit()
+        await self._commit()
 
     async def query_savings_checkpoints(
-        self, start: datetime, end: datetime
+        self, start: datetime, end: datetime, profile: int = FIRST_PROFILE,
     ) -> list[tuple[datetime, dict]]:
         """Stored states with *at* in ``[start, end)``, oldest first."""
         assert self._db is not None, "Call start() before query_savings_checkpoints()"
         async with self._db.execute(
-            "SELECT at, state FROM savings_checkpoints WHERE at >= ? AND at < ? ORDER BY at",
+            f"SELECT at, state FROM {_profile_table('savings_checkpoints', profile)}"
+            " WHERE at >= ? AND at < ? ORDER BY at",
             (_utc_iso(start), _utc_iso(end)),
         ) as cursor:
             rows = await cursor.fetchall()
         return [(datetime.fromisoformat(r[0]), json.loads(r[1])) for r in rows]
 
-    async def delete_savings_checkpoints(self, start: datetime) -> None:
+    async def delete_savings_checkpoints(
+        self, start: datetime, profile: int = FIRST_PROFILE,
+    ) -> None:
         """Delete the stored states from *start* on (a recompute replaces them)."""
         assert self._db is not None, "Call start() before delete_savings_checkpoints()"
-        await self._db.execute("DELETE FROM savings_checkpoints WHERE at >= ?", (_utc_iso(start),))
-        await self._db.commit()
+        await self._db.execute(
+            f"DELETE FROM {_profile_table('savings_checkpoints', profile)} WHERE at >= ?",
+            (_utc_iso(start),))
+        await self._commit()
 
     async def purge_savings_checkpoints(self, before: datetime) -> int:
-        """Delete stored states older than *before*; the number deleted."""
+        """Delete stored states older than *before* (of every profile); the
+        number deleted."""
         assert self._db is not None, "Call start() before purge_savings_checkpoints()"
-        async with self._db.execute(
-            "DELETE FROM savings_checkpoints WHERE at < ?", (_utc_iso(before),)
-        ) as cursor:
-            deleted = max(cursor.rowcount, 0)
+        deleted = 0
+        for profile in await self._profile_ids():
+            async with self._db.execute(
+                f"DELETE FROM {_profile_table('savings_checkpoints', profile)} WHERE at < ?",
+                (_utc_iso(before),),
+            ) as cursor:
+                deleted += max(cursor.rowcount, 0)
         await self._db.commit()
         return deleted
 
-    async def save_savings_state(self, state: dict, projected: bool = False) -> None:
+    async def save_savings_state(
+        self, state: dict, projected: bool = False, profile: int = FIRST_PROFILE,
+    ) -> None:
         """Persist the savings tracker state (single row)."""
         assert self._db is not None, "Call start() before save_savings_state()"
-        table = "projected_savings_state" if projected else "savings_state"
+        table = "projected_savings_state" if projected else _profile_table("savings_state", profile)
         await self._db.execute(
             f"INSERT OR REPLACE INTO {table} VALUES (1, ?, ?)",
             (_utc_iso(datetime.now(timezone.utc)), json.dumps(state)),
         )
-        await self._db.commit()
+        await self._commit()
 
-    async def load_savings_state(self, projected: bool = False) -> tuple[datetime, dict] | None:
+    async def load_savings_state(
+        self, projected: bool = False, profile: int = FIRST_PROFILE,
+    ) -> tuple[datetime, dict] | None:
         """Return ``(saved_at, state)``, or ``None`` if nothing was saved."""
         assert self._db is not None, "Call start() before load_savings_state()"
-        table = "projected_savings_state" if projected else "savings_state"
+        table = "projected_savings_state" if projected else _profile_table("savings_state", profile)
         async with self._db.execute(
             f"SELECT updated_at, state FROM {table} WHERE id = 1"
         ) as cursor:
@@ -1605,31 +1698,82 @@ class SqliteStorageBackend:
         return json.loads(row[0]) if row is not None else None
 
     # ------------------------------------------------------------------
+    # Comparison profiles (core/savings_profiles.py)
+    # ------------------------------------------------------------------
+
+    async def load_savings_profiles(self) -> list[dict[str, Any]]:
+        """Every stored comparison profile, oldest first."""
+        assert self._db is not None, "Call start() before load_savings_profiles()"
+        async with self._db.execute(
+            "SELECT id, name, kind, key, entity_id, settings, created_at"
+            " FROM savings_profiles ORDER BY id"
+        ) as cursor:
+            rows = await cursor.fetchall()
+        return [
+            {"id": int(r[0]), "name": r[1], "kind": r[2], "key": r[3], "entity_id": r[4],
+             "settings": json.loads(r[5]) if r[5] else {},
+             "created_at": datetime.fromisoformat(r[6])}
+            for r in rows
+        ]
+
+    async def add_savings_profile(
+        self, name: str, kind: str, entity_id: str, settings: dict[str, Any],
+        created_at: datetime, key: str | None = None, profile_id: int | None = None,
+    ) -> int:
+        """Store a new comparison profile (*profile_id*: that id, for user
+        profile 1) with empty tables; its id."""
+        assert self._db is not None, "Call start() before add_savings_profile()"
+        async with self._db.execute(
+            "INSERT INTO savings_profiles (id, name, kind, key, entity_id, settings, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (profile_id, name, kind, key, entity_id, json.dumps(settings), _utc_iso(created_at)),
+        ) as cursor:
+            new_id = int(cursor.lastrowid or 0)
+        await self._create_profile_tables(new_id)
+        await self._db.commit()
+        return new_id
+
+    async def delete_savings_profile(self, profile_id: int) -> None:
+        """Delete a comparison profile with its slots, state, checkpoints and
+        planned savings."""
+        assert self._db is not None, "Call start() before delete_savings_profile()"
+        for base in _PROFILE_TABLES:
+            table = _profile_table(base, profile_id)
+            if profile_id == FIRST_PROFILE:
+                await self._db.execute(f"DELETE FROM {table}")   # created by start()
+            else:
+                await self._db.execute(f"DROP TABLE IF EXISTS {table}")
+        await self._db.execute("DELETE FROM savings_profiles WHERE id = ?", (profile_id,))
+        await self._db.commit()
+
+    # ------------------------------------------------------------------
     # Plan snapshots and control execution log
     # ------------------------------------------------------------------
 
     async def save_planned_saving(
         self, day: date, created_at: datetime, planned: float,
-        components: dict[str, float] | None = None,
+        components: dict[str, float] | None = None, profile: int = FIRST_PROFILE,
     ) -> None:
         """Keep what the day-ahead plan expected local day *day* to save,
         in total and per component (batteries, each car and device)."""
         assert self._db is not None, "Call start() before save_planned_saving()"
         await self._db.execute(
-            "INSERT OR REPLACE INTO planned_savings (day, created_at, planned, components)"
-            " VALUES (?, ?, ?, ?)",
+            f"INSERT OR REPLACE INTO {_profile_table('planned_savings', profile)}"
+            " (day, created_at, planned, components) VALUES (?, ?, ?, ?)",
             (day.isoformat(), _utc_iso(created_at), planned,
              json.dumps(components) if components is not None else None),
         )
-        await self._db.commit()
+        await self._commit()
 
-    async def query_planned_savings(self, first: date, last: date) -> dict[str, dict[str, Any]]:
+    async def query_planned_savings(
+        self, first: date, last: date, profile: int = FIRST_PROFILE,
+    ) -> dict[str, dict[str, Any]]:
         """``{local day (ISO): {"planned": €, "components": {id: €} | None}}``
         of the days *first*..*last* (``components`` is None for a day kept
         before they were recorded)."""
         assert self._db is not None, "Call start() before query_planned_savings()"
         async with self._db.execute(
-            "SELECT day, planned, components FROM planned_savings"
+            f"SELECT day, planned, components FROM {_profile_table('planned_savings', profile)}"
             " WHERE day BETWEEN ? AND ? ORDER BY day",
             (first.isoformat(), last.isoformat()),
         ) as cursor:
@@ -1835,8 +1979,14 @@ class SqliteStorageBackend:
         return [{**dict(zip(keys, row)), "observed": bool(row[8])} for row in rows]
 
 
-def _slots_table(projected: bool) -> str:
-    return _PROJECTED if projected else "savings_slots"
+def _profile_table(base: str, profile: int) -> str:
+    """Table *base* (``_PROFILE_TABLES``) of comparison profile *profile*:
+    user profile 1 has the tables of before profiles."""
+    return base if int(profile) == FIRST_PROFILE else f"{base}_p{int(profile)}"
+
+
+def _slots_table(projected: bool, profile: int = FIRST_PROFILE) -> str:
+    return _PROJECTED if projected else _profile_table("savings_slots", profile)
 
 
 def _prediction(cols: tuple) -> dict | None:

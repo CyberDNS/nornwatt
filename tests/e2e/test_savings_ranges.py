@@ -47,6 +47,42 @@ GROUPS = [
 ]
 
 
+def _profiles() -> dict:
+    """A /api/savings/profiles response: user profile 1 and two built-ins."""
+    dev = lambda did, kind, label, setting, text: {
+        "device_id": did, "kind": kind, "label": label, "setting": setting, "added": False, "text": text}
+    first = (_now() - timedelta(days=200)).isoformat()
+    new = (_now() - timedelta(hours=30)).isoformat()
+    profile = lambda pid, name, kind, key, entity, since, devices: {
+        "id": pid, "name": name, "kind": kind, "key": key, "entity_id": entity, "entities": [],
+        "created_at": since, "since": since, "pending": False, "devices": devices, "settings": {}}
+    return {
+        "default": 1, "max_user_profiles": 5,
+        "profiles": [
+            profile(1, "Without Nornwatt", "user", None, "savings", first, [
+                dev("pv", "pv", "Roof", "present", "produces as measured"),
+                dev("bat", "battery", "Home battery", "present",
+                    "stores the PV surplus and covers the load at the grid connection"),
+                dev("cp", "charger", "Wallbox", "plug_in",
+                    "charges at once when the car is plugged in, up to the planned level")]),
+            profile(3, "Without PV and battery", "builtin", "without_pv_and_battery",
+                    "savings_without_pv_and_battery", new, [
+                dev("pv", "pv", "Roof", "absent", "not there: no production, no feed-in"),
+                dev("bat", "battery", "Home battery", "absent", "not there: no storage, no wear"),
+                dev("cp", "charger", "Wallbox", "plug_in",
+                    "charges at once when the car is plugged in, up to the planned level")]),
+            profile(4, "PV only", "builtin", "pv_only", "savings_pv_only", new, []),
+        ],
+        "devices": [{"device_id": "pv", "kind": "pv", "label": "Roof"},
+                    {"device_id": "bat", "kind": "battery", "label": "Home battery"},
+                    {"device_id": "cp", "kind": "charger", "label": "Wallbox"}],
+        "charger_behaviours": [
+            {"value": "plug_in", "label": "At once, when the car is plugged in", "needs_pv": False},
+            {"value": "pv_surplus", "label": "From PV surplus the house battery leaves", "needs_pv": True},
+            {"value": "start_at", "label": "From a set time of day", "needs_pv": False}],
+    }
+
+
 def _now() -> datetime:
     now = datetime.now().astimezone().replace(second=0, microsecond=0)
     return now - timedelta(minutes=now.minute % 15)
@@ -161,6 +197,7 @@ def server(request):
     if not (FRONTEND / "index.html").exists():
         pytest.skip("frontend not built (npm run build in frontend/)")
     n_slots = request.param
+    asked: list[str] = []
 
     class Handler(http.server.SimpleHTTPRequestHandler):
         def log_message(self, *args) -> None:  # quiet
@@ -175,7 +212,13 @@ def server(request):
                     body = json.dumps(_savings(24 * days, n_slots)).encode()
                 elif url.path == "/api/savings/timeline":
                     days = int(parse_qs(url.query).get("days", ["7"])[0])
-                    body = json.dumps(_timeline(days, n_slots)).encode()
+                    profile = parse_qs(url.query).get("profile", ["1"])[0]
+                    since = next(p["since"] for p in _profiles()["profiles"] if str(p["id"]) == profile)
+                    body = json.dumps({**_timeline(days, n_slots), "since": since}).encode()
+                elif url.path == "/api/savings/profiles":
+                    body = json.dumps(_profiles()).encode()
+                if "profile" in parse_qs(url.query):
+                    asked.extend(parse_qs(url.query)["profile"])
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
@@ -190,8 +233,17 @@ def server(request):
         ("127.0.0.1", 0), functools.partial(Handler, directory=str(FRONTEND))
     )
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    yield f"http://127.0.0.1:{srv.server_address[1]}"
+    yield _Url(f"http://127.0.0.1:{srv.server_address[1]}", asked)
     srv.shutdown()
+
+
+class _Url(str):
+    """The server's address, with the profiles the pages asked for."""
+
+    def __new__(cls, url: str, asked: list[str]):
+        out = super().__new__(cls, url)
+        out.profiles_asked = asked
+        return out
 
 
 @pytest.fixture
@@ -300,24 +352,48 @@ def test_groups_saved_and_held_for_later(server, page) -> None:
 
 
 @pytest.mark.parametrize("server", [288], indirect=True, ids=["three_days"])
-def test_the_baseline_of_each_device_is_named(server, page) -> None:
-    """What "without Nornwatt" means, one line per device (#170)."""
+def test_the_profile_compared_with_is_named_and_chosen(server, page) -> None:
+    """The page names the comparison profile, what each device does in it
+    and since when it has data; choosing another one in the header loads its
+    figures, and the choice is kept in the browser."""
     page.goto(f"{server}/#/savings")
-    panel = page.locator('[data-testid="savings-baseline"]')
+    panel = page.get_by_test_id("savings-profile")
     panel.wait_for()
-    rows = panel.locator(".link-row-main").all_inner_texts()
-    assert len(rows) == 2
-    assert "Home battery" in rows[0] and "grid connection" in rows[0]
-    assert "Wallbox" in rows[1] and "at once when the car is plugged in" in rows[1]
-    # A row says where it leads, and leads to that device's settings.
-    assert "Change in settings" in panel.locator(".link-row").first.inner_text()
-    assert panel.locator(".link-row").nth(1).get_attribute("href").endswith("/settings/devices?device=cp")
-    # The explanation is behind the information icon.
-    assert "every device on its own" not in panel.inner_text()
-    panel.locator('[data-testid="info-hint"]').click()
-    assert "every device on its own" in panel.inner_text()
-    page.keyboard.press("Escape")
-    assert "every device on its own" not in panel.inner_text()
+    assert "Compared with: Without Nornwatt" in panel.inner_text()
+    assert "at once when the car is plugged in" in page.get_by_test_id("savings-profile-device-cp").inner_text()
+    page.get_by_test_id("profile-selector").locator("select").select_option("3")
+    sync_api.expect(panel).to_contain_text("Compared with: Without PV and battery")
+    sync_api.expect(page.get_by_test_id("savings-profile-device-pv")).to_contain_text("not there")
+    sync_api.expect(page.get_by_test_id("savings-no-data-before")).to_contain_text(
+        "No data for this profile before")
+    assert "3" in server.profiles_asked
+    assert page.evaluate("localStorage.getItem('nornwatt.savingsProfile')") == "3"
+    page.reload()
+    sync_api.expect(page.get_by_test_id("savings-profile")).to_contain_text("Without PV and battery")
+    assert page.errors == []
+
+
+@pytest.mark.parametrize("server", [288], indirect=True, ids=["three_days"])
+def test_profiles_are_made_on_their_settings_page(server, page) -> None:
+    """Settings → Comparison profiles lists every profile (only your own can be
+    deleted) and says before saving that a profile cannot be changed."""
+    expect = sync_api.expect
+    page.goto(f"{server}/#/savings")
+    page.get_by_test_id("savings-profile-manage").click()
+    page.wait_for_url("**/#/settings/comparison-profiles")
+    editor = page.get_by_test_id("profile-editor")
+    expect(editor.locator('[data-testid^="profile-row-"]')).to_have_count(3)
+    expect(page.get_by_test_id("profile-delete-1")).to_be_visible()
+    expect(page.get_by_test_id("profile-delete-3")).to_have_count(0)
+    page.get_by_test_id("profile-new").click()
+    expect(page.get_by_test_id("profile-form")).to_contain_text("cannot be changed once saved")
+    page.get_by_test_id("profile-name").fill("No battery")
+    expect(page.get_by_test_id("profile-entity")).to_have_value("no_battery")
+    # Without PV, behaviours that need PV surplus are not offered.
+    page.get_by_test_id("profile-form-pv").get_by_text("Not there").click()
+    surplus = page.get_by_test_id("profile-form-cp").locator('option[value="pv_surplus"]')
+    assert surplus.is_disabled()
+    assert page.errors == []
 
 
 _X_RANGE = """() => {

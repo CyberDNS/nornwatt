@@ -132,6 +132,7 @@ class TestMcpEndpoint:
                 })
                 tools = {t["name"]: t for t in (await rpc("tools/list", {}))["tools"]}
                 assert {"get_status", "get_version", "get_plan", "get_savings_slots", "get_history",
+                        "get_savings_profiles",
                         "get_execution", "list_plan_snapshots", "get_plan_snapshot", "get_alerts"} <= set(tools)
                 assert all(t["annotations"]["readOnlyHint"] for t in tools.values())
 
