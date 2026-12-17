@@ -13,6 +13,7 @@ import {
   COMBINED, houseLanes, housePrice, laneSeries, planLanes, price, priceEstimateNote, priceNote, priceRange,
 } from '../lib/timeline/series'
 import { plotTime } from '../lib/plotTime'
+import { expectedNote } from '../lib/expected'
 import PlotlyChart from './PlotlyChart.js'
 import InfoHint from './InfoHint.vue'
 import RangeButtons from './RangeButtons.vue'
@@ -189,6 +190,20 @@ const primary = computed<TimelineData | null>(() => (isGroup.value && !houseMode
 const estimateNote = computed(() => (hasPrice.value && primary.value ? priceEstimateNote(primary.value) : ''))
 const hasOutlook = computed(() => primary.value?.segments.some(s => s.kind === 'outlook') ?? false)
 const derived = computed(() => data.value?.devices.some(t => t.derived) ?? false)
+/** Cars that are not plugged in: when each is expected (the dashed line in
+ *  the chart) or why it has no plan, one note each above the chart. */
+const expectedNotes = computed(() => {
+  const d = data.value
+  if (!d) return []
+  const cars = houseMode.value
+    ? (d.devices[0]?.expected_cars ?? []).map(c => ({ label: c.label, expected: c.expected, not: c.not_expected }))
+    : d.devices.map((t, i) => ({ label: props.devices[i]?.label ?? t.device_id, expected: t.expected, not: t.not_expected }))
+  const named = houseMode.value || props.devices.length > 1
+  return cars.flatMap((c) => {
+    const text = expectedNote(c.expected, c.not)
+    return text ? [named ? `${c.label}: ${text}` : text] : []
+  })
+})
 /** A device only measured counts ahead with its expected consumption. */
 const forecastAhead = computed(() => isGroup.value && (data.value?.devices.some(t => t.columns.includes('forecast_kw')) ?? false))
 
@@ -241,6 +256,7 @@ const stepHint = computed(() => {
         {{ showAll ? `Show the ${MAX_LANES} largest` : `Show all ${allLanes.device.length} devices` }}
       </button>
     </div>
+    <p v-for="note in expectedNotes" :key="note" class="chart-hint" style="margin:0 0 4px" data-testid="timeline-expected">{{ note }}</p>
     <PlotlyChart v-if="chart && chart.traces.length" :traces="chart.traces" :layout="chart.layout" :height="height" />
     <p v-else class="text-muted-foreground py-6 text-sm">
       {{ loaded ? 'Nothing recorded or planned in this range yet.' : 'Loading…' }}

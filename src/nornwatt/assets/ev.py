@@ -293,6 +293,15 @@ class EvChargingGoal:
     available_from: datetime | None = None
     predicted: bool = False
     plug_in_probability: float | None = None
+    # Why it is expected: ``habits`` (its first likely evening), ``override``
+    # (an evening below the threshold before a day override's deadline) or
+    # ``assumed`` (no learned habits: plugged in from now on, current SoC).
+    expected_basis: str | None = None
+    # What it charges towards: ``weekly``, ``override`` or ``learned`` (need).
+    expected_target_source: str | None = None
+    # The evenings skipped before it (below the threshold):
+    # ``(arrival, SoC on arrival, probability)`` each.
+    expected_skipped: tuple[tuple[datetime, float, float], ...] = ()
     # The car's learned charge power by SoC (#203), or None.
     power_curve: PowerCurve | None = None
     # The trips and targets after this one (a car that plans with its

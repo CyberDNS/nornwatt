@@ -224,13 +224,16 @@ async def build_timeline(
     is_pv = any(d.device_id == device_id for d in pv_devices)
     # The chargepoint whose planned car SoC this timeline shows: its own, or
     # the one its car is at.
+    expected = _expected_goal(app, device_id) if vehicle else None
     ev_key = device_id if charger else next(
-        (a.device_id for a in ev_assets if a.asset_id == device_id and a.device_id), None)
+        (a.device_id for a in ev_assets if a.asset_id == device_id and a.device_id),
+        expected.device_id if expected is not None else None)
     soc_col = "car_soc_pct" if charger or vehicle else "soc_pct"
     # Whose power, plan and energy it is: a car's are of the charger it is at,
     # else of the charger it is the default car of; its charge level and
     # target stay its own.
-    power_id = (_vehicle_charger(app, device_id, ev_assets) or device_id) if vehicle else device_id
+    power_id = ((expected.device_id if expected is not None else None)
+                or _vehicle_charger(app, device_id, ev_assets) or device_id) if vehicle else device_id
 
     own = None if default_price else _own_tariff(app, device_id)
     tariff_id = own or app._cfg.default_tariff_id
@@ -253,6 +256,12 @@ async def build_timeline(
                  if threshold is not None else None),
         **(_car_targets(app, device_id, ev_assets, now) if charger or vehicle
            else {"car_targets": [], "car_charge_limit_pct": None}),
+        # A car that is away: when the plan expects it plugged in (its
+        # expected session), else None.
+        "expected": expected_json(expected) if expected is not None else None,
+        # … else, for a car that is not plugged in, why it has none.
+        "not_expected": (_not_expected(app, device_id, ev_assets)
+                         if vehicle and expected is None else None),
         "reasons_until": None,
         "columns": [],
         "segments": [],
@@ -416,9 +425,12 @@ async def build_timeline(
     for row, w in zip(rows, why, strict=True):
         row["reason"], row["mode"] = (w[1], w[2]) if w is not None else (None, None)
     if ev_key is not None:
+        # A car that is away: its planned charge level from its expected arrival on.
+        away_until = expected.available_from if expected is not None else None
         for row, v in zip(rows, on_plan([(a, b, f.ev_soc_pct.get(ev_key)) for a, b, f in flow_spans], "last"),
                           strict=True):
-            row["car_soc_pct"] = v
+            row["car_soc_pct"] = (None if away_until is not None
+                                  and datetime.fromisoformat(row["t"]) < away_until else v)
     if pv_forecast:
         for row, v in zip(rows, on_plan([(a, b, f.pv_kw) for a, b, f in flow_spans], "mean"), strict=True):
             row["pv_forecast_kw"] = v
@@ -653,6 +665,57 @@ def _with_price_band(app: Any, out: dict[str, Any]) -> None:
 def _slot(s: dict[str, Any], default: timedelta) -> timedelta:
     hours = s.get("hours")
     return timedelta(hours=hours) if hours else default
+
+
+def expected_json(goal: Any) -> dict[str, Any]:
+    """An expected session (a car that is away) as the API shows it:
+    ``basis`` ``habits`` (its first likely evening), ``override`` (an
+    unlikely evening before a day override) or ``assumed`` (no learned
+    habits: plugged in from now on); ``skipped`` the unlikely evenings
+    before it."""
+    return {
+        "charger_id": goal.device_id,
+        "from": goal.available_from.isoformat() if goal.available_from else None,
+        "soc_pct": round(goal.current_soc_pct, 1),
+        "probability": goal.plug_in_probability,
+        "target_soc_pct": goal.target_soc_pct,
+        "target_by": goal.target_by.isoformat(),
+        "basis": goal.expected_basis,
+        "target_source": goal.expected_target_source,
+        "skipped": [{"at": at.isoformat(), "soc_pct": soc, "probability": p}
+                    for at, soc, p in goal.expected_skipped],
+    }
+
+
+def _not_expected(app: Any, vehicle_id: str, ev_assets: list[Any]) -> dict[str, Any] | None:
+    """Why a car that is not plugged in has no expected session (server
+    ``_expected_sessions``); None while it is plugged in."""
+    if any(a.asset_id == vehicle_id and a.device_id for a in ev_assets):
+        return None
+    return getattr(app, "_expected_why", {}).get(vehicle_id)
+
+
+def _expected_cars(app: Any) -> list[dict[str, Any]]:
+    """Every car that is not plugged in, with its expected session or why it
+    has none (the Home page's timeline)."""
+    out = []
+    for asset in getattr(app, "_ev_assets", []):
+        if asset.device_id:
+            continue
+        goal = _expected_goal(app, asset.asset_id)
+        why = None if goal is not None else getattr(app, "_expected_why", {}).get(asset.asset_id)
+        if goal is None and why is None:
+            continue
+        out.append({"vehicle_id": asset.asset_id, "label": asset.label,
+                    "expected": expected_json(goal) if goal is not None else None, "not_expected": why})
+    return out
+
+
+def _expected_goal(app: Any, vehicle_id: str) -> Any:
+    """The expected session of a car that is away (the plan's charging once
+    it is plugged in), or None."""
+    return next((g for g in getattr(app, "_last_ev_goals", ())
+                 if g.asset_id == vehicle_id and getattr(g, "predicted", False)), None)
 
 
 def _vehicle_charger(app: Any, vehicle_id: str, ev_assets: list[Any]) -> str | None:
@@ -891,6 +954,8 @@ async def build_house_timeline(app: Any, view: str, now: datetime) -> dict[str, 
         "band": None,
         "car_targets": [],
         "car_charge_limit_pct": None,
+        # The cars that are not plugged in: when each is expected, or why not.
+        "expected_cars": _expected_cars(app),
         "columns": [],
         "segments": [],
     }

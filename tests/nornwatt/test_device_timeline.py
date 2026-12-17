@@ -4,6 +4,7 @@ its segment's steps, the price marked by where it comes from."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from itertools import pairwise
 from pathlib import Path
@@ -33,6 +34,7 @@ from nornwatt.server.timeline import (
     NoDevices,
     UnknownDevice,
     _align,
+    _expected_cars,
     build_group_timeline,
     build_house_timeline,
     build_timeline,
@@ -367,6 +369,31 @@ async def test_a_car_at_no_charger_takes_the_power_of_the_charger_it_is_the_defa
     app._cfg = AppConfig(tariffs={"spot": {"type": "tibber"}}, default_tariff_id="spot")
     at = row(await build_timeline(app, "car", "short", NOW), "past", PLAN_START)
     assert (at["kw"], at["car_soc_pct"]) == (0.0, 61.0)
+
+
+async def test_a_car_that_is_away_shows_its_expected_session_or_why_not(app) -> None:
+    from nornwatt.assets.ev import build_goal_from_parts
+    app._ev_assets = [SimpleNamespace(device_id="", asset_id="car", timezone="UTC", label="Car")]
+    arrival = PLAN_START + 4 * Q
+    goal = build_goal_from_parts(
+        asset_id="car", device_id="cp", capacity_kwh=80.0, max_charge_kw=11.0, min_charge_kw=4.0,
+        charge_limit_soc_pct=90.0, target_soc_pct=80.0, target_by=PLAN_START + timedelta(hours=10),
+        charge_curve=[], current_soc_pct=40.0, connected=True, now=arrival)
+    app._last_ev_goals = [replace(goal, predicted=True, available_from=arrival, plug_in_probability=0.8,
+                                  expected_basis="habits", expected_target_source="weekly")]
+    t = await build_timeline(app, "car", "short", NOW)
+    assert t["expected"]["from"] == arrival.isoformat() and t["expected"]["probability"] == 0.8
+    assert t["not_expected"] is None
+    # Its charger's plan from the arrival on: no charge level before it.
+    plan = seg(t, "plan")["rows"]
+    assert all(r["car_soc_pct"] is None for r in plan[:4]) and plan[8]["car_soc_pct"] == 45.0
+    assert [c["vehicle_id"] for c in _expected_cars(app)] == ["car"]  # the house timeline
+    # Without one: why.
+    app._last_ev_goals = []
+    app._expected_why = {"car": {"reason": "no_target", "charger_id": "cp"}}
+    t = await build_timeline(app, "car", "short", NOW)
+    assert t["expected"] is None and t["not_expected"]["reason"] == "no_target"
+    assert _expected_cars(app)[0]["not_expected"]["reason"] == "no_target"
 
 
 async def test_a_consumer_shows_its_learned_forecast_ahead(app) -> None:

@@ -63,6 +63,8 @@ export default defineComponent({
       d => !d.passed && d.source !== 'skip' && d.target_soc_pct != null) ?? null)
 
     // What the plan counts on after the next target (the car's journey).
+    // Away: the session the plan expects (also without learned habits).
+    const expected = computed(() => props.ev.expected ?? props.ev.habits?.expected ?? null)
     const journeyTitle = computed(() => {
       const journey = props.ev.habits?.journey
       if (!journey) {
@@ -164,7 +166,7 @@ export default defineComponent({
     const onEnable  = () => withBusy(() => enableChargepoint(props.ev.vehicle_id))
 
     return {
-      busy, errMsg, socColor, socTitle, nextTarget, journeyTitle, open, fmt, fmtDeadline, dayLabel, WEEKDAYS,
+      busy, errMsg, socColor, socTitle, nextTarget, expected, journeyTitle, open, fmt, fmtDeadline, dayLabel, WEEKDAYS,
       editDay, editDaySoc, editDayTime, openDayEditor, onSkipDay, onSaveDay, onRevertDay,
       weeklyOpen, weeklyRows, weeklyDirty, toggleWeekly, onSaveWeekly,
       forceActive,
@@ -218,9 +220,10 @@ export default defineComponent({
           by <strong>{{ dayLabel(nextTarget.date) }}, {{ nextTarget.target_by }}</strong>
         </template>
         <template v-else>No target this week</template>
-        <span v-if="ev.habits?.expected" class="ev-where" data-testid="ev-expected">
-          · expected home {{ fmtDeadline(ev.habits.expected.from) }} with ~{{ fmt(ev.habits.expected.soc_pct) }}%,
-          {{ fmt(ev.habits.expected.probability * 100) }}% likely plugged in: planned
+        <span v-if="expected" class="ev-where" data-testid="ev-expected">
+          · expected plugged in {{ fmtDeadline(expected.from) }} with ~{{ fmt(expected.soc_pct) }}%<template
+            v-if="expected.probability != null">, {{ fmt(expected.probability * 100) }}% likely</template><template
+            v-else> (assumed)</template>: planned
         </span>
         <span v-else class="ev-where">· charges when plugged in</span>
       </template>

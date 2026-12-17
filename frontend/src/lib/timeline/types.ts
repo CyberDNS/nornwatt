@@ -1,3 +1,4 @@
+import type { ExpectedSession, NotExpected } from '../expected'
 // The timeline of one device (/api/devices/{id}/timeline): what was measured,
 // what the plan does next and what its outlook expects, in segments whose
 // rows carry every value on the segment's own time steps.  A group of devices
@@ -107,6 +108,13 @@ export interface TimelineData {
   car_targets: { soc_pct: number, by: string, source: string }[]
   /** The car's charge limit; a target above it is topped off just before it is due. */
   car_charge_limit_pct: number | null
+  /** A car that is not plugged in: the session the plan expects (when, with
+   *  which charge level, how likely; server ``_expected_sessions``) … */
+  expected?: ExpectedSession | null
+  /** … or why it has none. */
+  not_expected?: NotExpected | null
+  /** The house (Home): every car that is not plugged in, with either. */
+  expected_cars?: { vehicle_id: string, label: string, expected: ExpectedSession | null, not_expected: NotExpected | null }[]
   /** The latest moment a plan reason ahead points to (its price is what the
    *  reason quotes); null without one. */
   reasons_until?: string | null
