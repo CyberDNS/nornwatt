@@ -1,10 +1,12 @@
-# syntax=docker/dockerfile:1
 # ── Nornwatt — production container image ───────────────────────────
 # Multi-stage build: build the web UI with Node, compile/install the Python
 # dependencies in a builder stage, then copy only the installed package into a
 # minimal runtime image.
 # This keeps the final image lean and avoids shipping build tooling.
 
+# The base images are the official Docker library images, taken from Amazon ECR
+# Public instead of Docker Hub: Hub rate-limits anonymous pulls from shared CI
+# runners (the image build must not depend on it).
 # Versions of the base images (global: declared before the first FROM)
 ARG PYTHON_VERSION=3.14
 ARG NODE_VERSION=24
@@ -14,7 +16,7 @@ ARG NODE_VERSION=24
 # --------------------------------------------------------------------------
 # Runs on the build machine's own architecture: the result is plain JS/CSS,
 # so there is no need to emulate the target platform for it.
-FROM --platform=$BUILDPLATFORM node:${NODE_VERSION}-slim AS frontend
+FROM --platform=$BUILDPLATFORM public.ecr.aws/docker/library/node:${NODE_VERSION}-slim AS frontend
 
 WORKDIR /build/frontend
 
@@ -29,7 +31,7 @@ RUN npm run build
 # --------------------------------------------------------------------------
 # Stage 2 — builder: install all Python dependencies and the package
 # --------------------------------------------------------------------------
-FROM python:${PYTHON_VERSION}-slim AS builder
+FROM public.ecr.aws/docker/library/python:${PYTHON_VERSION}-slim AS builder
 
 WORKDIR /build
 
@@ -58,7 +60,7 @@ RUN uv pip install --system --no-cache .
 # --------------------------------------------------------------------------
 # Stage 3 — runtime: minimal image with only what is needed to run
 # --------------------------------------------------------------------------
-FROM python:${PYTHON_VERSION}-slim AS runtime
+FROM public.ecr.aws/docker/library/python:${PYTHON_VERSION}-slim AS runtime
 
 LABEL org.opencontainers.image.title="Nornwatt"
 LABEL org.opencontainers.image.description="Open-source, vendor-neutral energy management for your home. Plans your battery, car and heating around solar, prices and your household, and controls them."

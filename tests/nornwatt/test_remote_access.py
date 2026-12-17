@@ -101,7 +101,7 @@ class TestMcpEndpoint:
         app = await self._app(tmp_path)
         try:
             async with _client(app._build_api(), token=TOKEN) as c:
-                r = await c.get("/api/savings/slots", params={"start": "2026-11-16T00:00:00"})
+                r = await c.get("/api/savings/slots", params={"start": "2026-11-16T00:00:00", "end": "2026-11-17T00:00:00"})
             body = r.json()
             (slot,) = body["slots"]
             assert slot["saving"] == pytest.approx(0.05)
