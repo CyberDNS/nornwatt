@@ -263,6 +263,20 @@ export function carTargetTraces(d: TimelineData, ctx: SeriesContext): Trace[] {
   return out
 }
 
+/** A car that is away: its expected arrival (the plan's charging starts
+ *  there) as an open circle at the charge level it is expected to come home with. */
+export function expectedArrivalTraces(d: TimelineData, ctx: SeriesContext): Trace[] {
+  const e = d.expected
+  if (!e?.from) return []
+  const at = new Date(e.from).getTime()
+  if (at < new Date(d.start).getTime() || at > new Date(d.end).getTime()) return []
+  const how = e.probability != null ? `${Math.round(e.probability * 100)} % likely` : 'assumed'
+  return [{ name: 'Expected plugged in', mode: 'markers', x: [plotTime(e.from)], y: [e.soc_pct],
+    customdata: [`Expected plugged in · ${how}`],
+    marker: { symbol: 'circle-open', size: 11, color: ctx.colors.car, line: { width: 2, color: ctx.colors.car } },
+    hovertemplate: '%{x|%a %H:%M}  %{y:.0f} %<extra>%{customdata}</extra>' }]
+}
+
 export const carSoc: SeriesDescriptor = {
   key: 'car_soc',
   label: 'Car charge level',
@@ -270,7 +284,8 @@ export const carSoc: SeriesDescriptor = {
   defaultOn: () => true,
   available: d => !isLong(d) && has(d, 'car_soc_pct'),
   build(d, ctx) {
-    return [...socTraces(d, 'car_soc_pct', ctx.colors.home, 'Car charge level'), ...carTargetTraces(d, ctx)]
+    return [...socTraces(d, 'car_soc_pct', ctx.colors.home, 'Car charge level'), ...carTargetTraces(d, ctx),
+      ...expectedArrivalTraces(d, ctx)]
   },
 }
 

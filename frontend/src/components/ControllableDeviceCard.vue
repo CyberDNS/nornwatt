@@ -4,6 +4,7 @@ import Plotly from 'plotly.js-basic-dist-min'
 import { baseLayout, themeAxes } from '../lib/chartTheme.ts'
 import { isDark } from '../composables/useTheme.ts'
 import { wrapLines } from '../lib/format.ts'
+import { expectedNote } from '../lib/expected.ts'
 import { Info } from '@lucide/vue'
 import { RouterLink } from 'vue-router'
 import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui'
@@ -33,6 +34,7 @@ const MODE_COLOR = {
 }
 
 const SOC_COLOR = '#6250d6'
+const PRICE_COLOR = 'rgba(130,130,130,0.75)'
 
 function buildPowerTraces(device) {
   const steps = device.plan?.steps ?? []
@@ -54,14 +56,18 @@ function buildPowerTraces(device) {
 
   // Planned state of charge: each step's value is the level at its end;
   // the line starts at the measured level.
+  // A car that is away: from its expected arrival on, at the level it is
+  // expected to come home with.
+  const arrival = device.expected?.from ? new Date(device.expected.from).getTime() : null
   const socSteps = steps.filter(s => s.soc_pct != null)
   if (socSteps.length) {
     const end = i => (i + 1 < steps.length ? steps[i + 1].ts
       : new Date(new Date(steps[i].ts).getTime() + 15 * 60000).toISOString())
     const x = [], y = []
-    if (device.soc_pct != null) { x.push(xs[0]); y.push(device.soc_pct) }
+    if (arrival != null) { x.push(toPlotlyDate(device.expected.from)); y.push(device.expected.soc_pct) }
+    else if (device.soc_pct != null) { x.push(xs[0]); y.push(device.soc_pct) }
     steps.forEach((s, i) => {
-      if (s.soc_pct == null) return
+      if (s.soc_pct == null || (arrival != null && new Date(end(i)).getTime() <= arrival)) return
       x.push(toPlotlyDate(end(i)))
       y.push(s.soc_pct)
     })
@@ -81,7 +87,29 @@ function buildPowerTraces(device) {
       hovertemplate: `%{x|%H:%M}  %{y:.1f} ${device.unit ?? ''}<extra>Expected</extra>`,
     })
   }
-  return { traces, hasSoc: socSteps.length > 0, hasValue: valueSteps.length > 0 }
+  // A car: the import price of each step, faint, on an axis of its own.
+  const priceSteps = device.category === 'vehicle' ? steps.filter(s => s.price != null) : []
+  if (priceSteps.length) {
+    traces.push({
+      type: 'scatter', mode: 'lines', yaxis: 'y3', line: { color: PRICE_COLOR, width: 1, shape: 'hv' },
+      x: priceSteps.map(s => toPlotlyDate(s.ts)), y: priceSteps.map(s => s.price * 100),
+      hovertemplate: '%{x|%H:%M}  %{y:.1f} ct/kWh<extra>Price</extra>',
+    })
+  }
+  return { traces, hasSoc: socSteps.length > 0, hasValue: valueSteps.length > 0, hasPrice: priceSteps.length > 0 }
+}
+
+/** The expected arrival of a car that is away: a dashed line in the chart. */
+function arrivalShapes(device) {
+  const from = device.expected?.from
+  if (!from || !(device.plan?.steps ?? []).length) return { shapes: [], annotations: [] }
+  const x = toPlotlyDate(from)
+  return {
+    shapes: [{ type: 'line', xref: 'x', yref: 'paper', x0: x, x1: x, y0: 0, y1: 1,
+      line: { color: SOC_COLOR, width: 1.2, dash: 'dash' } }],
+    annotations: [{ x, xref: 'x', y: 1, yref: 'paper', text: 'expected', showarrow: false,
+      xanchor: 'left', yanchor: 'top', font: { size: 9, color: SOC_COLOR } }],
+  }
 }
 
 function miniNticks(widthPx) {
@@ -163,10 +191,15 @@ export default defineComponent({
 
   setup(props) {
     const plot = computed(() => buildPowerTraces(props.device))
+    const isVehicle = computed(() => props.device.category === 'vehicle')
 
     const chartLayout = computed(() => ({
-      yaxis: { title: 'kW' },
+      yaxis: { title: 'kW', ...(isVehicle.value ? { rangemode: 'nonnegative' } : {}) },
       bargap: 0.05,
+      ...(plot.value.hasPrice ? {
+        yaxis3: { overlaying: 'y', side: 'right', visible: false, fixedrange: true, rangemode: 'tozero' },
+      } : {}),
+      ...(isVehicle.value ? arrivalShapes(props.device) : {}),
       ...(plot.value.hasSoc ? {
         margin: { t: 4, r: 36, b: 36, l: 50 },
         yaxis2: {
@@ -189,17 +222,18 @@ export default defineComponent({
     }))
 
     // Nothing to draw: no power planned in any step.  One line says so
-    // instead of an empty chart (a car that is not plugged in).
+    // instead of an empty chart; a car's chart is always drawn (its prices
+    // and charge level over the horizon), with the line next to it.
     const nothingPlanned = computed(() => {
       const steps = props.device.plan?.steps ?? []
       return !steps.some(s => Math.abs(s.planned_kw ?? 0) > 0.0005)
     })
+    const showChart = computed(() => props.chart && (isVehicle.value || !nothingPlanned.value))
     const horizonHours = computed(() => Math.round((props.device.plan?.steps ?? []).length / 4))
     const nothingText = computed(() => {
-      if (props.device.category === 'vehicle') {
-        return props.device.connected
-          ? `No charging is planned in the next ${horizonHours.value} hours.`
-          : 'Not plugged in: charging is planned once the car is connected.'
+      if (isVehicle.value) {
+        if (!props.device.connected) return null  // the note says it (expectedText)
+        return `No charging is planned in the next ${horizonHours.value} hours.`
       }
       return `Nothing is planned in the next ${horizonHours.value} hours.`
     })
@@ -237,18 +271,14 @@ export default defineComponent({
 
     const currentReason = computed(() => props.device.plan?.current_reason ?? null)
 
-    // A car that is away but likely plugged in at its usual arrival: the plan
-    // already counts on it (an expected session).
-    const expectedText = computed(() => {
-      const e = props.device.expected
-      if (!e) return null
-      const at = new Date(e.from).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-      const p = e.probability == null ? '' : ` (${Math.round(e.probability * 100)} % likely)`
-      return `Expected plugged in from ${at}${p} with about ${fmt(e.soc_pct, 0)} %: the plan below counts on it. `
-        + 'Nothing is charged until the car is really there.'
-    })
+    // A car that is not plugged in: the plan it is expected to get (or why
+    // there is none), as a note above its chart.  Without the chart (the
+    // car's timeline shows the plan) the timeline has the note.
+    const expectedText = computed(() => (props.chart && isVehicle.value && !props.device.connected
+      ? expectedNote(props.device.expected, props.device.not_expected) ?? expectedNote(null, { reason: '' })
+      : null))
 
-    return { plot, chartLayout, nothingPlanned, nothingText, modePillClass, modeLabel, liveValue, nextChange, currentReason, expectedText }
+    return { plot, chartLayout, nothingPlanned, nothingText, showChart, modePillClass, modeLabel, liveValue, nextChange, currentReason, expectedText }
   },
 })
 </script>
@@ -274,7 +304,7 @@ export default defineComponent({
       <span v-if="nextChange" class="ctrl-next">{{ nextChange }}</span>
     </div>
     <p v-if="expectedText" class="link-row-sub" style="white-space:normal;padding:2px 0 4px" data-testid="expected-session">{{ expectedText }}</p>
-    <p v-if="nothingPlanned" class="link-row-sub" style="white-space:normal;padding:2px 0 8px" data-testid="nothing-planned">{{ nothingText }}</p>
-    <MiniChart v-else-if="chart" :traces="plot.traces" :layout="chartLayout" />
+    <p v-if="nothingPlanned && nothingText" class="link-row-sub" style="white-space:normal;padding:2px 0 8px" data-testid="nothing-planned">{{ nothingText }}</p>
+    <MiniChart v-if="showChart" :traces="plot.traces" :layout="chartLayout" data-testid="plan-chart" />
   </div>
 </template>

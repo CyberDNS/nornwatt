@@ -693,15 +693,34 @@ def _explain_ev(goal: EvChargingGoal, inp: ExplainInputs, duals, marginal, site_
         out.reasons[(goal.device_id, t)] = SlotReason(reason=text, binding=binding)
     if goal.predicted and goal.available_from is not None:
         # An expected session: the car is away now.
-        prefix = (
-            f"Expected: the car is usually plugged in from {_when(goal.available_from)}"
-            + (f" ({goal.plug_in_probability:.0%} likely)" if goal.plug_in_probability is not None else "")
-            + f", with about {goal.current_soc_pct:.0f}%. "
-        )
+        prefix = _expected_prefix(goal)
         for t in range(n):
             r = out.reasons.get((goal.device_id, t))
             if r is not None:
                 r.reason = prefix + r.reason
+
+
+def _expected_prefix(goal: EvChargingGoal) -> str:
+    """What an expected session's slot reason starts with: that the car is
+    away, from when it is expected (and how likely) and what it charges
+    towards (server ``_expected_sessions``)."""
+    p = (f" ({goal.plug_in_probability:.0%} likely)" if goal.plug_in_probability is not None else "")
+    towards = {"weekly": "the weekly plan", "override": "the day override",
+               "learned": "the learned need of the next day"}.get(goal.expected_target_source or "")
+    target = f"{goal.target_soc_pct:.0f}% by {_when(goal.target_by)}" + (f" ({towards})" if towards else "")
+    if goal.expected_basis == "assumed":
+        start = (f"Expected: no learned driving habits, so the car is assumed plugged in from "
+                 f"{_when(goal.available_from)} with its {goal.current_soc_pct:.0f}% now")
+    elif goal.expected_basis == "override":
+        start = (f"Expected: the car is needed for the day override, so it is counted on from "
+                 f"{_when(goal.available_from)}{p}, with about {goal.current_soc_pct:.0f}%")
+    else:
+        skipped = len(goal.expected_skipped)
+        later = (f" (unlikely on the {skipped} evening{'s' if skipped > 1 else ''} before)"
+                 if skipped else "")
+        start = (f"Expected: the car is usually plugged in from {_when(goal.available_from)}{p}{later}, "
+                 f"with about {goal.current_soc_pct:.0f}%")
+    return f"{start}, charging towards {target}. "
 
 
 def _explain_threshold(tc: ThresholdConstraints, inp: ExplainInputs, marginal,

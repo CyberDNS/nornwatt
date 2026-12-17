@@ -510,6 +510,7 @@ def _fake_app(habits, *, threshold: float = 0.7, weekly=None, status=None):
     )
     from nornwatt.server import Application
     app._expected_target = lambda *a: Application._expected_target(app, *a)
+    app._override_deadlines = lambda *a: Application._override_deadlines(app, *a)
     return app, vehicle_assets({"ev1": vehicle})["ev1"]
 
 
@@ -546,3 +547,198 @@ def test_no_session_is_expected_when_unlikely_or_the_charger_is_taken() -> None:
     assert _expected(app, template, now, soc=95.0) == []
     app, template = _fake_app(habits, status={"charger_id": "cp", "state": "taken", "by": "guest"})
     assert _expected(app, template, now, soc=45.0) == []
+
+
+# ── a car that is away: evening by evening to its first likely one ──────────
+# The fixture's car uses 12 kWh (15 % of 80 kWh) a day and comes home at
+# 18:00; its plug-in probability is about 0.76 at 50 %, 0.21 at 66 %.
+
+WEDNESDAY_NOON = datetime(2026, 12, 2, 12, 0, tzinfo=TZ).astimezone(UTC)
+
+
+def _walk(soc: float, threshold: float = 0.7, *, now: datetime = WEDNESDAY_NOON, days: int = 3, **kw):
+    from nornwatt.core.driving_habits import likely_arrival
+    habits = fit_habits(_plug_records(), TZ, NOW)
+    return likely_arrival(habits, now, TZ, soc, 80.0, until=now + timedelta(days=days),
+                          threshold=threshold, **kw)
+
+
+def test_an_evening_at_the_threshold_is_likely_just_above_it_is_skipped() -> None:
+    from nornwatt.core.driving_habits import plug_in_probability
+    p = plug_in_probability(fit_habits(_plug_records(), TZ, NOW), 3, 50.0)  # 65 % − 15 % tonight
+    for threshold in (p - 0.001, p):
+        walk = _walk(65.0, threshold)
+        assert walk.arrival is not None and not walk.skipped
+        assert walk.arrival.at == datetime(2026, 12, 2, 18, 0, tzinfo=TZ)
+        assert walk.arrival.soc_pct == pytest.approx(50.0)
+    walk = _walk(65.0, p + 0.001)
+    # Tonight skipped: tomorrow it comes home with another day's use less.
+    assert [e.probability for e in walk.skipped] == [p]
+    assert walk.arrival is not None and walk.arrival.at == datetime(2026, 12, 3, 18, 0, tzinfo=TZ)
+    assert walk.arrival.soc_pct == pytest.approx(35.0)
+
+
+def test_tonight_unlikely_tomorrow_likely_because_of_the_lower_soc() -> None:
+    walk = _walk(80.0)
+    assert len(walk.skipped) == 1 and walk.skipped[0].soc_pct == pytest.approx(65.0)
+    assert walk.skipped[0].probability < 0.7 and not walk.skipped[0].likely
+    assert walk.arrival is not None and walk.arrival.soc_pct == pytest.approx(50.0)
+    assert walk.arrival.at == datetime(2026, 12, 3, 18, 0, tzinfo=TZ) and not walk.arrival.for_override
+
+
+def test_no_likely_evening_before_the_end_gives_no_arrival() -> None:
+    walk = _walk(95.0, days=1)
+    assert walk.arrival is None and [e.soc_pct for e in walk.skipped] == [80.0]
+
+
+def test_a_late_car_is_expected_now_also_after_23_00() -> None:
+    for hhmm in (time(19, 30), time(23, 30)):
+        late = datetime.combine(date(2026, 12, 2), hhmm, TZ).astimezone(UTC)
+        walk = _walk(60.0, now=late)
+        assert walk.arrival is not None and walk.arrival.at == late
+        assert walk.arrival.soc_pct == pytest.approx(45.0)
+
+
+def test_the_evening_before_a_day_override_counts_as_likely() -> None:
+    deadline = datetime(2026, 12, 3, 6, 0, tzinfo=TZ).astimezone(UTC)
+    walk = _walk(80.0, sure_before=[deadline])
+    assert walk.arrival is not None and walk.arrival.for_override and not walk.skipped
+    assert walk.arrival.at == datetime(2026, 12, 2, 18, 0, tzinfo=TZ)
+    assert walk.arrival.probability < 0.7
+    # A deadline after the next evening leaves tonight to the threshold.
+    walk = _walk(80.0, sure_before=[datetime(2026, 12, 3, 20, 0, tzinfo=TZ)])
+    assert walk.arrival is not None and walk.arrival.at == datetime(2026, 12, 3, 18, 0, tzinfo=TZ)
+    assert not walk.arrival.for_override
+
+
+def _sessions(app, templates, now, socs, busy=frozenset(), hours=48):
+    from nornwatt.server import Application
+    states = {vid: DeviceState(device_id=vid, soc_pct=soc) for vid, soc in socs.items()}
+    return Application._expected_sessions(app, templates, states, set(busy), now + timedelta(hours=hours),
+                                          now=now)
+
+
+def test_an_away_car_is_expected_on_a_later_evening_towards_the_target_after_it() -> None:
+    from nornwatt.assets.ev import EvWeeklyTarget
+    habits = fit_habits(_plug_records(), TZ, NOW)
+    # Thursday 06:30 falls before Thursday evening: the target after it is Friday's.
+    weekly = {4: EvWeeklyTarget(4, True, 70.0, "06:30"), 5: EvWeeklyTarget(5, True, 80.0, "07:00")}
+    app, template = _fake_app(habits, weekly=weekly)
+    (goal,) = _sessions(app, [template], WEDNESDAY_NOON, {"ev1": 80.0})
+    assert goal.available_from == datetime(2026, 12, 3, 18, 0, tzinfo=TZ)
+    assert goal.current_soc_pct == pytest.approx(50.0)
+    assert (goal.target_soc_pct, goal.target_by) == (80.0, datetime(2026, 12, 4, 7, 0, tzinfo=TZ))
+    assert goal.expected_basis == "habits" and goal.expected_target_source == "weekly"
+    assert [soc for _, soc, _ in goal.expected_skipped] == [65.0]
+
+
+def test_a_late_car_is_expected_from_the_next_step() -> None:
+    habits = fit_habits(_plug_records(), TZ, NOW)
+    app, template = _fake_app(habits)
+    late = datetime(2026, 12, 2, 23, 30, tzinfo=TZ).astimezone(UTC)
+    (goal,) = _sessions(app, [template], late, {"ev1": 60.0})
+    assert goal.available_from == late + timedelta(minutes=15)
+    assert goal.expected_target_source == "learned"
+
+
+def test_without_habits_the_car_is_assumed_plugged_in_from_now() -> None:
+    from nornwatt.assets.ev import EvWeeklyTarget
+    habits = fit_habits(_plug_records(), TZ, NOW)
+    weekly = {4: EvWeeklyTarget(4, True, 80.0, "06:30")}
+    app, template = _fake_app(habits, weekly=weekly)
+    app._habits_learners["ev1"].in_use = False
+    (goal,) = _sessions(app, [template], WEDNESDAY_NOON, {"ev1": 66.0})
+    assert goal.available_from == WEDNESDAY_NOON + timedelta(minutes=15)
+    assert goal.current_soc_pct == 66.0 and goal.plug_in_probability is None
+    assert goal.expected_basis == "assumed" and goal.target_by == datetime(2026, 12, 3, 6, 30, tzinfo=TZ)
+    # Nothing to charge towards: no learned need without habits, no session.
+    app, template = _fake_app(habits)
+    app._habits_learners.clear()
+    assert _sessions(app, [template], WEDNESDAY_NOON, {"ev1": 66.0}) == []
+    assert app._expected_why["ev1"]["reason"] == "no_target"
+
+
+def test_no_session_when_the_charger_is_busy_or_no_evening_is_likely() -> None:
+    habits = fit_habits(_plug_records(), TZ, NOW)
+    app, template = _fake_app(habits)
+    assert _sessions(app, [template], WEDNESDAY_NOON, {"ev1": 45.0}, busy={"cp"}) == []
+    assert app._expected_why["ev1"]["reason"] == "charger_taken"
+    assert _sessions(app, [template], WEDNESDAY_NOON, {"ev1": 95.0}, hours=24) == []
+    why = app._expected_why["ev1"]
+    assert why["reason"] == "unlikely" and why["evenings"][0]["soc_pct"] == 80.0
+
+
+def test_two_cars_expecting_one_charger_the_earlier_target_gets_it() -> None:
+    from types import SimpleNamespace
+
+    from nornwatt.assets.ev import EvWeeklyTarget
+    from nornwatt.assets.loader import vehicle_assets
+    from nornwatt.core.device_model import DeviceCategory, DeviceSpec
+    habits = fit_habits(_plug_records(), TZ, NOW)
+    app, ev1 = _fake_app(habits, weekly={5: EvWeeklyTarget(5, True, 80.0, "07:00")})  # Friday
+    ev2_spec = DeviceSpec(id="ev2", category=DeviceCategory.VEHICLE, type="homeassistant_vehicle",
+                          params={"capacity_kwh": 80.0, "charge_limit_soc_pct": 90.0,
+                                  "timezone": "Europe/Berlin"})
+    app._fleet.vehicles["ev2"] = ev2_spec
+    app._habits_learners["ev2"] = SimpleNamespace(**vars(app._habits_learners["ev1"]))
+    app._ev_weekly_plans["ev2"] = {4: EvWeeklyTarget(4, True, 80.0, "06:30")}  # Thursday
+    ev2 = vehicle_assets({"ev2": ev2_spec})["ev2"]
+    (goal,) = _sessions(app, [ev1, ev2], WEDNESDAY_NOON, {"ev1": 40.0, "ev2": 40.0})
+    assert goal.asset_id == "ev2"
+    assert app._expected_why["ev1"]["reason"] == "charger_claimed" and app._expected_why["ev1"]["by"] == "ev2"
+
+
+async def test_reference_case_away_with_an_override_by_6_gets_a_plan() -> None:
+    """Built from the facts of the reference case (no live data): a car away
+    at 17:30 on a Thursday with 66 %, a day override of 100 % by 06:00 the
+    next morning; its plug-in probability for tonight is below 70 %."""
+    from nornwatt.assets.ev import EvDayOverride
+    habits = fit_habits(_plug_records(), TZ, NOW)
+    app, template = _fake_app(habits)
+    app._ev_day_overrides = {"ev1": {date(2026, 12, 18): EvDayOverride(
+        date=date(2026, 12, 18), target_soc_pct=100.0, target_by="06:00")}}
+    now = datetime(2026, 12, 17, 17, 30, tzinfo=TZ).astimezone(UTC)
+    # It left at 70 % this morning: 8.8 of its 12 kWh still to go → 55 %.
+    app._ev_left_soc = {"ev1": (70.0, datetime(2026, 12, 17, 7, 0, tzinfo=TZ))}
+    (goal,) = _sessions(app, [template], now, {"ev1": 66.0}, hours=30)
+    assert goal.expected_basis == "override" and goal.plug_in_probability < 0.7
+    assert goal.available_from == datetime(2026, 12, 17, 18, 0, tzinfo=TZ)  # its usual arrival
+    assert goal.current_soc_pct == pytest.approx(55.0)
+    deadline = datetime(2026, 12, 18, 6, 0, tzinfo=TZ)
+    assert (goal.target_soc_pct, goal.target_by) == (100.0, deadline)
+    assert goal.expected_target_source == "override"
+    # The plan charges it before 06:00, and says why.
+    goal = replace(goal, device_id="cp", charge_limit_soc_pct=100.0)
+    ctx_now = now.replace(minute=0)
+    _total, plan = await _plan(ctx_now, goal, [0.30] * 6 + [0.10] * 6 + [0.30] * 12)
+    ev = [i for i in plan.intents if i.device_id == "cp" and i.power_kw > 0]
+    assert ev and max(i.timestep for i in ev) < deadline
+    assert "day override" in (ev[0].reason or "") and "100% by" in (ev[0].reason or "")
+
+
+def test_control_and_savings_never_see_an_expected_session() -> None:
+    from types import SimpleNamespace
+
+    from nornwatt.server import Application
+    now = _now()
+    real = _goal(now)
+    expected = replace(_goal(now), asset_id="ev2", device_id="cp2", predicted=True,
+                       available_from=now + timedelta(hours=2))
+    got: dict[str, object] = {}
+    targets: dict[str, object] = {}
+
+    def contrib(cid, vid):
+        return SimpleNamespace(device_id=cid, asset=SimpleNamespace(asset_id=vid),
+                               update_goal=lambda g: got.__setitem__(cid, g))
+
+    app = SimpleNamespace(
+        _update_savings_ev_needs=lambda goals, states: got.__setitem__("savings", list(goals)),
+        _ev_contributors=[contrib("cp", "ev1"), contrib("cp2", "ev2")],
+        _ev_assets=[], _ev_force_charge={},
+        _registry=SimpleNamespace(get=lambda cid: SimpleNamespace(
+            update_target_soc=lambda soc: targets.__setitem__(cid, soc))),
+    )
+    out = Application._hand_over_real_sessions(app, [real, expected], {}, [])
+    assert out == [real] and got["savings"] == [real]
+    assert got["cp"] is real and got["cp2"] is None
+    assert targets["cp2"] is None
