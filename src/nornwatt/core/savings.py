@@ -302,6 +302,14 @@ from .models import StorageConstraints, ThresholdConstraints
 from .power_charge import POWER_COMPONENT, PowerChargeMeter, PowerCharges
 from .thermal_model import ThermalModel, device_mode
 
+PROFILE_REPAIR = 1
+"""One-time recomputes of every comparison profile's recorded slots over the
+5-minute history (``SavingsState.repaired``), for slots a profile recorded
+wrongly while its house stayed the same (unlike ``BASELINE_VERSION``, the
+projected savings are not recomputed):
+1 = profiles were resolved at start-up before the PV was known: the house
+    without PV ran with PV, and the levels that need PV were not recorded."""
+
 STATE_VERSION = 3
 """3 = open money (``battery_open``, ``pending``, ``held_since``); a state of
 version 2 is taken over with none open yet (``SavingsState.from_dict``)."""
@@ -739,6 +747,8 @@ class SavingsState:
     """Power-charge meter per house (``real`` / ``unc``)."""
     baseline: int = 0
     """``BASELINE_VERSION`` the recorded slots were made with."""
+    repaired: int = 0
+    """``PROFILE_REPAIR`` the recorded slots went through."""
     rebuilt: dict[str, Any] | None = None
     """The last recomputation of recorded slots: ``from`` / ``to`` (ISO) and
     ``at``, the totals ``before`` and ``after`` (€) and the slot count."""
@@ -778,6 +788,7 @@ class SavingsState:
             devices={k: DeviceSim(**v) for k, v in (data.get("devices") or {}).items()},
             power={k: PowerChargeMeter.from_dict(v) for k, v in (data.get("power") or {}).items()},
             baseline=int(data.get("baseline") or 0),
+            repaired=int(data.get("repaired") or 0),
             rebuilt=data.get("rebuilt"),
             ev_carry={k: [list(q) for q in v] for k, v in (data.get("ev_carry") or {}).items()},
             battery_open={k: [list(q) for q in v] for k, v in (data.get("battery_open") or {}).items()},
