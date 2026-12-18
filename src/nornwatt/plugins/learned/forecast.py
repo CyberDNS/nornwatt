@@ -11,6 +11,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from ...core.cycle_model import CycleModel, fit_cycles, recent_rows, short_term
 from ...core.learned_model import DaySample, LearnedModel, aggregate_days, fit
 from ...core.models import ForecastPoint, ForecastQuantity
 
@@ -19,6 +20,9 @@ _log = logging.getLogger(__name__)
 HistorySource = Callable[[datetime, datetime], Awaitable[dict[datetime, float]]]
 """Hourly mean power (W) by hour start in ``[start, end)``, from somewhere
 other than Home Assistant statistics: Nornwatt's own history of a device."""
+
+RecentSource = Callable[[datetime, datetime], Awaitable[list[tuple[datetime, float]]]]
+"""The device's 5-minute rows ``(bucket start, mean W)`` in ``[start, end]``."""
 
 _PROVISIONAL_DAYS = 14
 
@@ -37,6 +41,12 @@ _STAT_TYPES = ("mean", "min", "max", "change")
 # A subtracted meter that last read below this (W) and then reports nothing
 # is taken to be switched off, not broken.
 _IDLE_W = 5.0
+# The on/off cycle is learned from this much 5-minute history (what storage
+# keeps) …
+_CYCLE_HISTORY = timedelta(days=15)
+# … and the current state read from this much: a run or pause longer than it
+# counts as this long.
+_CYCLE_STATE_WINDOW = timedelta(hours=8)
 
 
 def hourly_watts(rows: list[dict[str, Any]], scale: float = 1.0) -> dict[datetime, float]:
@@ -266,6 +276,13 @@ class LearnedConsumptionForecast:
         ``ForecastProvider`` used while no model is available.
     model_path:
         JSON file the fitted model is persisted to (optional).
+    recent_source:
+        The device's own 5-minute power history.  With it a device that
+        switches between running and pausing learns its cycle
+        (``core.cycle_model``), and the first hours of the forecast follow
+        its current state.
+    cycle_correction:
+        ``False`` keeps the forecast from the daily model alone.
     clock:
         Returns the current UTC time; injectable for tests.
     """
@@ -288,6 +305,8 @@ class LearnedConsumptionForecast:
         exclude_when: list[ExcludeRule] | None = None,
         fallback: Any = None,
         model_path: Path | None = None,
+        recent_source: RecentSource | None = None,
+        cycle_correction: bool = True,
         clock: Callable[[], datetime] | None = None,
     ) -> None:
         if history_unit not in (None, "W", "kW"):
@@ -311,8 +330,15 @@ class LearnedConsumptionForecast:
         self._fallback = fallback
         self._model_path = model_path
         self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._recent_source = recent_source
+        self._cycle_correction = cycle_correction
 
         self._model: LearnedModel | None = None
+        # Parsed ``model.cycle``; why there is none (diagnostics); what the
+        # latest forecast did with it.
+        self._cycle: CycleModel | None = None
+        self._cycle_why: str | None = None
+        self._short_term: dict[str, Any] | None = None
         self._loaded = False
         self._refit_task: asyncio.Task[None] | None = None
         self._next_attempt: datetime | None = None
@@ -417,7 +443,51 @@ class LearnedConsumptionForecast:
             points.append(
                 ForecastPoint(timestamp=ts, value=model.power_kw(local, temps.get(local.date())))
             )
-        return points, temps
+        return await self._with_short_term(model, points, temps), temps
+
+    async def _with_short_term(
+        self, model: LearnedModel, points: list[ForecastPoint], temps: dict[date, float]
+    ) -> list[ForecastPoint]:
+        """*points* with the first hours following the device's on/off state
+        (15-minute points), when its cycle is learned; else unchanged."""
+        cycle = self._cycle
+        if not self._cycle_correction:
+            self._short_term = {"used": False, "reason": "turned off in the settings"}
+            return points
+        if cycle is None or self._recent_source is None or not points:
+            self._short_term = {"used": False,
+                                "reason": self._cycle_why or "no on/off cycle learned"}
+            return points
+        now = self._clock()
+        try:
+            rows = recent_rows(await self._recent_source(now - _CYCLE_STATE_WINDOW, now), now)
+        except Exception as exc:  # noqa: BLE001 — forecasting must never break planning
+            _log.debug("%s: no recent power for the short-term forecast: %s", self._id, exc)
+            rows = []
+        today = now.astimezone().date()
+        kwh = model.daily_kwh(today, temps.get(today))
+
+        def base_kw(ts: datetime) -> float:
+            local = ts.astimezone()
+            return model.power_kw(local, temps.get(local.date()))
+
+        result = short_term(cycle, rows, now, kwh, base_kw)
+        if isinstance(result, str):
+            self._short_term = {"used": False, "reason": result}
+            return points
+        slots, state = result
+        slots = [(ts, kw) for ts, kw in slots if ts <= points[-1].timestamp]
+        if not slots:
+            self._short_term = {"used": False, "reason": "the forecast is too short"}
+            return points
+        first, last = slots[0][0], slots[-1][0]
+        self._short_term = {"used": True, "at": now.isoformat(), **state,
+                            "until": (last + timedelta(minutes=15)).isoformat()}
+        return (
+            [p for p in points if p.timestamp < first]
+            + [ForecastPoint(timestamp=ts, value=max(0.0, kw)) for ts, kw in slots]
+            + [p for p in points if p.timestamp > last]
+        )
 
     async def refit(self) -> LearnedModel | None:
         """Fetch history, fit, and (on success) replace and persist the model.
@@ -440,6 +510,7 @@ class LearnedConsumptionForecast:
                     self._id, len(days), self._min_days, previous.n_days,
                 )
                 self._model = None
+                self._cycle = None
                 self._temp_cache = None
                 if self._model_path is not None:
                     self._model_path.unlink(missing_ok=True)
@@ -450,7 +521,9 @@ class LearnedConsumptionForecast:
             )
             return None
         model.fitted_at = self._clock().isoformat()
+        model.cycle = await self._fit_cycle(days)
         self._model = model
+        self._cycle = _parse_cycle(model)
         self._temp_cache = None
         self._save(model)
         if model.mode == "temperature":
@@ -469,6 +542,30 @@ class LearnedConsumptionForecast:
                 model.mae_kwh, model.rho,
             )
         return model
+
+    async def _fit_cycle(self, days: list[DaySample]) -> dict[str, Any] | None:
+        """The on/off cycle learned from the device's 5-minute history, with
+        the record of the previous model's runs and pauses."""
+        previous = self._cycle
+        if self._recent_source is None:
+            self._cycle_why = "no 5-minute history of the device"
+            return None
+        now = self._clock()
+        try:
+            rows = await self._recent_source(now - _CYCLE_HISTORY, now)
+            cycle, self._cycle_why = fit_cycles(
+                rows, {d.day: d.kwh for d in days}, previous=previous, now=now,
+            )
+        except Exception as exc:  # noqa: BLE001 — keep the previous cycle
+            _log.warning("%s: could not learn the on/off cycle: %s", self._id, exc)
+            cycle = previous
+        if cycle is not None and cycle is not previous:
+            _log.info(
+                "%s: on/off cycle from %d runs: %.2f kW while on, run %.0f min, pause %.0f min, "
+                "fade %d min", self._id, cycle.n_runs, cycle.on_w / 1000.0,
+                cycle.typical_min(True, None), cycle.typical_min(False, None), cycle.fade_min,
+            )
+        return cycle.to_dict() if cycle is not None else None
 
     async def fetch_days(self) -> list[DaySample]:
         """Fetch hourly statistics and return the usable ``DaySample`` list."""
@@ -557,7 +654,8 @@ class LearnedConsumptionForecast:
             "refitting": self._refit_task is not None and not self._refit_task.done(),
             "refit_interval_h": self._refit_interval.total_seconds() / 3600.0,
             "last_error": self._last_error,
-            "model": model.to_dict() if model else None,
+            "model": _model_dict(model) if model else None,
+            "cycle": self._cycle_view(model),
         }
         if not detail:
             return summary
@@ -609,6 +707,26 @@ class LearnedConsumptionForecast:
         # last_error may have changed while fetching the history.
         return {**summary, "last_error": self._last_error, "days": days, "forecast": forecast}
 
+    def _cycle_view(self, model: LearnedModel | None) -> dict[str, Any]:
+        """The learned on/off cycle and whether the short-term forecast uses
+        it now (and if not, why)."""
+        cycle = self._cycle
+        view: dict[str, Any] = {"enabled": self._cycle_correction}
+        if cycle is not None and model is not None:
+            today = self._clock().astimezone().date()
+            view["model"] = cycle.summary(model.daily_kwh(today))
+        else:
+            view["model"] = None
+        current = self._short_term
+        if current is None:
+            current = ({"used": False, "reason": "turned off in the settings"}
+                       if not self._cycle_correction else
+                       {"used": False, "reason": self._cycle_why or "no on/off cycle learned"}
+                       if cycle is None else
+                       {"used": False, "reason": "not planned with yet"})
+        view.update(current)
+        return view
+
     # ------------------------------------------------------------ internals
 
     async def _ensure_model(self) -> None:
@@ -616,6 +734,7 @@ class LearnedConsumptionForecast:
         if not self._loaded:
             self._loaded = True
             self._model = self._load()
+            self._cycle = _parse_cycle(self._model)
         if self._next_attempt is not None and now < self._next_attempt:
             return
 
@@ -711,3 +830,21 @@ class LearnedConsumptionForecast:
             tmp.replace(self._model_path)
         except OSError as exc:
             _log.warning("%s: could not persist model: %s", self._id, exc)
+
+
+def _parse_cycle(model: LearnedModel | None) -> CycleModel | None:
+    if model is None or not model.cycle:
+        return None
+    try:
+        return CycleModel.from_dict(model.cycle)
+    except Exception as exc:  # noqa: BLE001 — a cycle of an older format is learned again
+        _log.warning("could not load the learned on/off cycle: %s", exc)
+        return None
+
+
+def _model_dict(model: LearnedModel) -> dict[str, Any]:
+    """The model's parameters for the diagnostics view: the cycle has a view
+    of its own, without its record of every run and pause."""
+    out = model.to_dict()
+    out.pop("cycle", None)
+    return out

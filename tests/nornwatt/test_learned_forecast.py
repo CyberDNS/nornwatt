@@ -414,3 +414,71 @@ def test_device_forecast_map_is_keyed_by_device_and_matches_the_list():
     assert isinstance(by_device["heatpump"], LearnedConsumptionForecast)
     assert by_device["heatpump"].forecast_id == "heatpump_forecast"
     assert len(build_device_forecasts(cfg, ctx)) == 1
+
+
+# ---------------------------------------------------------------------------
+# Short-term forecast from the on/off cycle
+# ---------------------------------------------------------------------------
+
+
+def _cycling_source(days: int = 4):
+    """5-minute rows of a device running 75 min at 3 kW, pausing 90 min,
+    up to NOW; the fake of the device's history in storage."""
+    step = timedelta(minutes=5)
+    start = NOW - timedelta(days=days)
+    rows = []
+    ts = start
+    while ts < NOW:
+        k = int((ts - start) / step) % 33
+        rows.append((ts, 3000.0 if k < 15 else 30.0))
+        ts += step
+
+    async def source(begin: datetime, end: datetime) -> list[tuple[datetime, float]]:
+        return [(t, w) for t, w in rows if begin <= t <= end]
+
+    return source
+
+
+async def test_cycle_correction_gives_quarter_points_then_the_daily_forecast():
+    plain = _provider(_make_ha())
+    cycling = _provider(_make_ha(), recent_source=_cycling_source())
+    base = await plain.get_forecast(timedelta(hours=24))
+    points = await cycling.get_forecast(timedelta(hours=24))
+
+    quarters = [p for p in points if p.timestamp.minute % 60 != 0]
+    assert quarters, "the first hours are 15-minute points"
+    assert quarters[0].timestamp == NOW.replace(minute=30)
+    end = max(p.timestamp for p in quarters)
+    assert end - NOW <= timedelta(hours=5)
+    # From the full hour after the fade on: the daily forecast, unchanged.
+    assert [p for p in points if p.timestamp > end] == [p for p in base if p.timestamp > end]
+    # The day's energy is the same model.
+    assert cycling.model.daily_kwh(NOW.date()) == plain.model.daily_kwh(NOW.date())
+    view = (await cycling.diagnostics(detail=False))["cycle"]
+    assert view["used"] is True and view["model"]["n_runs"] > 20
+    assert "cycle" not in (await cycling.diagnostics(detail=False))["model"]
+
+
+async def test_cycle_correction_turned_off_or_without_power_keeps_the_forecast():
+    base = await _provider(_make_ha()).get_forecast(timedelta(hours=12))
+    off = _provider(_make_ha(), recent_source=_cycling_source(), cycle_correction=False)
+    assert await off.get_forecast(timedelta(hours=12)) == base
+    assert (await off.diagnostics(detail=False))["cycle"]["reason"] == "turned off in the settings"
+
+    async def silent(begin: datetime, end: datetime) -> list:
+        return []
+
+    learned = _provider(_make_ha(), recent_source=_cycling_source())
+    await learned.get_forecast(timedelta(hours=1))
+    learned._recent_source = silent  # the device stopped reporting
+    assert await learned.get_forecast(timedelta(hours=12)) == base
+    assert (await learned.diagnostics(detail=False))["cycle"]["reason"] == "no current power reading"
+
+
+async def test_cycle_is_persisted_with_the_model(tmp_path):
+    path = tmp_path / "learned_models" / "hp.json"
+    first = _provider(_make_ha(), model_path=path, recent_source=_cycling_source())
+    expected = await first.get_forecast(timedelta(hours=6))
+    second = _provider(_make_ha(), model_path=path, recent_source=_cycling_source())
+    assert await second.get_forecast(timedelta(hours=6)) == expected
+    assert second.model.cycle == first.model.cycle is not None

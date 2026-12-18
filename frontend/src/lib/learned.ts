@@ -12,7 +12,7 @@ export interface LearnedKind {
 
 export const LEARNED_KINDS: LearnedKind[] = [
   { id: 'consumption', title: 'Consumption forecasts',
-    about: 'Daily energy per consumer, from the outdoor temperature and the kind of day, spread over the day with a learned hourly shape. Feeds the consumption forecast.' },
+    about: 'Daily energy per consumer, from the outdoor temperature and the kind of day, spread over the day with a learned hourly shape. For a device that runs and pauses, such as a heat pump, the next hours follow whether it runs now, from its learned on/off cycle. Feeds the consumption forecast.' },
   { id: 'pv', title: 'Solar forecast',
     about: 'The PV system learned from its measured production against past weather forecasts: orientation, tilt, peak power, shading and snow. Applied to the current weather forecast and corrected by the last hour. Feeds the PV forecast.' },
   { id: 'thermal', title: 'Heating and cooling behaviour',

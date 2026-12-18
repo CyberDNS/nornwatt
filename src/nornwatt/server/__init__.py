@@ -128,7 +128,7 @@ from ..core.failsafe import (
     default_control_stuck_after_s,
     default_plan_stale_after_s,
 )
-from ..core.forecast import ForecastProvider
+from ..core.forecast import ForecastProvider, sum_forecasts
 from ..core.forecast_archive import (
     FORECAST_ARCHIVE_KEEP_DAYS,
     forecast_hours,
@@ -925,30 +925,20 @@ async def _collect_forecasts(
     """Call every provider and group points by quantity.
 
     Multiple providers for the same quantity (e.g. several consumption
-    profiles for different devices) have their values summed per timestamp
-    so the result has exactly one point per timestamp per quantity.
+    profiles for different devices) are summed (``sum_forecasts``: each
+    provider holds its value until its next point, so a provider with
+    15-minute points adds up with hourly ones) into one point per timestamp
+    per quantity.
     """
-    from collections import defaultdict
-
-    buckets: dict[ForecastQuantity, dict[datetime, float]] = {}
+    series: dict[ForecastQuantity, list[list[ForecastPoint]]] = {}
     for provider in providers:
         try:
             pts = await provider.get_forecast(horizon)
-            q = provider.quantity
-            if q not in buckets:
-                buckets[q] = defaultdict(float)
-            for pt in pts:
-                buckets[q][pt.timestamp] += float(pt.value)
+            series.setdefault(provider.quantity, []).append(list(pts))
         except Exception as exc:  # noqa: BLE001
             _log.warning("Forecast provider %r failed: %s", getattr(provider, "quantity", "?"), exc)
 
-    return {
-        q: sorted(
-            [ForecastPoint(timestamp=ts, value=v) for ts, v in by_ts.items()],
-            key=lambda p: p.timestamp,
-        )
-        for q, by_ts in buckets.items()
-    }
+    return {q: sum_forecasts(parts) for q, parts in series.items()}
 
 
 async def _virtual_forecast_power_w(spec: DeviceSpec | None, provider: Any) -> float | None:
@@ -8365,6 +8355,7 @@ class Application:
 
         # Forecast load of consumers billed on any other tariff, per tariff.
         load_by_tariff: dict[str, dict[datetime, float]] = defaultdict(dict)
+        series_by_tariff: dict[str, list[list[ForecastPoint]]] = {}
         forecast_cfgs = effective_forecast_configs(self._cfg)
         resolution = self._cfg.tariff_resolution()
         for device_id in self._cfg.devices:
@@ -8393,9 +8384,11 @@ class Application:
                 _log.debug("Could not build forecast for %s: %s", device_id, exc)
                 continue
 
-            bucket = load_by_tariff[tariff_id]
-            for pt in pts:
-                bucket[pt.timestamp] = bucket.get(pt.timestamp, 0.0) + float(pt.value)
+            # Summed with the tariff's other loads once all are known.
+            series_by_tariff.setdefault(tariff_id, []).append(list(pts))
+
+        for tariff_id, parts in series_by_tariff.items():
+            load_by_tariff[tariff_id] = {p.timestamp: p.value for p in sum_forecasts(parts)}
 
         secondary: list[SecondaryTariffLoad] = []
         for tariff_id, loads in load_by_tariff.items():
