@@ -65,6 +65,7 @@ CONSTRAINT_LABELS: dict[str, str] = {
     "threshold_bottom": "lower threshold",
     "min_runtime": "minimum run time",
     "min_offtime": "minimum off time",
+    "start_loss": "start-up loss",
 }
 
 
@@ -199,6 +200,8 @@ class ExplainInputs:
     price (the caution with an estimated price, €/kWh); None = no caution."""
     price_down: list[float] | None = None
     """Per slot: what grid-bought energy used there was counted below it."""
+    start_loss_h: dict[str, float] = field(default_factory=dict)
+    """Per threshold device: running time (h) a start loses (0 = none)."""
     price_estimated: list[bool] | None = None
     """Per slot: whether its import price is an estimate (not published yet);
     a price a reason quotes from such a slot says "estimated".  None = all
@@ -730,8 +733,37 @@ def _explain_threshold(tc: ThresholdConstraints, inp: ExplainInputs, marginal,
     unit = tc.unit or ""
     span = f"{tc.bottom_threshold:g}–{tc.top_threshold:g}{unit}"
     held = (v.get("hold_steps") or {}).get(tc.device_id, 0)
+    loss_min = inp.start_loss_h.get(tc.device_id, 0.0) * 60.0
+    runs = [(pulp.value(v["run"].get((tc.device_id, t))) or 0.0) > 0.5 for t in range(n)]
+    price = inp.prices
+
+    def _cheaper_off_later(t: int) -> int | None:
+        """Of a run going on at *t*: the first off slot after it, up to the
+        next start, that is clearly cheaper — where the plan could have run
+        instead if a start were free."""
+        k = t + 1
+        while k < n and runs[k]:
+            k += 1
+        while k < n and not runs[k]:
+            if price[k] < price[t] - 0.005:
+                return k
+            k += 1
+        return None
+
+    def _dearer_run_later(t: int) -> int | None:
+        """Of an off slot *t* between two runs: the first slot of the next
+        run, when it is clearly dearer than *t*."""
+        if not any(runs[:t]):
+            return None
+        k = t + 1
+        while k < n and not runs[k]:
+            k += 1
+        if k < n and price[k] > price[t] + 0.005:
+            return k
+        return None
+
     for t in range(n):
-        running = (pulp.value(v["run"].get((tc.device_id, t))) or 0.0) > 0.5
+        running = runs[t]
         value = pulp.value(v["val"].get((tc.device_id, t)))
         if value is None or marginal[t] is None:
             continue
@@ -755,7 +787,17 @@ def _explain_threshold(tc: ThresholdConstraints, inp: ExplainInputs, marginal,
                 f"to keep it within {span} "
                 f"(predicted {value:.1f}{unit})."
             )
+            if loss_min and t > 0 and runs[t - 1] and (cheaper := _cheaper_off_later(t)) is not None:
+                binding.append("start_loss")
+                text += (f" Kept running rather than stopping and starting again at "
+                         f"{_when(inp.timestamps[cheaper])}: a start loses about {loss_min:.0f} min "
+                         f"of running, more than the lower price saves.")
         else:
             text = f"Off: predicted {value:.1f}{unit} stays within {span}."
+            if loss_min and (dearer := _dearer_run_later(t)) is not None:
+                binding.append("start_loss")
+                text += (f" Not run here although cheaper than at {_when(inp.timestamps[dearer])}: "
+                         f"a separate start loses about {loss_min:.0f} min of running, "
+                         f"more than the lower price saves.")
         out.reasons[(tc.device_id, t)] = SlotReason(reason=text, binding=binding)
 

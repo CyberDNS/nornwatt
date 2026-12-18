@@ -180,7 +180,10 @@ A device that keeps a measured value between two thresholds (aquarium
 cooler, fridge, …) runs in the uncontrolled house like a plain thermostat:
 on at one threshold, off at the other (respecting its minimum run and off
 times), on the device's thermal model (``core/thermal_model``, learned or
-configured).  Its energy is ordinary load there, so PV covers it before the
+configured).  Each start pays the model's start-up loss: the first minutes
+of a run use energy but do not act yet, as in the real house and the plan.
+A replay with the uncontrolled devices recorded takes their energy as
+recorded (the loss is in it already).  Its energy is ordinary load there, so PV covers it before the
 batteries charge.  Like the cars, both houses' device energy is matched
 FIFO and the price difference is booked once both have used the same kWh.
 The simulated thermostat runs on its own from the first reading on: it
@@ -670,6 +673,9 @@ class DeviceSim:
     running: bool = False
     since: str | None = None
     """ISO time the uncontrolled device last switched (min run/off times)."""
+    lose_h: float = 0.0
+    """Running time the current run still loses to its start (start-up
+    loss, ``ThermalModel.start_loss_h``): it runs, but does not act yet."""
     real_kwh: float = 0.0
     unc_kwh: float = 0.0
     real_queue: list[list[float]] = field(default_factory=list)
@@ -2341,8 +2347,14 @@ class SavingsTracker:
             if want != sim.running:
                 sim.running = want
                 sim.since = previous.isoformat()
-            on = {mode: 1.0 if sim.running else 0.0}
-            sim.value += hours * model.rate(sim.value, ambient, on)
+                # A start pays the device's start-up loss, as the real one does.
+                sim.lose_h = model.start_loss_h(mode) if want else 0.0
+            acting = 0.0
+            if sim.running and hours > 0:
+                lost = min(sim.lose_h, hours)
+                sim.lose_h -= lost
+                acting = (hours - lost) / hours
+            sim.value += hours * model.rate(sim.value, ambient, {mode: acting})
             used[device_id] = tc.rated_power_kw * hours if sim.running else 0.0
         return used
 
@@ -2368,6 +2380,9 @@ class SavingsTracker:
                 self._book_gap(device_id, tc, sim, sim.value - old, sample.import_price)
         if running != sim.running:
             sim.running, sim.since = running, sample.timestamp.isoformat()
+            sim.lose_h = 0.0
+            if running and tc is not None:
+                sim.lose_h = self._thermal[device_id][0].start_loss_h(device_mode(tc))
         sim.resynced = True
         sim.last_resync = sample.timestamp.isoformat()
 

@@ -238,6 +238,9 @@ export default defineComponent({
     const rate = v => (v == null ? '—' : `${v >= 0 ? '+' : '−'}${Math.abs(v).toFixed(3)} ${tUnit.value}/h`)
     const thermalModes = computed(() => Object.keys(item.value?.rates?.running_per_h ?? {}))
     const modeName = m => ({ cool: 'Cooling', heat: 'Heating' }[m] ?? m)
+    // Start-up loss: the running time (and energy) each start loses.
+    const startLoss = computed(() => item.value?.start_loss ?? null)
+    const startLossModes = computed(() => Object.entries(startLoss.value?.modes ?? {}))
     const thermalForm = computed(() => {
       const m = model.value
       if (!m) return '—'
@@ -438,6 +441,7 @@ export default defineComponent({
       pvForecastTraces, azimuthText, shadedBins,
       pct, bal, measured, lossText, windowsNewestFirst, socTraces, socLayout,
       tUnit, rate, thermalModes, modeName, thermalForm, thermalTraces, thermalLayout,
+      startLoss, startLossModes,
       counts, formula, fittedAt, statusPill, fmt, fmtDateTime, dayLabel,
       scatterTraces, shapeTraces, seriesTraces, forecastTraces, forecastDays, excludedDays,
       rangeDays, RANGES,
@@ -630,6 +634,19 @@ export default defineComponent({
           <div class="savings-sub" v-if="item.configured.running_per_h[m] != null">
             configured {{ rate(item.configured.running_per_h[m]) }}</div>
         </div>
+        <template v-if="startLoss">
+          <div class="card" v-for="[m, l] in startLossModes" :key="'loss-' + m" data-testid="thermal-start-loss">
+            <div class="k">Start-up loss{{ startLossModes.length > 1 ? ' · ' + modeName(m) : '' }}</div>
+            <div class="v">{{ fmt(l.minutes, 1) }} min of running</div>
+            <div class="savings-sub">
+              {{ fmt(l.kwh * 1000, 0) }} Wh per start · from {{ l.starts }} starts</div>
+          </div>
+          <div class="card" v-if="!startLoss.learned" data-testid="thermal-start-loss">
+            <div class="k">Start-up loss</div>
+            <div class="v">Not learned yet</div>
+            <div class="savings-sub" v-if="startLoss.reason">{{ startLoss.reason }}</div>
+          </div>
+        </template>
         <div class="card">
           <div class="k">Typical error</div>
           <template v-if="model.horizon_error != null">
@@ -664,6 +681,16 @@ export default defineComponent({
           and <code>{{ Object.values(item.entities.modes).join(', ') }}</code>
           <template v-if="item.entities.ambient"> with ambient <code>{{ item.entities.ambient }}</code></template>.
           The planner uses these rates; until a model is learned it uses the configured ones.
+          <template v-if="startLoss?.learned">
+            Start-up loss: after a start the device needs a while before it acts
+            <template v-for="[m, l] in startLossModes" :key="'dead-' + m">
+              ({{ startLossModes.length > 1 ? modeName(m).toLowerCase() + ': ' : '' }}{{ fmt(l.dead_time_min, 0) }} min),
+              and it acts on for {{ fmt(l.coast_min, 0) }} min after a stop;
+            </template>
+            the difference is the running time each start loses. The planner counts it on every start, so it only
+            makes a short run when the price difference pays for it, and the savings' thermostat pays it too.
+            A switch-on under a minute is no start.
+          </template>
         </div>
       </details>
     </template></template>

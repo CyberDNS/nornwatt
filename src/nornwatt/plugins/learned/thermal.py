@@ -17,8 +17,10 @@ Configured on the ``thermal_load`` device (learning is on by default)::
         refit_interval_h: 6
 
 History comes from Home Assistant's state history (full resolution), cut
-into 15-minute windows and fitted with ``core/thermal_model.fit``.  Until a
-fit succeeds — and whenever it fails — the configured rates are used.
+into 15-minute windows and fitted with ``core/thermal_model.fit``, which
+also learns each mode's start-up loss from the switch's runs.  Until a fit
+succeeds — and whenever it fails — the configured rates are used, with no
+start-up loss.
 """
 
 from __future__ import annotations
@@ -38,6 +40,7 @@ from ...core.thermal_model import (
     ThermalModel,
     build_windows,
     device_mode,
+    effective_windows,
     fit,
     simulate,
 )
@@ -128,13 +131,14 @@ class ThermalLearner:
         now = now or datetime.now(timezone.utc)
         self._last_attempt = now
         try:
-            windows = await self._windows(now)
+            windows, runs = await self._windows(now)
         except Exception as exc:  # noqa: BLE001 — HA unreachable etc.
             self._last_error = f"history fetch failed: {exc}"
             _log.warning("%s: %s", self.id, self._last_error)
             return None
-        model, reason = fit(windows, list(self._mode_entities), fitted_at=now)
-        self._snapshot = {"windows": windows, "model": model or self.model()}
+        model, reason = await asyncio.to_thread(
+            fit, windows, list(self._mode_entities), now, runs)
+        self._snapshot = {"windows": windows, "runs": runs, "model": model or self.model()}
         if model is None:
             self._last_error = reason
             _log.info("%s: no thermal model fitted — %s", self.id, reason)
@@ -143,9 +147,11 @@ class ThermalLearner:
         self._last_error = None
         self._save()
         _log.info(
-            "%s: thermal model fitted (%s): offset %+.3f/h, gains %s, a %.4f/h, rmse %.3f/h",
+            "%s: thermal model fitted (%s): offset %+.3f/h, gains %s, a %.4f/h, rmse %.3f/h, "
+            "start-up loss %s min",
             self.id, model.form, model.offset,
             {m: round(g, 3) for m, g in model.gains.items()}, model.a, model.rmse or 0.0,
+            {m: round(model.start_loss_h(m) * 60, 1) for m in model.gains},
         )
         return model
 
@@ -186,7 +192,8 @@ class ThermalLearner:
         # Start on a window boundary so windows line up with plan slots.
         first = start.replace(second=0, microsecond=0)
         first += timedelta(minutes=(15 - first.minute % 15) % 15)
-        return build_windows(value, modes, first, now, ambient)
+        runs = {m: series.runs(first, now) for m, series in modes.items()}
+        return build_windows(value, modes, first, now, ambient), runs
 
     # -- diagnostics -------------------------------------------------------
 
@@ -202,14 +209,18 @@ class ThermalLearner:
             return self._diagnostics_summary(self.model())
         if self._snapshot is None:
             try:
-                windows = await self._windows(datetime.now(timezone.utc))
-                self._snapshot = {"windows": windows, "model": self.model()}
+                windows, runs = await self._windows(datetime.now(timezone.utc))
+                self._snapshot = {"windows": windows, "runs": runs, "model": self.model()}
             except Exception as exc:  # noqa: BLE001
                 self._last_error = self._last_error or f"history fetch failed: {exc}"
-                self._snapshot = {"windows": [], "model": self.model()}
+                self._snapshot = {"windows": [], "runs": {}, "model": self.model()}
         windows = self._snapshot["windows"]
+        runs = self._snapshot.get("runs") or {}
         model = self.model()
-        sim = await asyncio.to_thread(simulate, model, windows) if windows else []
+        # The model acts as the device did: after its dead time, until its
+        # coast time is over.
+        acting = effective_windows(windows, runs, model) if model.dead_time_h and runs else windows
+        sim = await asyncio.to_thread(simulate, model, acting) if windows else []
         return {
             **self._diagnostics_summary(model),
             # One point per window, at its end: measured value, the open-loop
@@ -256,10 +267,34 @@ class ThermalLearner:
                 "reference_value": ref,
                 "reference_ambient": model.ambient_mean,
             },
+            "start_loss": self._start_loss(model),
             "configured": {
                 "drift_per_h": configured.drift_rate(ref),
                 "running_per_h": {mode: configured.running_rate(mode, ref)},
             },
+        }
+
+    def _start_loss(self, model: ThermalModel) -> dict[str, Any]:
+        """Per mode: the running time and energy a start loses, its dead and
+        coast time and the starts it was learned from; ``learned`` false (and
+        ``reason``) while there is none."""
+        learned = self._learned is not None and model is self._learned and bool(model.dead_time_h)
+        kw = self.constraints.rated_power_kw
+        return {
+            "learned": learned,
+            "reason": None if learned else (
+                model.start_loss_reason if self._learned is not None and model is self._learned
+                else "no model learned yet"),
+            "modes": {
+                m: {
+                    "minutes": round(model.start_loss_h(m) * 60, 2),
+                    "kwh": round(model.start_loss_h(m) * kw, 4),
+                    "dead_time_min": round(model.dead_time_h.get(m, 0.0) * 60, 2),
+                    "coast_min": round(model.coast_h.get(m, 0.0) * 60, 2),
+                    "starts": model.starts.get(m, 0),
+                }
+                for m in model.gains
+            } if learned else {},
         }
 
     # -- persistence -------------------------------------------------------

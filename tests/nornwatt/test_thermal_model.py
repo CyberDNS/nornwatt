@@ -174,6 +174,101 @@ class TestFit:
         assert model.offset == pytest.approx(0.185, abs=0.02)
 
 
+def _short_runs(
+    true: ThermalModel, dead_min: int = 0, coast_min: int = 0, hours: float = 72,
+    blips_every: int = 0, quantum: float = 0.0,
+) -> tuple[list[Window], dict[str, list]]:
+    """Minute-by-minute history of a cooler switched on and off by a schedule
+    of short runs (as a plan does), acting *dead_min* minutes after each start
+    and *coast_min* minutes past each stop.  Every *blips_every*-th off period
+    has a 30-second blip in it.  Returns the windows and the cooler's runs."""
+    ons, offs = [10, 20, 30, 45, 60, 15], [30, 50, 70, 40]
+    value, switch = [], []
+    v, t, k = 19.0, T0, 0
+    end = T0 + timedelta(hours=hours)
+    while t < end:
+        on_min, off_min = ons[k % len(ons)], offs[k % len(offs)]
+        for minute in range(on_min + off_min):
+            running = minute < on_min
+            acting = (dead_min <= minute < on_min) or (
+                on_min > dead_min and on_min <= minute < on_min + coast_min)
+            switch.append((t, 1.0 if running else 0.0))
+            value.append((t, round(v / quantum) * quantum if quantum else v))
+            v += true.rate(v, None, {COOL: 1.0 if acting else 0.0}) / 60
+            t += timedelta(minutes=1)
+        if blips_every and k % blips_every == 0:
+            # A release blip, 30 s on, inside the off period (does nothing).
+            at = t - timedelta(minutes=off_min // 2)
+            switch += [(at, 1.0), (at + timedelta(seconds=30), 0.0)]
+        k += 1
+    series = StepSeries(switch)
+    windows = build_windows(StepSeries(value), {COOL: series}, T0, end)
+    return windows, {COOL: series.runs(T0, end)}
+
+
+class TestStartLoss:
+    true = ThermalModel(offset=0.18, gains={COOL: -0.6})
+
+    def test_a_known_dead_time_is_recovered(self) -> None:
+        windows, runs = _short_runs(self.true, dead_min=7)
+        model, why = fit(windows, [COOL], runs=runs)
+        assert why == "ok"
+        assert model.dead_time_h[COOL] * 60 == pytest.approx(7, abs=1)
+        assert model.start_loss_h(COOL) * 60 == pytest.approx(7, abs=1.5)
+        assert model.gains[COOL] == pytest.approx(-0.6, abs=0.03)
+        assert model.starts[COOL] > 40 and model.start_loss_reason is None
+
+    def test_dead_time_less_coasting_is_the_loss(self) -> None:
+        windows, runs = _short_runs(self.true, dead_min=8, coast_min=3)
+        model, _ = fit(windows, [COOL], runs=runs)
+        assert model.start_loss_h(COOL) * 60 == pytest.approx(5, abs=1.5)
+
+    def test_no_dead_time_gives_no_loss_and_the_plain_rates(self) -> None:
+        windows, runs = _short_runs(self.true)
+        model, _ = fit(windows, [COOL], runs=runs)
+        plain, _ = fit(windows, [COOL])
+        assert model.start_loss_h(COOL) == pytest.approx(0.0, abs=1 / 60)
+        assert model.gains[COOL] == pytest.approx(plain.gains[COOL], abs=0.02)
+
+    def test_blips_are_no_starts_and_do_not_change_the_loss(self) -> None:
+        windows, runs = _short_runs(self.true, dead_min=7)
+        with_blips, blip_runs = _short_runs(self.true, dead_min=7, blips_every=2)
+        model, _ = fit(windows, [COOL], runs=runs)
+        blipped, _ = fit(with_blips, [COOL], runs=blip_runs)
+        assert blipped.starts == model.starts
+        assert blipped.start_loss_h(COOL) == pytest.approx(model.start_loss_h(COOL), abs=1 / 60)
+
+    def test_the_sensor_steps_of_the_aquarium_still_give_the_loss(self) -> None:
+        windows, runs = _short_runs(self.true, dead_min=7, hours=96, quantum=0.0625)
+        model, _ = fit(windows, [COOL], runs=runs)
+        assert model.start_loss_h(COOL) * 60 == pytest.approx(7, abs=2.5)
+
+    def test_too_few_starts_learn_no_loss(self) -> None:
+        # The thermostat of _synthetic: a few long cycles in three days.
+        values, switch, _ = _synthetic(self.true)
+        series = StepSeries(switch[COOL])
+        end = values[-1][0]
+        windows = build_windows(StepSeries(values), {COOL: series}, T0, end)
+        model, why = fit(windows, [COOL], runs={COOL: series.runs(T0, end)})
+        assert why == "ok"
+        assert model.start_loss_h(COOL) == 0.0
+        assert "starts" in model.start_loss_reason
+
+    def test_an_old_saved_model_has_no_loss(self) -> None:
+        old = {k: v for k, v in ThermalModel(offset=0.2, gains={COOL: -0.6}).to_dict().items()
+               if k not in ("dead_time_h", "coast_h", "starts", "start_loss_reason")}
+        assert ThermalModel.from_dict(old).start_loss_h(COOL) == 0.0
+
+    def test_runs_of_a_switch(self) -> None:
+        m = timedelta(minutes=1)
+        series = StepSeries([(T0, 1.0), (T0 + 5 * m, 0.0), (T0 + 9 * m, 1.0), (T0 + 9.5 * m, 0.0),
+                             (T0 + 20 * m, 1.0), (T0 + 25 * m, None), (T0 + 30 * m, 1.0)])
+        assert series.runs(T0, T0 + 40 * m) == [
+            (None, T0 + 5 * m, True), (T0 + 9 * m, T0 + 9.5 * m, True),
+            (T0 + 20 * m, T0 + 25 * m, False), (T0 + 30 * m, T0 + 40 * m, False),
+        ]
+
+
 class TestWindowsAndModel:
     def test_gaps_are_left_out(self) -> None:
         value = StepSeries([(T0, 20.0), (T0 + timedelta(minutes=20), None),
@@ -285,6 +380,35 @@ class TestLearner:
         errors = [abs(p["value"] - p["model"]) for p in diag["series"]]
         assert sum(errors) / len(errors) < 0.05
 
+    async def test_the_start_up_loss_is_learned_and_shown(self) -> None:
+        true = ThermalModel(offset=0.18, gains={COOL: -0.6})
+        windows, runs = _short_runs(true, dead_min=7)
+        # The same history as Home Assistant has it, minute by minute.
+        values, switch = [], []
+        for w in windows:
+            values.append((w.start, f"{w.v0:.4f}"))
+        for s, e, _ended in runs[COOL]:
+            switch += [(s or T0, "on"), (e, "off")]
+        learner = self._learner(_FakeHA({"sensor.temp": values, "switch.cooler": switch}))
+        end = windows[-1].start + timedelta(minutes=15)
+        diag = await learner.diagnostics(detail=False)
+        assert diag["start_loss"] == {"learned": False, "reason": "no model learned yet", "modes": {}}
+        await learner.refit(now=end)
+        diag = await learner.diagnostics(detail=False)
+        loss = diag["start_loss"]
+        assert loss["learned"] and loss["reason"] is None
+        assert loss["modes"][COOL]["minutes"] == pytest.approx(7, abs=1.5)
+        # 0.15 kW: 7 minutes are about 0.0175 kWh.
+        assert loss["modes"][COOL]["kwh"] == pytest.approx(0.15 * loss["modes"][COOL]["minutes"] / 60)
+        assert loss["modes"][COOL]["starts"] > 40
+
+    async def test_too_few_starts_say_why(self) -> None:
+        true = ThermalModel(offset=0.2, gains={COOL: -0.7})
+        learner = self._learner(_FakeHA(_ha_history(true)))
+        await learner.refit(now=T0 + timedelta(hours=72))
+        loss = (await learner.diagnostics(detail=False))["start_loss"]
+        assert not loss["learned"] and "starts" in loss["reason"]
+
     def test_build_from_config(self) -> None:
         tc = _cooler(device_id="aquarium_cooler")
         raw = {
@@ -346,6 +470,101 @@ class TestPlanner:
             v = v + h * (0.2 * (30.0 - v) - 2.0 * run)
             assert intent.stored_energy_kwh == pytest.approx(v, abs=1e-3)
             assert 24.0 - 1e-6 <= v <= 28.0 + 1e-6
+
+
+class TestPlannerStartLoss:
+    """15-minute steps, 6 hours: a cooler at 20.2 °C (18–20.5) that must run
+    about an hour and a half; with the start-up loss it loses 7 minutes of
+    running on each start."""
+
+    LOSS = ThermalModel(offset=0.18, gains={COOL: -0.6}, dead_time_h={COOL: 7 / 60},
+                        coast_h={COOL: 0.0})
+
+    async def _plan(self, model: ThermalModel, prices: list[float], running: bool = False,
+                    hours: int = 6):
+        optimizer = MilpHigsOptimizer(step_minutes=15)
+        ctx = OptimizationContext(
+            device_states={
+                "aquarium": DeviceState(device_id="aquarium", power_w=150.0 if running else 0.0,
+                                        extra={"measured_value": 20.2}),
+                "bat": DeviceState(device_id="bat", soc_pct=10.0)},
+            storage_constraints=[StorageConstraints(
+                device_id="bat", capacity_kwh=10.0, max_charge_kw=0.0, max_discharge_kw=0.0,
+                min_soc_pct=10.0, max_soc_pct=95.0)],
+            threshold_constraints=[_cooler()],
+            thermal_models={"aquarium": model},
+            forecasts={ForecastQuantity.PRICE: [
+                ForecastPoint(timestamp=T0 + timedelta(minutes=15 * k), value=p)
+                for k, p in enumerate(prices)]},
+            horizon=timedelta(hours=hours),
+            now=T0,
+        )
+        plan = await optimizer.optimize(ctx)
+        intents = sorted((i for i in plan.intents if i.device_id == "aquarium"),
+                         key=lambda i: i.timestep)
+        runs = [i.power_kw > 0 for i in intents]
+        starts = sum(1 for k, r in enumerate(runs) if r and not (runs[k - 1] if k else running))
+        return plan, runs, starts
+
+    async def test_flat_prices_make_one_run(self) -> None:
+        _, runs, starts = await self._plan(self.LOSS, [0.25] * 24)
+        assert starts == 1
+        # 7 minutes more than the 1.5 h or so the plain model needs.
+        assert 6 <= sum(runs) <= 8
+
+    async def test_a_large_spread_still_shifts(self) -> None:
+        prices = [0.40] * 16
+        prices[8:12] = [0.05] * 4           # 02:00–03:00 cheap
+        _, runs, starts = await self._plan(self.LOSS, prices, hours=4)
+        assert starts <= 2
+        # The value reaches the top at about 01:40: a first run before; all
+        # it runs after that, it runs in the cheap hour.
+        assert sum(runs[8:12]) >= 2 and sum(runs[7:]) == sum(runs[8:12])
+
+    async def test_a_small_spread_does_not_pay_for_a_second_start(self) -> None:
+        # Every other half hour 1 ct cheaper: without the loss chasing the
+        # cheap slots is free; with it, each extra start costs 7 minutes.
+        prices = [0.25 if (k // 2) % 2 else 0.24 for k in range(24)]
+        _, _runs, starts = await self._plan(self.LOSS, prices)
+        assert starts == 1
+
+    async def test_a_device_running_at_plan_start_has_paid_its_start(self) -> None:
+        _, runs, starts = await self._plan(self.LOSS, [0.25] * 24, running=True)
+        assert starts == 0 and runs[0]
+        # It keeps running without a loss: what the plain model needs.
+        plain = ThermalModel(offset=0.18, gains={COOL: -0.6})
+        _, plain_runs, _ = await self._plan(plain, [0.25] * 24, running=True)
+        assert sum(runs) == sum(plain_runs)
+
+    async def test_no_loss_plans_as_before(self) -> None:
+        prices = [0.40] * 24
+        prices[12:18] = [0.05] * 6
+        zero = ThermalModel(offset=0.18, gains={COOL: -0.6}, dead_time_h={COOL: 0.1},
+                            coast_h={COOL: 0.2})          # coasts longer: no loss
+        plan, runs, _ = await self._plan(zero, prices)
+        plain_plan, plain_runs, _ = await self._plan(ThermalModel(offset=0.18, gains={COOL: -0.6}), prices)
+        assert runs == plain_runs
+        assert [i.stored_energy_kwh for i in plan.intents if i.device_id == "aquarium"] == [
+            i.stored_energy_kwh for i in plain_plan.intents if i.device_id == "aquarium"]
+
+    async def test_the_temperature_path_counts_the_loss(self) -> None:
+        _, runs, _ = await self._plan(self.LOSS, [0.25] * 24)
+        first = runs.index(True)
+        plan, _, _ = await self._plan(self.LOSS, [0.25] * 24)
+        values = [i.stored_energy_kwh for i in sorted(
+            (i for i in plan.intents if i.device_id == "aquarium"), key=lambda i: i.timestep)]
+        before = values[first - 1] if first else 20.2
+        # The start slot cools for 8 of its 15 minutes only.
+        dur = 0.25
+        assert values[first] == pytest.approx(before + dur * 0.18 - 0.6 * (dur - 7 / 60), abs=1e-3)
+
+    async def test_the_explanation_names_the_start_up_loss(self) -> None:
+        prices = [0.25 if (k // 2) % 2 else 0.24 for k in range(24)]
+        plan, _, _ = await self._plan(self.LOSS, prices)
+        intents = [i for i in plan.intents if i.device_id == "aquarium"]
+        flagged = [i for i in intents if "start_loss" in (i.binding_constraints or [])]
+        assert flagged
+        assert all("start loses about 7 min of running" in i.reason for i in flagged)
 
 
 class TestApi:
