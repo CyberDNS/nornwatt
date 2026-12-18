@@ -208,6 +208,10 @@ class AlertService:
             failsafe=None if static else app._failsafe.to_dict(),
             planning=None if static else self._planning(now),
             under_test=frozenset() if static else frozenset(app._under_test()),
+            unbound_power_sensors=tuple(
+                (sid, app._label(sid), entity)
+                for sid, entity in sorted(getattr(app, "_unbound_power_sensors", {}).items())
+            ),
         )
 
     def _devices(self, now: datetime, static: bool) -> list[DeviceHealth]:

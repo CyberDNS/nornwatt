@@ -164,7 +164,7 @@ class YamlConfigLoader:
             raise DeviceConfigError([(
                 f"devices: {', '.join(old_thermal)}: type 'threshold_homeassistant' was replaced — "
                 "a 'category: switch' device (type homeassistant_switch, capabilities.switch, "
-                "params.rated_power_w) and the thermal_load with type homeassistant_thermal, "
+                "a power sensor or params.rated_power_w) and the thermal_load with type homeassistant_thermal, "
                 "'controlled_by: <switch>' and the thresholds / rates under 'params:'"
             )])
         removed = _removed_types(raw)
@@ -326,7 +326,8 @@ def _assets_hint(assets: Any) -> str:
     if "threshold" in kinds:
         parts.append("threshold loads are 'category: thermal_load' devices (thresholds, rates "
                      "and run times under 'params:', 'model: fixed' → 'learning: false') "
-                     "'controlled_by' a 'category: switch' device with params.rated_power_w; "
+                     "'controlled_by' a 'category: switch' device with a power sensor or "
+                     "params.rated_power_w; "
                      "keep the device id so stored models and savings stay")
     return "the 'assets:' section was removed — " + "; ".join(parts)
 

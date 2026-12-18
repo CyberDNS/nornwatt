@@ -45,15 +45,17 @@ hardware (``PluginRegistry.param_defaults``)."""
 
 def compose(
     devices: Mapping[str, DeviceSpec], param_defaults: ParamDefaults | None = None,
+    switch_power_w: Mapping[str, float | None] | None = None,
 ) -> Composition:
     """Compose the optimizer / control inputs from validated *devices*.
 
     *param_defaults*: battery parameters a device plugin knows for its
-    hardware; they apply where the configuration leaves them out."""
+    hardware; they apply where the configuration leaves them out.
+    *switch_power_w*: see ``threshold_constraints``."""
     return Composition(
         topology=build_topology(devices),
         storage_constraints=storage_constraints(devices, param_defaults),
-        threshold_constraints=threshold_constraints(devices),
+        threshold_constraints=threshold_constraints(devices, switch_power_w),
     )
 
 
@@ -98,23 +100,36 @@ def _storage_constraint(
     )
 
 
-def threshold_constraints(devices: Mapping[str, DeviceSpec]) -> list[ThresholdConstraints]:
-    """``ThresholdConstraints`` for every ``thermal_load``, in config order.
+def threshold_constraints(
+    devices: Mapping[str, DeviceSpec],
+    switch_power_w: Mapping[str, float | None] | None = None,
+) -> list[ThresholdConstraints]:
+    """``ThresholdConstraints`` for every ``thermal_load`` whose power while
+    running is known, in config order.
 
     The rated power is the switch's (``controlled_by``): the switch is the
     means, the thermal load holds the needs (thresholds, rates, run times).
-    A thermal load that switches itself (a thermostat) has its own
-    ``rated_power_w``.
+    *switch_power_w*: the power while on in use per switch (learned or
+    configured, ``plugins/learned/on_power``); a switch not in it has its
+    ``rated_power_w``.  A switch whose power is not known yet (a measuring
+    plug without a configured value, before enough on-time) leaves its
+    thermal load out: it is not planned.  A thermal load that switches
+    itself (a thermostat) has its own ``rated_power_w``.
     """
+    switch_power_w = switch_power_w or {}
     out = []
     for spec in devices.values():
         if spec.category is not DeviceCategory.THERMAL_LOAD:
             continue
         p = spec.params
         switch = devices[spec.controlled_by] if spec.controlled_by else None
-        rated_w = (switch.params.get("rated_power_w") if switch is not None
-                   else p.get("rated_power_w"))
-        if rated_w is None:  # validate_connections reports this
+        if switch is None:
+            rated_w = p.get("rated_power_w")
+        elif switch.id in switch_power_w:
+            rated_w = switch_power_w[switch.id]
+        else:
+            rated_w = switch.params.get("rated_power_w")
+        if rated_w is None:  # not known yet, or reported by validation
             continue
         out.append(ThresholdConstraints(
             device_id=spec.id,
