@@ -57,7 +57,7 @@ def test_the_steps_add_up_to_the_saving_against_no_pv_and_battery() -> None:
     assert steps["nornwatt"] == pytest.approx([0.0, 0.05, 0.15])
     assert out["total"]["saved"] == pytest.approx([0.0, 1.00, 2.20])
     assert out["total"]["final"] == pytest.approx(2.20)
-    assert out["total"]["against"] == "No PV/battery"
+    assert out["total"]["against"] == "No PV/battery, cars charge at plug-in"
     _sums_up(out)
     night = next(s for s in out["steps"] if s["id"] == "night_timer")
     assert (night["from"], night["to"]) == ("PV + battery, cars charge at plug-in",

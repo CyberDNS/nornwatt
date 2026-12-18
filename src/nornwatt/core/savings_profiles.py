@@ -112,6 +112,9 @@ class BuiltinSpec:
     batteries: bool
     charger: str
     start_minute: int = DEFAULT_START
+    no_cars_name: str = ""
+    """The name on an installation without a charger (no cars to name); empty:
+    the same as ``name`` (levels that only exist with chargers)."""
     needs: str = ""
     """What the installation must have for it to be a level of its own:
     ``chargers`` (it differs from the one before only in them)."""
@@ -122,9 +125,12 @@ class BuiltinSpec:
 
 
 BUILTINS: tuple[BuiltinSpec, ...] = (
-    BuiltinSpec("without_pv_and_battery", "No PV/battery", False, False, PLUG_IN),
-    BuiltinSpec("pv_only", "PV only", True, False, PLUG_IN),
-    BuiltinSpec("pv_battery", "PV + battery, cars charge at plug-in", True, True, PLUG_IN),
+    BuiltinSpec("without_pv_and_battery", "No PV/battery, cars charge at plug-in", False, False,
+                PLUG_IN, no_cars_name="No PV/battery"),
+    BuiltinSpec("pv_only", "PV only, cars charge at plug-in", True, False, PLUG_IN,
+                no_cars_name="PV only"),
+    BuiltinSpec("pv_battery", "PV + battery, cars charge at plug-in", True, True, PLUG_IN,
+                no_cars_name="PV + battery"),
     BuiltinSpec("pv_battery_cars_night", "PV + battery, cars on a night timer", True, True,
                 START_AT, needs="chargers"),
     BuiltinSpec("pv_battery_cars_pv_surplus", "PV + battery, cars on a smart wallbox", True, True,
@@ -134,14 +140,11 @@ BUILTINS: tuple[BuiltinSpec, ...] = (
 Nornwatt.  Their keys and entity ids never change; the name shown always comes
 from here (:func:`display_name`), not from the stored row."""
 
-NO_CARS_NAME = "PV + battery"
-
-
 def display_name(spec: BuiltinSpec, site: Site) -> str:
-    """The name shown for a built-in on *site*: without a charger the
-    plug-in level has no cars to name."""
-    if spec.key == "pv_battery" and not site.chargers:
-        return NO_CARS_NAME
+    """The name shown for a built-in on *site*: without a charger there are
+    no cars to name."""
+    if not site.chargers and spec.no_cars_name:
+        return spec.no_cars_name
     return spec.name
 
 

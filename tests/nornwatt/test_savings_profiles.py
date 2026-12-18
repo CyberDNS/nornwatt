@@ -130,11 +130,15 @@ def test_builtins_follow_the_devices() -> None:
         "without_pv_and_battery", "pv_only", "pv_battery",
         "pv_battery_cars_night", "pv_battery_cars_pv_surplus"]
     assert [display_name(b, SITE) for b in applicable_builtins(SITE)] == [
-        "No PV/battery", "PV only", "PV + battery, cars charge at plug-in",
+        "No PV/battery, cars charge at plug-in", "PV only, cars charge at plug-in",
+        "PV + battery, cars charge at plug-in",
         "PV + battery, cars on a night timer", "PV + battery, cars on a smart wallbox"]
-    # Without a charger the third level has no cars to name.
+    # Without a charger no level has cars to name; keys and entity ids stay.
     no_car = Site(pv="pv", batteries=["bat"])
-    assert [display_name(b, no_car) for b in applicable_builtins(no_car)][-1] == "PV + battery"
+    assert [display_name(b, no_car) for b in applicable_builtins(no_car)] == [
+        "No PV/battery", "PV only", "PV + battery"]
+    assert [b.key for b in applicable_builtins(no_car)] == [
+        "without_pv_and_battery", "pv_only", "pv_battery"]
     # No battery: "PV + battery" is "PV only"; no charger: no charger levels.
     assert [b.key for b in applicable_builtins(Site(pv="pv"))] == [
         "without_pv_and_battery", "pv_only"]
