@@ -4145,6 +4145,10 @@ class Application:
                     **{v: q for v, q in old_state.ev_carry.items() if v not in replayed},
                     **tracker.state.ev_carry,
                 }
+                tracker.state.ev_unc_carry = {
+                    **{v: q for v, q in old_state.ev_unc_carry.items() if v not in replayed},
+                    **tracker.state.ev_unc_carry,
+                }
             tracker.state.baseline = BASELINE_VERSION
             tracker.state.rebuilt = {
                 "from": slots[0].start.isoformat(),
@@ -4704,6 +4708,9 @@ class Application:
             "remaining_kwh": remaining, "deadline": goal.target_by, "vehicle_id": goal.asset_id,
             # What the car holds: it cannot be ahead by more.
             "held_kwh": compute_wall_kwh(0.0, goal.current_soc_pct, goal.capacity_kwh,
+                                         goal.charge_curve),
+            # What it can still take: the uncontrolled car cannot be ahead by more.
+            "room_kwh": compute_wall_kwh(goal.current_soc_pct, 100.0, goal.capacity_kwh,
                                          goal.charge_curve),
         }
 

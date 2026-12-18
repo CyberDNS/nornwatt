@@ -255,7 +255,7 @@ def state_from_slot(
         if deadline is not None and after is not None:
             ev.mode = "deadline"
             ev.deadline = deadline.astimezone(UTC).isoformat()
-            ev.need_kwh = max(ev.unc_kwh, ev.real_kwh + after)
+            ev.need_kwh = max(0.0, ev.real_kwh + after)
             ev.deadline_passed = deadline <= end
         state.evs[charger_id] = ev
     # What a car carries between sessions (and the session's of a car that
@@ -263,8 +263,12 @@ def state_from_slot(
     for entry in [*cars.values(), *(e for e in held.values()
                                     if e.get("kind") == "car" and e.get("charger_id") is None)]:
         vehicle_id, kwh = entry.get("vehicle_id"), float(entry.get("kwh") or 0.0)
+        cost = float(entry.get("cost_eur") or 0.0)
         if vehicle_id is not None and kwh > 0.01:
-            state.ev_carry.setdefault(vehicle_id, []).append([kwh, float(entry.get("cost_eur") or 0.0)])
+            state.ev_carry.setdefault(vehicle_id, []).append([kwh, cost])
+        elif vehicle_id is not None and kwh < -0.01:
+            # The uncontrolled car ahead, at what it paid.
+            state.ev_unc_carry.setdefault(vehicle_id, []).append([-kwh, -cost])
 
     values: dict[str, float] = {}
     for device_id, rec in ((row.get("detail") or {}).get("devices") or {}).items():

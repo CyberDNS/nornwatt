@@ -497,6 +497,7 @@ async def test_the_recompute_takes_the_cars_goals_from_the_recorded_plans(tmp_pa
         (_, first), (_, second) = goals["cp"]
         assert first["remaining_kwh"] == pytest.approx(18.0) and first["deadline"] == due
         assert first["vehicle_id"] == "ev1" and first["held_kwh"] == pytest.approx(30.0)
+        assert first["room_kwh"] == pytest.approx(30.0)    # 50 % up to full
         assert second == {"remaining_kwh": None, "deadline": None}
     finally:
         await app._storage.stop()
@@ -666,6 +667,22 @@ def test_a_recorded_slot_gives_what_a_car_carries_and_the_devices() -> None:
     assert (sim.value, sim.unc_kwh, sim.unc_queue) == (18.9, 0.5, [[0.5, 0.15]])
     assert values == {"cooler": 19.5}
     assert SavingsTracker([], 60, state=state).position() == pytest.approx(0.6 - 0.15)
+
+
+def test_a_recorded_slot_gives_what_the_uncontrolled_car_carries() -> None:
+    """A car's entry below zero between sessions: the uncontrolled car holds
+    energy beyond the real one, at what it paid."""
+    row = {
+        "slot_start": T0, "hours": 1.0, "stored_detail": None,
+        "held": {"ev1": {"kind": "car", "kwh": -3.0, "cost_eur": -0.9, "open_eur": -0.9,
+                         "vehicle_id": "ev1", "charger_id": None}},
+        "detail": {},
+    }
+    state, _ = state_from_slot(row, {})
+    assert state.ev_carry == {} and state.ev_unc_carry == {"ev1": [[3.0, 0.9]]}
+    tracker = SavingsTracker([], 60, state=state)
+    assert tracker.position() == pytest.approx(-0.9)
+    assert tracker.held()["ev1"]["open_eur"] == pytest.approx(-0.9)
 
 
 def _drop_rows() -> list[dict]:
