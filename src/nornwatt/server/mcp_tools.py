@@ -320,13 +320,20 @@ def build_mcp_server(api: FastAPI) -> MCPServer:
     @mcp.tool(annotations=_READ_ONLY)
     async def get_learned_forecasts() -> dict[str, Any]:
         """Every learned model, each with a ``category``: ``consumption``
-        (daily-energy forecasts, e.g. heat pump, household baseline), ``pv``
+        (daily-energy forecasts, e.g. heat pump, household baseline; ``cycle``:
+        the on/off cycle of a device that runs and pauses — power while on,
+        typical run and pause length by daily energy, cycles seen and needed,
+        spikes left out — and whether the short-term forecast from its current
+        state is in use, else ``reason``), ``pv``
         (the PV forecast learned from the measured production: orientation,
         tilt, power, inverter limit, shading, snow, the correction by the last
         hour, measured vs. model per day), ``thermal`` (min/max devices such
         as the aquarium cooler) and
         ``storage`` (battery round-trip efficiency: configured vs. learned,
-        the closed cycles it is based on, and whether the plan uses it)."""
+        the closed cycles it is based on, and whether the plan uses it) and
+        ``switched`` (the power a switched load draws while on, learned from
+        its plug's power sensor: learned vs. configured, the on-time and runs
+        it rests on, and which value the plan uses)."""
         return await get("/api/learned")
 
     @mcp.tool(annotations=_READ_ONLY)

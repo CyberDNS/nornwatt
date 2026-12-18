@@ -3,7 +3,7 @@ import { defineComponent, ref, computed } from 'vue'
 import { RouterLink } from 'vue-router'
 import { refitLearned } from '../api.js'
 import PlotlyChart from './PlotlyChart.js'
-import { learnedStatus } from '../lib/learned'
+import { learnedStatus, onPowerText } from '../lib/learned'
 import { curveHeadline, curveSubline, curveTraces as powerCurveTraces, curveWhere } from '../lib/powerCurve'
 import { fmtDateTime } from '../lib/format.ts'
 
@@ -84,6 +84,7 @@ export default defineComponent({
     const isPv = computed(() => item.value?.kind === 'pv')
     const isHabits = computed(() => item.value?.kind === 'habits')
     const isPowerCurve = computed(() => item.value?.kind === 'power_curve')
+    const isOnPower = computed(() => item.value?.kind === 'on_power')
     const showForecast = computed(() => props.part !== 'learned')
     const showLearned = computed(() => props.part !== 'forecast')
 
@@ -227,11 +228,21 @@ export default defineComponent({
       return [{
         name: 'Forecast', type: 'scatter', mode: 'lines',
         line: { color: C.model, width: 2, shape: 'hv' },
-        x: pts.map(p => toPlotlyDate(p.t)), y: pts.map(p => p.kw),
+        // The first hours may be 15-minute points (short-term cycle forecast).
+        x: pts.map(p => toPlotlyMinute(p.t)), y: pts.map(p => p.kw),
         hovertemplate: '%{x|%a %H:%M} · %{y:.2f} kW<extra></extra>',
       }]
     })
     const forecastDays = computed(() => item.value?.forecast?.days ?? [])
+
+    // ── on/off cycle (short-term forecast of a cycling device) ───────────
+    const cycle = computed(() => item.value?.cycle ?? null)
+    const cycleModel = computed(() => cycle.value?.model ?? null)
+    const cycleSince = computed(() => {
+      const c = cycle.value
+      if (!c?.used || !c.since) return ''
+      return new Date(c.since).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    })
 
     // ── thermal models (threshold devices) ───────────────────────────────
     const tUnit = computed(() => item.value?.unit ?? '')
@@ -431,11 +442,37 @@ export default defineComponent({
     const curveValue = d => curveHeadline(d, item.value?.device_kind)
     const curveSub = d => curveSubline(d, item.value?.device_kind)
 
+    // ── switched load: power while on ──
+    const onPower = computed(() => onPowerText(item.value))
+    const onPowerTraces = computed(() => {
+      const runs = (item.value?.recent_runs ?? []).filter(r => r.median_w != null)
+      return [{
+        type: 'bar', name: 'Median while running',
+        x: runs.map(r => r.start), y: runs.map(r => r.median_w),
+        customdata: runs.map(r => Math.round(r.running_h * 60)),
+        hovertemplate: '%{y:.0f} W · %{customdata} min running<extra></extra>',
+        marker: { color: C.actual },
+      }, ...(item.value?.learned_w != null ? [{
+        type: 'scatter', mode: 'lines', name: 'Learned', x: [runs[0]?.start, runs.at(-1)?.start],
+        y: [item.value.learned_w, item.value.learned_w], line: { color: C.model, width: 2 },
+      }] : []), ...(item.value?.configured_w != null ? [{
+        type: 'scatter', mode: 'lines', name: 'Configured', x: [runs[0]?.start, runs.at(-1)?.start],
+        y: [item.value.configured_w, item.value.configured_w],
+        line: { color: C.configured, width: 2, dash: 'dot' },
+      }] : [])]
+    })
+    const onPowerLayout = {
+      margin: { t: 10, r: 10, b: 40, l: 50 },
+      yaxis: { title: 'W', rangemode: 'tozero' },
+      legend: { orientation: 'h', y: -0.25 },
+      bargap: 0.3,
+    }
+
     const excludedDays = computed(() =>
       (item.value?.days ?? []).filter(d => d.status === 'excluded' || d.status === 'outlier').reverse())
 
     return {
-      item, model, isTemp, isThermal, isEfficiency, isPv, isHabits, isPowerCurve, showForecast, showLearned, error, busy, refit,
+      item, model, cycle, cycleModel, cycleSince, isTemp, isThermal, isEfficiency, isPv, isHabits, isPowerCurve, isOnPower, onPower, onPowerTraces, onPowerLayout, showForecast, showLearned, error, busy, refit,
       curveDirections, curveName, curveTraces, curveLayout, curveValue, curveSub, curveWhere,
       habitRows, habitTraces, habitLayout, share, quantileText,
       pvForecastTraces, azimuthText, shadedBins,
@@ -827,6 +864,41 @@ export default defineComponent({
       </p>
     </template></template>
 
+    <!-- ── switched load: power while on, from its plug ── -->
+    <template v-else-if="isOnPower"><template v-if="showLearned">
+      <div class="kpis" data-testid="on-power">
+        <div class="card">
+          <div class="k">Learned power while on</div>
+          <div class="v" data-testid="on-power-learned">{{ onPower.learned }}</div>
+          <div class="savings-sub">{{ onPower.basis }}</div>
+        </div>
+        <div class="card">
+          <div class="k">Configured</div>
+          <div class="v">{{ onPower.configured }}</div>
+          <div class="savings-sub">a starting value until enough on-time is measured</div>
+        </div>
+        <div class="card">
+          <div class="k">Used by the plan</div>
+          <div class="v" data-testid="on-power-used">{{ onPower.used }}</div>
+          <div class="savings-sub">{{ onPower.usedSub }}</div>
+        </div>
+      </div>
+
+      <div class="subpanel" v-if="(item.recent_runs ?? []).some(r => r.median_w != null)">
+        <h3>Power while running, per run</h3>
+        <PlotlyChart :traces="onPowerTraces" :layout="onPowerLayout" height="240px" />
+      </div>
+
+      <p class="section-note" data-testid="on-power-note">
+        Learned from the history Home Assistant keeps of <code>{{ item.entities?.switch }}</code> and its power
+        sensor <code>{{ (item.entities?.power ?? []).join(' − ') }}</code>: the typical draw while the switch is
+        on, leaving out the first {{ item.settle_min }} minutes after each switch-on, the last minute before each
+        switch-off, gaps and the minutes in which the load idles. It replaces the configured value once
+        {{ item.min_on_hours }} hours in {{ item.min_runs }} runs are measured, in the plan, the savings, the
+        control and the self-test. The live power always comes from the sensor.
+      </p>
+    </template></template>
+
     <!-- ── PV: learned from the measured production ── -->
     <template v-else-if="isPv">
       <div v-if="showForecast" class="row2">
@@ -948,6 +1020,10 @@ export default defineComponent({
           <PlotlyChart :traces="forecastTraces"
             :layout="{ xaxis: { type: 'date', tickformat: '%H' }, yaxis: { title: 'kW', rangemode: 'tozero' } }"
             height="260px" />
+          <div v-if="cycle?.used" class="footnote">
+            {{ cycle.on ? 'Running' : 'Paused' }} since {{ cycleSince }} ({{ cycle.minutes }} min): the first hours follow
+            the learned run and pause lengths, fading into the daily forecast within {{ cycleModel?.fade_min }} min.
+          </div>
         </div>
         <div class="subpanel">
           <h3>Forecast per day</h3>
@@ -1004,6 +1080,51 @@ export default defineComponent({
               <div class="v">{{ model.n_days }}</div>
             </div>
           </div>
+        </div>
+      </div>
+
+      <div v-if="cycleModel" class="subpanel">
+        <h3>On/off cycle</h3>
+        <div class="kpis" style="margin-bottom:0">
+          <div class="card">
+            <div class="k">Power while on</div>
+            <div class="v">{{ fmt(cycleModel.on_kw, 2) }} kW</div>
+            <div class="savings-sub">{{ fmt(cycleModel.off_kw, 2) }} kW while paused</div>
+          </div>
+          <div class="card">
+            <div class="k">Cycles seen</div>
+            <div class="v">{{ cycleModel.n_runs }}</div>
+            <div class="savings-sub">{{ cycleModel.min_cycles }} needed · over {{ cycleModel.n_days }} days</div>
+          </div>
+          <div class="card">
+            <div class="k">Spikes left out</div>
+            <div class="v">{{ cycleModel.n_spikes }}</div>
+            <div class="savings-sub">above {{ fmt(cycleModel.spike_kw, 1) }} kW, up to {{ cycleModel.spike_max_min }} min</div>
+          </div>
+          <div class="card">
+            <div class="k">Short-term forecast</div>
+            <div class="v">{{ cycle.used ? 'In use' : 'Not in use' }}</div>
+            <div class="savings-sub">{{ cycle.used ? `${cycle.on ? 'running' : 'paused'} since ${cycleSince}` : cycle.reason }}</div>
+          </div>
+        </div>
+        <table style="margin-top:12px">
+          <thead><tr><th>Daily energy</th><th>Typical run</th><th>Typical pause</th></tr></thead>
+          <tbody>
+            <tr v-for="l in cycleModel.lengths" :key="l.kwh">
+              <td>{{ fmt(l.kwh) }} kWh</td>
+              <td>{{ l.run_min }} min</td>
+              <td>{{ l.pause_min }} min</td>
+            </tr>
+          </tbody>
+        </table>
+        <div class="footnote">
+          Learned from the device's own 5-minute history: when it runs, for how long, and how long it pauses,
+          with longer or shorter runs on days of more or less energy. Short bursts well above the usual power
+          (a defrost, hot water) are not counted as runs; they stay in the daily forecast. At each plan the
+          device's current state (running or paused, and since when) gives the expected power of the next
+          quarters of an hour, fading into the daily forecast over {{ cycleModel.fade_min }} min (one typical
+          cycle). The daily energy does not change.
+          <template v-if="!cycle.enabled">It is turned off in the forecast's settings.</template>
         </div>
       </div>
 

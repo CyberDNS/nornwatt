@@ -1187,6 +1187,14 @@ class SavingsTracker:
         efficiency once it is in use.  The ledgers are kept."""
         self._batteries = {sc.device_id: sc for sc in batteries}
 
+    def set_devices(self, devices: Sequence[ThresholdConstraints]) -> None:
+        """Run the threshold devices already tracked on new constraints (the
+        learned power while running once in use); their state is kept, and
+        slots already booked keep the power they were booked with."""
+        for tc in devices:
+            if tc.device_id in self._devices:
+                self._devices[tc.device_id] = tc
+
     def charger_baseline(self, charger_id: str) -> ChargerBaseline:
         """The baseline behaviour of *charger_id*."""
         return self._chargers.get(charger_id) or ChargerBaseline()

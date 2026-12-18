@@ -2,7 +2,8 @@
 import { defineComponent, computed, reactive, ref, watch, onMounted } from 'vue'
 import FormShell from './FormShell.vue'
 import { useConfig, useConfigForm, clone, resolveTariff } from './useConfig.js'
-import { fetchHistoryImport, runHistoryImport, removeHistoryImport } from '../api.js'
+import { fetchHistoryImport, runHistoryImport, removeHistoryImport, fetchLearned } from '../api.js'
+import { onPowerText } from '../lib/learned'
 
 const CONNECTIONS = {
   metered_by:    { label: 'Behind meter', description: 'Its power is part of what this meter reads. Builds the metering tree used for tariffs and costs.' },
@@ -232,6 +233,28 @@ export default defineComponent({
     }
     onMounted(loadImport)
 
+    // A switch with a power sensor learns its power while on
+    // (plugins/learned/on_power): its configured value is optional then.
+    const powerBound = computed(() => {
+      const b = form.category === 'switch' ? form.capabilities?.power_w : null
+      return !!(b && (b.entity || b.import_entity))
+    })
+    const paramSpecs = computed(() => {
+      const p = categorySchema.value?.params ?? {}
+      if (!powerBound.value || !p.rated_power_w) return p
+      return { ...p, rated_power_w: { ...p.rated_power_w, label: `${p.rated_power_w.label}, optional` } }
+    })
+    const onPower = ref(null)
+    async function loadOnPower() {
+      if (isNew || form.category !== 'switch') return
+      try {
+        onPower.value = (await fetchLearned({ summary: true }))
+          .find(i => i.kind === 'on_power' && i.switch_id === form.id) ?? null
+      } catch { /* the hint says nothing is learned */ }
+    }
+    onMounted(loadOnPower)
+    const onPowerHint = computed(() => (onPower.value ? onPowerText(onPower.value).hint : null))
+
     const isBaseline = computed(() => form.type === 'baseline')
     const learningKind = computed(() => schema.value.learning_kinds[form.category] ?? '')
     const showForecast = computed(() => form.category === 'consumer' || form.forecast != null)
@@ -260,6 +283,7 @@ export default defineComponent({
     }
 
     return { presets, preset, chosenPreset, applyPreset,
+             powerBound, paramSpecs, onPower, onPowerHint,
              cfg, schema, isNew, readOnly, form, categorySchema, plugins, plugin, basics, capabilities,
              allBuiltIn, gridConnection, isMeter, tariffSpecs, tariffValues, setTariffs, moreSpecs, moreValues, setMore,
              bindingSpecs, setBinding, connectionSpecs, connectionValues, setConnections,
@@ -378,9 +402,12 @@ export default defineComponent({
       <p v-if="form.category === 'meter'" class="cfg-hint">{{ gridConnection
         ? 'This meter is behind no other meter, so it is the grid connection.'
         : 'A sub-meter. The grid connection limit is set on the meter that is behind no other.' }}</p>
-      <SchemaForm :specs="categorySchema.params" :model-value="form.params" :self-id="form.id"
+      <SchemaForm :specs="paramSpecs" :model-value="form.params" :self-id="form.id"
                   :context="{ metered_by: form.metered_by }"
                   :key-prefix="form.category + ':'" @update:model-value="form.params = $event ?? {}" />
+      <p v-if="powerBound" class="cfg-hint" data-testid="on-power-hint">
+        <b>Power while on:</b> {{ onPowerHint ?? 'learned from the power sensor once the switch has run a few times; this value is only the start.' }}
+      </p>
     </section>
 
     <section v-if="Object.keys(connectionSpecs).length">

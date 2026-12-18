@@ -124,6 +124,14 @@ LEARNING_OPTIONS = {
                                                                      "for this many hours in a "
                                                                      "row"),
                               })),
+    "cycle_correction": ParamSpec(bool, default=True, advanced=True,
+                                  label="Short-term forecast from the on/off cycle",
+                                  description="For a device that switches between running and "
+                                              "pausing, such as a heat pump or a freezer: the "
+                                              "next hours of the forecast follow whether it runs "
+                                              "now and for how long, using the run and pause "
+                                              "lengths learned from its history. Used once "
+                                              "enough cycles are seen"),
     "fallback": ParamSpec(dict, plugin="forecast", label="Fallback forecast",
                           description="Forecast used until enough history is there to learn "
                                       "from"),
@@ -171,6 +179,18 @@ def device_history_source(storage: Any, device_id: str) -> Any:
     return source
 
 
+def device_recent_source(storage: Any, device_id: str) -> Any:
+    """The 5-minute rows ``(bucket start, mean W)`` of *device_id* in
+    Nornwatt's storage: the device's own power (for a differential device
+    the computed difference), for its on/off cycle."""
+
+    async def source(start: Any, end: Any) -> list[tuple[Any, float]]:
+        rows = await storage.query_history(device_id, start, end)
+        return [(r.timestamp, r.power_w) for r in rows if r.power_w is not None]
+
+    return source
+
+
 def _build(forecast_id: str, cfg: dict[str, Any], ctx: BuildContext) -> object:
     from .. import registry as plugin_registry
     from .forecast import LearnedConsumptionForecast, parse_exclude, parse_exclude_when
@@ -200,6 +220,10 @@ def _build(forecast_id: str, cfg: dict[str, Any], ctx: BuildContext) -> object:
     if ctx.data_dir is not None:
         model_path = ctx.data_dir / "learned_models" / f"{forecast_id}.json"
 
+    # Device forecasts are built as "<device id>_forecast" (loader/device_loader).
+    device_id = str(history_device or forecast_id.removesuffix("_forecast"))
+    recent_source = device_recent_source(ctx.storage, device_id) if ctx.storage is not None else None
+
     return LearnedConsumptionForecast(
         forecast_id,
         ctx.ha_client,
@@ -216,4 +240,6 @@ def _build(forecast_id: str, cfg: dict[str, Any], ctx: BuildContext) -> object:
         exclude_when=parse_exclude_when(cfg.get("exclude_when")),
         fallback=fallback,
         model_path=model_path,
+        recent_source=recent_source,
+        cycle_correction=bool(cfg.get("cycle_correction", True)),
     )

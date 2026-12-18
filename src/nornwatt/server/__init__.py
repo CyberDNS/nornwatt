@@ -92,7 +92,7 @@ from ..config.yaml import YamlConfigLoader, fallback_config
 from ..core import restart_hold
 from ..core.baseline import BaselineInputs, is_baseline, taken_off
 from ..core.change_gate import ChangeGate
-from ..core.composition import compose
+from ..core.composition import compose, threshold_constraints
 from ..core.config import AppConfig
 from ..core.config_schema import SECTION_SCHEMAS
 from ..core.control import (
@@ -129,7 +129,7 @@ from ..core.failsafe import (
     default_control_stuck_after_s,
     default_plan_stale_after_s,
 )
-from ..core.forecast import ForecastProvider
+from ..core.forecast import ForecastProvider, sum_forecasts
 from ..core.forecast_archive import (
     FORECAST_ARCHIVE_KEEP_DAYS,
     forecast_hours,
@@ -535,9 +535,10 @@ def _learning_category(item: dict[str, Any]) -> str:
     ``storage`` (battery round-trip efficiency from closed
     charge/discharge cycles), ``habits`` (a car's daily energy use,
     departure and arrival) and ``power`` (the power a battery or car takes
-    and gives at each SoC)."""
+    and gives at each SoC) and ``switched`` (the power a switched load draws
+    while on, from its plug's power sensor)."""
     return {"thermal": "thermal", "efficiency": "storage", "pv": "pv", "habits": "habits",
-            "power_curve": "power"}.get(
+            "power_curve": "power", "on_power": "switched"}.get(
         item.get("kind", ""), "consumption"
     )
 
@@ -926,30 +927,20 @@ async def _collect_forecasts(
     """Call every provider and group points by quantity.
 
     Multiple providers for the same quantity (e.g. several consumption
-    profiles for different devices) have their values summed per timestamp
-    so the result has exactly one point per timestamp per quantity.
+    profiles for different devices) are summed (``sum_forecasts``: each
+    provider holds its value until its next point, so a provider with
+    15-minute points adds up with hourly ones) into one point per timestamp
+    per quantity.
     """
-    from collections import defaultdict
-
-    buckets: dict[ForecastQuantity, dict[datetime, float]] = {}
+    series: dict[ForecastQuantity, list[list[ForecastPoint]]] = {}
     for provider in providers:
         try:
             pts = await provider.get_forecast(horizon)
-            q = provider.quantity
-            if q not in buckets:
-                buckets[q] = defaultdict(float)
-            for pt in pts:
-                buckets[q][pt.timestamp] += float(pt.value)
+            series.setdefault(provider.quantity, []).append(list(pts))
         except Exception as exc:  # noqa: BLE001
             _log.warning("Forecast provider %r failed: %s", getattr(provider, "quantity", "?"), exc)
 
-    return {
-        q: sorted(
-            [ForecastPoint(timestamp=ts, value=v) for ts, v in by_ts.items()],
-            key=lambda p: p.timestamp,
-        )
-        for q, by_ts in buckets.items()
-    }
+    return {q: sum_forecasts(parts) for q, parts in series.items()}
 
 
 async def _virtual_forecast_power_w(spec: DeviceSpec | None, provider: Any) -> float | None:
@@ -1095,6 +1086,12 @@ class Application:
         self._refresh_pressed: dict[str, float] = {}
         self._threshold_constraints: list[ThresholdConstraints] = []
         self._thermal_learners: dict[str, Any] = {}
+        self._on_power_learners: dict[str, Any] = {}
+        self._on_power_reload = False
+        # Switch id → a power sensor of its HA device that is not bound.
+        self._unbound_power_sensors: dict[str, str] = {}
+        self._unbound_checked: float | None = None
+        self._unbound_task: asyncio.Task | None = None
         self._efficiency_learners: dict[str, Any] = {}
         self._power_curve_learners: dict[str, Any] = {}
         self._regulation_learners: dict[str, Any] = {}
@@ -1382,7 +1379,19 @@ class Application:
 
         # 6 — Storage constraints + optimizer
         # Composition: optimizer / control inputs from the device list.
-        composition = compose(self._cfg.devices, plugin_registry.param_defaults)
+        # The power while on of each measuring switch, learned from its
+        # power sensor (plugins/learned/on_power): composed into the thermal
+        # loads in place of the configured value once it is in use.
+        from ..plugins.learned.on_power import build_on_power_learners
+        self._on_power_learners = build_on_power_learners(
+            self._cfg.devices, ctx.ha_client, ctx.data_dir,
+        )
+        if self._on_power_learners:
+            _log.info("Learning the power while on of %s", ", ".join(self._on_power_learners))
+        self._on_power_reload = False
+        self._unbound_power_sensors, self._unbound_checked = {}, None
+        composition = compose(self._cfg.devices, plugin_registry.param_defaults,
+                              self._switch_power_w())
         self._storage_constraints = composition.storage_constraints
         self._threshold_constraints = composition.threshold_constraints
         outlook_settings = {
@@ -2755,6 +2764,8 @@ class Application:
                 ],
             )
 
+        self._refresh_on_power()
+        self._schedule_unbound_check()
         thermal_models, ambient_forecasts = await self._thermal_inputs(effective_horizon + outlook)
         storage_constraints = self._planning_storage_constraints(refit=True)
         self._schedule_history_imports()
@@ -5520,6 +5531,84 @@ class Application:
                 )
             self._regulation_learners[did].observe(now, direction, zone_w)
 
+    def _switch_power_w(self) -> dict[str, float | None]:
+        """The power while on in use per measuring switch (learned once
+        confident, else configured, else ``None``: not known yet)."""
+        return {sid: lr.power_w() for sid, lr in getattr(self, "_on_power_learners", {}).items()}
+
+    def _refresh_on_power(self) -> None:
+        """At plan time: refit the switches' power while on when due, and
+        run the thermal loads on the power now in use: the plan, the control
+        loop's setpoints and running detection, the self-test, the savings
+        and the projection.  A thermal load whose power was not known and now
+        is joins on a config reload (once): everything built for it starts
+        then, as at a start."""
+        learners = getattr(self, "_on_power_learners", {})
+        if not learners:
+            return
+        for sid, learner in learners.items():
+            learner.schedule_refit()
+            device = self._registry.get(sid)
+            setter = getattr(device, "set_power_while_on_w", None)
+            if setter is not None:
+                setter(learner.power_w())
+        fresh = threshold_constraints(self._cfg.devices, self._switch_power_w())
+        current = {tc.device_id: tc for tc in self._threshold_constraints}
+        if any(tc.device_id not in current for tc in fresh) and not self._on_power_reload:
+            self._on_power_reload = True
+            _log.info("The power while on of a switched thermal load is known now — "
+                      "reloading the configuration to plan it")
+            asyncio.create_task(self._reload_quietly())
+        changed = {tc.device_id: tc for tc in fresh
+                   if tc.device_id in current and tc != current[tc.device_id]}
+        if not changed:
+            return
+        for device_id, tc in changed.items():
+            _log.info("%s: power while running now %.0f W", device_id, tc.rated_power_kw * 1000.0)
+        self._threshold_constraints = [changed.get(tc.device_id, tc)
+                                       for tc in self._threshold_constraints]
+        for contrib in self._threshold_contributors:
+            if contrib.device_id in changed:
+                contrib.set_constraints(changed[contrib.device_id])
+        for learner in self._thermal_learners.values():
+            if learner.device_id in changed:
+                learner.constraints = changed[learner.device_id]
+        updated = list(changed.values())
+        for tracker in self._savings_trackers():
+            tracker.set_devices(updated)
+        if self._projection is not None:
+            self._projection.set_devices(updated)
+
+    def _schedule_unbound_check(self) -> None:
+        """Look for switches whose Home Assistant device has a power sensor
+        that is not bound (hourly, in the background): the device page and
+        an alert point it out, so the measured power replaces a guess."""
+        now = time.monotonic()
+        if self._unbound_checked is not None and now - self._unbound_checked < 3600.0:
+            return
+        if self._unbound_task is not None and not self._unbound_task.done():
+            return
+        self._unbound_checked = now
+        self._unbound_task = asyncio.create_task(self._check_unbound_power_sensors())
+
+    async def _check_unbound_power_sensors(self) -> None:
+        from ..plugins.learned.on_power import (
+            find_unbound_power_sensors,
+            switches_without_power_sensor,
+        )
+        try:
+            self._unbound_power_sensors = await find_unbound_power_sensors(
+                switches_without_power_sensor(self._cfg.devices), self._build_ctx.ha_client,
+            )
+        except Exception as exc:  # noqa: BLE001 — a hint only
+            _log.debug("Looking for unbound power sensors failed: %s", exc)
+
+    async def _reload_quietly(self) -> None:
+        try:
+            await self.reload_config()
+        except Exception as exc:  # noqa: BLE001 — the next start picks it up
+            _log.warning("Reload for a newly known power while on failed: %s", exc)
+
     async def _thermal_inputs(self, horizon: timedelta) -> tuple[dict, dict]:
         """Current thermal model and ambient forecast per threshold device.
 
@@ -5713,6 +5802,8 @@ class Application:
                         ),
                         # The baseline: calculated from these devices.
                         "calculated_from": self._baseline_parts(s.device_id),
+                        # A power sensor of the switch's HA device, not bound.
+                        "unbound_power_sensor": self._unbound_power_sensors.get(s.device_id),
                     }
                 )
             # Devices that have not answered once since the start (unreachable):
@@ -5736,6 +5827,7 @@ class Application:
                         "control_targets": self.control_targets(device.device_id),
                         "forecast_power_w": None,
                         "calculated_from": self._baseline_parts(device.device_id),
+                        "unbound_power_sensor": self._unbound_power_sensors.get(device.device_id),
                     })
 
             return {
@@ -6315,6 +6407,7 @@ class Application:
                 *((e, False) for e in self._efficiency_learners.values()),
                 *((h, False) for h in getattr(self, "_habits_learners", {}).values()),
                 *((c, False) for c in getattr(self, "_power_curve_learners", {}).values()),
+                *((o, False) for o in getattr(self, "_on_power_learners", {}).values()),
             ]
             if device_id is not None:
                 # Which learner belongs to the device is in its (cheap) summary.
@@ -6360,6 +6453,21 @@ class Application:
                 if habits.in_use:
                     asyncio.create_task(self._run_plan())
                 return {"ok": True, "fitted_at": model.fitted_at}
+            on_power = next(
+                (lr for lr in getattr(self, "_on_power_learners", {}).values()
+                 if lr.id == forecast_id),
+                None,
+            )
+            if on_power is not None:
+                was = on_power.power_w()
+                est = await on_power.refit()
+                if est is None:
+                    raise HTTPException(
+                        409, f"No power while on learned: {on_power.diagnostics_reason()}"
+                    )
+                if on_power.power_w() != was:
+                    asyncio.create_task(self._run_plan())
+                return {"ok": True, "fitted_at": est.fitted_at}
             learner = next(
                 (lr for lr in self._thermal_learners.values() if lr.id == forecast_id), None
             )
@@ -8324,6 +8432,7 @@ class Application:
 
         # Forecast load of consumers billed on any other tariff, per tariff.
         load_by_tariff: dict[str, dict[datetime, float]] = defaultdict(dict)
+        series_by_tariff: dict[str, list[list[ForecastPoint]]] = {}
         forecast_cfgs = effective_forecast_configs(self._cfg)
         resolution = self._cfg.tariff_resolution()
         for device_id in self._cfg.devices:
@@ -8352,9 +8461,11 @@ class Application:
                 _log.debug("Could not build forecast for %s: %s", device_id, exc)
                 continue
 
-            bucket = load_by_tariff[tariff_id]
-            for pt in pts:
-                bucket[pt.timestamp] = bucket.get(pt.timestamp, 0.0) + float(pt.value)
+            # Summed with the tariff's other loads once all are known.
+            series_by_tariff.setdefault(tariff_id, []).append(list(pts))
+
+        for tariff_id, parts in series_by_tariff.items():
+            load_by_tariff[tariff_id] = {p.timestamp: p.value for p in sum_forecasts(parts)}
 
         secondary: list[SecondaryTariffLoad] = []
         for tariff_id, loads in load_by_tariff.items():

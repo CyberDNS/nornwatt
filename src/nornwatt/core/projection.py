@@ -65,6 +65,13 @@ class ObservedProjection:
     def set_batteries(self, batteries: list[StorageConstraints]) -> None:
         self._batteries = {sc.device_id: sc for sc in batteries}
 
+    def set_devices(self, devices: list[ThresholdConstraints]) -> None:
+        """New constraints of the threshold devices already projected (the
+        learned power while running once in use)."""
+        for tc in devices:
+            if tc.device_id in self._devices:
+                self._devices[tc.device_id] = tc
+
     def to_dict(self) -> dict[str, Any]:
         return {"stored": dict(self.stored)}
 

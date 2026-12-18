@@ -49,6 +49,15 @@ watch(device, (d) => {
 /** The switch this device is switched through. */
 const through = computed(() => devices.value.find(d => d.device_id === device.value?.controlled_by) ?? null)
 
+// A power sensor of the switch's Home Assistant device that is not bound:
+// bound, its power is measured and its power while on learned.
+const unbound = computed(() => {
+  const own = device.value?.unbound_power_sensor
+  if (own) return { entity: own, switchId: id.value }
+  const via = through.value?.unbound_power_sensor
+  return via ? { entity: via, switchId: through.value!.device_id } : null
+})
+
 const nav = computed(() => deviceNav(device.value))
 usePageTitle(
   () => device.value?.label ?? (status.value ? 'Unknown device' : ''),
@@ -171,6 +180,15 @@ const noLearned = computed(() => {
               <dd>
                 {{ through.label ?? through.device_id }}
                 <span class="link-row-sub">· {{ fmtPower(through.power_w) }}{{ through.available === false ? ' · not responding' : '' }}</span>
+              </dd>
+            </div>
+            <div v-if="unbound" data-testid="unbound-power-sensor">
+              <dt>Power sensor</dt>
+              <dd>
+                <code>{{ unbound.entity }}</code> measures it, but is not bound
+                <span class="link-row-sub block">Bind it under Power in the
+                  <RouterLink class="section-link" :to="{ path: '/settings/devices', query: { device: unbound.switchId } }">switch's settings ›</RouterLink>:
+                  the power is then measured, and the power while on is learned instead of configured.</span>
               </dd>
             </div>
             <template v-if="ledger">
