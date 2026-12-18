@@ -7,7 +7,7 @@ const LIST: ProfilesResponse = {
   profiles: [
     { id: 1, name: 'Without Nornwatt', kind: 'user', key: null, entity_id: 'savings', entities: [],
       created_at: '2026-01-01T00:00:00Z', since: '2026-01-01T00:00:00Z', pending: false, devices: [], settings: {} },
-    { id: 2, name: 'PV only', kind: 'builtin', key: 'pv_only', entity_id: 'savings_pv_only', entities: [],
+    { id: 2, name: 'PV only, cars charge at plug-in', kind: 'builtin', key: 'pv_only', entity_id: 'savings_pv_only', entities: [],
       created_at: '2026-12-01T00:00:00Z', since: '2026-12-02T10:15:00Z', pending: false, devices: [], settings: {} },
   ],
   devices: [],

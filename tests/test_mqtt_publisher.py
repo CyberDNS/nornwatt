@@ -585,3 +585,24 @@ async def test_legacy_topics_are_energy_assistant_leftovers() -> None:
         "energy_assistant/device/meter/power_w",
     }
     assert client.subscribed == client.unsubscribed
+
+
+async def test_renamed_savings_profile_gets_its_discovery_again() -> None:
+    async def noop(*a, **k) -> None:
+        pass
+
+    pub = EvMqttPublisher(None, [], noop, noop, noop, savings_kpis=True)
+
+    def drain() -> list:
+        out = []
+        while not pub._queue.empty():
+            out.append(pub._queue.get_nowait())
+        return out
+
+    await pub.set_savings_profiles([("savings_pv_only", "PV only")])
+    assert drain()
+    await pub.set_savings_profiles([("savings_pv_only", "PV only")])   # unchanged
+    assert drain() == []
+    await pub.set_savings_profiles([("savings_pv_only", "PV only, cars charge at plug-in")])
+    sent = drain()
+    assert sent and any("cars charge at plug-in" in payload for _, payload, _ in sent)

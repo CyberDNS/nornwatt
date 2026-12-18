@@ -214,7 +214,7 @@ def build_mcp_server(api: FastAPI) -> MCPServer:
         installation whose effect is in it) the settled saving of the level
         below minus that of the level above, cumulated per point of 't'
         ('step_minutes': per slot up to 7 days, per hour beyond). The steps
-        add up to 'total' (the saving against "No PV/battery"); a step can be
+        add up to 'total' (the saving against the first level, "No PV/battery"); a step can be
         negative. 'open': money still open at the end per step, never in a
         step. It starts at 'start', the later of the window's start and the
         newest level's first slot; 'pending': levels being recomputed from the

@@ -438,8 +438,10 @@ class EvMqttPublisher:
 
     async def set_savings_profiles(self, profiles: list[tuple[str, str]]) -> None:
         """The comparison profiles to publish: ``(entity id, name)`` each.
-        New ones get their entities now (and on every reconnect)."""
-        new = [p for p in profiles if p[0] not in {e for e, _ in self._savings_profiles}]
+        New ones, and ones whose name changed, get their entities now (and on
+        every reconnect)."""
+        known = set(self._savings_profiles)
+        new = [p for p in profiles if p not in known]
         self._savings_profiles = list(profiles)
         if not self._savings_kpis:
             return

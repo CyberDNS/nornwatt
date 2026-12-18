@@ -74,13 +74,13 @@ def _profiles() -> dict:
                     "stores the PV surplus and covers the load at the grid connection"),
                 dev("cp", "charger", "Wallbox", "plug_in",
                     "charges at once when the car is plugged in, up to the planned level")]),
-            profile(3, "No PV/battery", "builtin", "without_pv_and_battery",
+            profile(3, "No PV/battery, cars charge at plug-in", "builtin", "without_pv_and_battery",
                     "savings_without_pv_and_battery", new, [
                 dev("pv", "pv", "Roof", "absent", "not there: no production, no feed-in"),
                 dev("bat", "battery", "Home battery", "absent", "not there: no storage, no wear"),
                 dev("cp", "charger", "Wallbox", "plug_in",
                     "charges at once when the car is plugged in, up to the planned level")]),
-            profile(4, "PV only", "builtin", "pv_only", "savings_pv_only", new, []),
+            profile(4, "PV only, cars charge at plug-in", "builtin", "pv_only", "savings_pv_only", new, []),
         ],
         "devices": [
             {"device_id": did, "kind": kind, "label": label, "fields": options_json(kind),
