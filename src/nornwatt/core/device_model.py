@@ -952,9 +952,11 @@ CATEGORY_SCHEMAS: dict[DeviceCategory, CategorySchema] = {
             title="Switch",
             required_capabilities=_caps(_C.SWITCH),
             optional_capabilities=_caps(_C.POWER_W, _C.ENERGY_IN_KWH),
-            params={"rated_power_w": ParamSpec(float, label="Power while on (W)", minimum=0, exclusive_minimum=True,
-                                               description="What the load behind the switch draws while it is "
-                                                           "on, from its rating plate or a measurement")},
+            params={"rated_power_w": ParamSpec(
+                float, label="Power while on (W)", minimum=0, exclusive_minimum=True,
+                description="What the load behind the switch draws while it is on, from its rating "
+                            "plate. Optional with a power sensor: Nornwatt learns the power while on "
+                            "from it and uses this value only until enough on-time is measured")},
             connections=_METERED,
         ),
         CategorySchema(
@@ -1408,8 +1410,9 @@ def parse_devices(raw: Mapping[str, Mapping[str, Any]]) -> dict[str, DeviceSpec]
 
 
 def _thermal_load_errors(spec: DeviceSpec, specs: Mapping[str, DeviceSpec]) -> list[str]:
-    """A thermal load needs a switch with a rated power (or its own rated
-    power when it switches itself), and a valid range."""
+    """A thermal load needs a switch with a rated power or a power sensor
+    (its power while on is then learned), or its own rated power when it
+    switches itself; and a valid range."""
     errors: list[str] = []
     where = f"device {spec.id!r}"
     bottom, top = spec.params.get("bottom_threshold"), spec.params.get("top_threshold")
@@ -1424,9 +1427,11 @@ def _thermal_load_errors(spec: DeviceSpec, specs: Mapping[str, DeviceSpec]) -> l
         return errors
     switch = specs.get(spec.controlled_by)
     if (switch is not None and switch.category is DeviceCategory.SWITCH
-            and switch.params.get("rated_power_w") is None):
-        errors.append(f"{where}: its switch {switch.id!r} needs 'params: {{rated_power_w: …}}' "
-                      "(the power the load draws while on)")
+            and switch.params.get("rated_power_w") is None
+            and Capability.POWER_W not in switch.capabilities):
+        errors.append(f"{where}: its switch {switch.id!r} needs a power sensor "
+                      "('capabilities: {power_w: …}', the power while on is then learned) "
+                      "or 'params: {rated_power_w: …}' (the power the load draws while on)")
     return errors
 
 

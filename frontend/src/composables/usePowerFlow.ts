@@ -32,6 +32,8 @@ export interface StatusDevice {
   /** The household baseline: the devices its power is calculated from
    *  (meters + solar − batteries − the loads taken off). */
   calculated_from?: { meters: string[], solar: string[], batteries: string[], taken_off: string[] } | null
+  /** A power sensor of the switch's Home Assistant device that is not bound. */
+  unbound_power_sensor?: string | null
 }
 
 export interface LedgerEntry {

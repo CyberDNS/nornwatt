@@ -326,7 +326,10 @@ def build_mcp_server(api: FastAPI) -> MCPServer:
         hour, measured vs. model per day), ``thermal`` (min/max devices such
         as the aquarium cooler) and
         ``storage`` (battery round-trip efficiency: configured vs. learned,
-        the closed cycles it is based on, and whether the plan uses it)."""
+        the closed cycles it is based on, and whether the plan uses it) and
+        ``switched`` (the power a switched load draws while on, learned from
+        its plug's power sensor: learned vs. configured, the on-time and runs
+        it rests on, and which value the plan uses)."""
         return await get("/api/learned")
 
     @mcp.tool(annotations=_READ_ONLY)

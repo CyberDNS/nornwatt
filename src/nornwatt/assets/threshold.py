@@ -58,6 +58,11 @@ class ThresholdControlContributor:
     def device_id(self) -> str:
         return self._constraints.device_id
 
+    def set_constraints(self, constraints: ThresholdConstraints) -> None:
+        """New constraints for the same device (the learned power while
+        running once in use); the run and off times counted so far stay."""
+        self._constraints = constraints
+
     def desired_setpoint_w(
         self,
         intent: "ControlIntent | None",

@@ -274,6 +274,24 @@ class HAClient:
                 out[e["ei"]] = names[area_id]
         return out
 
+    async def entity_devices(self) -> dict[str, str] | None:
+        """entity_id → id of the Home Assistant device it belongs to, from the
+        entity registry (websocket); ``None`` when it cannot be read (not
+        connected, a non-admin token)."""
+        ws = self._websocket()
+        if not ws.connected:
+            return None
+        try:
+            entities = await ws.command({"type": "config/entity_registry/list_for_display"})
+        except Exception as exc:  # noqa: BLE001 — a hint only
+            _log.debug("Home Assistant entity registry not readable: %s", exc)
+            return None
+        return {
+            str(e["ei"]): str(e["di"])
+            for e in (entities or {}).get("entities", [])
+            if e.get("ei") and e.get("di")
+        }
+
     async def get_entity(self, entity_id: str) -> EntityState | None:
         """Return state, attributes and timestamps of *entity_id* (None if unknown)."""
         cache = await self._cache()

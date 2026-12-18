@@ -9,10 +9,14 @@ Configuration
 ``capabilities.power_w``         — optional measured power of the plug (any
                                    power binding, see ``_homeassistant/bindings``).
 ``capabilities.energy_in_kwh``   — optional energy counter of the plug.
-``params.rated_power_w``         — power the load draws while on (W).  Used
-                                   as the power reading when no power sensor
-                                   is bound, and by the planner for the device
-                                   this switch controls.
+``params.rated_power_w``         — power the load draws while on (W).  With
+                                   a power sensor optional: the power while on
+                                   is learned from it (``plugins/learned/
+                                   on_power``) and this is only the value
+                                   until enough on-time is measured.  Used as
+                                   the power reading while the sensor has none
+                                   (or without one), and by the planner for
+                                   the device this switch controls.
 ``release_state``                — what the switch does when Nornwatt
                                    lets go of it (stop, reload, stale plan,
                                    stuck control loop): ``on`` (default, the

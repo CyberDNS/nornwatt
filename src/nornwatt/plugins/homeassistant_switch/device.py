@@ -3,8 +3,9 @@
 State reported
 --------------
 ``DeviceState.power_w``
-    The bound power sensor, else ``rated_power_w`` while on and 0 while off
-    (None when neither is known).
+    The bound power sensor, else the power while on in use (learned or
+    ``rated_power_w``, see ``set_power_while_on_w``) while on and 0 while
+    off (None when neither is known).
 
 ``DeviceState.energy_kwh``
     The bound energy counter, if any.
@@ -74,6 +75,12 @@ class HASwitchDevice:
     @property
     def category(self) -> DeviceCategory:
         return DeviceCategory.SWITCH
+
+    def set_power_while_on_w(self, watts: float | None) -> None:
+        """The power while on in use (``plugins/learned/on_power``): fills in
+        while the power sensor has no reading, or stands for it without one."""
+        if watts is not None:
+            self._rated_power_w = float(watts)
 
     @property
     def entity_switch(self) -> str:

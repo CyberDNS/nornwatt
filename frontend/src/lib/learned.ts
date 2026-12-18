@@ -5,7 +5,7 @@ import { curveSubline } from './powerCurve'
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export interface LearnedKind {
-  id: 'consumption' | 'pv' | 'thermal' | 'storage' | 'habits' | 'power' | 'price'
+  id: 'consumption' | 'pv' | 'thermal' | 'storage' | 'habits' | 'power' | 'switched' | 'price'
   title: string
   about: string
 }
@@ -23,6 +23,8 @@ export const LEARNED_KINDS: LearnedKind[] = [
     about: 'How much energy each car uses per weekday, when it leaves and comes back and how often it is plugged in at night, from its SoC, odometer and charging sessions. Lets the planner follow the car over the next days: every target of the week and the trips in between.' },
   { id: 'power', title: 'Charging and discharging power',
     about: 'How much power each battery and car takes and gives at each SoC: most slow down when nearly full, many batteries also when nearly empty. Learned from the minutes they gave clearly less than Nornwatt asked for. Tells the planner how long a top-off really takes.' },
+  { id: 'switched', title: 'Power while on',
+    about: 'What a load behind a measuring plug draws while it runs, from the plug\'s own power history: the typical draw while switched on, without the start-up minutes and the time it idles. Replaces the configured power while on in the plan, the savings and the control once enough on-time is measured.' },
   { id: 'price', title: 'Electricity prices',
     about: 'The spot price of the days after the published day-ahead prices, learned from the price history and from the load, wind and solar power that weather forecasts imply. Gives the plan its estimated prices.' },
 ]
@@ -30,7 +32,7 @@ export const LEARNED_KINDS: LearnedKind[] = [
 export function learnedKind(item: any): LearnedKind['id'] {
   return item.category ?? (item.kind === 'thermal' ? 'thermal' : item.kind === 'efficiency' ? 'storage'
     : item.kind === 'pv' ? 'pv' : item.kind === 'habits' ? 'habits' : item.kind === 'power_curve' ? 'power'
-    : 'consumption')
+    : item.kind === 'on_power' ? 'switched' : 'consumption')
 }
 
 /** Whether the last plan used the spot price forecast's estimates (its ``plan``
@@ -72,6 +74,12 @@ export function learnedStatus(item: any): { cls: string, text: string } {
     if (s === 'collecting') return { cls: 'pill-warn', text: car ? 'Collecting, nothing learned yet' : 'Collecting, no slowing down seen yet' }
     return { cls: 'pill-off', text: 'Not enough data yet' }
   }
+  if (item?.kind === 'on_power') {
+    if (s === 'learned') return { cls: 'pill-ok', text: 'Learned value in plan' }
+    if (s === 'collecting') return { cls: 'pill-warn', text: `Collecting (${fmtHours(item.on_hours)} of ${item.min_on_hours} h on)` }
+    if (s === 'configured') return { cls: 'pill-warn', text: 'Using the configured value' }
+    return { cls: 'pill-off', text: 'Power not known yet' }
+  }
   if (item?.kind === 'price') {
     if (s === 'fitted' && pricePlanUse(item).used === false) return { cls: 'pill-warn', text: 'Model fitted, not used by the plan' }
     if (s === 'fitted') return { cls: 'pill-ok', text: 'Model active' }
@@ -109,6 +117,7 @@ export function learnedTitle(item: any): string {
     case 'storage': return 'Efficiency'
     case 'habits': return 'Driving habits'
     case 'power': return 'Power by SoC'
+    case 'switched': return 'Power while on'
     case 'price': return 'Spot price forecast'
     default: return 'Consumption forecast'
   }
@@ -142,6 +151,11 @@ export function learnedHeadline(item: any): string {
     const slows = (item.directions ?? []).filter((d: any) => d.tapers).map((d: any) => d.direction)
     return slows.length ? `slows down ${slows.join(' and ')}` : 'no slowing down seen'
   }
+  if (item.kind === 'on_power') {
+    return item.learned_w != null
+      ? `${Math.round(item.learned_w)} W while on · ${fmtHours(item.on_hours)} h in ${item.runs} runs`
+      : 'nothing measured yet'
+  }
   if (item.kind === 'price') {
     // Measured on published days once there is a week of them, else on the days it learned from.
     const measured = (item.accuracy ?? []).find((a: any) => a.lead === 1)
@@ -160,4 +174,42 @@ export function learnedHeadline(item: any): string {
   const mae = num(item.model?.mae_kwh)
   if (mae == null) return 'no model yet'
   return learnedNothing(item) ? 'always off in the days it learned from' : `±${mae} kWh/day`
+}
+
+function fmtHours(h: number | null | undefined): string {
+  return (h ?? 0).toFixed(1)
+}
+
+const watts = (w: number | null | undefined): string => (w == null ? '—' : `${Math.round(w)} W`)
+
+/** The words for a switch's power while on (an ``on_power`` entry of
+ *  /api/learned, or its summary): learned, configured and what the plan uses. */
+export function onPowerText(item: any): {
+  learned: string, basis: string, configured: string, used: string, usedSub: string, hint: string,
+} {
+  const runs = item?.runs ?? 0
+  const learned = item?.learned_w != null ? watts(item.learned_w) : '—'
+  const basis = item?.learned_w != null
+    ? `from ${fmtHours(item.on_hours)} h on in ${runs} run${runs === 1 ? '' : 's'}`
+      + (item.low_w != null && item.high_w != null && Math.round(item.low_w) !== Math.round(item.high_w)
+        ? ` · mostly ${Math.round(item.low_w)}–${Math.round(item.high_w)} W` : '')
+    : `nothing measured yet: needs ${item?.min_on_hours ?? 2} h on in ${item?.min_runs ?? 3} runs`
+  const configured = item?.configured_w != null ? watts(item.configured_w) : 'not set'
+  let used = watts(item?.power_w)
+  let usedSub = ''
+  if (item?.source === 'learned') usedSub = 'the learned value'
+  else if (item?.source === 'configured') {
+    usedSub = item?.learned_w != null
+      ? `the configured value, until ${item.min_on_hours} h on in ${item.min_runs} runs are measured`
+      : 'the configured value'
+  } else {
+    used = 'Not known yet'
+    usedSub = 'not planned until enough on-time is measured; the switch stays as it is released'
+  }
+  const hint = item?.source === 'learned'
+    ? `Learned: ${learned} (${basis}), used instead of this value.`
+    : item?.learned_w != null
+      ? `Learned so far: ${learned} (${basis}); used once ${item.min_on_hours} h on in ${item.min_runs} runs are measured.`
+      : 'Nothing learned yet: the power sensor\'s history is read in the background.'
+  return { learned, basis, configured, used, usedSub, hint }
 }

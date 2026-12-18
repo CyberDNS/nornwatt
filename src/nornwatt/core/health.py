@@ -63,6 +63,7 @@ SOC_JUMP = "soc_jump"
 NEGATIVE_LOAD = "negative_load"
 CAR_NOT_CHARGING = "car_not_charging"
 VEHICLE_MAX_POWER_MISSING = "vehicle_max_power"
+POWER_SENSOR_UNBOUND = "power_sensor_unbound"
 
 #: Behaviours with a power the device itself must reach (``core.models.Behaviour``);
 #: with the others the device follows surplus and load on its own.
@@ -224,6 +225,9 @@ class HealthSnapshot:
     planning: PlanningHealth | None = None
     """``None``: nothing is planned (configuration needed)."""
     cars: tuple[CarChargeHealth, ...] = ()
+    unbound_power_sensors: tuple[tuple[str, str, str], ...] = ()
+    """``(switch id, label, entity)``: a power sensor of the switch's Home
+    Assistant device that is not bound."""
     under_test: frozenset[str] = frozenset()
     """Devices under a self-test (``core/self_test.py``): the test judges
     them, not the "does not follow" check."""
@@ -267,6 +271,9 @@ def catalog(snapshot: HealthSnapshot, settings: HealthSettings) -> list[AlertDef
     defs += [one(VEHICLE_MAX_POWER_MISSING, f"{car.label} has no max charge power", car.vehicle_id)
              for car in snapshot.cars
              if not car.max_charge_kw_set and car.vehicle_id not in settings.ignore_devices]
+    defs += [one(POWER_SENSOR_UNBOUND, f"{label} has a power sensor that is not used", sid)
+             for sid, label, _entity in snapshot.unbound_power_sensors
+             if sid not in settings.ignore_devices]
     return defs
 
 
@@ -289,6 +296,7 @@ class HealthChecks:
         findings += self._not_following(snapshot)
         findings += self._car_not_charging(snapshot)
         findings += self._vehicle_max_power(snapshot)
+        findings += self._unbound_power_sensors(snapshot)
         findings += self._devices(snapshot)
         findings += self._planning(snapshot)
         findings += self._plausibility(snapshot)
@@ -458,6 +466,25 @@ class HealthChecks:
                 link=f"/settings/devices?device={car.vehicle_id}",
             )
             for car in snapshot.cars if not car.max_charge_kw_set
+        ]
+
+    @staticmethod
+    def _unbound_power_sensors(snapshot: HealthSnapshot) -> list[Finding]:
+        """A switch whose Home Assistant device measures its power, while the
+        switch has no power sensor bound: its power while on is a configured
+        guess where it could be measured and learned."""
+        return [
+            Finding(
+                POWER_SENSOR_UNBOUND, Severity.INFO,
+                f"Bind the power sensor of {label}",
+                f"{label} has a power sensor in Home Assistant, {entity}, that is not bound in "
+                "Nornwatt. Bind it under Power in the switch's settings: the live power is then "
+                "measured, and the power while on is learned from it instead of the configured "
+                "value.",
+                device_id=sid,
+                link=f"/settings/devices?device={sid}",
+            )
+            for sid, label, entity in snapshot.unbound_power_sensors
         ]
 
     def _power_deviation(self, c: ControlHealth) -> str | None:

@@ -514,12 +514,28 @@ class TestComposeThermalLoads:
             min_runtime_h=0.5, min_offtime_h=0.5,
         )
 
-    def test_switch_without_rated_power_is_an_error(self) -> None:
+    def test_switch_without_rated_power_or_sensor_is_an_error(self) -> None:
         plug = {**_PLUG, "params": {}}
         assert _config_errors({"plug": plug, "cooler": _COOLER}) == [(
-            "device 'cooler': its switch 'plug' needs 'params: {rated_power_w: …}' "
-            "(the power the load draws while on)"
+            "device 'cooler': its switch 'plug' needs a power sensor "
+            "('capabilities: {power_w: …}', the power while on is then learned) "
+            "or 'params: {rated_power_w: …}' (the power the load draws while on)"
         )]
+
+    def test_switch_with_a_sensor_needs_no_rated_power(self) -> None:
+        plug = {**_PLUG, "params": {},
+                "capabilities": {**_PLUG["capabilities"], "power_w": {"entity": "sensor.p"}}}
+        devices = parse_devices({"plug": plug, "cooler": _COOLER})
+        # Not known yet: the load is not planned.
+        assert threshold_constraints(devices) == []
+        [tc] = threshold_constraints(devices, {"plug": 180.0})
+        assert tc.rated_power_kw == pytest.approx(0.180)
+
+    def test_power_in_use_replaces_the_configured_one(self) -> None:
+        devices = parse_devices({"plug": _PLUG, "cooler": _COOLER})
+        [tc] = threshold_constraints(devices, {"plug": 190.0})
+        assert tc.rated_power_kw == pytest.approx(0.190)
+        assert threshold_constraints(devices, {"plug": None}) == []
 
     def test_bottom_must_be_below_top(self) -> None:
         cooler = {**_COOLER, "params": {**_COOLER["params"], "bottom_threshold": 21.0}}
