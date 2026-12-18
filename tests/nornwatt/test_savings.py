@@ -34,6 +34,7 @@ from nornwatt.core.savings import (
     day_ahead_window_end,
     settle,
 )
+from nornwatt.core.thermal_model import ThermalModel
 from nornwatt.plugins.mqtt_publisher import _savings_discovery_configs
 from nornwatt.storage.sqlite import SqliteStorageBackend
 
@@ -472,6 +473,28 @@ class TestThresholdDevices:
         # Running since minute 0; 18 °C is reached after ~60 min at −2 °C/h,
         # but not before the 1 h minimum either way — still on at 49 min.
         assert tracker.state.devices["cooler"].running
+
+    def test_a_start_pays_the_start_up_loss(self) -> None:
+        # From 20 °C the thermostat runs until 18 °C: 2 °C at −2 °C/h net is
+        # 60 minutes.  A start that loses 6 minutes of running drifts on
+        # (+1 °C/h) to 20.1 °C first, then needs 63 minutes: 69 minutes of
+        # running (1.15 kWh at 1 kW) for the same 2 °C.
+        def run_minutes(model: ThermalModel) -> int:
+            tracker = SavingsTracker([BAT], step_minutes=60, devices=[COOLER])
+            tracker.set_thermal_model("cooler", model)
+            tracker.tick(self._sample(0, on=False, price=0.3, value=20.0))
+            tracker.tick(self._sample(1, on=False, price=0.3, value=20.0))
+            m = 2
+            while tracker.state.devices["cooler"].running and m < 120:
+                tracker.tick(self._sample(m, on=False, price=0.3))
+                m += 1
+            return m - 1
+
+        plain = ThermalModel.from_constraints(COOLER)
+        lossy = ThermalModel(offset=plain.offset, gains=plain.gains,
+                             dead_time_h={"cool": 0.1}, coast_h={"cool": 0.0})
+        assert run_minutes(plain) == pytest.approx(60, abs=1)
+        assert run_minutes(lossy) == pytest.approx(69, abs=1)
 
     def test_no_routine_resync(self) -> None:
         # The simulated thermostat keeps running on its own, however long

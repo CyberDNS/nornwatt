@@ -680,6 +680,44 @@ class TestThresholdControlContributor:
         assert result == 0.0, "Should stay off — min_offtime not elapsed"
 
 
+class TestMinTimesAfterARestart:
+    """After a start of Nornwatt the minimum run and off time count from the
+    state the device is found in (or the stopped process's switch), not
+    from scratch."""
+
+    def _live_at(self, now: datetime, power_w: float, value: float = 26.0) -> LiveSituation:
+        return LiveSituation(
+            timestamp=now, grid_power_w=0.0, dt_hours=30 / 3600,
+            device_states={"cooler": DeviceState(device_id="cooler", power_w=power_w,
+                                                 extra={"measured_value": value})},
+            current_price_eur_per_kwh=0.25,
+        )
+
+    def test_a_device_found_running_keeps_its_minimum_run_time(self) -> None:
+        contrib = ThresholdControlContributor(_cooler(min_runtime_h=0.25, rated_power_kw=0.2))
+        now = datetime.now(UTC)
+        # The first tick after the start: running, the plan says off.
+        assert contrib.desired_setpoint_w(_intent("cooler", "standby"), self._live_at(now, 200.0)) == 200.0
+        assert contrib.state_since() == (True, now)
+        later = now + timedelta(minutes=15, seconds=1)
+        assert contrib.desired_setpoint_w(_intent("cooler", "standby"), self._live_at(later, 200.0)) == 0.0
+
+    def test_a_device_found_off_keeps_its_minimum_off_time(self) -> None:
+        contrib = ThresholdControlContributor(_cooler(min_offtime_h=0.25, rated_power_kw=0.2))
+        now = datetime.now(UTC)
+        assert contrib.desired_setpoint_w(_intent("cooler", "run"), self._live_at(now, 0.0)) == 0.0
+        assert contrib.state_since() == (False, now)
+
+    def test_a_planned_restart_counts_from_the_switch_before_it(self) -> None:
+        contrib = ThresholdControlContributor(_cooler(min_runtime_h=0.25, rated_power_kw=0.2))
+        now = datetime.now(UTC)
+        contrib.seed(True, now - timedelta(minutes=20))   # started before the stop
+        assert contrib.desired_setpoint_w(_intent("cooler", "standby"), self._live_at(now, 200.0)) == 0.0
+        # A seed does not overwrite a switch the contributor made itself.
+        contrib.seed(True, now)
+        assert contrib.state_since() == (False, now)
+
+
 def _ha_switch(client, entity, power_entity=None):
     """A homeassistant_switch device built like the loader builds it."""
     from nornwatt.core.config import BackendsConfig

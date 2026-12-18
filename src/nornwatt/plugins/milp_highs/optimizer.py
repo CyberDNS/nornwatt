@@ -654,6 +654,14 @@ class MilpHigsOptimizer:
                 f"evs={len([g for g in (ev_goals or []) if g.connected])})"
             )
 
+        # ── Starts: the on/off pattern of devices with a start-up loss ──
+        # A start loses well under a cent of running, below the solver's
+        # absolute gap, so the plan above may keep a start it does not need.
+        # Deciding those devices' on/off steps once more, everything else as
+        # solved, at a tight gap makes each start count.
+        if variables.get("start"):
+            await asyncio.to_thread(_refine_starts, prob, variables)
+
         # The next plan starts from this one's decisions.
         self._last_binaries = (devices, _solution_values(binaries, variables))
 
@@ -857,6 +865,10 @@ class MilpHigsOptimizer:
                 batteries=batteries,
                 ev_goals=ev_goals,
                 threshold_devices=threshold_devices,
+                start_loss_h={
+                    tc.device_id: thermal_models[tc.device_id].start_loss_h(device_mode(tc))
+                    for tc in threshold_devices
+                },
                 timestamps=timestamps,
                 slot_starts=slot_starts,
                 dur_h=dur_h,
@@ -1907,8 +1919,17 @@ class MilpHigsOptimizer:
         # gain < 0 for a cooling device ("reduces"), > 0 for heating.  Without
         # an ambient term (a = 0) this is the configured pair of constant
         # rates: +drift when off, −active when on (for "reduces").
+        #
+        # Start-up loss: a start (start[t] = 1 exactly when run[t] = 1 and the
+        # device was off before; the t=0 transition uses its live state, so a
+        # device found running has paid its start) loses
+        # ``model.start_loss_h`` hours of running, taken from the steps from
+        # the start on (``_start_loss_shares``).  A short run then costs what
+        # it really costs, and the plan only makes one when the price
+        # difference pays for it.  No loss: no start variables, today's model.
         models = thermal_models or {}
         ambients = ambient_series or {}
+        start: dict[tuple[str, int], pulp.LpVariable] = {}
         for tc in active_threshold_devices:
             td_id = tc.device_id
             model = models.get(td_id) or ThermalModel.from_constraints(tc)
@@ -1916,15 +1937,36 @@ class MilpHigsOptimizer:
             amb = ambients.get(td_id)
             use_ambient = model.form == "ambient" and model.a > 0 and amb is not None
             v_init = initial_vals.get(td_id, (tc.bottom_threshold + tc.top_threshold) / 2.0)
+            lost: dict[int, list[tuple[int, float]]] = {}
+            loss_h = model.start_loss_h(device_mode(tc))
+            if loss_h > 0.0 and abs(gain) > 0.0:
+                run_init = 1.0 if initial_running.get(td_id) else 0.0
+                free = 0 if run_init else _starts_without_loss(
+                    tc, model, v_init, loss_h, dur, amb if use_ambient else None)
+                for t in range(free, n_plan):
+                    r_prev = run_init if t == 0 else run[(td_id, t - 1)]
+                    s = pulp.LpVariable(f"start__{td_id}__{t}", lowBound=0, upBound=1)
+                    start[(td_id, t)] = s
+                    prob += s >= run[(td_id, t)] - r_prev, f"start_on__{td_id}__{t}"
+                    prob += s <= run[(td_id, t)], f"start_runs__{td_id}__{t}"
+                    prob += s <= 1 - r_prev, f"start_was_off__{td_id}__{t}"
+                    for k, share in _start_loss_shares(loss_h, dur, t):
+                        lost.setdefault(k, []).append((t, share))
             for t in T:
                 v_prev = v_init if t == 0 else val[(td_id, t - 1)]
                 drift = model.offset * dur[t]
                 if use_ambient:
                     drift += model.a * dur[t] * (amb[t] - v_prev)
+                acting = dur[t] * run[(td_id, t)] - pulp.lpSum(
+                    share * start[(td_id, s)] for s, share in lost.get(t, []))
                 prob += (
-                    val[(td_id, t)] == v_prev + drift + gain * dur[t] * run[(td_id, t)],
+                    val[(td_id, t)] == v_prev + drift + gain * acting,
                     f"val_dynamics__{td_id}__{t}",
                 )
+        if start:
+            # Tie-break: of two plans that cost the same (the slots round a
+            # run up to whole steps either way), the one with fewer starts.
+            prob.setObjective(prob.objective + _START_TIEBREAK_EUR * pulp.lpSum(start.values()))
 
         # ── Threshold min-runtime / min-offtime ────────────────────────
         # Compressor protection at the plan level (mirrors the live
@@ -1972,7 +2014,7 @@ class MilpHigsOptimizer:
             if n_hold:
                 hold_steps[td_id] = n_hold
 
-        variables = {"c": c, "d": d, "u": u, "e": e, "g_imp": g_imp, "g_exp": g_exp, "s_imp": s_imp, "x": x, "ev": ev, "ev_on": ev_on, "ev_grid": ev_grid, "ev_ahead": ev_ahead, "ev_soc": ev_soc, "ev_miss": ev_miss, "ev_late": ev_late, "ev_stop": ev_stop, "run": run, "val": val,
+        variables = {"c": c, "d": d, "u": u, "e": e, "g_imp": g_imp, "g_exp": g_exp, "s_imp": s_imp, "x": x, "ev": ev, "ev_on": ev_on, "ev_grid": ev_grid, "ev_ahead": ev_ahead, "ev_soc": ev_soc, "ev_miss": ev_miss, "ev_late": ev_late, "ev_stop": ev_stop, "run": run, "val": val, "start": start,
                      "zone_dir": zone_dir, "u_relaxed": u_relaxed,
                      "hold_steps": hold_steps,
                      "forced_steps": forced_steps,
@@ -2302,6 +2344,100 @@ def _steps_covering(dur: list[float], t: int, hours: float) -> int:
         total += dur[t + k]
         k += 1
     return k
+
+
+# The re-solve of the on/off steps of devices with a start-up loss
+# (``_refine_starts``): its absolute gap (€; a start loses 0.1–1 ct, so the
+# gap is far below one, and proving more takes the solver much longer) and
+# time limit (s).
+_STARTS_GAP_ABS_EUR = 5e-5
+_STARTS_TIME_LIMIT_S = 5.0
+# Tie-break per start (€): far below a start's real cost, above the gap of
+# the re-solve.
+_START_TIEBREAK_EUR = 1e-4
+
+
+def _refine_starts(prob: pulp.LpProblem, variables: dict) -> bool:
+    """Solve *prob* again with every integer fixed as solved except the
+    on/off steps of the threshold devices that have start variables, to a
+    tight gap, starting from the plan as solved.  Keeps the new values when
+    they cost less; otherwise (or on any failure) the plan stays as it was.
+    Returns whether it changed the plan."""
+    if "HiGHS" not in pulp.listSolvers(onlyAvailable=True):
+        return False
+    devices = {d for d, _t in variables["start"]}
+    free = {v.name for (d, _t), v in variables["run"].items() if d in devices}
+    all_vars = prob.variables()
+    values = {v.name: v.varValue for v in all_vars}
+    before = pulp.value(prob.objective)
+    fixed = [(v, v.lowBound, v.upBound) for v in all_vars
+             if v.cat == pulp.LpInteger and v.name not in free]
+    start = {name: float(round(values[name] or 0.0)) for name in free}
+    keep = False
+    try:
+        for v, _lo, _hi in fixed:
+            v.lowBound = v.upBound = float(round(v.varValue or 0.0))
+        solver = _WarmHiGHS(msg=False, gapAbs=_STARTS_GAP_ABS_EUR, gapRel=1e-9,
+                            timeLimit=_STARTS_TIME_LIMIT_S, start=start)
+        status = prob.solve(solver)
+        after = pulp.value(prob.objective)
+        keep = (
+            pulp.LpStatus[status] == "Optimal" and before is not None and after is not None
+            and after < before - _STARTS_GAP_ABS_EUR
+        )
+        return keep
+    except Exception:  # noqa: BLE001 — a refinement, never fail a plan
+        _log.warning("MilpHigsOptimizer: re-solving the starts failed", exc_info=True)
+        return False
+    finally:
+        for v, lo, hi in fixed:
+            v.lowBound, v.upBound = lo, hi
+        if not keep:
+            for v in all_vars:
+                v.varValue = values[v.name]
+
+
+def _start_loss_shares(loss_h: float, dur: list[float], t: int) -> list[tuple[int, float]]:
+    """``(step, hours)``: the running time a start at step *t* loses, taken
+    from step *t* on, each step at most its length (a dead time longer than
+    a step reaches into the next)."""
+    out: list[tuple[int, float]] = []
+    left, k = loss_h, t
+    while left > 1e-9 and k < len(dur):
+        share = min(left, dur[k])
+        out.append((k, share))
+        left -= share
+        k += 1
+    return out
+
+
+def _starts_without_loss(
+    tc: ThresholdConstraints,
+    model: ThermalModel,
+    v_init: float,
+    loss_h: float,
+    dur: list[float],
+    ambient: list[float] | None,
+) -> int:
+    """Steps from 0 on whose start carries no start-up loss in this plan.
+
+    A device that is off at its threshold must start at once; with the loss
+    its value would pass the threshold before it acts, and the plan would be
+    infeasible.  The emergency override switches such a device whatever the
+    plan says, so its first start is planned without the loss: 0 steps when
+    a start at step 0 keeps the value within the band, else the steps the
+    loss of that start reaches."""
+    shares = dict(_start_loss_shares(loss_h, dur, 0))
+    gain = model.gains.get(device_mode(tc), 0.0)
+    value = v_init
+    for k in range(len(shares)):
+        rate = model.offset
+        if ambient is not None:
+            rate += model.a * (ambient[k] - value)
+        value += dur[k] * rate + gain * (dur[k] - shares[k])
+        if not tc.bottom_threshold - 1e-9 <= value <= tc.top_threshold + 1e-9:
+            return len(shares)
+    return 0
 
 
 def _forced_hold_steps(

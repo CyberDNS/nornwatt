@@ -89,6 +89,7 @@ from ..assets.threshold import ThresholdControlContributor
 from ..config.migrate import migrate_document
 from ..config.store import BACKUP_DIR, DeviceConfigStore, revision_of
 from ..config.yaml import YamlConfigLoader, fallback_config
+from ..core import restart_hold
 from ..core.baseline import BaselineInputs, is_baseline, taken_off
 from ..core.change_gate import ChangeGate
 from ..core.composition import compose, threshold_constraints
@@ -223,6 +224,7 @@ from ..core.tariff_resolution import (
     tariff_direction,
     tariff_ids,
 )
+from ..core.thermal_model import ThermalModel
 from ..core.topology import TopologyNode
 from ..core.vehicles import MANUAL, ChargingSession, SessionChange
 from ..loader.baseline import ensure_baseline
@@ -1652,7 +1654,7 @@ class Application:
         if loops:
             await asyncio.gather(*loops, return_exceptions=True)
         self.tasks = []
-        await self._release_devices()
+        await self._release_devices(keep=await self._hold_for_restart())
         if api_task is not None:
             await self._stop_api(api_task)
         if self._mqtt_publisher is not None:
@@ -1838,10 +1840,10 @@ class Application:
         if self._mqtt_publisher is not None:
             await self._mqtt_publisher.stop()
             self._mqtt_publisher = None
-        await self._release_devices()
+        await self._release_devices(keep=await self._hold_for_restart())
         await self._close_devices()
 
-    async def _release_devices(self) -> None:
+    async def _release_devices(self, keep: set[str] | frozenset[str] = frozenset()) -> None:
         """Hand every controlled device back to its own operation (each
         device's ``release()``) — at start, reload and stop, and when the
         fail-safe sees a stale plan or a stuck control loop, so a forced
@@ -1851,13 +1853,88 @@ class Application:
         released.  Not in dry-run.  Devices in observe mode are left alone:
         they run on their own logic, which a release could change (e.g. a
         charge mode the user set) — they are released once, when switched
-        to observe (``set_device_control``)."""
+        to observe (``set_device_control``).  *keep*: the switches of
+        threshold devices a planned restart leaves as they are
+        (``core/restart_hold``)."""
         if getattr(self, "_dry_run", True) or not hasattr(self, "_registry"):
             return
-        hands_off = self._hands_off_devices()
+        hands_off = self._hands_off_devices() | set(keep)
         await asyncio.gather(*(
             self._release_device(d) for d in self._registry.all() if d.device_id not in hands_off
         ))
+
+    def _restart_hold_path(self) -> Path | None:
+        data_dir = getattr(getattr(self, "_build_ctx", None), "data_dir", None)
+        return Path(data_dir) / restart_hold.FILE if data_dir else None
+
+    async def _hold_for_restart(self) -> set[str]:
+        """At a planned stop (stop, reload): the switches of threshold devices
+        to leave as they are, because the value stays within the thresholds
+        for ``restart_hold.GRACE`` in the state the device is in.  They are
+        stored with the stop time for the next start (``_take_restart_hold``).
+        Not in dry-run."""
+        if getattr(self, "_dry_run", True) or not hasattr(self, "_registry"):
+            return set()
+        held: dict[str, dict[str, Any]] = {}
+        learners = getattr(self, "_thermal_learners", {}) or {}
+        for contrib in getattr(self, "_threshold_contributors", []) or []:
+            tc = contrib.constraints
+            device = self._registry.get(tc.device_id)
+            switch_id = getattr(device, "switch_id", None)
+            switch = self._registry.get(switch_id) if switch_id else None
+            if switch is None or getattr(switch, "category", None) != DeviceCategory.SWITCH:
+                continue
+            try:
+                state = await asyncio.wait_for(device.get_state(), _RELEASE_TIMEOUT_S)
+            except Exception as exc:  # noqa: BLE001 — then it is released as before
+                _log.info("%s: no state at the stop (%s) — released", tc.device_id, exc)
+                continue
+            value = state.extra.get("measured_value") if state.available else None
+            if value is None or state.power_w is None:
+                continue
+            running = state.power_w > tc.rated_power_kw * 500.0
+            learner = learners.get(tc.device_id)
+            model = learner.model() if learner is not None else ThermalModel.from_constraints(tc)
+            if not restart_hold.stays_in_band(tc, model, float(value), running):
+                continue
+            since = contrib.state_since()
+            held[str(switch_id)] = {
+                "device_id": tc.device_id,
+                "running": running,
+                "since": since[1].isoformat() if since is not None and since[0] == running else None,
+            }
+        now = datetime.now(UTC)
+        self._restart_hold = (now, held)
+        if (path := self._restart_hold_path()) is not None:
+            restart_hold.save(path, now, held)
+        if held:
+            _log.info("Planned restart: %s left as %s for up to %s", ", ".join(held),
+                      "/".join("on" if h["running"] else "off" for h in held.values()),
+                      restart_hold.GRACE)
+        return set(held)
+
+    def _take_restart_hold(self) -> set[str]:
+        """At the start of control: the switches a planned stop less than
+        ``restart_hold.GRACE`` ago left as they were — not released, taken
+        over by the first plan.  Their minimum run and off time counts on
+        from the stopped process's switch."""
+        now = datetime.now(UTC)
+        path = self._restart_hold_path()
+        if path is not None:
+            held = restart_hold.take(path, now)
+        else:
+            stopped_at, held = getattr(self, "_restart_hold", (None, {}))
+            if stopped_at is None or not timedelta(0) <= now - stopped_at <= restart_hold.GRACE:
+                held = {}
+        self._restart_hold = (None, {})
+        contributors = {c.device_id: c for c in getattr(self, "_threshold_contributors", []) or []}
+        for entry in held.values():
+            contrib = contributors.get(entry.get("device_id"))
+            if contrib is not None and entry.get("since"):
+                contrib.seed(bool(entry.get("running")), datetime.fromisoformat(entry["since"]))
+        if held:
+            _log.info("Planned restart: taking over %s without releasing", ", ".join(held))
+        return set(held)
 
     @staticmethod
     async def _release_device(device: Any) -> None:
@@ -2831,7 +2908,7 @@ class Application:
         # or a self-test) ends here; the first control tick commands the
         # devices again.
         await self.self_tests.recover()
-        await self._release_devices()
+        await self._release_devices(keep=self._take_restart_hold())
 
         last = time.monotonic()
         while True:

@@ -268,6 +268,117 @@ async def test_stuck_control_loop_releases_every_device() -> None:
     assert [d.released for d in devices if isinstance(d, _Device)] == [1, 1, 1, 1]
 
 
+# ── A planned restart leaves a threshold device's switch as it is ────────────
+
+
+class _Plug(_Device):
+    """The switch of a threshold device."""
+
+    def __init__(self, device_id: str = "plug") -> None:
+        from nornwatt.core.device_model import DeviceCategory
+
+        super().__init__(device_id)
+        self.category = DeviceCategory.SWITCH
+
+
+class _Cooler:
+    """A thermal load switched by *plug*: its state as Home Assistant has it."""
+
+    def __init__(self, value: float, running: bool) -> None:
+        self.device_id, self.switch_id = "cooler", "plug"
+        self.value, self.running = value, running
+
+    async def get_state(self) -> Any:
+        from nornwatt.core.models import DeviceState
+
+        return DeviceState(device_id="cooler", power_w=150.0 if self.running else 0.0,
+                           extra={"measured_value": self.value})
+
+
+def _restart_app(tmp_path, value: float = 19.0, running: bool = False) -> tuple[Any, _Plug, _Device]:
+    from nornwatt.assets.threshold import ThresholdControlContributor
+    from nornwatt.core.models import ThresholdConstraints
+
+    plug, battery = _Plug(), _Device("sma")
+    devices = [plug, battery, _Cooler(value, running)]
+    app = _app(devices)
+    app._registry = SimpleNamespace(all=lambda: devices,
+                                    get=lambda d: next((x for x in devices if x.device_id == d), None))
+    app._build_ctx = SimpleNamespace(data_dir=tmp_path)
+    tc = ThresholdConstraints(
+        device_id="cooler", bottom_threshold=18.0, top_threshold=20.5, unit="°C",
+        direction="reduces", rated_power_kw=0.15, active_rate_per_h=0.42, drift_rate_per_h=0.18)
+    app._threshold_contributors = [ThresholdControlContributor(tc)]
+    app._thermal_learners = {}
+    return app, plug, battery
+
+
+async def test_a_planned_restart_leaves_the_switch_as_it_is(tmp_path) -> None:
+    old, plug, battery = _restart_app(tmp_path)
+    await old.stop()
+    assert plug.released == 0 and battery.released == 1
+    # The new process, a minute later: takes the plug over without a release.
+    new, plug2, battery2 = _restart_app(tmp_path)
+    await new._release_devices(keep=new._take_restart_hold())
+    assert plug2.released == 0 and battery2.released == 1
+    # The record counts for one start only.
+    assert new._take_restart_hold() == set()
+
+
+async def test_a_reload_leaves_the_switch_as_it_is(tmp_path) -> None:
+    app, plug, battery = _restart_app(tmp_path, running=True)
+    app._storage = SimpleNamespace(save_savings_state=lambda *a, **k: asyncio.sleep(0))
+    app._savings = SimpleNamespace(state=SimpleNamespace(to_dict=dict))
+    await app._stop_runtime()
+    assert plug.released == 0 and battery.released == 1
+    await app._release_devices(keep=app._take_restart_hold())
+    assert plug.released == 0
+
+
+async def test_a_start_after_the_grace_period_releases_the_switch(tmp_path) -> None:
+    from nornwatt.core import restart_hold
+
+    old, _plug, _battery = _restart_app(tmp_path)
+    await old.stop()
+    record = json.loads((tmp_path / restart_hold.FILE).read_text())
+    record["stopped_at"] = (datetime.now(UTC) - restart_hold.GRACE - timedelta(seconds=1)).isoformat()
+    (tmp_path / restart_hold.FILE).write_text(json.dumps(record))
+    new, plug2, _ = _restart_app(tmp_path)
+    await new._release_devices(keep=new._take_restart_hold())
+    assert plug2.released == 1
+
+
+async def test_a_switch_whose_value_would_leave_its_band_is_released_at_the_stop(tmp_path) -> None:
+    # Off at 20.47 °C, drifting +0.18 °C/h: past 20.5 °C within the 15 minutes.
+    app, plug, _battery = _restart_app(tmp_path, value=20.47, running=False)
+    await app.stop()
+    assert plug.released == 1
+    # Running at 18.05 °C, cooling 0.42 °C/h net: below 18 °C as well.
+    app, plug, _battery = _restart_app(tmp_path, value=18.05, running=True)
+    await app.stop()
+    assert plug.released == 1
+
+
+async def test_a_stale_plan_still_releases_the_switch(tmp_path) -> None:
+    app, plug, battery = _restart_app(tmp_path)
+    app._failsafe = FailSafe(app._release_devices, plan_stale_after_s=2700,
+                             control_stuck_after_s=600)
+    await app._failsafe.check_plan(_plan(datetime.now(UTC)), datetime.now(UTC))
+    stale = _plan(datetime.now(UTC) - timedelta(hours=1))
+    assert await app._failsafe.check_plan(stale, datetime.now(UTC)) is False
+    assert plug.released == 1 and battery.released == 1
+
+
+async def test_the_minimum_times_count_on_across_a_planned_restart(tmp_path) -> None:
+    old, _plug, _battery = _restart_app(tmp_path, running=True)
+    started = datetime.now(UTC) - timedelta(minutes=3)
+    old._threshold_contributors[0].seed(True, started)
+    await old.stop()
+    new, _plug2, _ = _restart_app(tmp_path, running=True)
+    new._take_restart_hold()
+    assert new._threshold_contributors[0].state_since() == (True, started)
+
+
 # ── Every plugin that accepts commands can be released ───────────────────────
 
 #: Device classes that take no commands (``send_command`` ignores them), or

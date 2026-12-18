@@ -16,7 +16,10 @@ control tick.  It adds two safety layers on top of the optimizer's plan:
    (at or past a threshold), the device is forced on or off regardless of
    what the plan says.
 2. **Compressor protection**: ``min_runtime_h`` and ``min_offtime_h`` prevent
-   rapid cycling that would wear out compressor-based devices.
+   rapid cycling that would wear out compressor-based devices.  They count
+   from the last switch this contributor made; after a start of Nornwatt,
+   from the device's state at the first tick (or, after a planned restart,
+   from the switch the stopped process made, ``seed``), never from scratch.
 
 Measured value in DeviceState
 ------------------------------
@@ -58,6 +61,21 @@ class ThresholdControlContributor:
     def device_id(self) -> str:
         return self._constraints.device_id
 
+    @property
+    def constraints(self) -> ThresholdConstraints:
+        return self._constraints
+
+    def seed(self, running: bool, since: datetime) -> None:
+        """Take over the on/off state *since* when (a planned restart: the
+        switch the stopped process made), unless this contributor has
+        switched the device itself already."""
+        if self.state_since() is not None:
+            return
+        if running:
+            self._running_since, self._stopped_since = since, None
+        else:
+            self._stopped_since, self._running_since = since, None
+
     def set_constraints(self, constraints: ThresholdConstraints) -> None:
         """New constraints for the same device (the learned power while
         running once in use); the run and off times counted so far stay."""
@@ -93,6 +111,10 @@ class ThresholdControlContributor:
             and state.power_w is not None
             and state.power_w > tc.rated_power_kw * 500.0  # >50% rated power
         )
+        # After a start of Nornwatt: the minimum run or off time counts from
+        # the state the device is found in, not from scratch.
+        if self.state_since() is None and state is not None and state.available:
+            self.seed(is_currently_running, now)
 
         # ── 1. Emergency overrides ────────────────────────────────────
         if current_value is not None:
