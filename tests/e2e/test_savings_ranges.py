@@ -67,7 +67,7 @@ def _profiles() -> dict:
                     "stores the PV surplus and covers the load at the grid connection"),
                 dev("cp", "charger", "Wallbox", "plug_in",
                     "charges at once when the car is plugged in, up to the planned level")]),
-            profile(3, "Without PV and battery", "builtin", "without_pv_and_battery",
+            profile(3, "No PV/battery", "builtin", "without_pv_and_battery",
                     "savings_without_pv_and_battery", new, [
                 dev("pv", "pv", "Roof", "absent", "not there: no production, no feed-in"),
                 dev("bat", "battery", "Home battery", "absent", "not there: no storage, no wear"),
@@ -366,14 +366,14 @@ def test_the_profile_compared_with_is_named_and_chosen(server, page) -> None:
     assert "Compared with: Without Nornwatt" in panel.inner_text()
     assert "at once when the car is plugged in" in page.get_by_test_id("savings-profile-device-cp").inner_text()
     page.get_by_test_id("profile-selector").locator("select").select_option("3")
-    sync_api.expect(panel).to_contain_text("Compared with: Without PV and battery")
+    sync_api.expect(panel).to_contain_text("Compared with: No PV/battery")
     sync_api.expect(page.get_by_test_id("savings-profile-device-pv")).to_contain_text("not there")
     sync_api.expect(page.get_by_test_id("savings-no-data-before")).to_contain_text(
         "No data for this profile before")
     assert "3" in server.profiles_asked
     assert page.evaluate("localStorage.getItem('nornwatt.savingsProfile')") == "3"
     page.reload()
-    sync_api.expect(page.get_by_test_id("savings-profile")).to_contain_text("Without PV and battery")
+    sync_api.expect(page.get_by_test_id("savings-profile")).to_contain_text("No PV/battery")
     assert page.errors == []
 
 

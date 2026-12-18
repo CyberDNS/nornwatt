@@ -207,6 +207,7 @@ from ..core.savings_profiles import (
     check_entity_id,
     check_settings,
     device_text,
+    display_name,
     from_charger_params,
     options_json,
     resolve,
@@ -4976,11 +4977,14 @@ class Application:
         for spec in applicable:
             if spec.key not in have:
                 await self._storage.add_savings_profile(
-                    spec.name, BUILTIN, spec.entity_id, {}, now, key=spec.key)
-                _log.info("Savings: built-in comparison profile %r added", spec.name)
+                    display_name(spec, site), BUILTIN, spec.entity_id, {}, now, key=spec.key)
+                _log.info("Savings: built-in comparison profile %r added", display_name(spec, site))
         rows = await self._storage.load_savings_profiles()
         order = {spec.key: i for i, spec in enumerate(applicable)}
-        builtins = sorted((Profile(**r) for r in rows if r["kind"] == BUILTIN and r["key"] in order),
+        specs = {spec.key: spec for spec in applicable}
+        # The name comes from the code by key, so a rename reaches stored rows too.
+        builtins = sorted((Profile(**{**r, "name": display_name(specs[r["key"]], site)})
+                           for r in rows if r["kind"] == BUILTIN and r["key"] in order),
                           key=lambda p: order[p.key or ""])
         users = [Profile(**r) for r in rows if r["kind"] == USER]
         self._profiles = {p.id: p for p in [*users, *builtins]}
