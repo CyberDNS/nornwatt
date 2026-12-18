@@ -27,7 +27,14 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 
-from nornwatt.core.savings_profiles import NEEDS_PV, NEEDS_PV_REASON, options_json
+from nornwatt.core.savings import window_start
+from nornwatt.core.savings_profiles import (
+    NEEDS_PV,
+    NEEDS_PV_REASON,
+    Site,
+    level_figures,
+    options_json,
+)
 
 sync_api = pytest.importorskip("playwright.sync_api")
 
@@ -196,6 +203,33 @@ def _timeline(days: int, n_slots: int) -> dict:
     }
 
 
+LEVEL_SITE = Site(pv="pv", batteries=["bat"], chargers={"cp": 1.4})
+LEVEL_SAVING = {
+    "without_pv_and_battery": lambda i: 0.30 + 0.10 * (i % 4),
+    "pv_only": lambda i: 0.18 + 0.04 * (i % 4),
+    "pv_battery": lambda i: 0.08 + 0.01 * (i % 3),
+    # Some days the night timer does worse than plug-in: a step below zero.
+    "pv_battery_cars_night": lambda i: 0.07 + (0.12 if (i // 96) % 3 == 1 else 0.0),
+    "pv_battery_cars_pv_surplus": lambda i: 0.03 + 0.01 * (i % 2),
+}
+
+
+def _levels(days: int, n_slots: int) -> dict:
+    """A /api/savings/levels response, made by the savings core itself from
+    *n_slots* recent 15-minute slots of every built-in level."""
+    now = _now().astimezone()
+    n = max(1, n_slots)
+    first = now - timedelta(minutes=15 * n)
+    rows = {key: [{"slot_start": first + timedelta(minutes=15 * i), "saving": f(i),
+                   "components": {}, "uncontrolled_cost": 1.0 + f(i), "real_cost": 1.0,
+                   "held": {"bat": {"kind": "batteries", "open_eur": 0.05 * k}} if i == n - 1 else None}
+                  for i in range(n)]
+            for k, (key, f) in enumerate(LEVEL_SAVING.items())}
+    since = dict.fromkeys(LEVEL_SAVING, first)
+    out = level_figures(LEVEL_SITE, rows, since, window_start(days, now), 15, days > 7)
+    return {**out, "now": now.isoformat(), "days": days}
+
+
 @pytest.fixture
 def server(request):
     if not (FRONTEND / "index.html").exists():
@@ -219,6 +253,10 @@ def server(request):
                     profile = parse_qs(url.query).get("profile", ["1"])[0]
                     since = next(p["since"] for p in _profiles()["profiles"] if str(p["id"]) == profile)
                     body = json.dumps({**_timeline(days, n_slots), "since": since}).encode()
+                elif url.path == "/api/savings/levels":
+                    days = int(parse_qs(url.query).get("days", ["7"])[0])
+                    asked.append(f"levels:{days}")
+                    body = json.dumps(_levels(days, n_slots)).encode()
                 elif url.path == "/api/savings/profiles":
                     body = json.dumps(_profiles()).encode()
                 if "profile" in parse_qs(url.query):
@@ -288,8 +326,9 @@ def test_switching_ranges_is_fast_and_draws_the_timeline(server, page) -> None:
         elapsed = time.monotonic() - start
         assert elapsed < MAX_SWITCH_S, f"switching to {label} took {elapsed:.1f} s"
 
-    # One chart on the page: the timeline; the groups' charts are on their pages.
-    assert page.locator(".panel .js-plotly-plot").count() == 1
+    # Two charts on the page: the timeline and what each level brought; the
+    # groups' charts are on their pages.
+    assert page.locator(".panel .js-plotly-plot").count() == 2
     assert page.errors == []
 
 
@@ -611,3 +650,23 @@ def test_the_layout_follows_the_plan_page(server, page) -> None:
     assert timeline["y"] < table["y"] and timeline["y"] < figures["y"]
     assert abs(table["x"] - figures["x"]) < 1 and figures["y"] < table["y"]  # stacked, figures first
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+
+
+@pytest.mark.parametrize("server", [288], indirect=True, ids=["three_days"])
+def test_what_each_level_brought(server, page) -> None:
+    """The stacked steps between the built-in levels, their figures and open
+    money, the total; the range buttons switch the window; never per profile."""
+    page.goto(f"{server}/#/savings")
+    panel = page.get_by_test_id("savings-levels-panel")
+    panel.get_by_test_id("savings-levels-chart").locator(".main-svg").first.wait_for(timeout=10_000)
+    table = panel.get_by_test_id("savings-levels-table")
+    for sid in ("pv", "battery", "night_timer", "smart_wallbox", "nornwatt"):
+        assert table.get_by_test_id(f"savings-level-{sid}").count() == 1
+    assert 'against "No PV/battery"' in table.get_by_test_id("savings-level-total").inner_text()
+    # The data starts after the 7-day window does: the panel says so.
+    assert "the figures start there" in panel.get_by_test_id("savings-levels-note").inner_text()
+    panel.get_by_role("button", name="3 d").click()
+    page.wait_for_function("() => document.querySelector('[data-testid=savings-levels-panel] .range-btn.active')"
+                           "?.textContent.trim() === '3 d'")
+    assert "levels:3" in server.profiles_asked
+    assert not page.errors

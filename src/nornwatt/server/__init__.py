@@ -210,6 +210,7 @@ from ..core.savings_profiles import (
     device_text,
     display_name,
     from_charger_params,
+    level_figures,
     options_json,
     resolve,
     same_as_user,
@@ -3566,13 +3567,15 @@ class Application:
             out.append(row)
         return out
 
-    async def _saved_rows(self, end: datetime, pid: int | None = None) -> list[dict]:
-        """All savings slots of profile *pid* (None: the default one) before
-        *end*, with battery wear and the groups of their held energy: what
-        ``saved_series`` runs on."""
+    async def _saved_rows(
+        self, end: datetime, pid: int | None = None, start: datetime | None = None,
+    ) -> list[dict]:
+        """The savings slots of profile *pid* (None: the default one) before
+        *end* (from *start* on; None: all), with battery wear and the groups
+        of their held energy: what ``saved_series`` runs on."""
         pid = self._primary_profile() if pid is None else pid
         rows = await self._storage.query_savings_slots(
-            datetime.min.replace(tzinfo=UTC), end, profile=pid)
+            start or datetime.min.replace(tzinfo=UTC), end, profile=pid)
         return self._with_held_groups(_with_battery_wear(rows, self._savings.batteries))
 
     def _saved_figures(
@@ -3700,6 +3703,34 @@ class Application:
             "profile": pid,
             "since": rows[0]["slot_start"].isoformat() if rows else None,
         }
+
+    async def _level_figures(self, days: int) -> dict[str, Any]:
+        """What each built-in level brought over the last *days* local days
+        (``core/savings_profiles.level_figures``), per slot up to 7 days and
+        per hour beyond, as the savings timeline.  Every built-in level that
+        is recorded counts, also one the profile list hides as the same house
+        as a user profile; user profiles are not part of it.  Only the slots
+        from the window's start on are loaded (and the one before, for what
+        was open there)."""
+        now = datetime.now(UTC)
+        step_min = self._savings._step_minutes
+        start = window_start(days, now)
+        site = self._profile_site()
+        ids = {p.key: pid for pid, p in self._profiles.items() if p.kind == BUILTIN and p.key}
+        rows: dict[str, list[dict]] = {}
+        since: dict[str, datetime | None] = {}
+        pending: list[str] = []
+        for spec in applicable_builtins(site):
+            pid = ids.get(spec.key)
+            if pid is None:
+                since[spec.key] = None
+                continue
+            since[spec.key] = await self._since(pid)
+            rows[spec.key] = await self._saved_rows(now, pid, start - timedelta(minutes=step_min))
+            if self._tracker_of(pid).state.baseline < BASELINE_VERSION:
+                pending.append(spec.key)
+        figures = level_figures(site, rows, since, start, step_min, days > 7, pending)
+        return {**figures, "now": now.isoformat(), "days": days}
 
     async def _savings_days(
         self, rows: list[dict], now: datetime, pid: int | None = None,
@@ -5951,6 +5982,15 @@ class Application:
             ids = {g.strip() for g in (groups or "").split(",") if g.strip()} or None
             return await self._savings_timeline(
                 max(1, min(days, 366)), ids, self._profile_id(profile))
+
+        @api.get("/api/savings/levels")
+        async def get_savings_levels(days: int = 7) -> dict:
+            """What each built-in level brought over the last *days* local
+            days (today included): per step between neighbouring levels its
+            settled saving since the start, adding up to the saving against
+            "No PV/battery"; see ``_level_figures``.  Independent of the
+            profile shown."""
+            return await self._level_figures(max(1, min(days, 366)))
 
         @api.get("/api/savings/profiles")
         async def get_savings_profiles() -> dict:

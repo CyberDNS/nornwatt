@@ -3,7 +3,9 @@ import { ChevronRight } from '@lucide/vue'
 import { computed, onMounted } from 'vue'
 import { RouterLink } from 'vue-router'
 import InfoHint from '../components/InfoHint.vue'
+import LevelsHelp from '../components/LevelsHelp.vue'
 import ProfileSummary from '../components/profiles/ProfileSummary.vue'
+import SavingsLevels from '../components/SavingsLevels.vue'
 import SavingsTimeline from '../components/SavingsTimeline.vue'
 import { savingsLink } from '../lib/deviceLinks'
 import { fmtEur, fmtKwh } from '../lib/format'
@@ -60,6 +62,11 @@ const dateTime = iso => new Date(iso).toLocaleString(undefined, { day: 'numeric'
           <p>Held for later: money paid first for energy still held, counted once it is used or loses its use. The plan's forecast is on the Plan page.</p>
         </InfoHint></h2>
         <SavingsTimeline />
+      </div>
+
+      <div class="panel area-levels" data-testid="savings-levels-panel">
+        <h2>What each level brought <InfoHint><LevelsHelp /></InfoHint></h2>
+        <SavingsLevels />
       </div>
 
       <section class="panel area-figures" aria-label="Saved" data-testid="savings-summary">
@@ -119,15 +126,16 @@ const dateTime = iso => new Date(iso).toLocaleString(undefined, { day: 'numeric'
 /* The same grid as the Plan page: the timeline across the top, the table
    (needs room for three columns) and the figures side by side below it. */
 .savings-grid { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr);
-  grid-template-areas: "timeline" "figures" "table"; margin-bottom: 14px; }
+  grid-template-areas: "timeline" "figures" "table" "levels"; margin-bottom: 14px; }
 @media (min-width: 1000px) {
   .savings-grid { grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
-    grid-template-areas: "timeline timeline" "table figures"; align-items: start; }
+    grid-template-areas: "timeline timeline" "table figures" "levels levels"; align-items: start; }
 }
 .savings-grid > * { min-width: 0; margin-bottom: 0; }
 .area-timeline { grid-area: timeline; }
 .area-table { grid-area: table; }
 .area-figures { grid-area: figures; }
+.area-levels { grid-area: levels; }
 .figures { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 12px 18px; margin: 0; }
 .figures dt { color: var(--muted-foreground); font-size: .76rem; }
 .open-line { margin: 10px 0 0; }
