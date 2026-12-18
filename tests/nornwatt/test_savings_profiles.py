@@ -348,6 +348,46 @@ async def test_create_and_delete_a_profile(tmp_path) -> None:
         await app._storage.stop()
 
 
+async def test_a_profile_with_a_battery_option_is_described_with_its_timer(tmp_path) -> None:
+    import httpx
+
+    from nornwatt.core.savings import BASELINE_VERSION
+
+    app = await _app(tmp_path)
+    try:
+        await app._setup_profiles()
+        app._profile_trackers[1].state.baseline = BASELINE_VERSION
+        transport = httpx.ASGITransport(app=app._build_api(), client=("127.0.0.1", 1))
+        async with httpx.AsyncClient(transport=transport, base_url="http://ea") as c:
+            listed = (await c.get("/api/savings/profiles")).json()
+            battery = next(d for d in listed["devices"] if d["kind"] == "battery")
+            assert battery["default"] == {"mode": "present"}
+            assert "night_charge" in battery["fields"]["mode"]["choices"]
+            assert battery["fields"]["mode"]["choice_help"]["night_charge"]
+            bad = await c.post("/api/savings/profiles", json={
+                "name": "Night", "entity_id": "night", "settings": {
+                    "batteries": {"bat": {"mode": "night_charge", "charge_start": "02:00",
+                                          "charge_end": "02:00"}}}})
+            assert bad.status_code == 400
+            assert "must not start and end at the same time" in bad.json()["detail"]
+            made = (await c.post("/api/savings/profiles", json={
+                "name": "Night", "entity_id": "night", "settings": {
+                    "batteries": {"bat": {"mode": "night_charge", "charge_start": "02:00",
+                                          "charge_end": "05:00", "level": 60}}}})).json()
+            bat = next(d for d in made["devices"] if d["device_id"] == "bat")
+            assert bat["setting"] == "night_charge"
+            assert bat["options"] == {"mode": "night_charge", "charge_start": "02:00",
+                                      "charge_end": "05:00", "level": 60.0}
+            # Its meter as configured, then its timer.
+            assert bat["text"].startswith("stores the PV surplus and covers the load at the")
+            assert bat["text"].endswith(
+                "; from 02:00 to 05:00 it charges from the grid up to 60 % and does not discharge")
+            tracker = app._profile_trackers[made["id"]]
+            assert set(tracker.house.grid_charge) == {"bat"}
+    finally:
+        await app._storage.stop()
+
+
 async def test_a_baseline_change_recomputes_every_profile_one_per_tick(tmp_path) -> None:
     from nornwatt.core.savings import BASELINE_VERSION
 

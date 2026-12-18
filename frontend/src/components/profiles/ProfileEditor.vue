@@ -1,13 +1,19 @@
 <script setup lang="ts">
-import type { SavingsProfile } from '../../lib/savingsProfile'
+import type { OptionSpec, ProfileOptionDevice, SavingsProfile } from '../../lib/savingsProfile'
 import { computed, reactive, ref } from 'vue'
 import { createSavingsProfile, deleteSavingsProfile } from '../../api.js'
+import { applies } from '../../config/fields/when.js'
 import { useSavingsProfiles } from '../../lib/savingsProfile'
 
 // Creating and deleting comparison profiles.  A profile cannot be changed
 // once saved (its figures would no longer mean what they meant): "changing"
 // one saves a copy as a new profile, and the old one keeps its history until
 // it is deleted.  Built-in levels follow the devices and cannot be deleted.
+//
+// What each device can do in a profile comes from the server as config UI
+// field specs (the first field is the choice); they are shown with the config
+// UI's form, so help, defaults and fields that belong to one option work as
+// in the settings.
 const { list, chosen, choose, reload } = useSavingsProfiles()
 
 const users = computed(() => list.value?.profiles.filter(p => p.kind === 'user') ?? [])
@@ -23,13 +29,58 @@ const form = reactive({
   name: '',
   entity_id: '',
   entityTouched: false,
-  pv: true,
-  batteries: {} as Record<string, boolean>,
-  chargers: {} as Record<string, { baseline: string, start: string }>,
+  options: {} as Record<string, Record<string, unknown>>,
 })
 const devices = computed(() => list.value?.devices ?? [])
-const hasPv = computed(() => devices.value.some(d => d.kind === 'pv'))
-const behaviours = computed(() => list.value?.charger_behaviours ?? [])
+const pvDevice = computed(() => devices.value.find(d => d.kind === 'pv'))
+const pvThere = computed(() => !pvDevice.value || form.options[pvDevice.value.device_id]?.mode !== 'absent')
+
+const choiceKey = (d: ProfileOptionDevice) => Object.keys(d.fields)[0]
+const choiceOf = (d: ProfileOptionDevice) => String(form.options[d.device_id]?.[choiceKey(d)] ?? d.fields[choiceKey(d)].default)
+
+/** Choices the device cannot take in this profile, with the reason. */
+function disabledOf(d: ProfileOptionDevice): Record<string, string> {
+  if (!d.needs_pv || pvThere.value) return {}
+  return Object.fromEntries(d.needs_pv.choices.map(c => [c, d.needs_pv!.reason]))
+}
+
+/** The device's fields as the form shows them: the choice with the help of
+ *  the option chosen and the choices it cannot take. */
+function specsOf(d: ProfileOptionDevice): Record<string, OptionSpec> {
+  const key = choiceKey(d)
+  const spec = d.fields[key]
+  const help = spec.choice_help?.[choiceOf(d)]
+  return {
+    ...d.fields,
+    [key]: { ...spec, choice_disabled: disabledOf(d),
+             description: [help, spec.description].filter(Boolean).join(' ') },
+  }
+}
+
+/** A device's values with the choice and every field of the option chosen
+ *  set (the form leaves defaults out; the times are shown as they apply). */
+function filled(d: ProfileOptionDevice, values: Record<string, unknown> | undefined): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...(values ?? {}) }
+  const key = choiceKey(d)
+  if (out[key] == null) out[key] = d.fields[key].default
+  for (const [name, spec] of Object.entries(d.fields)) {
+    if (!applies(spec, out, d.fields)) delete out[name]
+    else if (out[name] == null && spec.default != null) out[name] = spec.default
+  }
+  return out
+}
+
+function setOptions(d: ProfileOptionDevice, values: Record<string, unknown> | undefined) {
+  form.options[d.device_id] = filled(d, values)
+  if (d.kind === 'pv' && !pvThere.value) {
+    // Without PV a charger has no surplus to charge from: at once when plugged in.
+    for (const other of devices.value) {
+      if (other.needs_pv?.choices.includes(choiceOf(other))) {
+        form.options[other.device_id] = filled(other, { [choiceKey(other)]: 'plug_in' })
+      }
+    }
+  }
+}
 
 const slug = (name: string) => name.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40)
 function setName(name: string) {
@@ -37,36 +88,27 @@ function setName(name: string) {
   if (!form.entityTouched) form.entity_id = slug(name)
 }
 
-/** Start a new profile, empty (every device there, chargers at once) or as a copy of *from*. */
+/** Start a new profile, every device with its default, or as a copy of *from*
+ *  with every option and its fields. */
 function start(from: SavingsProfile | null = null) {
   error.value = null
   form.entityTouched = false
   setName(from ? `${from.name} (copy)` : '')
-  const of = (id: string) => from?.devices.find(d => d.device_id === id)
-  form.pv = from ? of(devices.value.find(d => d.kind === 'pv')?.device_id ?? '')?.setting !== 'absent' : true
-  form.batteries = Object.fromEntries(devices.value.filter(d => d.kind === 'battery')
-    .map(d => [d.device_id, of(d.device_id)?.setting !== 'absent']))
-  form.chargers = Object.fromEntries(devices.value.filter(d => d.kind === 'charger')
-    .map(d => [d.device_id, { baseline: of(d.device_id)?.setting ?? 'plug_in', start: of(d.device_id)?.start ?? '22:00' }]))
+  form.options = Object.fromEntries(devices.value.map((d) => {
+    const copied = from?.devices.find(x => x.device_id === d.device_id)?.options
+    return [d.device_id, filled(d, copied ?? d.default)]
+  }))
   open.value = true
-}
-
-// Without PV a charger has no surplus to charge from: at once when plugged in.
-function setPv(value: boolean) {
-  form.pv = value
-  if (!value) {
-    for (const c of Object.values(form.chargers)) {
-      if (behaviours.value.find(b => b.value === c.baseline)?.needs_pv) c.baseline = 'plug_in'
-    }
-  }
 }
 
 async function save() {
   busy.value = true
   error.value = null
   try {
-    const settings: Record<string, unknown> = { batteries: form.batteries, chargers: form.chargers }
-    if (hasPv.value) settings.pv = form.pv
+    const of = (kind: string) => Object.fromEntries(devices.value.filter(d => d.kind === kind)
+      .map(d => [d.device_id, form.options[d.device_id]]))
+    const settings: Record<string, unknown> = { batteries: of('battery'), chargers: of('charger'), devices: of('device') }
+    if (pvDevice.value) settings.pv = pvThere.value
     const made = await createSavingsProfile({ name: form.name, entity_id: form.entity_id, settings })
     await reload()
     choose(made.id)
@@ -151,24 +193,8 @@ async function remove(p: SavingsProfile) {
       <div class="profile-devices">
         <div v-for="d in devices" :key="d.device_id" class="profile-device" :data-testid="`profile-form-${d.device_id}`">
           <span class="cfg-name">{{ d.label }}</span>
-          <div v-if="d.kind === 'pv'" class="profile-choice">
-            <label><input type="radio" :checked="form.pv" @change="setPv(true)"> There</label>
-            <label><input type="radio" :checked="!form.pv" @change="setPv(false)"> Not there</label>
-          </div>
-          <div v-else-if="d.kind === 'battery'" class="profile-choice">
-            <label><input v-model="form.batteries[d.device_id]" type="radio" :value="true"> There</label>
-            <label><input v-model="form.batteries[d.device_id]" type="radio" :value="false"> Not there</label>
-          </div>
-          <div v-else-if="d.kind === 'charger'" class="profile-choice">
-            <select v-model="form.chargers[d.device_id].baseline" :aria-label="`${d.label}: without Nornwatt it charges`">
-              <option v-for="b in behaviours" :key="b.value" :value="b.value" :disabled="b.needs_pv && !form.pv">
-                {{ b.label }}{{ b.needs_pv && !form.pv ? ' (needs PV)' : '' }}
-              </option>
-            </select>
-            <input v-if="form.chargers[d.device_id].baseline === 'start_at'" v-model="form.chargers[d.device_id].start"
-                   type="time" :aria-label="`${d.label}: starts at`">
-          </div>
-          <span v-else class="panel-hint">A plain thermostat, always</span>
+          <SchemaForm :specs="specsOf(d)" :model-value="form.options[d.device_id]"
+                      :show-keys="false" :key-prefix="`${d.device_id}.`" @update:model-value="setOptions(d, $event)" />
         </div>
       </div>
 
@@ -191,8 +217,7 @@ async function remove(p: SavingsProfile) {
 .profile-devices { display: flex; flex-direction: column; margin-top: 12px; }
 .profile-device { display: grid; grid-template-columns: minmax(8em, 14em) minmax(0, 1fr); gap: 6px 14px; align-items: center;
   padding: 8px 0; border-top: 1px solid var(--border); }
-.profile-choice { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; font-size: .86rem; }
-.profile-choice select { max-width: 340px; }
-.profile-choice input[type="time"] { width: auto; }
+.profile-device { align-items: start; }
+.profile-device > .cfg-name { padding-top: 6px; }
 @media (max-width: 640px) { .profile-device { grid-template-columns: minmax(0, 1fr); } }
 </style>

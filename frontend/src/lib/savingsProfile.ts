@@ -11,8 +11,34 @@ export interface ProfileDevice {
   label: string
   setting: string
   start?: string | null
+  end?: string | null
+  level?: number | null
+  /** The option's values as the profile editor's form holds them. */
+  options?: Record<string, unknown>
   added?: boolean
   text?: string
+}
+
+/** A field of a device's options, in the config UI's spec form (server:
+ *  ``core/savings_profiles.options_json``); the first one is the choice. */
+export type OptionSpec = Record<string, any> & {
+  label?: string
+  choices?: string[]
+  choice_labels?: Record<string, string>
+  choice_help?: Record<string, string>
+  default?: unknown
+  when?: Record<string, unknown>
+}
+
+/** A device a new user profile can choose an option for. */
+export interface ProfileOptionDevice {
+  device_id: string
+  kind: ProfileDevice['kind']
+  label: string
+  fields: Record<string, OptionSpec>
+  default: Record<string, unknown>
+  /** Choices that need PV, not offered while the profile leaves it out. */
+  needs_pv?: { choices: string[], reason: string }
 }
 
 export interface SavingsProfile {
@@ -33,8 +59,7 @@ export interface ProfilesResponse {
   default: number
   max_user_profiles: number
   profiles: SavingsProfile[]
-  devices: { device_id: string, kind: ProfileDevice['kind'], label: string }[]
-  charger_behaviours: { value: string, label: string, needs_pv: boolean }[]
+  devices: ProfileOptionDevice[]
 }
 
 const KEY = 'nornwatt.savingsProfile'
