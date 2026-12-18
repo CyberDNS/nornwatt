@@ -26,6 +26,7 @@ from nornwatt.core.savings_profiles import (
     applicable_builtins,
     check_entity_id,
     check_settings,
+    display_name,
     from_charger_params,
     resolve,
     same_as_user,
@@ -126,7 +127,13 @@ def _builtin(key: str) -> Profile:
 def test_builtins_follow_the_devices() -> None:
     assert [b.key for b in applicable_builtins(SITE)] == [
         "without_pv_and_battery", "pv_only", "pv_battery",
-        "pv_battery_cars_pv_surplus", "pv_battery_cars_night"]
+        "pv_battery_cars_night", "pv_battery_cars_pv_surplus"]
+    assert [display_name(b, SITE) for b in applicable_builtins(SITE)] == [
+        "No PV/battery", "PV only", "PV + battery, cars charge at plug-in",
+        "PV + battery, cars on a night timer", "PV + battery, cars on a smart wallbox"]
+    # Without a charger the third level has no cars to name.
+    no_car = Site(pv="pv", batteries=["bat"])
+    assert [display_name(b, no_car) for b in applicable_builtins(no_car)][-1] == "PV + battery"
     # No battery: "PV + battery" is "PV only"; no charger: no charger levels.
     assert [b.key for b in applicable_builtins(Site(pv="pv"))] == [
         "without_pv_and_battery", "pv_only"]
@@ -268,6 +275,24 @@ async def test_the_uncontrolled_house_of_before_becomes_profile_one(tmp_path) ->
         # A second start adds nothing.
         await app._setup_profiles()
         assert len(await app._storage.load_savings_profiles()) == 4
+    finally:
+        await app._storage.stop()
+
+
+async def test_stored_builtins_show_the_names_of_the_code(tmp_path) -> None:
+    app = await _app(tmp_path)
+    try:
+        await app._setup_profiles()
+        before = {p.key: (p.id, p.entity_id) for p in app._profiles.values() if p.kind == BUILTIN}
+        await app._storage._db.execute(
+            "UPDATE savings_profiles SET name = 'Without PV and battery' WHERE key = 'without_pv_and_battery'")
+        await app._storage._db.execute(
+            "UPDATE savings_profiles SET name = 'PV + battery without Nornwatt' WHERE key = 'pv_battery'")
+        await app._storage._db.commit()
+        await app._setup_profiles()
+        builtins = [p for p in app._profiles.values() if p.kind == BUILTIN]
+        assert [p.name for p in builtins] == ["No PV/battery", "PV only", "PV + battery"]
+        assert {p.key: (p.id, p.entity_id) for p in builtins} == before
     finally:
         await app._storage.stop()
 
