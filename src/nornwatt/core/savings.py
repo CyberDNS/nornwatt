@@ -78,8 +78,21 @@ it too; both are matched as usual, so the saving of charging ahead is booked
 when the uncontrolled car pays its later price.  Until then it is neutral.
 A session without a plan (or a guest) leaves it where it is.
 
+The other way round works the same: a profile that charges early (at the
+plug-in, on a timer) can hold energy the real car never bought, when the
+goal is lowered or dropped after it charged (it cannot un-charge) or the
+real car reaches its target with fewer kWh than first estimated.  That
+head start stays with the car too (``SavingsState.ev_unc_carry``): past a
+deadline in the session (it counts toward the next target), and at unplug.
+In the car's next session with a plan the uncontrolled car starts with it
+and charges that much less; it is booked when the real car buys the
+matching kWh.  A car carries in one direction only: what both carry is
+matched and booked at once.
+
 The energy the real car is ahead can never exceed what its battery holds
-(``set_ev_goal``'s *held_kwh*): a larger figure is cut back, oldest first.
+(``set_ev_goal``'s *held_kwh*), nor the uncontrolled car's what the battery
+can still take above the real car's level (*room_kwh*): a larger figure is
+cut back, oldest first, and booked (what was paid for nothing).
 
 A car unplugged before its plan's deadline ends the session early.  The
 uncontrolled car is then recalculated backwards from the unplug moment: it
@@ -219,7 +232,8 @@ saved figure.
   nothing aside (charging books nothing): its result is booked when the
   energy is used.
 * **Cars**: the energy one car got that the other has not yet is held in the
-  session's queues and in what the car carries (``ev_carry``) at its cost;
+  session's queues and in what the car carries (``ev_carry``,
+  ``ev_unc_carry``) at its cost;
   that is its open money.  A matched pair is booked.
 * **Threshold devices**: the head start (the value difference as the energy
   the thermostat needs to catch up) is held at what the house that is ahead
@@ -314,7 +328,7 @@ STATE_VERSION = 3
 """3 = open money (``battery_open``, ``pending``, ``held_since``); a state of
 version 2 is taken over with none open yet (``SavingsState.from_dict``)."""
 
-BASELINE_VERSION = 14
+BASELINE_VERSION = 15
 """Version of what the uncontrolled house does.  Slots recorded with an older
 one are recomputed from the history where it reaches (``savings_rebuild``):
 1 = every device on its own logic, baseline per device (#170);
@@ -351,7 +365,10 @@ one are recomputed from the history where it reaches (``savings_rebuild``):
 14 = neutral holding: a saving is booked only when it is realized, what one
     house paid ahead of the other is open money until its counterpart is
     used or bought (or the held energy loses its use), and no plan value
-    enters the saved figure."""
+    enters the saved figure;
+15 = what the uncontrolled car charged beyond the real one stays with the
+    car (past a deadline and the unplug) until the real car buys it, instead
+    of being booked as a saving when the session ends."""
 
 # Live samples further apart than this are not bridged: the time in between
 # is left out of both houses instead of being priced with a stale reading.
@@ -541,7 +558,8 @@ class EvSession:
     """``deadline`` (charge plan: as late as possible), ``pv_only`` or
     ``follow`` (no plan: charge like the real car)."""
     need_kwh: float = 0.0
-    """Total wall energy the uncontrolled car charges this session."""
+    """What the uncontrolled car's count (``unc_kwh``) must reach by the
+    deadline; it charges nothing while it is at or above it."""
     deadline: str | None = None
     """ISO time by which ``need_kwh`` must be in (``deadline`` mode)."""
     real_kwh: float = 0.0
@@ -559,6 +577,9 @@ class EvSession:
     carry_kwh: float = 0.0
     """Energy the real car held beyond the uncontrolled one when the session
     got its plan, put in front of ``real_queue`` (see the module docstring)."""
+    unc_carry_kwh: float = 0.0
+    """The same for the uncontrolled car: energy it held beyond the real one
+    when the session got its plan, put in front of ``unc_queue``."""
     deadline_passed: bool = False
     """A deadline of this session has come with the car still plugged in:
     leaving is then a normal departure, not an early unplug."""
@@ -755,6 +776,10 @@ class SavingsState:
     ev_carry: dict[str, list[list[float]]] = field(default_factory=dict)
     """Per car: ``[kWh, €]`` the real car charged beyond the uncontrolled one
     in past sessions and that is not matched yet (FIFO)."""
+    ev_unc_carry: dict[str, list[list[float]]] = field(default_factory=dict)
+    """Per car: ``[kWh, €]`` the uncontrolled car charged beyond the real one
+    in past sessions and that is not matched yet (FIFO, € what the
+    uncontrolled car paid).  A car carries in one direction at a time."""
     battery_open: dict[str, list[list[float]]] = field(default_factory=dict)
     """Per battery group (``BATTERIES``): ``[kWh, €]`` set aside while the
     held energy moved away from zero, oldest first (FIFO); € real minus
@@ -791,6 +816,8 @@ class SavingsState:
             repaired=int(data.get("repaired") or 0),
             rebuilt=data.get("rebuilt"),
             ev_carry={k: [list(q) for q in v] for k, v in (data.get("ev_carry") or {}).items()},
+            ev_unc_carry={k: [list(q) for q in v]
+                          for k, v in (data.get("ev_unc_carry") or {}).items()},
             battery_open={k: [list(q) for q in v] for k, v in (data.get("battery_open") or {}).items()},
             battery_usable={k: list(v) for k, v in (data.get("battery_usable") or {}).items()},
             pending={k: list(v) for k, v in (data.get("pending") or {}).items()},
@@ -1196,14 +1223,16 @@ class SavingsTracker:
         if twin._slot is not None and twin._slot.hours > 0:
             slots.append(twin._slot)
         ahead: dict[str, list[float]] = {}
-        queues = [(ev.vehicle_id, ev.real_queue) for ev in twin.state.evs.values()]
-        queues += list(twin.state.ev_carry.items())
-        for vehicle_id, queue in queues:
+        queues = [(ev.vehicle_id, ev.real_queue, 1.0) for ev in twin.state.evs.values()]
+        queues += [(ev.vehicle_id, ev.unc_queue, -1.0) for ev in twin.state.evs.values()]
+        queues += [(v, q, 1.0) for v, q in twin.state.ev_carry.items()]
+        queues += [(v, q, -1.0) for v, q in twin.state.ev_unc_carry.items()]
+        for vehicle_id, queue, sign in queues:
             if vehicle_id is None:
                 continue
             acc = ahead.setdefault(vehicle_id, [0.0, 0.0])
-            acc[0] += sum(q[0] for q in queue)
-            acc[1] += sum(q[1] for q in queue)
+            acc[0] += sign * sum(q[0] for q in queue)
+            acc[1] += sign * sum(q[1] for q in queue)
         self.forecast_ev_ahead = {k: (v[0], v[1]) for k, v in ahead.items() if v[0] > 1e-6}
         return slots
 
@@ -1229,6 +1258,7 @@ class SavingsTracker:
         pv_only: bool = False,
         vehicle_id: str | None = None,
         held_kwh: float | None = None,
+        room_kwh: float | None = None,
     ) -> None:
         """Tell the uncontrolled car what the real car's charge plan asks for.
 
@@ -1242,8 +1272,12 @@ class SavingsTracker:
         got beyond the uncontrolled one in earlier sessions into this one.
         *held_kwh* (wall energy of the car's charge level) bounds what the
         real car can be ahead of the uncontrolled one: more than that has
-        lost its use and is booked as a loss, oldest first.  A deadline that has
-        passed when a new goal comes marks the session (``deadline_passed``).
+        lost its use and is booked as a loss, oldest first.  *room_kwh* (wall
+        energy from the car's charge level up to full) bounds the same for
+        the uncontrolled car: what it holds beyond the real car beyond that
+        has lost its use and is booked (what it paid for nothing).  A deadline
+        that has passed when a new goal comes marks the session
+        (``deadline_passed``).
         """
         ev = self.state.evs.setdefault(device_id, EvSession())
         if vehicle_id is not None and ev.vehicle_id is None:
@@ -1258,12 +1292,31 @@ class SavingsTracker:
         else:
             ev.mode = "deadline"
             ev.deadline = deadline.astimezone(timezone.utc).isoformat()
+            before = ev.matched_kwh
             carry = self.state.ev_carry.pop(ev.vehicle_id, None) if ev.vehicle_id else None
             if carry:
                 kwh = sum(q[0] for q in carry)
                 ev.real_queue[:0] = carry
                 ev.real_kwh += kwh
                 ev.carry_kwh += kwh
+            carry = self.state.ev_unc_carry.pop(ev.vehicle_id, None) if ev.vehicle_id else None
+            if carry:
+                kwh = sum(q[0] for q in carry)
+                ev.unc_queue[:0] = carry
+                ev.unc_kwh += kwh
+                ev.unc_carry_kwh += kwh
+            matched = ev.matched_kwh - before
+            if matched > 1e-12:
+                # What one car carried in meets what the other got this session.
+                r = _release(ev.real_queue, matched)
+                self._book(device_id, r, _release(ev.unc_queue, matched), car=True)
+            behind = ev.unc_kwh - ev.real_kwh
+            if room_kwh is not None and behind > max(0.0, room_kwh) + 1e-9:
+                excess = min(behind - max(0.0, room_kwh), sum(q[0] for q in ev.unc_queue))
+                # More than the car could take: the uncontrolled car paid for nothing.
+                self._book(device_id, 0.0, _release(ev.unc_queue, excess), car=True)
+                ev.unc_kwh -= excess
+                ev.unc_carry_kwh = max(0.0, ev.unc_carry_kwh - excess)
             ahead = ev.real_kwh - ev.unc_kwh
             if held_kwh is not None and ahead > max(0.0, held_kwh) + 1e-9:
                 excess = min(ahead - max(0.0, held_kwh), sum(q[0] for q in ev.real_queue))
@@ -1271,7 +1324,9 @@ class SavingsTracker:
                 self._book(device_id, _release(ev.real_queue, excess), 0.0, car=True)
                 ev.real_kwh -= excess
                 ev.carry_kwh = max(0.0, ev.carry_kwh - excess)
-            ev.need_kwh = max(ev.unc_kwh, ev.real_kwh + remaining_kwh)
+            # From the real car's count, not the uncontrolled one's: what that
+            # car holds beyond it (also after a restart level) counts toward it.
+            ev.need_kwh = max(0.0, ev.real_kwh + remaining_kwh)
 
     # -- live data ----------------------------------------------------------
 
@@ -1334,10 +1389,11 @@ class SavingsTracker:
             acc = cars.setdefault(key, [0.0, 0.0, ev.vehicle_id, charger_id])
             acc[0] += sum(q[0] for q in ev.real_queue) - sum(q[0] for q in ev.unc_queue)
             acc[1] += sum(q[1] for q in ev.real_queue) - sum(q[1] for q in ev.unc_queue)
-        for vehicle_id, queue in self.state.ev_carry.items():
-            acc = cars.setdefault(vehicle_id, [0.0, 0.0, vehicle_id, None])
-            acc[0] += sum(q[0] for q in queue)
-            acc[1] += sum(q[1] for q in queue)
+        for carries, sign in ((self.state.ev_carry, 1.0), (self.state.ev_unc_carry, -1.0)):
+            for vehicle_id, queue in carries.items():
+                acc = cars.setdefault(vehicle_id, [0.0, 0.0, vehicle_id, None])
+                acc[0] += sign * sum(q[0] for q in queue)
+                acc[1] += sign * sum(q[1] for q in queue)
         for key, (kwh, cost, vehicle_id, charger_id) in cars.items():
             if abs(kwh) < 1e-6 and abs(cost) < 1e-6:
                 continue
@@ -1395,6 +1451,8 @@ class SavingsTracker:
             total += sum(q[1] for q in ev.real_queue) - sum(q[1] for q in ev.unc_queue)
         for queue in self.state.ev_carry.values():
             total += sum(q[1] for q in queue)
+        for queue in self.state.ev_unc_carry.values():
+            total -= sum(q[1] for q in queue)
         for sim in self.state.devices.values():
             total += sum(q[1] for q in sim.real_queue) - sum(q[1] for q in sim.unc_queue)
             total += sim.pending_eur[0] - sim.pending_eur[1]
@@ -1877,24 +1935,41 @@ class SavingsTracker:
             self._keep_carry(device_id, session, settled)
 
     def _keep_carry(self, device_id: str, ev: EvSession, settled_kwh: float) -> None:
-        """At unplug: what the real car got beyond the uncontrolled one stays
-        with the car (after *settled_kwh* the early-unplug recalculation
-        matched); whatever else is left is booked (``_drop_session_queues``)."""
+        """At unplug: what one car got beyond the other stays with the car
+        (after *settled_kwh* the early-unplug recalculation matched), the
+        real car's in ``ev_carry``, the uncontrolled car's in
+        ``ev_unc_carry``; whatever else is left is booked
+        (``_drop_session_queues``)."""
         if settled_kwh > 0:
             _release(ev.real_queue, settled_kwh)
-        kwh = sum(q[0] for q in ev.real_queue)
-        if ev.vehicle_id is not None and kwh > 0.01:
-            # One entry per session: the kWh at their average cost.
-            self.state.ev_carry.setdefault(ev.vehicle_id, []).append(
-                [kwh, sum(q[1] for q in ev.real_queue)])
-            ev.real_queue.clear()
+        if ev.vehicle_id is not None:
+            for queue, carries in ((ev.real_queue, self.state.ev_carry),
+                                   (ev.unc_queue, self.state.ev_unc_carry)):
+                kwh = sum(q[0] for q in queue)
+                if kwh > 0.01:
+                    # One entry per session: the kWh at their average cost.
+                    carries.setdefault(ev.vehicle_id, []).append([kwh, sum(q[1] for q in queue)])
+                    queue.clear()
+            self._match_carries(device_id, ev.vehicle_id)
         self._drop_session_queues(device_id, ev)
+
+    def _match_carries(self, device_id: str, vehicle_id: str) -> None:
+        """A car carries in one direction only: what the real car and the
+        uncontrolled one both carry is a matched pair, booked now."""
+        real = self.state.ev_carry.get(vehicle_id)
+        unc = self.state.ev_unc_carry.get(vehicle_id)
+        if not real or not unc:
+            return
+        kwh = min(sum(q[0] for q in real), sum(q[0] for q in unc))
+        self._book(device_id, _release(real, kwh), _release(unc, kwh), car=True)
+        for carries in (self.state.ev_carry, self.state.ev_unc_carry):
+            if not carries.get(vehicle_id) or sum(q[0] for q in carries[vehicle_id]) <= 1e-9:
+                carries.pop(vehicle_id, None)
 
     def _drop_session_queues(self, device_id: str, ev: EvSession) -> None:
         """What a session's queues still hold has lost its counterpart (a
-        guest's energy ahead, what the uncontrolled car charged that the real
-        one never did, a restart level with reality): its open money is
-        booked now (with neutral holding)."""
+        guest's energy ahead in either car, a restart level with reality):
+        its open money is booked now (with neutral holding)."""
         real_eur, unc_eur = sum(q[1] for q in ev.real_queue), sum(q[1] for q in ev.unc_queue)
         ev.real_queue.clear()
         ev.unc_queue.clear()
@@ -2081,8 +2156,8 @@ class SavingsTracker:
                 return
             # Without a plan it charges like the real car this session; what
             # the real car got beyond it before stays with the car.
-            need = ev.need_kwh if ev.mode == "deadline" else ev.real_kwh - ev.carry_kwh + max(
-                0.0, live.power_kw * hours
+            need = ev.need_kwh if ev.mode == "deadline" else (
+                ev.real_kwh - ev.carry_kwh + ev.unc_carry_kwh + max(0.0, live.power_kw * hours)
             )
             missing = max(0.0, need - ev.unc_kwh)
             cap = live.max_kw * hours
@@ -2379,6 +2454,7 @@ class SavingsTracker:
                 self.state.last_resync[device_id] = sample.timestamp.isoformat()
         for device_id, ev in self.state.evs.items():
             ev.unc_kwh = ev.real_kwh
+            ev.carry_kwh = ev.unc_carry_kwh = 0.0
             self._drop_session_queues(device_id, ev)
         self._resync_devices(sample)
 
