@@ -173,6 +173,7 @@ from ..core.savings import (
     BASELINE_VERSION,
     BATTERIES,
     KINDS,
+    PROFILE_REPAIR,
     DeviceLive,
     EvLive,
     LiveSample,
@@ -1301,6 +1302,8 @@ class Application:
         """
         # 1 — Config
         self._cfg = cfg
+        # Until step 2 has found the PV, no comparison profile may be resolved.
+        self._profile_devices_known = False
         log_level = str(os.environ.get("LOG_LEVEL") or self._cfg.logging.get("level", "INFO")).upper()
         logging.getLogger().setLevel(log_level)
         # httpx logs one INFO line per HTTP request (every device poll) —
@@ -1353,6 +1356,14 @@ class Application:
         ctx.storage = self._storage
         self._registry, self._tariffs, self._topology = build(self._cfg, ctx=ctx)
         _log.info("Loaded %d devices, %d tariffs", len(self._registry), len(self._tariffs))
+        # The measured PV, known from here on: comparison profiles (step 7b')
+        # are resolved against it, and without it every profile would look
+        # like one of an installation without PV.
+        self._pv_device_id: str | None = next(
+            (d.device_id for d in self._registry.by_category(DeviceCategory.PV)),
+            None,
+        )
+        self._profile_devices_known = True
 
         # 3 — Forecast providers (top-level + per-device, same ctx)
         # Per-device providers are kept by device id as well, so other code
@@ -1596,10 +1607,6 @@ class Application:
             else next((t for t in self._tariffs.values() if direction_of(t) == IMPORT), None)
         )
         self._grid_meter_id = self._topology.device_id if self._topology else None
-        self._pv_device_id: str | None = next(
-            (d.device_id for d in self._registry.by_category(DeviceCategory.PV)),
-            None,
-        )
         self._pv_opportunity_price = 0.0  # refreshed on first planning cycle
         if not hasattr(self, "_price_history"):
             self._price_history = PriceCurveHistory()
@@ -4150,6 +4157,7 @@ class Application:
                     **tracker.state.ev_unc_carry,
                 }
             tracker.state.baseline = BASELINE_VERSION
+            tracker.state.repaired = PROFILE_REPAIR   # recomputed over the whole window
             tracker.state.rebuilt = {
                 "from": slots[0].start.isoformat(),
                 "to": (slots[-1].start + timedelta(minutes=step)).isoformat(),
@@ -4860,7 +4868,13 @@ class Application:
     # -- comparison profiles (core/savings_profiles) -------------------------
 
     def _profile_site(self) -> Site:
-        """The devices comparison profiles are resolved against."""
+        """The devices comparison profiles are resolved against.
+
+        Raises RuntimeError while a start-up has not found the PV yet: an
+        unknown PV must not read as "this installation has no PV" (it would
+        drop the levels that need PV and give the house without PV a PV)."""
+        if self.__dict__.get("_profile_devices_known") is False:
+            raise RuntimeError("comparison profiles resolved before the devices are known")
         specs = getattr(getattr(self, "_cfg", None), "devices", {}) or {}
         thresholds = getattr(self, "_threshold_constraints", []) or []
         chargers = getattr(getattr(self, "_fleet", None), "chargers", {}) or {}
@@ -4993,14 +5007,49 @@ class Application:
         builtins = sorted((Profile(**{**r, "name": display_name(specs[r["key"]], site)})
                            for r in rows if r["kind"] == BUILTIN and r["key"] in order),
                           key=lambda p: order[p.key or ""])
+        for r in rows:
+            if r["kind"] == BUILTIN and r["key"] not in order:
+                _log.warning(
+                    "Savings: built-in comparison profile %r (id %d) is stored but not recorded: "
+                    "on these devices it is the same house as a level before it",
+                    r["name"], r["id"])
         users = [Profile(**r) for r in rows if r["kind"] == USER]
         self._profiles = {p.id: p for p in [*users, *builtins]}
         self._profile_trackers = {}
         self._savings = None  # type: ignore[assignment]
+        repair = []
         for profile in self._profiles.values():
-            self._profile_trackers[profile.id] = self._new_tracker(
-                profile, await self._load_savings_state(profile.id))
+            state = await self._load_savings_state(profile.id)
+            tracker = self._new_tracker(profile, state)
+            if tracker.state.repaired < PROFILE_REPAIR:
+                # Recomputed once from the history, with the next ticks (a
+                # tracker without a state is filled from it anyway).
+                tracker.state.baseline = 0
+                tracker.state.repaired = PROFILE_REPAIR
+                if state is not None:
+                    repair.append(profile.name)
+            self._profile_trackers[profile.id] = tracker
+        if repair:
+            _log.info("Savings: the recorded slots of %s are recomputed once from the history",
+                      ", ".join(repr(n) for n in repair))
         self._savings = self._profile_trackers[self._primary_profile()]
+        self._check_profile_houses()
+
+    def _check_profile_houses(self) -> None:
+        """Log a warning for every profile whose tracker runs another house
+        than the one the listing resolves for it."""
+        site = self._profile_site()
+        for pid, tracker in self._trackers().items():
+            profile = self._profile(pid)
+            if profile is None:
+                continue
+            resolved = resolve(profile, site)
+            if tracker.house != resolved.house or tracker._chargers != resolved.chargers:
+                _log.warning(
+                    "Savings: comparison profile %r is recorded with another house than it "
+                    "is listed with (recorded: %s, %s; listed: %s, %s)",
+                    profile.name, tracker.house, tracker._chargers,
+                    resolved.house, resolved.chargers)
 
     async def _since(self, pid: int) -> datetime | None:
         """Start of the first slot recorded for profile *pid*."""
@@ -5089,9 +5138,12 @@ class Application:
         self._profiles[pid] = profile
         # Its state starts at baseline 0: the next tick fills it from the
         # history (``_rebuild_savings``).
-        self._profile_trackers[pid] = self._new_tracker(profile, None)
+        tracker = self._new_tracker(profile, None)
+        tracker.state.repaired = PROFILE_REPAIR   # made after the repairs: none to do
+        self._profile_trackers[pid] = tracker
         self._savings = self._profile_trackers[self._primary_profile()]
         _log.info("Savings: user profile %d %r created", pid, name)
+        self._check_profile_houses()
         await self._publish_savings_profiles()
         return next(p for p in (await self._profiles_json())["profiles"] if p["id"] == pid)
 

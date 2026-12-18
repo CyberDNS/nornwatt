@@ -3,6 +3,7 @@ charger behaviours (core/savings_profiles, core/savings UncontrolledHouse)."""
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -414,5 +415,145 @@ async def test_a_baseline_change_recomputes_every_profile_one_per_tick(tmp_path)
         for _ in range(len(app._profile_trackers) + 1):
             await app._track_savings(T0, IMPORT, {})
         assert rebuilt == list(app._profile_trackers)
+    finally:
+        await app._storage.stop()
+
+
+# ── Start-up: profiles are resolved against the complete device list ─────────
+
+STARTUP_CONFIG = """\
+backends:
+  ocpp:
+    port: {ocpp_port}
+tariffs:
+  grid:
+    type: flat_rate
+    import_price_eur_per_kwh: 0.30
+    default: true
+devices:
+  - id: grid_meter
+    category: meter
+    type: tasmota
+    host: 127.0.0.1:9
+    profile: iskra_mt175
+  - id: roof
+    category: pv
+    type: tasmota
+    host: 127.0.0.1:9
+    profile: iskra_mt175
+    metered_by: grid_meter
+  - id: home_battery
+    category: battery
+    type: modbus
+    profile: sma_sunny_boy_storage
+    host: 127.0.0.1:9
+    metered_by: grid_meter
+    params:
+      capacity_kwh: 7.4
+      max_charge_kw: 3.0
+      max_discharge_kw: 3.0
+  - id: wallbox
+    category: charger
+    type: ocpp
+    charge_point_id: garage
+    connector_id: 1
+    phases: 3
+"""
+
+ALL_BUILTINS = ["without_pv_and_battery", "pv_only", "pv_battery",
+                "pv_battery_cars_night", "pv_battery_cars_pv_surplus"]
+
+
+def _free_port() -> int:
+    import socket
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+async def test_startup_records_every_builtin_against_the_known_pv(tmp_path, monkeypatch) -> None:
+    from nornwatt.server import Application
+
+    config = tmp_path / "config.yaml"
+    config.write_text(STARTUP_CONFIG.format(ocpp_port=_free_port()))
+    monkeypatch.setenv("NORNWATT_PORT", str(_free_port()))
+    monkeypatch.setenv("NORNWATT_DRY_RUN", "1")
+    app = Application(config_path=config, db_path=tmp_path / "data" / "history.db")
+    # Bounded: a start that fails half-way must fail the test, not hang it.
+    try:
+        await asyncio.wait_for(app.start(), 10)
+        assert app._pv_device_id == "roof"
+        builtins = [p for p in app._profiles.values() if p.kind == BUILTIN]
+        assert [p.key for p in builtins] == ALL_BUILTINS
+        assert all(p.id in app._profile_trackers for p in builtins)
+        no_pv = app._profile_trackers[builtins[0].id]
+        assert no_pv.house.pv is False
+        assert no_pv.house.absent == frozenset({"home_battery"})
+        assert app._profile_trackers[builtins[1].id].house.pv is True
+        # The listing too; the plug-in level is recorded but not listed here:
+        # user profile 1 (the wallbox's own setting) is the same house.
+        listed = [p["key"] for p in (await app._profiles_json())["profiles"] if p["kind"] == BUILTIN]
+        assert listed == [k for k in ALL_BUILTINS if k != "pv_battery"]
+    finally:
+        await asyncio.wait_for(app.stop(), 10)
+
+
+async def test_profiles_are_not_resolved_before_the_pv_is_known(tmp_path) -> None:
+    app = await _app(tmp_path)
+    try:
+        app._profile_devices_known = False   # a start-up before step 2 found the PV
+        with pytest.raises(RuntimeError, match="before the devices are known"):
+            await app._setup_profiles()
+        app._profile_devices_known = True
+        await app._setup_profiles()
+    finally:
+        await app._storage.stop()
+
+
+async def test_an_upgrade_recomputes_every_profile_once(tmp_path, caplog) -> None:
+    from nornwatt.core.savings import BASELINE_VERSION, PROFILE_REPAIR, SavingsState
+
+    app = await _app(tmp_path)
+    try:
+        await app._setup_profiles()
+        ids = list(app._profiles)
+        # The state of before: recorded and up to date, never repaired.
+        for pid in ids:
+            await app._storage.save_savings_state(
+                SavingsState(baseline=BASELINE_VERSION).to_dict(), profile=pid)
+        # A start that saw no PV dropped "PV only" from the listing; its row stays.
+        app._pv_device_id = None
+        with caplog.at_level("WARNING"):
+            await app._setup_profiles()
+        assert "is stored but not recorded" in caplog.text
+        assert len(await app._storage.load_savings_profiles()) == len(ids)
+
+        app._pv_device_id = "pv"
+        await app._setup_profiles()
+        assert list(app._profiles) == ids          # none dropped
+        assert all(t.state.baseline < BASELINE_VERSION and t.state.repaired == PROFILE_REPAIR
+                   for t in app._profile_trackers.values())
+        # Recomputed (here: nothing recorded to recompute), the state is saved.
+        now = datetime.now(UTC)
+        for pid in ids:
+            await app._rebuild_savings(now, pid)
+        await app._setup_profiles()
+        assert all(t.state.baseline == BASELINE_VERSION for t in app._profile_trackers.values())
+    finally:
+        await app._storage.stop()
+
+
+async def test_a_tracker_with_another_house_than_listed_is_logged(tmp_path, caplog) -> None:
+    app = await _app(tmp_path)
+    try:
+        await app._setup_profiles()
+        with caplog.at_level("WARNING"):
+            app._check_profile_houses()
+        assert "another house" not in caplog.text
+        app._pv_device_id = None
+        with caplog.at_level("WARNING"):
+            app._check_profile_houses()
+        assert "another house than it is listed with" in caplog.text
     finally:
         await app._storage.stop()
