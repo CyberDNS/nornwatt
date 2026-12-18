@@ -67,6 +67,8 @@ export const fetchSavingsDays = (days)   => call(`/api/savings?days=${days}${_pr
 /** @param {number} days @param {string[] | null} [groups] */
 export const fetchSavingsTimeline = (days, groups = null) =>
   call(`/api/savings/timeline?days=${days}${groups ? `&groups=${encodeURIComponent(groups.join(','))}` : ''}${_profile()}`)
+// What each built-in level brought (independent of the profile shown).
+export const fetchSavingsLevels = (days) => call(`/api/savings/levels?days=${days}`)
 // The comparison profiles; creating one, deleting one (a user profile).
 export const fetchSavingsProfiles = () => call('/api/savings/profiles')
 export const createSavingsProfile = (body) => call('/api/savings/profiles', _json('POST', body))

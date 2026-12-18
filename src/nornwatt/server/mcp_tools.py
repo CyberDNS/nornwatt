@@ -206,6 +206,22 @@ def build_mcp_server(api: FastAPI) -> MCPServer:
         return await get("/api/savings/profiles")
 
     @mcp.tool(annotations=_READ_ONLY)
+    async def get_savings_levels(days: int = 7) -> dict[str, Any]:
+        """What each built-in level brought over the last *days* local days
+        (today included, max 366): per step between neighbouring built-in
+        levels ('steps': PV, Battery, Night timer, Smart wallbox, Nornwatt;
+        'from' / 'to' the levels it spans, 'folded' levels left out on this
+        installation whose effect is in it) the settled saving of the level
+        below minus that of the level above, cumulated per point of 't'
+        ('step_minutes': per slot up to 7 days, per hour beyond). The steps
+        add up to 'total' (the saving against "No PV/battery"); a step can be
+        negative. 'open': money still open at the end per step, never in a
+        step. It starts at 'start', the later of the window's start and the
+        newest level's first slot; 'pending': levels being recomputed from the
+        history (no figures until done). User profiles are not part of it."""
+        return await get("/api/savings/levels", days=days)
+
+    @mcp.tool(annotations=_READ_ONLY)
     async def get_history(
         start: str | None = None,
         end: str | None = None,

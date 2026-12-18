@@ -45,7 +45,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from .device_model import ParamSpec
@@ -61,6 +61,7 @@ from .savings import (
     ChargerBaseline,
     UncontrolledHouse,
     Window,
+    saved_series,
 )
 
 BUILTIN = "builtin"
@@ -499,23 +500,33 @@ def resolve(profile: Profile, site: Site) -> Resolved:
     )
 
 
+def _levels(site: Site) -> list[tuple[BuiltinSpec, str]]:
+    """Every built-in on *site* with why it is or is not a level of its own:
+    ``level``, ``same`` (the same house as one before it) or ``folded``
+    (another house, left out all the same: the charger levels without PV,
+    which have no PV surplus to take)."""
+    out: list[tuple[BuiltinSpec, str]] = []
+    seen: set[tuple] = set()
+    now = datetime.now().astimezone()
+    for spec in BUILTINS:
+        if spec.needs == "chargers" and (not site.chargers or site.pv is None):
+            out.append((spec, "folded" if site.chargers else "same"))
+            continue
+        key = resolve(Profile(0, spec.name, BUILTIN, spec.entity_id, now, key=spec.key), site).key()
+        if key in seen:
+            out.append((spec, "same"))
+            continue
+        seen.add(key)
+        out.append((spec, "level"))
+    return out
+
+
 def applicable_builtins(site: Site) -> list[BuiltinSpec]:
     """The built-ins that are a level of their own on *site*: in order, each
     one that is not the same house as one before it (no PV: "PV only" is the
     house without PV and battery; no battery: "PV + battery" is "PV only";
     no charger: the charger levels are "PV + battery")."""
-    out: list[BuiltinSpec] = []
-    seen: set[tuple] = set()
-    now = datetime.now().astimezone()
-    for spec in BUILTINS:
-        if spec.needs == "chargers" and (not site.chargers or site.pv is None):
-            continue
-        key = resolve(Profile(0, spec.name, BUILTIN, spec.entity_id, now, key=spec.key), site).key()
-        if key in seen:
-            continue
-        seen.add(key)
-        out.append(spec)
-    return out
+    return [spec for spec, why in _levels(site) if why == "level"]
 
 
 def same_as_user(profiles: Iterable[Profile], site: Site) -> dict[int, int]:
@@ -640,3 +651,174 @@ def device_text(entry: Mapping[str, Any]) -> str:
     if entry.get("added"):
         text += _ADDED
     return text
+
+
+# --- What each level brought -------------------------------------------------
+
+STEPS: dict[str, tuple[str, str]] = {
+    "pv_only": ("pv", "PV"),
+    "pv_battery": ("battery", "Battery"),
+    "pv_battery_cars_night": ("night_timer", "Night timer"),
+    "pv_battery_cars_pv_surplus": ("smart_wallbox", "Smart wallbox"),
+}
+"""The step up to each built-in level (by its key): id and name."""
+
+NORNWATT_STEP = ("nornwatt", "Nornwatt")
+"""The step from the highest built-in level to the real house."""
+
+REAL_HOUSE = "the real house with Nornwatt"
+
+
+@dataclass(frozen=True)
+class LevelStep:
+    """One step between neighbouring built-in levels on a site: from *lower*
+    up to *upper* (None: the real house).  The built-ins between them that
+    are not a level of their own there are in it: *same* (the same house as
+    *lower*, nothing of their own) and *folded* (another house, left out all
+    the same, so what they would bring is part of this step)."""
+
+    id: str
+    name: str
+    lower: BuiltinSpec
+    upper: BuiltinSpec | None
+    folded: tuple[BuiltinSpec, ...] = ()
+    same: tuple[BuiltinSpec, ...] = ()
+
+    @property
+    def label(self) -> str:
+        """The step's name, with the levels folded into it."""
+        if not self.folded:
+            return self.name
+        return f"{self.name} (incl. {', '.join(STEPS[s.key][1].lower() for s in self.folded)})"
+
+
+def level_steps(site: Site) -> list[LevelStep]:
+    """The steps between the built-in levels of *site*, from "No PV/battery"
+    up to the real house: one per level of its own above the first, and the
+    last one to the real house.  A built-in that is not a level of its own
+    there merges into the step up to the next level that is."""
+    steps: list[LevelStep] = []
+    lower: BuiltinSpec | None = None
+    folded: list[BuiltinSpec] = []
+    same: list[BuiltinSpec] = []
+    for spec, why in _levels(site):
+        if why != "level":
+            (folded if why == "folded" else same).append(spec)
+            continue
+        if lower is not None:
+            sid, name = STEPS[spec.key]
+            steps.append(LevelStep(sid, name, lower, spec, tuple(folded), tuple(same)))
+        lower, folded, same = spec, [], []
+    assert lower is not None, "the first built-in is always a level"
+    steps.append(LevelStep(*NORNWATT_STEP, lower, None, tuple(folded), tuple(same)))
+    return steps
+
+
+def level_figures(
+    site: Site,
+    rows: Mapping[str, Sequence[Mapping[str, Any]]],
+    since: Mapping[str, datetime | None],
+    start: datetime,
+    step_minutes: int = 15,
+    hourly: bool = False,
+    pending: Iterable[str] = (),
+) -> dict[str, Any]:
+    """What each level brought from *start* on: per step between neighbouring
+    built-in levels (``level_steps``) the settled saving of the level below
+    minus that of the level above, cumulated; the last step is the settled
+    saving of the highest level (what the real house saves on top of it).
+
+    The real cost cancels between two levels, so a step is the difference of
+    their uncontrolled houses' costs, and the steps add up exactly to the
+    settled saving against the first level ("No PV/battery"), the total.  A
+    step may be negative.  The money still open is the same difference of
+    what is open at the end of the window, never part of a step.
+
+    *rows*: per built-in key its savings slots, oldest first, from before
+    *start* on (``saved_series``); *since*: per key its first recorded slot.
+    The figures start at the latest of *start* and those (``start``), and
+    there are none while a level has no data or is *pending* (keys of levels
+    being recomputed from the history).  *hourly*: one point per local hour
+    (the timeline's step beyond 7 days) instead of one per slot::
+
+        {"window_start", "start", "since", "step_minutes",
+         "pending": [level names], "levels": [{"key", "name", "since"}],
+         "t": [ISO end of each step, the first one the start],
+         "steps": [{"id", "name", "label", "from", "to", "folded": [names],
+                    "same": [names], "saved": [€ since the start],
+                    "final": €, "open": € open at the end}],
+         "total": {"against", "saved": [€], "final": €, "open": €}}
+    """
+    steps = level_steps(site)
+    levels = [steps[0].lower, *(s.upper for s in steps if s.upper is not None)]
+    sinces = [since.get(spec.key) for spec in levels]
+    first = max(sinces) if levels and all(s is not None for s in sinces) else None
+    begin = max(start, first) if first is not None else start
+    waiting = [display_name(spec, site) for spec in levels if spec.key in set(pending)]
+    filled = first is not None and not waiting
+
+    step = timedelta(minutes=step_minutes)
+    cum: dict[str, dict[datetime, float]] = {}
+    open_end: dict[str, float] = {}
+    times: set[datetime] = set()
+    if filled:
+        for spec in levels:
+            series = saved_series(rows.get(spec.key, ()), begin, step_minutes)
+            cum[spec.key] = {p["start"]: p["saved"] for p in series["points"]}
+            open_end[spec.key] = series["open_end"]
+            times.update(cum[spec.key])
+    order = sorted(times)
+    # One point per slot any level has; a level carries its figure over a
+    # slot it lacks.  Hourly: the last slot of each local hour.
+    keep = list(range(len(order)))
+    if hourly:
+        last: dict[datetime, int] = {}
+        for i, t in enumerate(order):
+            last[t.astimezone().replace(minute=0, second=0, microsecond=0)] = i
+        keep = sorted(last.values())
+
+    def values(spec: BuiltinSpec | None) -> list[float]:
+        """The level's settled saving since the start at each point (the
+        real house: none against itself)."""
+        run, out = 0.0, []
+        for t in order:
+            run = cum[spec.key].get(t, run) if spec is not None else 0.0
+            out.append(run)
+        return [0.0] + [out[i] for i in keep]
+
+    by_key = {spec.key: values(spec) for spec in levels} if filled else {}
+    nothing = values(None) if filled else []
+
+    def name_of(spec: BuiltinSpec | None) -> str:
+        return display_name(spec, site) if spec is not None else REAL_HOUSE
+
+    out_steps = []
+    for s in steps:
+        lo = by_key.get(s.lower.key, [])
+        hi = by_key.get(s.upper.key, []) if s.upper is not None else nothing
+        saved = [round(a - b, 4) for a, b in zip(lo, hi, strict=True)]
+        upper_open = open_end.get(s.upper.key, 0.0) if s.upper is not None else 0.0
+        out_steps.append({
+            "id": s.id, "name": s.name, "label": s.label,
+            "from": name_of(s.lower), "to": name_of(s.upper),
+            "folded": [name_of(f) for f in s.folded], "same": [name_of(f) for f in s.same],
+            "saved": saved,
+            "final": saved[-1] if filled else None,
+            "open": round(open_end[s.lower.key] - upper_open, 4) if filled else None,
+        })
+    total = [round(v, 4) for v in by_key.get(levels[0].key, [])]
+    return {
+        "window_start": start.isoformat(),
+        "start": begin.isoformat(),
+        "since": first.isoformat() if first is not None else None,
+        "step_minutes": 60 if hourly else step_minutes,
+        "pending": waiting,
+        "levels": [{"key": spec.key, "name": name_of(spec),
+                    "since": s.isoformat() if s is not None else None}
+                   for spec, s in zip(levels, sinces, strict=True)],
+        "t": ([begin.isoformat()] + [(order[i] + step).isoformat() for i in keep]) if filled else [],
+        "steps": out_steps,
+        "total": {"against": name_of(levels[0]), "saved": total,
+                  "final": total[-1] if filled else None,
+                  "open": round(open_end[levels[0].key], 4) if filled else None},
+    }
