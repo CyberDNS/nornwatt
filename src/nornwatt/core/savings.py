@@ -243,6 +243,16 @@ nothing there (no wear, no open money), and what the real one saves is booked
 when its energy is used.  Each profile runs its own tracker on the same
 samples.
 
+A profile can also set timers that houses without an optimizer have
+(``UncontrolledHouse``): a battery that charges from the grid in a time
+window up to a level (night tariff) and does not discharge then, or one that
+discharges for the load only in a time window (peak hours); a charger that
+charges only in a window; a thermostat that may only run in allowed hours.
+A window is local time, may cross midnight and is judged at the middle of
+an interval (``Window.contains``).  The grid charge is priced like any
+charge (moved into the battery's ledger with its wear); the other batteries
+do not discharge for it.
+
 Planned saving
 --------------
 What the plan expects is the **planned saving**: ``SavingsTracker.forecast``
@@ -559,12 +569,36 @@ PV_CAR_FIRST = "pv_car_first"
 MIN_PV = "min_pv"
 START_AT = "start_at"
 LAST_MOMENT = "last_moment"
-CHARGER_BASELINES = (PLUG_IN, PV_SURPLUS, PV_CAR_FIRST, MIN_PV, START_AT, LAST_MOMENT)
+WINDOW = "window"
+CHARGER_BASELINES = (PLUG_IN, PV_SURPLUS, PV_CAR_FIRST, MIN_PV, START_AT, LAST_MOMENT, WINDOW)
 """Baseline behaviours of a charger (see the module docstring)."""
 
 START_AT_WINDOW = timedelta(hours=8)
 """``start_at``: a car plugged in up to this long after the start time starts
 at once (the timer's night is still running); later it waits for the next."""
+
+
+@dataclass(frozen=True)
+class Window:
+    """A daily time window in local time (the machine's, like the plan's
+    days), from *start_minute* up to *end_minute* (minutes of the day); it
+    crosses midnight when the end is before the start."""
+
+    start_minute: int
+    end_minute: int
+
+    def contains(self, moment: datetime) -> bool:
+        local = moment.astimezone()
+        minute = local.hour * 60 + local.minute + (local.second + local.microsecond / 1e6) / 60.0
+        if self.start_minute <= self.end_minute:
+            return self.start_minute <= minute < self.end_minute
+        return minute >= self.start_minute or minute < self.end_minute
+
+    def during(self, end: datetime, hours: float) -> bool:
+        """Whether the interval of *hours* that ends at *end* is in the
+        window: its middle is (a 5-minute bucket and an hourly plan step
+        alike)."""
+        return self.contains(end - timedelta(hours=hours / 2.0))
 
 
 @dataclass(frozen=True)
@@ -576,6 +610,14 @@ class ChargerBaseline:
     """``start_at``: minute of the local day charging starts."""
     min_kw: float = 0.0
     """``min_pv``: the charger's lowest charging power."""
+    end_minute: int = 6 * 60
+    """``window``: minute of the local day charging stops (from
+    *start_minute*; crosses midnight when it is earlier)."""
+
+    @property
+    def window(self) -> Window:
+        """``window``: the hours it charges in."""
+        return Window(self.start_minute, self.end_minute)
 
     def started(self, now: datetime, plugged_at: datetime | None) -> bool:
         """``start_at``: whether the start time has come for a car plugged in
@@ -659,10 +701,27 @@ class UncontrolledHouse:
     booked, in neither house), not a guess.
 
     *absent*: batteries the uncontrolled house does not have: no storage, no
-    wear and no open money for them; the real house keeps its ledgers."""
+    wear and no open money for them; the real house keeps its ledgers.
+
+    *grid_charge*: batteries on a night timer, each with its window and the
+    level (% of capacity, at most its maximum) it charges up to from the
+    grid in it, as fast as it takes; it does not discharge in the window.
+    Outside it, self-consumption as usual.
+
+    *discharge_window*: batteries that store PV surplus at any time but
+    cover the load only in their window (peak hours).
+
+    *device_hours*: threshold devices whose thermostat may run only in
+    these hours: outside them it stays off, past its threshold too.
+
+    The mappings are not part of the hash (a house is compared by
+    ``core/savings_profiles.Resolved.key``)."""
 
     pv: bool = True
     absent: frozenset[str] = frozenset()
+    grid_charge: Mapping[str, tuple[Window, float]] = field(default_factory=dict, hash=False)
+    discharge_window: Mapping[str, Window] = field(default_factory=dict, hash=False)
+    device_hours: Mapping[str, Window] = field(default_factory=dict, hash=False)
 
 
 @dataclass
@@ -2027,7 +2086,7 @@ class SavingsTracker:
                 elif profile == PLUG_IN or (
                     profile == START_AT and base.started(
                         end, datetime.fromisoformat(ev.plugged_at) if ev.plugged_at else None)
-                ):
+                ) or (profile == WINDOW and base.window.during(end, hours)):
                     pv = min(surplus, cap, missing)
                     grid = min(cap, missing) - pv
                 # Every profile: what is still missing, as late as possible.
@@ -2069,6 +2128,25 @@ class SavingsTracker:
                 surplus -= take
                 site_surplus = max(0.0, site_surplus - take)
 
+        # A battery on a night timer charges in its window as fast as it
+        # takes, from the grid what the surplus did not give, up to its level.
+        # The other batteries do not discharge for it (``from_grid`` is left
+        # out of the deficit below).
+        from_grid = 0.0
+        timed = set()
+        for device_id, (window, level_pct) in self.house.grid_charge.items():
+            if device_id not in led or device_id in mirrored or not window.during(end, hours):
+                continue
+            timed.add(device_id)
+            sc = self._batteries[device_id]
+            level = sc.capacity_kwh * min(level_pct, sc.max_soc_pct) / 100.0
+            to_level = sc.ac_for_stored_kwh(level - led[device_id].stored_kwh, hours)
+            take = min(max(0.0, to_level - charge.get(device_id, 0.0)),
+                       charge_headroom(device_id), room(device_id))
+            if take > 1e-12:
+                charge[device_id] = charge.get(device_id, 0.0) + take
+                from_grid += take
+
         # … then the other cars.
         for device_id, ev in self.state.evs.items():
             car(device_id, ev, pv_before_batteries=False)
@@ -2078,11 +2156,16 @@ class SavingsTracker:
         # separately billed loads still draw there.
         zone = (household + extra_load + sum(charge.values()) + sum(ev_kwh.values())
                 - mirrored_out)
-        deficit = max(0.0, zone)
+        deficit = max(0.0, zone - from_grid)
         behind = max(0.0, secondary_kwh - max(0.0, -zone))
         for device_id, sc in self._batteries.items():
             if device_id not in led or device_id in mirrored or charge.get(device_id, 0.0) > 0:
                 continue
+            if device_id in timed:
+                continue   # in its charging window: it does not discharge
+            peak = self.house.discharge_window.get(device_id)
+            if peak is not None and not peak.during(end, hours):
+                continue   # it covers the load only in its peak hours
             want = deficit + (behind if sc.own_meter == "grid_connection" else 0.0)
             if want <= 1e-12:
                 continue
@@ -2131,7 +2214,11 @@ class SavingsTracker:
         """Advance each uncontrolled thermostat by one interval; return the
         energy each device used (kWh)."""
         used: dict[str, float] = {}
+        simulate = self._devices
         if sample.uncontrolled_devices is not None:
+            # A replay: what each uncontrolled thermostat did is recorded.  A
+            # thermostat in allowed hours without a record of its own (the
+            # record is of another profile's thermostat) is simulated.
             for device_id, rec in sample.uncontrolled_devices.items():
                 if device_id not in self._devices:
                     continue
@@ -2139,8 +2226,9 @@ class SavingsTracker:
                 if rec.value is not None:
                     sim.value = rec.value
                 used[device_id] = max(0.0, rec.power_kw or 0.0) * hours
-            return used
-        for device_id, tc in self._devices.items():
+            simulate = {d: tc for d, tc in self._devices.items()
+                        if d in self.house.device_hours and d not in sample.uncontrolled_devices}
+        for device_id, tc in simulate.items():
             sim = self.state.devices.setdefault(device_id, DeviceSim())
             live = sample.devices.get(device_id)
             if sim.value is None:
@@ -2161,6 +2249,9 @@ class SavingsTracker:
                     not sim.running and held_h < tc.min_offtime_h
                 ):
                     want = sim.running
+            hours_of = self.house.device_hours.get(device_id)
+            if hours_of is not None and not hours_of.during(sample.timestamp, hours):
+                want = False   # outside its allowed hours the timer cuts it off
             if want != sim.running:
                 sim.running = want
                 sim.since = previous.isoformat()

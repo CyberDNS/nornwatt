@@ -2,7 +2,7 @@
 import { defineComponent, computed } from 'vue'
 
 // A single value: text, number, yes/no or one of a few choices, depending on
-// the spec.  Emits undefined when empty or when the default is chosen (the
+// the spec (`choice_disabled`: choices shown but not offered, with the reason).  Emits undefined when empty or when the default is chosen (the
 // key is then left out of the file and the default applies).
 export default defineComponent({
   name: 'ScalarInput',
@@ -63,7 +63,7 @@ export default defineComponent({
   <select v-else-if="kind === 'choice'" :value="modelValue ?? spec.default ?? ''" :aria-label="ariaLabel"
           @change="pick($event.target.value)">
     <option v-if="spec.default == null" value="">{{ spec.required ? '— choose' : '— not set' }}</option>
-    <option v-for="c in spec.choices" :key="c" :value="c">{{ spec.choice_labels?.[c] ?? c }}{{ c === spec.default ? ' (default)' : '' }}</option>
+    <option v-for="c in spec.choices" :key="c" :value="c" :disabled="!!spec.choice_disabled?.[c]">{{ spec.choice_labels?.[c] ?? c }}{{ c === spec.default ? ' (default)' : '' }}{{ spec.choice_disabled?.[c] ? ` (${spec.choice_disabled[c]})` : '' }}</option>
     <option v-if="modelValue != null && !spec.choices.includes(modelValue)" :value="modelValue">{{ modelValue }} (invalid)</option>
   </select>
   <input v-else-if="kind === 'checkbox'" type="checkbox" class="cfg-check" :checked="!!(modelValue ?? spec.default)" :aria-label="ariaLabel"

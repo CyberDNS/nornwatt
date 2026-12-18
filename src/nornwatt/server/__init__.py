@@ -196,15 +196,19 @@ from ..core.savings_profiles import (
     FIRST_ENTITY,
     FIRST_PROFILE,
     MAX_USER_PROFILES,
+    NEEDS_PV,
+    NEEDS_PV_REASON,
     USER,
     Profile,
     Resolved,
     Site,
     applicable_builtins,
+    battery_timer_text,
     check_entity_id,
     check_settings,
     device_text,
     from_charger_params,
+    options_json,
     resolve,
     same_as_user,
 )
@@ -301,17 +305,6 @@ def _regulation_text(reg: Any) -> str:
                      f"{reg.charge_export_w:.0f} W fed in")
     return "; like the real one it leaves a little at the meter (" + ", ".join(parts) + ")"
 
-
-# What a charger can do without Nornwatt in a comparison profile, as the
-# profile editor offers it.
-_CHARGER_BEHAVIOUR_LABELS = {
-    "plug_in": "At once, when the car is plugged in",
-    "pv_surplus": "From PV surplus the house battery leaves",
-    "pv_car_first": "From PV surplus, before the house battery",
-    "min_pv": "With its lowest power, more with PV surplus",
-    "start_at": "From a set time of day",
-    "last_moment": "At the last moment only",
-}
 
 _SOC_PUSH_MIN_INTERVAL_S = 60.0
 
@@ -3974,6 +3967,10 @@ class Application:
             ]
             basis = self._ledger.all_cost_bases()
             threshold_ids = {tc.device_id for tc in self._threshold_constraints}
+            # A thermostat in allowed hours does what no other profile's does:
+            # its own record where the profile has one (a rebuild), else it
+            # is simulated over the history.
+            timed = resolve(profile, self._profile_site()).house.device_hours
             # Charges a battery did on its own before they were recorded as such.
             own_charge = charged_on_its_own(
                 [{**row, "slot_start": _as_utc(datetime.fromisoformat(row["slot_start"]))}
@@ -4006,14 +4003,19 @@ class Application:
                 for cid, kw in ev_kw.items():
                     energy[cid].append((start, kw * hours))
                 pv_row = pv.get(start)
-                devices: dict[str, tuple[DeviceLive, DeviceLive]] = {}
+                devices: dict[str, tuple[DeviceLive, DeviceLive | None]] = {}
                 slot_h = old.get("hours") or 0.0
+                own = own_by_start.get(slot_start(start, step))
+                own_devices = ((own or {}).get("detail") or {}).get("devices") or {}
                 for device_id, rec in ((old.get("detail") or {}).get("devices") or {}).items():
                     if device_id not in threshold_ids or slot_h <= 0:
                         continue
+                    unc_rec = own_devices.get(device_id) if device_id in timed else rec
+                    unc_h = ((own or {}).get("hours") or 0.0) if device_id in timed else slot_h
                     devices[device_id] = (
                         DeviceLive((rec.get("real_kwh") or 0.0) / slot_h, rec.get("real_value")),
-                        DeviceLive((rec.get("unc_kwh") or 0.0) / slot_h, rec.get("unc_value")),
+                        DeviceLive((unc_rec.get("unc_kwh") or 0.0) / unc_h, unc_rec.get("unc_value"))
+                        if unc_rec is not None and unc_h > 0 else None,
                     )
                 buckets.append(HistoryBucket(
                     start=start,
@@ -4125,6 +4127,8 @@ class Application:
             # same in every profile).
             for device_id, live_sim in (old_state.devices or self._savings.state.devices).items():
                 sim = tracker.state.devices.get(device_id)
+                if device_id in timed and sim is not None and old_state.devices.get(device_id) is None:
+                    continue   # simulated here: its own thermostat, not another profile's
                 if sim is None:
                     tracker.state.devices[device_id] = live_sim
                     continue
@@ -5020,14 +5024,15 @@ class Application:
             "default": self._primary_profile(),
             "max_user_profiles": MAX_USER_PROFILES,
             "profiles": out,
-            # What a new user profile can choose per device.
+            # What a new user profile can choose per device: the option
+            # fields of its kind (the config UI's specs), the default values,
+            # and the choices that need PV.
             "devices": [
-                {"device_id": d["device_id"], "kind": d["kind"], "label": d["label"]}
+                {"device_id": d["device_id"], "kind": d["kind"], "label": d["label"],
+                 "fields": options_json(d["kind"]), "default": d["options"],
+                 **({"needs_pv": {"choices": sorted(NEEDS_PV), "reason": NEEDS_PV_REASON}}
+                    if d["kind"] == "charger" else {})}
                 for d in resolve(Profile(0, "", USER, "", datetime.now(UTC)), site).devices
-            ],
-            "charger_behaviours": [
-                {"value": v, "label": label, "needs_pv": v in ("pv_surplus", "pv_car_first", "min_pv")}
-                for v, label in _CHARGER_BEHAVIOUR_LABELS.items()
             ],
         }
 
@@ -5040,11 +5045,11 @@ class Application:
     def _device_profile_text(self, entry: Mapping[str, Any]) -> str:
         """What a device does in a profile, for the page: a present battery
         with its meter and what it leaves there."""
-        if entry["kind"] == "battery" and entry["setting"] == "present":
+        if entry["kind"] == "battery" and entry["setting"] != "absent":
             sc = next((x for x in self._storage_constraints if x.device_id == entry["device_id"]), None)
             if sc is not None:
                 text = (_BATTERY_BASELINE_TEXT.get(sc.own_meter, _BATTERY_BASELINE_TEXT["zone"])
-                        + _regulation_text(self._regulation_of(sc)))
+                        + _regulation_text(self._regulation_of(sc)) + battery_timer_text(entry))
                 return text + (" (added after the profile was made: its default)"
                                if entry.get("added") else "")
         return device_text(entry)

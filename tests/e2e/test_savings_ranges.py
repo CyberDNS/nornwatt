@@ -27,6 +27,8 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 
+from nornwatt.core.savings_profiles import NEEDS_PV, NEEDS_PV_REASON, options_json
+
 sync_api = pytest.importorskip("playwright.sync_api")
 
 # Where `npm run build` puts the UI (frontend/vite.config.ts).
@@ -73,13 +75,15 @@ def _profiles() -> dict:
                     "charges at once when the car is plugged in, up to the planned level")]),
             profile(4, "PV only", "builtin", "pv_only", "savings_pv_only", new, []),
         ],
-        "devices": [{"device_id": "pv", "kind": "pv", "label": "Roof"},
-                    {"device_id": "bat", "kind": "battery", "label": "Home battery"},
-                    {"device_id": "cp", "kind": "charger", "label": "Wallbox"}],
-        "charger_behaviours": [
-            {"value": "plug_in", "label": "At once, when the car is plugged in", "needs_pv": False},
-            {"value": "pv_surplus", "label": "From PV surplus the house battery leaves", "needs_pv": True},
-            {"value": "start_at", "label": "From a set time of day", "needs_pv": False}],
+        "devices": [
+            {"device_id": did, "kind": kind, "label": label, "fields": options_json(kind),
+             "default": default,
+             **({"needs_pv": {"choices": sorted(NEEDS_PV), "reason": NEEDS_PV_REASON}}
+                if kind == "charger" else {})}
+            for did, kind, label, default in (
+                ("pv", "pv", "Roof", {"mode": "present"}),
+                ("bat", "battery", "Home battery", {"mode": "present"}),
+                ("cp", "charger", "Wallbox", {"baseline": "plug_in"}))],
     }
 
 
@@ -390,9 +394,16 @@ def test_profiles_are_made_on_their_settings_page(server, page) -> None:
     page.get_by_test_id("profile-name").fill("No battery")
     expect(page.get_by_test_id("profile-entity")).to_have_value("no_battery")
     # Without PV, behaviours that need PV surplus are not offered.
-    page.get_by_test_id("profile-form-pv").get_by_text("Not there").click()
+    page.get_by_test_id("profile-form-pv").locator("select").first.select_option("absent")
     surplus = page.get_by_test_id("profile-form-cp").locator('option[value="pv_surplus"]')
     assert surplus.is_disabled()
+    expect(surplus).to_contain_text("needs PV")
+    # The fields of an option show only while it is chosen.
+    battery = page.get_by_test_id("profile-form-bat")
+    expect(battery).not_to_contain_text("Charges until")
+    battery.locator("select").first.select_option("night_charge")
+    expect(battery).to_contain_text("Charges until")
+    expect(battery).to_contain_text("charges from the grid as fast as it can")
     assert page.errors == []
 
 

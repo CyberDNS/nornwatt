@@ -757,6 +757,44 @@ def test_what_a_car_carried_and_lost_at_a_recompute_is_booked_at_its_next_sessio
     assert corr.real_cost == pytest.approx(2.0)
 
 
+async def test_a_new_profile_simulates_a_thermostat_in_allowed_hours(tmp_path: Path) -> None:
+    """Profile 1 recorded its cooler running 1 kWh in the first hour.  A new
+    profile whose cooler may only run hours later does not take that record:
+    its thermostat is simulated over the history and stays off."""
+    app = await _app(tmp_path)
+    app._threshold_constraints = [COOLER]
+    app._savings = SavingsTracker(app._storage_constraints, step_minutes=60, devices=[COOLER])
+    db = app._storage
+    try:
+        app._optimizer = SimpleNamespace(_step_min=60)
+        now = T0 + timedelta(hours=1, minutes=7)
+        t = T0
+        while t < now:
+            for device_id, power, soc in (("grid", 1000.0, None), ("hp", 0.0, None), ("bat", 0.0, 10.0)):
+                await db.write(Measurement(device_id=device_id, timestamp=t, power_w=power, soc_pct=soc))
+            t += timedelta(seconds=30)
+        slot = SavingsSlot(start=T0, hours=1.0, real_cost=0.40, uncontrolled_cost=0.40,
+                           price_hours=0.40, components={"batteries": 0.0, "cooler": 0.0})
+        slot.devices = {"cooler": {"real_kwh": 1.0, "unc_kwh": 1.0, "real_value": 19.0, "unc_value": 19.5}}
+        await db.save_savings_slot(slot)
+        await app._setup_profiles()
+        app._savings.state.baseline = BASELINE_VERSION
+        later = (T0 + timedelta(hours=3)).astimezone().strftime("%H:%M")
+        end = (T0 + timedelta(hours=4)).astimezone().strftime("%H:%M")
+        made = await app.create_profile("Cooler on a timer", "timer", {
+            "devices": {"cooler": {"mode": "allowed_hours", "start": later, "end": end}}})
+
+        await app._rebuild_savings(now, made["id"])
+
+        (row,) = await db.query_savings_slots(T0 - timedelta(days=1), now, profile=made["id"])
+        assert row["detail"]["devices"]["cooler"]["unc_kwh"] == pytest.approx(0.0, abs=1e-9)
+        assert row["detail"]["devices"]["cooler"]["real_kwh"] == pytest.approx(1.0)
+        (first,) = await db.query_savings_slots(T0 - timedelta(days=1), now)
+        assert first["detail"]["devices"]["cooler"]["unc_kwh"] == pytest.approx(1.0)
+    finally:
+        await db.stop()
+
+
 async def test_a_new_profile_is_filled_from_the_history(tmp_path: Path) -> None:
     """The scenario above for a new profile without the battery: its slots
     are filled from the history, the inputs the history lacks (prices as

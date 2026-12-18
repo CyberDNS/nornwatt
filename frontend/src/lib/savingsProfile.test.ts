@@ -11,7 +11,6 @@ const LIST: ProfilesResponse = {
       created_at: '2026-12-01T00:00:00Z', since: '2026-12-02T10:15:00Z', pending: false, devices: [], settings: {} },
   ],
   devices: [],
-  charger_behaviours: [],
 }
 
 async function fresh() {

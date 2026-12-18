@@ -40,7 +40,10 @@ What differs from the live accounting (which books every control tick):
   is taken from the recorded slots (energy spread evenly over the slot's
   buckets, ``HistoryBucket.devices``) and booked on the recomputed flows, so
   its kWh are priced with what each house's batteries really held then.  A
-  slot without such a record keeps the component booked for it.
+  slot without such a record keeps the component booked for it.  A
+  thermostat in allowed hours (a profile option) has a record only in its
+  own profile's slots; without one (a new profile) it is simulated over the
+  history (``None`` as its uncontrolled record).
 """
 
 from __future__ import annotations
@@ -104,9 +107,9 @@ class HistoryBucket:
     export_price: float
     pv_kw: float | None = None
     cost_basis: Mapping[str, float] = field(default_factory=dict)
-    devices: Mapping[str, tuple[DeviceLive, DeviceLive]] = field(default_factory=dict)
+    devices: Mapping[str, tuple[DeviceLive, DeviceLive | None]] = field(default_factory=dict)
     """Per threshold device ``(real, uncontrolled)``: mean power and the value
-    at the end of the bucket, as recorded."""
+    at the end of the bucket, as recorded (uncontrolled None: simulated)."""
     forced_charge: frozenset[str] = frozenset()
     """Batteries that charged on their own in the bucket's slot, as recorded
     (``SavingsSlot.forced_kwh``)."""
@@ -376,7 +379,8 @@ def rebuild_slots(
             import_price=b.import_price, export_price=b.export_price,
             cost_basis=dict(b.cost_basis), pv_kw=b.pv_kw,
             devices={d: real for d, (real, _unc) in b.devices.items()},
-            uncontrolled_devices={d: unc for d, (_real, unc) in b.devices.items()},
+            uncontrolled_devices={d: unc for d, (_real, unc) in b.devices.items()
+                                  if unc is not None},
             forced_charge=b.forced_charge,
             mirrored=b.mirrored,
         )
