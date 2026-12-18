@@ -166,6 +166,8 @@ class LearnedModel:
     mae_kwh: float = 0.0
     recent_temp: float | None = None
     fitted_at: str | None = None  # ISO timestamp, set by the caller
+    # --- on/off cycle of the device (``core.cycle_model.CycleModel``), if any
+    cycle: dict[str, Any] | None = None
 
     # ------------------------------------------------------------------ I/O
 
