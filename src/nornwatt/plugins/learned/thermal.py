@@ -147,10 +147,11 @@ class ThermalLearner:
         self._last_error = None
         self._save()
         _log.info(
-            "%s: thermal model fitted (%s): offset %+.3f/h, gains %s, a %.4f/h, rmse %.3f/h, "
-            "start-up loss %s min",
+            "%s: thermal model fitted (%s): offset %+.3f/h, gains %s, a %.4f/h, equilibrium %s, "
+            "rmse %.3f/h, start-up loss %s min",
             self.id, model.form, model.offset,
-            {m: round(g, 3) for m, g in model.gains.items()}, model.a, model.rmse or 0.0,
+            {m: round(g, 3) for m, g in model.gains.items()}, model.a,
+            None if model.equilibrium is None else round(model.equilibrium, 2), model.rmse or 0.0,
             {m: round(model.start_loss_h(m) * 60, 1) for m in model.gains},
         )
         return model
@@ -266,6 +267,16 @@ class ThermalLearner:
                 "running_per_h": {m: model.running_rate(m, ref) for m in model.gains},
                 "reference_value": ref,
                 "reference_ambient": model.ambient_mean,
+                # "equilibrium" form: what the value drifts towards and how
+                # fast (1/h), and the drift at both thresholds.
+                **({
+                    "equilibrium": model.equilibrium,
+                    "relax_per_h": model.a,
+                    "drift_at": [
+                        {"value": v, "drift_per_h": model.drift_rate(v)}
+                        for v in (tc.bottom_threshold, ref, tc.top_threshold)
+                    ],
+                } if model.form == "equilibrium" else {}),
             },
             "start_loss": self._start_loss(model),
             "configured": {

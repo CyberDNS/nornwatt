@@ -9,12 +9,21 @@ value moves is described by a first-order model::
 * ``offset``  constant drift (value units per hour) — heat from a pump and
   lights, solar gain, or simply the drift towards a roughly constant ambient;
 * ``a``       how fast the value is pulled towards the ambient (1/h,
-  insulation and thermal mass).  Only with an ambient input ("ambient" form);
+  insulation and thermal mass).  With an ambient input ("ambient" form) it
+  pulls towards the measured ambient; without one ("equilibrium" form) towards
+  a learned constant ``equilibrium`` (then ``offset`` is 0)::
+
+    d value / dt = a · (equilibrium − value) + Σ_mode gain_mode · on_mode
+
+  A tank in a room warms faster the colder it is, so holding it at the bottom
+  of its band takes in more heat than holding it at the top;
 * ``gain``    what the device adds while running, per mode: negative for
   ``cool``, positive for ``heat``.  An air conditioner has both.
 
-Without an ambient input the model is the familiar pair of constant rates:
-drift when off (``offset``) and net change when on (``offset + gain``).
+In the plain "constant" form the model is the familiar pair of constant
+rates: drift when off (``offset``) and net change when on (``offset + gain``).
+Everywhere the model is stepped, its drift is ``drift_terms`` (a constant and
+a factor of the value), so no caller has to know the form.
 
 Start-up loss: a device does not reach its running rate the moment it is
 switched on (a compressor and the water around the coil have to cool down
@@ -58,6 +67,19 @@ MIN_OFF_WINDOWS = 16
 MIN_AMBIENT_SPREAD = 0.5
 # … and only chosen when it explains clearly more than the constant form.
 AMBIENT_GAIN = 0.95
+# The equilibrium form (relaxation towards a learned constant) is chosen when
+# its one extra parameter pays for itself (BIC) and the relaxation explains at
+# least this share of the constant form's squared error: the sensor's steps
+# make the per-window noise large against a drift that changes only by a
+# factor of two over a band, so the bar is a share, not a ratio of errors.
+EQUILIBRIUM_MIN_GAIN = 0.01
+# A relaxation faster than this (1/h) is no tank's: a cooler's running window
+# confused with the drift.
+MAX_RELAX_RATE = 1.0
+# The equilibrium must lie within this many value ranges (of at least one
+# unit) of the values seen: farther out, the drift is constant within
+# the band and the constant form says the same with fewer parameters.
+MAX_EQUILIBRIUM_SPANS = 10.0
 # Windows further than this many robust sigmas off the first fit (a water
 # change, a sensor glitch) are dropped before the final fit.
 OUTLIER_SIGMAS = 4.0
@@ -86,7 +108,10 @@ class ThermalModel:
     gains: dict[str, float]
     a: float = 0.0
     form: str = "constant"
-    """``"constant"`` (no ambient term) or ``"ambient"``."""
+    """``"constant"`` (no pull), ``"ambient"`` (pulled towards the measured
+    ambient) or ``"equilibrium"`` (pulled towards ``equilibrium``)."""
+    equilibrium: float | None = None
+    """``"equilibrium"`` form: the value the device drifts towards while off."""
     source: str = "configured"
     """``"configured"`` (from the config's rates) or ``"learned"``."""
     fitted_at: str | None = None
@@ -120,23 +145,42 @@ class ThermalModel:
         its coast time, never negative; 0 when not learned."""
         return max(0.0, self.dead_time_h.get(mode, 0.0) - self.coast_h.get(mode, 0.0))
 
+    def pull_target(self, ambient: float | None = None) -> float | None:
+        """What the value is pulled towards: the ambient (``"ambient"`` form,
+        *ambient* or else the fit's mean), the learned equilibrium
+        (``"equilibrium"`` form); ``None`` without a pull."""
+        if self.a == 0:
+            return None
+        if self.form == "equilibrium":
+            return self.equilibrium
+        if self.form == "ambient":
+            return ambient if ambient is not None else self.ambient_mean
+        return None
+
+    def drift_terms(self, ambient: float | None = None) -> tuple[float, float]:
+        """The drift as ``(c, k)`` with drift rate ``c − k · value`` (units/h):
+        linear in the value, so the MILP can step it.  *ambient* only counts
+        for the ``"ambient"`` form (``None``: the fit's mean)."""
+        target = self.pull_target(ambient)
+        if target is None:
+            return self.offset, 0.0
+        return self.offset + self.a * target, self.a
+
     def rate(self, value: float, ambient: float | None = None, on: Mapping[str, float] | None = None) -> float:
         """Rate of change (units/h) at *value* with modes *on* (fraction 0–1)."""
-        r = self.offset
-        if self.form == "ambient" and ambient is not None:
-            r += self.a * (ambient - value)
+        c, k = self.drift_terms(ambient)
+        r = c - k * value
         for mode, frac in (on or {}).items():
             r += self.gains.get(mode, 0.0) * frac
         return r
 
     def drift_rate(self, value: float, ambient: float | None = None) -> float:
         """Rate while off (units/h)."""
-        return self.rate(value, ambient if ambient is not None else self.ambient_mean)
+        return self.rate(value, ambient)
 
     def running_rate(self, mode: str, value: float, ambient: float | None = None) -> float:
         """Net rate while running in *mode* (units/h)."""
-        amb = ambient if ambient is not None else self.ambient_mean
-        return self.rate(value, amb, {mode: 1.0})
+        return self.rate(value, ambient, {mode: 1.0})
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -355,12 +399,16 @@ def _lstsq(rows: Sequence[Sequence[float]], ys: Sequence[float]) -> list[float] 
 
 
 def _design(
-    w: Window, modes: Sequence[str], with_ambient: bool, on: Mapping[str, float] | None = None,
+    w: Window, modes: Sequence[str], form: str, on: Mapping[str, float] | None = None,
 ) -> list[float]:
+    """One row of the fit of *form*: constant, running shares, and the pull
+    regressor (its coefficient is ``a``)."""
     on = w.on if on is None else on
     row = [1.0] + [on.get(m, 0.0) for m in modes]
-    if with_ambient:
+    if form == "ambient":
         row.append((w.ambient or 0.0) - w.v_mid)
+    elif form == "equilibrium":
+        row.append(-w.v_mid)
     return row
 
 
@@ -371,13 +419,13 @@ def _residuals(
 
 
 def _fit_form(
-    windows: Sequence[Window], modes: Sequence[str], with_ambient: bool,
+    windows: Sequence[Window], modes: Sequence[str], form: str,
     ons: Sequence[Mapping[str, float]] | None = None,
 ) -> tuple[list[float], float, int, list[int]] | None:
     """Fit one form with one round of outlier removal; ``(coef, rmse,
     outliers, kept)`` — *kept* the indices of the windows fitted.  *ons*
     replace the windows' running shares (``None``: as measured)."""
-    rows = [_design(w, modes, with_ambient, ons[i] if ons else None) for i, w in enumerate(windows)]
+    rows = [_design(w, modes, form, ons[i] if ons else None) for i, w in enumerate(windows)]
     ys = [w.slope for w in windows]
     coef = _lstsq(rows, ys)
     if coef is None:
@@ -399,7 +447,7 @@ def _fit_form(
 
 
 def _search_lags(
-    windows: Sequence[Window], modes: Sequence[str], with_ambient: bool,
+    windows: Sequence[Window], modes: Sequence[str], form: str,
     runs: Mapping[str, Sequence[Run]], limit: float,
 ) -> tuple[dict[str, timedelta], dict[str, timedelta], bool]:
     """Dead and coast time per mode that explain *windows* best (``(dead,
@@ -421,7 +469,7 @@ def _search_lags(
         if key not in cache:
             eff = {m: _effective_on(windows, runs[m], d[m], c[m]) for m in runs}
             ons = [{**w.on, **{m: eff[m][i] for m in eff}} for i, w in enumerate(windows)]
-            rows = [_design(w, modes, with_ambient, ons[i]) for i, w in enumerate(windows)]
+            rows = [_design(w, modes, form, ons[i]) for i, w in enumerate(windows)]
             coef = _lstsq(rows, ys)
             cache[key] = math.inf if coef is None else sum(
                 min(r * r, limit * limit) for r in _residuals(coef, rows, ys))
@@ -467,6 +515,67 @@ def prediction_error(
     return math.sqrt(sum(e * e for e in errors) / len(errors))
 
 
+def _relaxes(coef: Sequence[float], windows: Sequence[Window]) -> bool:
+    """Whether an equilibrium fit is physical: it relaxes (0 < a ≤
+    ``MAX_RELAX_RATE``) towards an equilibrium not absurdly far from the values
+    seen (``MAX_EQUILIBRIUM_SPANS``)."""
+    a = coef[-1]
+    if not 0.0 < a <= MAX_RELAX_RATE:
+        return False
+    vs = [w.v_mid for w in windows]
+    lo, hi = min(vs), max(vs)
+    margin = MAX_EQUILIBRIUM_SPANS * max(hi - lo, 1.0)
+    return lo - margin <= coef[0] / a <= hi + margin
+
+
+def _pays_off(
+    eq: tuple[list[float], float, int, list[int]], const: tuple[list[float], float, int, list[int]],
+) -> bool:
+    """Whether the equilibrium fit explains clearly more than the constant
+    one: its extra parameter pays for itself (BIC) and it removes at least
+    ``EQUILIBRIUM_MIN_GAIN`` of the squared error."""
+    if const[1] <= 0:
+        return False
+    # Mean squared errors, so differently many outliers do not decide it.
+    n, ratio = len(eq[3]), (eq[1] / const[1]) ** 2
+    return ratio <= 1.0 - EQUILIBRIUM_MIN_GAIN and -n * math.log(ratio) > math.log(n)
+
+
+def _with_start_loss(
+    best: tuple[list[float], float, int, list[int]], form: str, fit_ws: Sequence[Window],
+    modes: Sequence[str], runs: Mapping[str, Sequence[Run]] | None,
+) -> tuple[tuple[list[float], float, int, list[int]], dict[str, float], dict[str, float],
+           dict[str, int], str | None]:
+    """The start-up loss for the fit *best* of *form*: dead and coast times
+    searched on its windows, then the form fitted again with what each mode
+    really acted.  ``(fit, dead_h, coast_h, starts, reason)``."""
+    dead: dict[str, float] = {}
+    coast: dict[str, float] = {}
+    starts = {m: count_starts(rs) for m, rs in (runs or {}).items() if m in modes}
+    loss_reason: str | None = None
+    if not starts:
+        loss_reason = "no switch history"
+    elif (few := [m for m, k in starts.items() if k < MIN_STARTS]):
+        loss_reason = f"only {starts[few[0]]} starts of '{few[0]}' (need {MIN_STARTS})"
+    else:
+        mode_runs = {m: (runs or {})[m] for m in starts}
+        d, c, significant = _search_lags(
+            fit_ws, modes, form, mode_runs, OUTLIER_SIGMAS * max(best[1], MIN_RESIDUAL_SIGMA),
+        )
+        if significant:
+            eff = {m: _effective_on(fit_ws, mode_runs[m], d[m], c[m]) for m in mode_runs}
+            ons = [{**w.on, **{m: eff[m][i] for m in eff}} for i, w in enumerate(fit_ws)]
+            refit = _fit_form(fit_ws, modes, form, ons)
+            if refit is not None:
+                best = refit
+                dead = {m: d[m].total_seconds() / 3600.0 for m in mode_runs}
+                coast = {m: c[m].total_seconds() / 3600.0 for m in mode_runs}
+        if not dead:
+            dead = {m: 0.0 for m in mode_runs}
+            coast = {m: 0.0 for m in mode_runs}
+    return best, dead, coast, starts, loss_reason
+
+
 def fit(
     windows: Sequence[Window],
     modes: Sequence[str],
@@ -489,52 +598,40 @@ def fit(
         if n < MIN_ON_WINDOWS:
             return None, f"only {n} windows with '{m}' running (need {MIN_ON_WINDOWS})"
 
-    const = _fit_form(windows, modes, with_ambient=False)
+    const = _fit_form(windows, modes, "constant")
     if const is None:
         return None, "the running and idle periods cannot be told apart"
-    best, form, fit_ws = const, "constant", list(windows)
+    # Candidate forms, preferred first; the constant form is the fallback.
+    candidates: list[tuple[str, tuple[list[float], float, int, list[int]], list[Window]]] = [
+        ("constant", const, list(windows))]
 
     ambients = [w.ambient for w in windows if w.ambient is not None]
+    amb_chosen = False
     if len(ambients) >= 0.9 * len(windows) and len(ambients) >= 2:
         spread = max(ambients) - min(ambients)
         amb_ws = [w for w in windows if w.ambient is not None]
-        amb = _fit_form(amb_ws, modes, with_ambient=True) if spread >= MIN_AMBIENT_SPREAD else None
+        amb = _fit_form(amb_ws, modes, "ambient") if spread >= MIN_AMBIENT_SPREAD else None
         if amb is not None and amb[0][-1] > 0 and amb[1] < AMBIENT_GAIN * const[1]:
-            best, form, fit_ws = amb, "ambient", amb_ws
+            candidates.insert(0, ("ambient", amb, amb_ws))
+            amb_chosen = True
+    if not amb_chosen:
+        eq = _fit_form(windows, modes, "equilibrium")
+        if eq is not None and _relaxes(eq[0], windows) and _pays_off(eq, const):
+            candidates.insert(0, ("equilibrium", eq, list(windows)))
 
-    # Start-up loss: dead and coast times searched on the windows of the
-    # form, then the form fitted again with what each mode really acted.
-    dead: dict[str, float] = {}
-    coast: dict[str, float] = {}
-    starts = {m: count_starts(rs) for m, rs in (runs or {}).items() if m in modes}
-    loss_reason: str | None = None
-    if not starts:
-        loss_reason = "no switch history"
-    elif (few := [m for m, k in starts.items() if k < MIN_STARTS]):
-        loss_reason = f"only {starts[few[0]]} starts of '{few[0]}' (need {MIN_STARTS})"
-    else:
-        mode_runs = {m: (runs or {})[m] for m in starts}
-        d, c, significant = _search_lags(
-            fit_ws, modes, form == "ambient", mode_runs,
-            OUTLIER_SIGMAS * max(best[1], MIN_RESIDUAL_SIGMA),
-        )
-        if significant:
-            eff = {m: _effective_on(fit_ws, mode_runs[m], d[m], c[m]) for m in mode_runs}
-            ons = [{**w.on, **{m: eff[m][i] for m in eff}} for i, w in enumerate(fit_ws)]
-            refit = _fit_form(fit_ws, modes, form == "ambient", ons)
-            if refit is not None:
-                best = refit
-                dead = {m: d[m].total_seconds() / 3600.0 for m in mode_runs}
-                coast = {m: c[m].total_seconds() / 3600.0 for m in mode_runs}
-        if not dead:
-            dead = {m: 0.0 for m in mode_runs}
-            coast = {m: 0.0 for m in mode_runs}
+    for form, best, fit_ws in candidates:
+        best, dead, coast, starts, loss_reason = _with_start_loss(best, form, fit_ws, modes, runs)
+        if form != "equilibrium" or _relaxes(best[0], windows):
+            break
 
     coef, rmse, outliers, _kept = best
     gains = {m: coef[1 + i] for i, m in enumerate(modes)}
-    a = coef[-1] if form == "ambient" else 0.0
+    a = coef[-1] if form in ("ambient", "equilibrium") else 0.0
+    offset, equilibrium = coef[0], None
+    if form == "equilibrium":
+        offset, equilibrium = 0.0, coef[0] / a
     model = ThermalModel(
-        offset=coef[0], gains=gains, a=a, form=form, source="learned",
+        offset=offset, gains=gains, a=a, form=form, equilibrium=equilibrium, source="learned",
         fitted_at=fitted_at.isoformat() if fitted_at else None,
         windows=len(windows), off_windows=len(off), on_windows=on_counts,
         rmse=rmse, outliers=outliers,

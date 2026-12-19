@@ -1915,10 +1915,13 @@ class MilpHigsOptimizer:
 
         # ── Threshold device value dynamics ───────────────────────────
         # First-order thermal model (core/thermal_model.py), explicit Euler:
-        #   v[t] = v[t-1] + dur × (offset + a × (ambient[t] − v[t-1]) + gain × run[t])
-        # gain < 0 for a cooling device ("reduces"), > 0 for heating.  Without
-        # an ambient term (a = 0) this is the configured pair of constant
-        # rates: +drift when off, −active when on (for "reduces").
+        #   v[t] = v[t-1] + dur × (c[t] − k × v[t-1] + gain × run[t])
+        # with the drift c − k·v from ``ThermalModel.drift_terms``: relaxation
+        # towards the ambient (forecast) or the learned equilibrium, so a
+        # value held at the edge of its band drifts faster there and costs
+        # more to hold.  gain < 0 for a cooling device ("reduces"), > 0 for
+        # heating.  Without a pull (k = 0) this is the configured pair of
+        # constant rates: +drift when off, −active when on (for "reduces").
         #
         # Start-up loss: a start (start[t] = 1 exactly when run[t] = 1 and the
         # device was off before; the t=0 transition uses its live state, so a
@@ -1935,14 +1938,13 @@ class MilpHigsOptimizer:
             model = models.get(td_id) or ThermalModel.from_constraints(tc)
             gain = model.gains.get(device_mode(tc), 0.0)
             amb = ambients.get(td_id)
-            use_ambient = model.form == "ambient" and model.a > 0 and amb is not None
             v_init = initial_vals.get(td_id, (tc.bottom_threshold + tc.top_threshold) / 2.0)
             lost: dict[int, list[tuple[int, float]]] = {}
             loss_h = model.start_loss_h(device_mode(tc))
             if loss_h > 0.0 and abs(gain) > 0.0:
                 run_init = 1.0 if initial_running.get(td_id) else 0.0
                 free = 0 if run_init else _starts_without_loss(
-                    tc, model, v_init, loss_h, dur, amb if use_ambient else None)
+                    tc, model, v_init, loss_h, dur, amb)
                 for t in range(free, n_plan):
                     r_prev = run_init if t == 0 else run[(td_id, t - 1)]
                     s = pulp.LpVariable(f"start__{td_id}__{t}", lowBound=0, upBound=1)
@@ -1954,9 +1956,8 @@ class MilpHigsOptimizer:
                         lost.setdefault(k, []).append((t, share))
             for t in T:
                 v_prev = v_init if t == 0 else val[(td_id, t - 1)]
-                drift = model.offset * dur[t]
-                if use_ambient:
-                    drift += model.a * dur[t] * (amb[t] - v_prev)
+                c_t, k_t = _drift_terms(model, amb, t)
+                drift = dur[t] * c_t - dur[t] * k_t * v_prev if k_t else dur[t] * c_t
                 acting = dur[t] * run[(td_id, t)] - pulp.lpSum(
                     share * start[(td_id, s)] for s, share in lost.get(t, []))
                 prob += (
@@ -2411,6 +2412,17 @@ def _start_loss_shares(loss_h: float, dur: list[float], t: int) -> list[tuple[in
     return out
 
 
+def _ambient_at(ambient: list[float] | None, k: int) -> float | None:
+    """The ambient forecast at step *k* (``None`` without one: the model then
+    uses its fit's mean)."""
+    return ambient[k] if ambient else None
+
+
+def _drift_terms(model: ThermalModel, ambient: list[float] | None, k: int) -> tuple[float, float]:
+    """``(c, k)`` of the drift ``c − k · value`` at step *k*."""
+    return model.drift_terms(_ambient_at(ambient, k))
+
+
 def _starts_without_loss(
     tc: ThresholdConstraints,
     model: ThermalModel,
@@ -2431,10 +2443,7 @@ def _starts_without_loss(
     gain = model.gains.get(device_mode(tc), 0.0)
     value = v_init
     for k in range(len(shares)):
-        rate = model.offset
-        if ambient is not None:
-            rate += model.a * (ambient[k] - value)
-        value += dur[k] * rate + gain * (dur[k] - shares[k])
+        value += dur[k] * model.drift_rate(value, _ambient_at(ambient, k)) + gain * (dur[k] - shares[k])
         if not tc.bottom_threshold - 1e-9 <= value <= tc.top_threshold + 1e-9:
             return len(shares)
     return 0
@@ -2458,15 +2467,11 @@ def _forced_hold_steps(
     hold, and forcing the step would make the plan infeasible.
     """
     gain = model.gains.get(device_mode(tc), 0.0) if running else 0.0
-    use_ambient = model.form == "ambient" and model.a > 0 and ambient is not None
     value = v_init
     elapsed = 0.0
     n = 0
     while n < len(dur) and elapsed < hold_h - 1e-6:
-        rate = model.offset + gain
-        if use_ambient:
-            rate += model.a * (ambient[n] - value)
-        value += dur[n] * rate
+        value += dur[n] * (model.drift_rate(value, _ambient_at(ambient, n)) + gain)
         if not tc.bottom_threshold - 1e-9 <= value <= tc.top_threshold + 1e-9:
             break
         elapsed += dur[n]

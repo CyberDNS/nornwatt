@@ -113,6 +113,50 @@ class TestFit:
         model, _ = fit(_windows(true, ambient=lambda h: 21.0), [COOL])
         assert model.form == "constant"
 
+    def test_relaxation_towards_an_equilibrium_is_recovered(self) -> None:
+        """The aquarium without an ambient sensor: warming 0.25 °C/h at 18 °C
+        and 0.125 at 20.5 (towards 23 °C at 0.05/h), measured in the
+        thermometer's 0.0625 °C steps."""
+        true = ThermalModel(offset=0.0, gains={COOL: -0.6}, a=0.05, form="equilibrium",
+                            equilibrium=23.0)
+        values, switch, _ = _synthetic(true, hours=96)
+        values = [(t, round(v / 0.0625) * 0.0625) for t, v in values]
+        windows = build_windows(
+            StepSeries(values), {COOL: StepSeries(switch[COOL])}, T0, values[-1][0], None)
+        model, why = fit(windows, [COOL])
+        assert why == "ok" and model.form == "equilibrium"
+        assert model.equilibrium == pytest.approx(23.0, abs=1.0)
+        assert model.a == pytest.approx(0.05, abs=0.015)
+        assert model.drift_rate(18.0) == pytest.approx(0.25, abs=0.02)
+        assert model.drift_rate(20.5) == pytest.approx(0.125, abs=0.02)
+        assert model.gains[COOL] == pytest.approx(-0.6, abs=0.03)
+
+    def test_a_constant_drift_in_sensor_steps_keeps_the_constant_form(self) -> None:
+        true = ThermalModel(offset=0.185, gains={COOL: -0.6})
+        values, switch, _ = _synthetic(true, hours=96)
+        values = [(t, round(v / 0.0625) * 0.0625) for t, v in values]
+        windows = build_windows(
+            StepSeries(values), {COOL: StepSeries(switch[COOL])}, T0, values[-1][0], None)
+        model, why = fit(windows, [COOL])
+        assert why == "ok" and model.form == "constant" and model.equilibrium is None
+
+    def test_a_drift_growing_with_the_value_is_not_a_relaxation(self) -> None:
+        # Warmer tank, faster warming: no equilibrium a tank could relax to.
+        true = ThermalModel(offset=0.0, gains={COOL: -0.6}, a=-0.08, form="equilibrium",
+                            equilibrium=16.0)
+        model, why = fit(_windows(true, hours=96), [COOL])
+        assert why == "ok" and model.form == "constant"
+
+    def test_with_an_ambient_sensor_the_ambient_form_is_kept(self) -> None:
+        import math
+        true = ThermalModel(offset=0.05, gains={COOL: -0.8}, a=0.08, form="ambient")
+
+        def ambient(h: float) -> float:
+            return 22.0 + 4.0 * math.sin(h / 24 * 2 * math.pi)
+
+        model, _ = fit(_windows(true, hours=96, ambient=ambient), [COOL])
+        assert model.form == "ambient" and model.equilibrium is None
+
     def test_two_modes_are_fitted_separately(self) -> None:
         import math
         true = ThermalModel(offset=0.0, gains={COOL: -1.0, HEAT: 0.9}, a=0.1, form="ambient")
@@ -254,10 +298,40 @@ class TestStartLoss:
         assert model.start_loss_h(COOL) == 0.0
         assert "starts" in model.start_loss_reason
 
+    def test_the_loss_is_learned_with_the_equilibrium_form(self) -> None:
+        # A strong pull (+0.8 °C/h at 19 °C, +0.3 at 21.5), so the short runs'
+        # narrow value range shows it.
+        true = ThermalModel(offset=0.0, gains={COOL: -1.2}, a=0.2, form="equilibrium",
+                            equilibrium=23.0)
+        windows, runs = _short_runs(true, dead_min=7, hours=96)
+        model, why = fit(windows, [COOL], runs=runs)
+        assert why == "ok" and model.form == "equilibrium"
+        assert model.start_loss_h(COOL) * 60 == pytest.approx(7, abs=1.5)
+        assert model.equilibrium == pytest.approx(23.0, abs=0.5)
+
     def test_an_old_saved_model_has_no_loss(self) -> None:
         old = {k: v for k, v in ThermalModel(offset=0.2, gains={COOL: -0.6}).to_dict().items()
                if k not in ("dead_time_h", "coast_h", "starts", "start_loss_reason")}
         assert ThermalModel.from_dict(old).start_loss_h(COOL) == 0.0
+
+    def test_a_model_saved_before_the_equilibrium_form_loads_unchanged(self) -> None:
+        old = {"offset": 0.2, "gains": {COOL: -0.6}, "a": 0.0, "form": "constant",
+               "source": "learned", "windows": 900}
+        model = ThermalModel.from_dict(old)
+        assert model.form == "constant" and model.equilibrium is None
+        assert model.drift_rate(18.0) == model.drift_rate(20.5) == pytest.approx(0.2)
+        assert model.drift_terms() == (0.2, 0.0)
+
+    def test_the_equilibrium_form_pulls_towards_its_equilibrium(self) -> None:
+        model = ThermalModel(offset=0.0, gains={COOL: -0.6}, a=0.05, form="equilibrium",
+                             equilibrium=23.0)
+        assert model.drift_rate(18.0) == pytest.approx(0.25)
+        assert model.drift_rate(20.5) == pytest.approx(0.125)
+        assert model.running_rate(COOL, 20.5) == pytest.approx(0.125 - 0.6)
+        # An ambient passed in does not count for this form.
+        assert model.drift_rate(18.0, ambient=30.0) == pytest.approx(0.25)
+        assert model.drift_terms() == pytest.approx((0.05 * 23.0, 0.05))
+        assert ThermalModel.from_dict(model.to_dict()) == model
 
     def test_runs_of_a_switch(self) -> None:
         m = timedelta(minutes=1)
@@ -380,6 +454,22 @@ class TestLearner:
         errors = [abs(p["value"] - p["model"]) for p in diag["series"]]
         assert sum(errors) / len(errors) < 0.05
 
+    async def test_the_payload_shows_the_equilibrium_and_its_drift_at_the_thresholds(self) -> None:
+        true = ThermalModel(offset=0.0, gains={COOL: -0.6}, a=0.05, form="equilibrium",
+                            equilibrium=23.0)
+        learner = self._learner(_FakeHA(_ha_history(true, hours=96)))
+        await learner.refit(now=T0 + timedelta(hours=96))
+        rates = (await learner.diagnostics(detail=False))["rates"]
+        assert rates["equilibrium"] == pytest.approx(23.0, abs=0.5)
+        assert rates["relax_per_h"] == pytest.approx(0.05, abs=0.01)
+        assert [p["value"] for p in rates["drift_at"]] == [18.0, 19.25, 20.5]
+        assert rates["drift_at"][1]["drift_per_h"] == pytest.approx(rates["drift_per_h"])
+        assert rates["drift_at"][0]["drift_per_h"] == pytest.approx(0.25, abs=0.02)
+        # The constant form shows what it showed before.
+        plain = self._learner(_FakeHA(_ha_history(ThermalModel(offset=0.2, gains={COOL: -0.7}))))
+        await plain.refit(now=T0 + timedelta(hours=72))
+        assert "equilibrium" not in (await plain.diagnostics(detail=False))["rates"]
+
     async def test_the_start_up_loss_is_learned_and_shown(self) -> None:
         true = ThermalModel(offset=0.18, gains={COOL: -0.6})
         windows, runs = _short_runs(true, dead_min=7)
@@ -470,6 +560,57 @@ class TestPlanner:
             v = v + h * (0.2 * (30.0 - v) - 2.0 * run)
             assert intent.stored_energy_kwh == pytest.approx(v, abs=1e-3)
             assert 24.0 - 1e-6 <= v <= 28.0 + 1e-6
+
+
+class TestPlannerEquilibrium:
+    """Hourly steps, 12 hours: the aquarium (18–20.5 °C) at 20.2 °C, warming
+    towards 23 °C at 0.05/h (0.25 °C/h at 18 °C, 0.125 at 20.5), against the
+    constant drift of the same model at mid-band."""
+
+    EQ = ThermalModel(offset=0.0, gains={COOL: -0.6}, a=0.05, form="equilibrium",
+                      equilibrium=23.0)
+    CONST = ThermalModel(offset=0.05 * (23.0 - 19.25), gains={COOL: -0.6})
+
+    async def _plan(self, model: ThermalModel, prices: list[float]):
+        optimizer = MilpHigsOptimizer(step_minutes=60)
+        ctx = OptimizationContext(
+            device_states={
+                "aquarium": DeviceState(device_id="aquarium", power_w=0.0,
+                                        extra={"measured_value": 20.2}),
+                "bat": DeviceState(device_id="bat", soc_pct=10.0)},
+            storage_constraints=[StorageConstraints(
+                device_id="bat", capacity_kwh=10.0, max_charge_kw=0.0, max_discharge_kw=0.0,
+                min_soc_pct=10.0, max_soc_pct=95.0)],
+            threshold_constraints=[_cooler()],
+            thermal_models={"aquarium": model},
+            forecasts={ForecastQuantity.PRICE: [
+                ForecastPoint(timestamp=T0 + timedelta(hours=k), value=p)
+                for k, p in enumerate(prices)]},
+            horizon=timedelta(hours=len(prices)),
+            now=T0,
+        )
+        plan = await optimizer.optimize(ctx)
+        intents = sorted((i for i in plan.intents if i.device_id == "aquarium"),
+                         key=lambda i: i.timestep)
+        return plan, [i.stored_energy_kwh for i in intents], [i.power_kw > 0 for i in intents]
+
+    async def test_the_value_path_steps_the_equilibrium_model(self) -> None:
+        plan, values, runs = await self._plan(self.EQ, [0.25] * 12)
+        v = 20.2
+        for value, run, flow in zip(values, runs, plan.flows):
+            v += flow.hours * (0.05 * (23.0 - v) - 0.6 * run)
+            assert value == pytest.approx(v, abs=1e-3)
+
+    async def test_flat_prices_do_not_cool_towards_the_bottom(self) -> None:
+        _, values, _ = await self._plan(self.EQ, [0.25] * 12)
+        assert min(values) > 19.0
+
+    async def test_a_large_spread_shifts_less_deeply_than_a_constant_drift(self) -> None:
+        prices = [0.40, 0.40, 0.05, 0.05] + [0.40] * 8
+        _, eq_values, eq_runs = await self._plan(self.EQ, prices)
+        _, const_values, _ = await self._plan(self.CONST, prices)
+        assert eq_runs[2] and eq_runs[3]                     # still runs in the cheap hours
+        assert min(eq_values) > min(const_values) + 0.3      # but cools less deep
 
 
 class TestPlannerStartLoss:

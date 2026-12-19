@@ -496,6 +496,28 @@ class TestThresholdDevices:
         assert run_minutes(plain) == pytest.approx(60, abs=1)
         assert run_minutes(lossy) == pytest.approx(69, abs=1)
 
+    def test_the_thermostat_drifts_faster_the_colder_the_tank(self) -> None:
+        # Off at 18 °C: a constant +1 °C/h reaches the 20 °C top after
+        # 120 minutes.  Relaxing towards 22 °C at 0.5/h (+2 °C/h at 18 °C,
+        # +1 at 20 °C) it takes ln(4/2)/0.5 h = 83 minutes.
+        def minutes_to_start(model: ThermalModel) -> int:
+            tracker = SavingsTracker([BAT], step_minutes=60, devices=[COOLER])
+            tracker.set_thermal_model("cooler", model)
+            tracker.tick(self._sample(0, on=False, price=0.3, value=18.0))
+            m = 1
+            while not getattr(tracker.state.devices.get("cooler"), "running", False) and m < 180:
+                tracker.tick(self._sample(m, on=False, price=0.3, value=18.0))
+                m += 1
+            return m - 1
+
+        plain = ThermalModel.from_constraints(COOLER)
+        relaxing = ThermalModel(offset=0.0, gains=plain.gains, a=0.5, form="equilibrium",
+                                equilibrium=22.0)
+        # (+2 minutes each: the first sample only primes, the thermostat
+        # switches on the sample after the crossing.)
+        assert minutes_to_start(plain) == pytest.approx(122, abs=1)
+        assert minutes_to_start(relaxing) == pytest.approx(85, abs=1)
+
     def test_no_routine_resync(self) -> None:
         # The simulated thermostat keeps running on its own, however long
         # since the last resync: no daily jump to the measured value.
