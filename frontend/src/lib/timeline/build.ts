@@ -6,7 +6,8 @@
 import type { Axis, Lane, SeriesContext, SeriesDescriptor, TimelineData, Trace } from './types'
 import { withAlpha } from '../chartTheme'
 import { plotTime } from '../plotTime'
-import { expectedAsPlan, seg } from './series'
+import { expectedAsPlan, powerColor, seg } from './series'
+import { cycleMarks } from '../cycle'
 
 /** Heights (px): a lane (taller when it is the only one), the price strip,
  *  the room for a lane's title above it and the gap above the strip. */
@@ -270,6 +271,15 @@ export function buildLanes(
     for (const car of data.expected_cars ?? []) {
       if (car.expected?.from) mark(car.expected.from, 0, 1, `${car.label} expected`)
     }
+    // A device whose forecast follows its on/off cycle: the slots the cycle
+    // corrects and when the current run or pause likely ends, in its lane.
+    lanes.forEach((lane, i) => {
+      const c = lane.data.cycle
+      if (!c) return
+      const marks = cycleMarks(c, lane.data.now, frame.lanes[i][0], frame.lanes[i][1], powerColor(lane.ctx))
+      shapes.push(...marks.shapes)
+      annotations.push(...marks.annotations)
+    })
   }
 
   const bottom = hasPrice ? priceAxis : axisIds(lanes.length - 1).kw

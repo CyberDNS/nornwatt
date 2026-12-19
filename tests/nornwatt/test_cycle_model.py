@@ -180,3 +180,66 @@ def test_sum_forecasts_holds_hourly_values_between_quarter_points():
     # The quarter forecast ended: only the hourly one counts after it.
     assert total[hour + timedelta(hours=2)] == 3.0
     assert sum_forecasts([hourly]) == hourly
+
+
+# ── when the current run or pause likely ends ──────────────────────────────
+
+
+def test_running_longer_stops_earlier_or_the_same():
+    """With run lengths of one kind (here 60–90 min). With a short and a
+    long kind, a run that has outlasted the short ones can likely stop later
+    than a younger one: the times are the model's own, not forced."""
+    model = _fit()
+    young = model.timing(True, 6, 30.0, 48)["end"]
+    old = model.timing(True, 10, 30.0, 48)["end"]
+    # Same moment, steps ahead: the one running longer ends no later.
+    for q in (0.25, 0.5, 0.75):
+        assert old[q] is not None and young[q] is not None
+        assert old[q] <= young[q]
+    assert young[0.25] <= young[0.5] <= young[0.75]
+    assert old[0.5] < young[0.5]
+
+
+def test_a_time_beyond_the_window_is_left_out():
+    model = _fit()
+    # Every run lasts at least 12 steps: within 6 steps it surely runs on.
+    timing = model.timing(True, 1, 30.0, 6)
+    assert timing["end"] == {0.25: None, 0.5: None, 0.75: None}
+    assert timing["next"] is None
+
+
+def test_short_term_says_when_a_run_likely_stops_and_the_next_starts():
+    model = _fit()
+    rows = _series(4)
+    now = rows[-1][0] + timedelta(minutes=4)
+    result = short_term(model, recent_rows(rows, now), now, 30.0, _base)
+    assert not isinstance(result, str)
+    points, state = result
+    end = {k: datetime.fromisoformat(v) for k, v in state["end"].items() if v is not None}
+    assert end["p25"] <= end["p50"] <= end["p75"]
+    assert all(t.minute % 5 == 0 for t in end.values())
+    if state["on"]:
+        assert state["run_min"] is None
+        assert state["next_start"] is None or datetime.fromisoformat(state["next_start"]) > end["p50"]
+    else:
+        assert state["next_start"] is None and state["run_min"] == pytest.approx(75, abs=5)
+    # Each corrected slot has the probabilities; the slots after the fade none.
+    assert state["slots"] and state["slots"][0]["t"] == points[0][0].isoformat()
+    assert len(state["slots"]) < len(points)
+    assert all(0.0 <= s["hold"] <= 1.0 and 0.0 <= s["on"] <= 1.0 for s in state["slots"])
+
+
+def test_a_paused_device_gets_its_start_and_the_run_length():
+    model = _fit()
+    rows = [(START + STEP * k, ON_W) for k in range(15)]
+    rows += [(START + STEP * (15 + k), OFF_W) for k in range(10)]
+    now = rows[-1][0] + timedelta(minutes=4)
+    result = short_term(model, recent_rows(rows, now), now, 30.0, _base)
+    assert not isinstance(result, str)
+    _points, state = result
+    assert state["on"] is False and state["minutes"] == 50
+    # Pauses last 75 to 105 min: the likely start is within that.
+    pause = datetime.fromisoformat(state["end"]["p50"]) - datetime.fromisoformat(state["since"])
+    assert timedelta(minutes=75) <= pause <= timedelta(minutes=105)
+    assert state["next_start"] is None
+    assert state["run_min"] == pytest.approx(75, abs=5)

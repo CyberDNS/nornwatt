@@ -11,6 +11,7 @@
 import type { Column, Look, PriceEstimate, PriceSource, Row, Segment, SegmentKind, SeriesContext, SeriesDescriptor, TimelineData, Trace } from './types'
 import { withAlpha } from '../chartTheme'
 import { ENERGY_WORDS } from '../energy'
+import { cycleSlotText } from '../cycle'
 import { wrapLines } from '../format'
 import { plotTime } from '../plotTime'
 
@@ -92,6 +93,12 @@ export function expectedAsPlan(d: TimelineData): boolean {
   if (!has(d, 'forecast_kw') || rowsOf(d, 'plan').some(r => r.kw != null)) return false
   return [...rowsOf(d, 'plan'), ...rowsOf(d, 'outlook')].some(r => r.forecast_kw != null)
 }
+/** The crosshair text of each row the on/off cycle corrects ('' for the others). */
+function cycleTexts(d: TimelineData, rows: Row[]): string[] {
+  const c = d.cycle
+  return rows.map(r => (c && r.cycle_hold != null && r.cycle_on != null
+    ? '<br>' + cycleSlotText(c.on, r.cycle_hold, r.cycle_on) : ''))
+}
 const atEnd = (p: { t: string, ms: number }) => plotTime(new Date(new Date(p.t).getTime() + p.ms).toISOString())
 
 const isLong = (d: TimelineData) => d.view === 'long'
@@ -160,11 +167,12 @@ export const power: SeriesDescriptor = {
     }
     if (expectedAsPlan(d)) {
       const expected = points(d, 'plan', 'forecast_kw', s)
+      const texts = cycleTexts(d, rowsOf(d, 'plan').filter(r => r.forecast_kw != null))
+      const name = 'Expected (not controlled)'
+      const hovertemplate = `%{x|${when(d)}}  %{y:.2f} kW%{customdata}<extra>${name}</extra>`
       if (expected.length) {
-        out.push({
-          name: 'Expected (not controlled)', ...powerTrace(d, 'plan', color, expected),
-          hovertemplate: `%{x|${when(d)}}  %{y:.2f} kW<extra>Expected (not controlled)</extra>`,
-        })
+        out.push({ name, ...powerTrace(d, 'plan', color, expected),
+          customdata: isMid(d) ? texts : [...texts, ''], hovertemplate })
       }
     }
     let outlook = points(d, 'outlook', 'kw', s)
@@ -382,8 +390,10 @@ export const forecast: SeriesDescriptor = {
     // it is what the plan expects, not what it controls.
     const pts = [...points(d, 'plan', 'forecast_kw'), ...points(d, 'outlook', 'forecast_kw')]
     if (!pts.length) return []
+    const texts = cycleTexts(d, rowsOf(d, 'plan').filter(r => r.forecast_kw != null))
     return [{ name: 'Expected consumption', mode: 'lines', ...steps(pts), ...lineStyle('plan', powerColor(ctx), 1.6),
-      hovertemplate: `%{x|${when(d)}}  %{y:.2f} kW<extra>Expected consumption</extra>` }]
+      customdata: [...texts, ...Array(pts.length - texts.length + 1).fill('')],
+      hovertemplate: `%{x|${when(d)}}  %{y:.2f} kW%{customdata}<extra>Expected consumption</extra>` }]
   },
 }
 

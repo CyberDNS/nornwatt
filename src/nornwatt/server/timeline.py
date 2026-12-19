@@ -51,7 +51,7 @@ _FINE = timedelta(minutes=5)
 # The values a row can carry, in this order in ``columns``.
 COLUMNS = (
     "kw", "in_kwh", "out_kwh", "soc_pct", "car_soc_pct", "value", "intended_kw",
-    "pv_forecast_kw", "forecast_kw", "price",
+    "pv_forecast_kw", "forecast_kw", "cycle_hold", "cycle_on", "price",
 )
 
 # A span of time with a value: ``(start, end, value)``.
@@ -263,6 +263,9 @@ async def build_timeline(
         "not_expected": (_not_expected(app, device_id, ev_assets)
                          if vehicle and expected is None else None),
         "reasons_until": None,
+        # A cycling device whose forecast follows its on/off state now: that
+        # state and when it likely ends (``cycle_now`` of its forecast).
+        "cycle": None,
         "columns": [],
         "segments": [],
     }
@@ -399,6 +402,10 @@ async def build_timeline(
 
     # A consumer's learned forecast, ahead.
     forecast = await _consumer_forecast(app, device_id, end - now)
+    # … and what its on/off cycle expects, from the same calculation.
+    cycle = _cycle_now(app, device_id) if forecast is not None else None
+    cycle_slots = (cycle.pop("slots", None) or []) if cycle is not None else []
+    out["cycle"] = cycle
 
     # ── plan ──
     flow_spans = [(f.timestep, f.timestep + timedelta(hours=f.hours or plan_step / _HOUR), f) for f in flows]
@@ -437,6 +444,14 @@ async def build_timeline(
     if forecast is not None:
         for row, v in zip(rows, on_plan(forecast, "mean"), strict=True):
             row["forecast_kw"] = v
+    if cycle_slots:
+        # The slots the on/off cycle corrects: the probability that the state
+        # still holds and that the device is on.
+        quarter = timedelta(minutes=15)
+        spans = [(t := datetime.fromisoformat(c["t"]).astimezone(UTC), t + quarter, c) for c in cycle_slots]
+        for key, col in (("hold", "cycle_hold"), ("on", "cycle_on")):
+            for row, v in zip(rows, on_plan([(a, b, c[key]) for a, b, c in spans], "mean"), strict=True):
+                row[col] = _r(v, 3)
     if own:
         _with_price(rows, on_plan(schedule, "mean"), "day_ahead")
     else:
@@ -772,6 +787,20 @@ async def _consumer_forecast(app: Any, device_id: str, horizon: timedelta) -> li
     except Exception:  # noqa: BLE001 — no forecast, the rest still shows
         return None
     return _by_gaps([(p.timestamp.astimezone(UTC), float(p.value)) for p in points])
+
+
+def _cycle_now(app: Any, device_id: str) -> dict[str, Any] | None:
+    """What a consumer's on/off cycle correction expects now (see the learned
+    forecast's ``cycle_now``), ``None`` when its forecast does not use one."""
+    provider = getattr(app, "_device_forecast_providers", {}).get(device_id)
+    cycle_now = getattr(provider, "cycle_now", None)
+    if not callable(cycle_now):
+        return None
+    try:
+        current = cycle_now()
+    except Exception:  # noqa: BLE001 — no cycle, the rest still shows
+        return None
+    return dict(current) if isinstance(current, dict) else None
 
 
 def _own_tariff(app: Any, device_id: str) -> str | None:

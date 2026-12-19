@@ -70,6 +70,8 @@ _MIN_FADE_MIN = 60
 _MAX_FADE_MIN = 240
 # The history needs at least this many 5-minute values to learn from (a day).
 _MIN_ROWS = 288
+# The quantiles of when the current state ends that are shown.
+_QUANTILES = (0.25, 0.5, 0.75)
 
 
 def _quantile(sorted_values: list[float], q: float) -> float:
@@ -208,10 +210,20 @@ class CycleModel:
                        n_steps: int) -> list[float]:
         """Probability that the device is on in each of the next *n_steps*
         steps (a renewal calculation over the run and pause lengths)."""
+        return self._renewal(on, steps_in_state, kwh, n_steps)[2]
+
+    def _renewal(self, on: bool, steps_in_state: int, kwh: float | None,
+                 n_steps: int) -> tuple[list[float], list[float], list[float]]:
+        """Per step ahead (0 = the next): the probability that the current
+        state still holds, that the state after it ends (the next run of a
+        running device starts) in that step, and that the device is on.
+        Each value depends only on the steps before it, so a longer
+        *n_steps* does not change the earlier ones."""
         run_pmf = _pmf(self.lengths_min(True, kwh))
         pause_pmf = _pmf(self.lengths_min(False, kwh))
         run_surv = _survival(run_pmf)
         cur_pmf = run_pmf if on else pause_pmf
+        next_pmf = pause_pmf if on else run_pmf
         cur_surv = _survival(cur_pmf)
         n = max(1, steps_in_state)
         seen = _at(cur_surv, n - 1)
@@ -225,24 +237,50 @@ class CycleModel:
 
         run_start = [0.0] * n_steps
         pause_start = [0.0] * n_steps
+        ends = [0.0] * n_steps
+        after = [0.0] * n_steps
         prev = 1.0
         for k in range(n_steps):
-            ends = prev - holds[k]
+            ends[k] = prev - holds[k]
             prev = holds[k]
             if on:
-                pause_start[k] += ends
+                pause_start[k] += ends[k]
             else:
-                run_start[k] += ends
+                run_start[k] += ends[k]
             for j in range(k):
                 d = k - j
                 run_start[k] += pause_start[j] * _at(pause_pmf, d)
                 pause_start[k] += run_start[j] * _at(run_pmf, d)
+                after[k] += ends[j] * _at(next_pmf, d)
         out = []
         for k in range(n_steps):
             p = holds[k] if on else 0.0
             p += sum(run_start[j] * _at(run_surv, k - j) for j in range(k + 1))
             out.append(min(1.0, max(0.0, p)))
-        return out
+        return holds, after, out
+
+    def timing(self, on: bool, steps_in_state: int, kwh: float | None,
+               n_steps: int) -> dict[str, Any]:
+        """When the current state likely ends, in steps ahead (0 = the next
+        step is the first of the new state): ``end`` maps the quantiles
+        0.25, 0.5 and 0.75 to a step, ``next`` is the median step in which
+        the state after this one ends (for a running device: the next run
+        starts).  A step is ``None`` when the quantile is not reached within
+        *n_steps*.  ``holds`` and ``on`` are the per-step probabilities they
+        come from."""
+        holds, after, p_on = self._renewal(on, steps_in_state, kwh, n_steps)
+
+        def first(cdf: list[float], q: float) -> int | None:
+            return next((k for k, v in enumerate(cdf) if v >= q - 1e-9), None)
+
+        ended = [1.0 - h for h in holds]
+        done: list[float] = []
+        total = 0.0
+        for v in after:
+            total += v
+            done.append(total)
+        return {"end": {q: first(ended, q) for q in _QUANTILES}, "next": first(done, 0.5),
+                "holds": holds, "on": p_on}
 
     def blend_weight(self, lead: timedelta) -> float:
         """Weight of the short-term value *lead* ahead of the last reading:
@@ -546,14 +584,17 @@ def short_term(
         return "the power reading is stale"
     fade = timedelta(minutes=model.fade_min)
     n_steps = int(fade / _STEP) + 1
-    expected = model.expected_w(on, steps, kwh, n_steps)
     start = now - timedelta(minutes=now.minute % 15, seconds=now.second,
                             microseconds=now.microsecond)
     fade_end = first_future + fade
     end = fade_end.replace(minute=0, second=0, microsecond=0)
     if end < fade_end:
         end += timedelta(hours=1)
+    # The times reach to the end of the points; the power to the fade's end.
+    timing = model.timing(on, steps, kwh, max(n_steps, int((end - first_future) / _STEP)))
+    expected = [model.off_w + (model.on_w - model.off_w) * p for p in timing["on"][:n_steps]]
     points: list[tuple[datetime, float]] = []
+    slots: list[dict[str, Any]] = []
     slot = start
     per_slot = int(SLOT / _STEP)
     while slot < end:
@@ -561,17 +602,31 @@ def short_term(
         weight = model.blend_weight(slot + SLOT / 2 - first_future)
         value = base
         if weight > 0:
-            vals = []
-            for i in range(per_slot):
-                idx = int((slot + _STEP * i - first_future) / _STEP)
-                if 0 <= idx < n_steps:
-                    vals.append(expected[idx])
+            idxs = [idx for i in range(per_slot)
+                    if 0 <= (idx := int((slot + _STEP * i - first_future) / _STEP)) < n_steps]
             # The rest of the current slot (its steps already read): what comes next.
-            vals = vals or expected[:1]
-            if vals:
-                value = weight * statistics.fmean(vals) / 1000.0 + (1 - weight) * base
+            idxs = idxs or [0]
+            value = (weight * statistics.fmean(expected[i] for i in idxs) / 1000.0
+                     + (1 - weight) * base)
+            slots.append({"t": slot.isoformat(),
+                          "hold": round(statistics.fmean(timing["holds"][i] for i in idxs), 3),
+                          "on": round(statistics.fmean(timing["on"][i] for i in idxs), 3)})
         points.append((slot, value))
         slot += SLOT
+
+    def at(k: int | None) -> str | None:
+        return (first_future + _STEP * k).isoformat() if k is not None else None
+
     info = {"on": on, "since": (first_future - _STEP * steps).isoformat(),
-            "minutes": steps * STEP_MIN, "reading_at": last_ts.isoformat()}
+            "minutes": steps * STEP_MIN, "reading_at": last_ts.isoformat(),
+            # When the current state likely ends: the median and the middle half.
+            "end": {"p25": at(timing["end"][0.25]), "p50": at(timing["end"][0.5]),
+                    "p75": at(timing["end"][0.75])},
+            # A running device: when the next run likely starts; a paused one:
+            # how long the run it starts likely lasts.
+            "next_start": at(timing["next"]) if on else None,
+            "run_min": None if on else round(model.typical_min(True, kwh)),
+            # Per corrected slot: the probability that the state still holds and
+            # that the device is on.
+            "slots": slots}
     return points, info

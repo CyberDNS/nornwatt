@@ -481,8 +481,16 @@ class LearnedConsumptionForecast:
             self._short_term = {"used": False, "reason": "the forecast is too short"}
             return points
         first, last = slots[0][0], slots[-1][0]
-        self._short_term = {"used": True, "at": now.isoformat(), **state,
-                            "until": (last + timedelta(minutes=15)).isoformat()}
+        until = last + timedelta(minutes=15)
+
+        def within(ts: str | None) -> str | None:
+            # A time past the forecast's end is not known, not clamped.
+            return ts if ts is not None and datetime.fromisoformat(ts) < until else None
+
+        state = {**state, "end": {k: within(v) for k, v in state["end"].items()},
+                 "next_start": within(state["next_start"]),
+                 "slots": [s for s in state["slots"] if datetime.fromisoformat(s["t"]) < until]}
+        self._short_term = {"used": True, "at": now.isoformat(), **state, "until": until.isoformat()}
         return (
             [p for p in points if p.timestamp < first]
             + [ForecastPoint(timestamp=ts, value=max(0.0, kw)) for ts, kw in slots]
@@ -724,8 +732,18 @@ class LearnedConsumptionForecast:
                        {"used": False, "reason": self._cycle_why or "no on/off cycle learned"}
                        if cycle is None else
                        {"used": False, "reason": "not planned with yet"})
-        view.update(current)
+        view.update({k: v for k, v in current.items() if k != "slots"})
         return view
+
+    def cycle_now(self) -> dict[str, Any] | None:
+        """What the on/off cycle correction of the last forecast expects
+        (state, when it likely ends, the corrected slots with their
+        probabilities), ``None`` when the forecast does not use it."""
+        current = self._short_term
+        if not current or not current.get("used"):
+            return None
+        return {k: current.get(k) for k in
+                ("on", "since", "minutes", "until", "end", "next_start", "run_min", "slots")}
 
     # ------------------------------------------------------------ internals
 

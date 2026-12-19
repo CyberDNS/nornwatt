@@ -5,7 +5,8 @@ import { refitLearned } from '../api.js'
 import PlotlyChart from './PlotlyChart.js'
 import { learnedStatus, onPowerText } from '../lib/learned'
 import { curveHeadline, curveSubline, curveTraces as powerCurveTraces, curveWhere } from '../lib/powerCurve'
-import { fmtDateTime } from '../lib/format.ts'
+import { fmtDateTime, fmtTime } from '../lib/format.ts'
+import { cycleMarks, cycleTimesText } from '../lib/cycle'
 
 // Everything learned about one device (one entry of /api/learned), ordered
 // from what is useful every day to how the model works.
@@ -241,9 +242,21 @@ export default defineComponent({
     const cycleSince = computed(() => {
       const c = cycle.value
       if (!c?.used || !c.since) return ''
-      return new Date(c.since).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      return fmtTime(c.since)
     })
-
+    // When the current run or pause likely ends (and the next run starts).
+    const cycleTimes = computed(() => (cycle.value?.used ? cycleTimesText(cycle.value) : ''))
+    // The forecast chart: the window the cycle corrects and the expected stop or start.
+    const forecastMarks = computed(() => {
+      const c = cycle.value
+      if (!c?.used || !c.until) return null
+      return cycleMarks(c, c.at ?? new Date().toISOString(), 0, 1, C.model)
+    })
+    const forecastLayout = computed(() => ({
+      xaxis: { type: 'date', tickformat: '%H' }, yaxis: { title: 'kW', rangemode: 'tozero' },
+      shapes: forecastMarks.value?.shapes ?? [], annotations: forecastMarks.value?.annotations ?? [],
+    }))
+    
     // ── thermal models (threshold devices) ───────────────────────────────
     const tUnit = computed(() => item.value?.unit ?? '')
     const rate = v => (v == null ? '—' : `${v >= 0 ? '+' : '−'}${Math.abs(v).toFixed(3)} ${tUnit.value}/h`)
@@ -472,7 +485,7 @@ export default defineComponent({
       (item.value?.days ?? []).filter(d => d.status === 'excluded' || d.status === 'outlier').reverse())
 
     return {
-      item, model, cycle, cycleModel, cycleSince, isTemp, isThermal, isEfficiency, isPv, isHabits, isPowerCurve, isOnPower, onPower, onPowerTraces, onPowerLayout, showForecast, showLearned, error, busy, refit,
+      item, model, cycle, cycleModel, cycleSince, cycleTimes, forecastLayout, isTemp, isThermal, isEfficiency, isPv, isHabits, isPowerCurve, isOnPower, onPower, onPowerTraces, onPowerLayout, showForecast, showLearned, error, busy, refit,
       curveDirections, curveName, curveTraces, curveLayout, curveValue, curveSub, curveWhere,
       habitRows, habitTraces, habitLayout, share, quantileText,
       pvForecastTraces, azimuthText, shadedBins,
@@ -1017,12 +1030,11 @@ export default defineComponent({
       <div v-if="showForecast" class="row2">
         <div class="subpanel">
           <h3>Forecast for the next days</h3>
-          <PlotlyChart :traces="forecastTraces"
-            :layout="{ xaxis: { type: 'date', tickformat: '%H' }, yaxis: { title: 'kW', rangemode: 'tozero' } }"
-            height="260px" />
-          <div v-if="cycle?.used" class="footnote">
-            {{ cycle.on ? 'Running' : 'Paused' }} since {{ cycleSince }} ({{ cycle.minutes }} min): the first hours follow
-            the learned run and pause lengths, fading into the daily forecast within {{ cycleModel?.fade_min }} min.
+          <PlotlyChart :traces="forecastTraces" :layout="forecastLayout" height="260px" />
+          <div v-if="cycle?.used" class="footnote" data-testid="cycle-forecast-note">
+            {{ cycle.on ? 'Running' : 'Paused' }} since {{ cycleSince }} ({{ cycle.minutes }} min),
+            {{ cycleTimes }}. The shaded hours follow the learned run and pause lengths, fading into the daily
+            forecast within {{ cycleModel?.fade_min }} min.
           </div>
         </div>
         <div class="subpanel">
@@ -1104,7 +1116,8 @@ export default defineComponent({
           <div class="card">
             <div class="k">Short-term forecast</div>
             <div class="v">{{ cycle.used ? 'In use' : 'Not in use' }}</div>
-            <div class="savings-sub">{{ cycle.used ? `${cycle.on ? 'running' : 'paused'} since ${cycleSince}` : cycle.reason }}</div>
+            <div class="savings-sub">{{ cycle.used ? `${cycle.on ? 'running' : 'paused'} since ${cycleSince} (${cycle.minutes} min)` : cycle.reason }}</div>
+            <div v-if="cycleTimes" class="savings-sub" data-testid="cycle-times">{{ cycleTimes }}</div>
           </div>
         </div>
         <table style="margin-top:12px">

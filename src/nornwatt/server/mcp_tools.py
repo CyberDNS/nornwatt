@@ -324,7 +324,12 @@ def build_mcp_server(api: FastAPI) -> MCPServer:
         the on/off cycle of a device that runs and pauses — power while on,
         typical run and pause length by daily energy, cycles seen and needed,
         spikes left out — and whether the short-term forecast from its current
-        state is in use, else ``reason``), ``pv``
+        state is in use, else ``reason``; in use: ``on``, ``since``, ``until``
+        (the end of the corrected window), ``end`` (when the current run or
+        pause likely ends: ``p50`` the median, ``p25``/``p75`` the middle
+        half; null when not within the window), ``next_start`` (a running
+        device: the likely start of its next run) and ``run_min`` (a paused
+        device: how long the run it starts likely lasts)), ``pv``
         (the PV forecast learned from the measured production: orientation,
         tilt, power, inverter limit, shading, snow, the correction by the last
         hour, measured vs. model per day), ``thermal`` (min/max devices such

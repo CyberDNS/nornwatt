@@ -146,3 +146,16 @@ describe('price range', () => {
     expect(priceEstimateNote(house([{}, {}]))).toBe('')
   })
 })
+
+describe('the on/off cycle', () => {
+  it('is not drawn on the house timeline', () => {
+    const t = house([{ heating_cooling_kw: 2 }, { heating_cooling_kw: 1 }],
+      { columns: ['household_kw', 'heating_cooling_kw', 'import_kw', 'price'] })
+    const lanes = houseLanes(t).map(l => ({ key: l.key, title: l.title, data: t, descriptors: l.descriptors,
+      ctx: { category: null, colors: COLORS, stack: true } }))
+    const { traces, layout } = buildLanes(lanes, { data: t, descriptor: housePrice }, {}, COLORS)
+    expect((layout.annotations as { text: string }[]).some(a => a.text.startsWith('likely'))).toBe(false)
+    expect((layout.shapes as { line?: { dash?: string } }[]).some(s => s.line?.dash === 'dash')).toBe(false)
+    expect(traces.some(tr => tr.name === 'On/off cycle' || String(tr.hovertemplate ?? '').includes('on/off'))).toBe(false)
+  })
+})
