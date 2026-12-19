@@ -6,7 +6,7 @@
 import type { Axis, Lane, SeriesContext, SeriesDescriptor, TimelineData, Trace } from './types'
 import { withAlpha } from '../chartTheme'
 import { plotTime } from '../plotTime'
-import { seg } from './series'
+import { expectedAsPlan, seg } from './series'
 
 /** Heights (px): a lane (taller when it is the only one), the price strip,
  *  the room for a lane's title above it and the gap above the strip. */
@@ -245,8 +245,9 @@ export function buildLanes(
     annotations.push({ x: now, xref: 'x', y: 1, yref: 'paper', yanchor: 'bottom', text: 'now', showarrow: false,
       font: { size: 10, color: colors.neutral } })
     if (plotTime(data.start) < now) label(now, 'measured', 'right')
-    // A device without a plan of its own (only measured) has the time ahead, not a plan.
-    const planned = (seg(data, 'plan')?.rows ?? []).some(r => r.kw != null || r.pv_forecast_kw != null || r.solar_kw != null)
+    // A device with neither a plan nor a forecast (only measured) has the time ahead, not a plan.
+    const planned = expectedAsPlan(data)
+      || (seg(data, 'plan')?.rows ?? []).some(r => r.kw != null || r.pv_forecast_kw != null || r.solar_kw != null)
     if (planTo > now) label(now, planned ? 'plan' : 'ahead', 'left')
     if (outlookFrom && outlook && plotTime(outlook.end) > outlookFrom) label(outlookFrom, 'outlook', 'left')
   }

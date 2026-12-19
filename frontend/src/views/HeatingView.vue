@@ -71,7 +71,7 @@ const empty = computed(() => loaded.value && status.value != null && !live.value
         <h2>Coming next</h2>
         <p v-if="!run.length" class="section-note" data-testid="purpose-plan-none">
           Nornwatt plans none of these devices. What they are expected to consume is in the timeline
-          (the layer "Expected consumption").
+          as their plan ("Expected (not controlled)").
         </p>
         <ComingNextList v-else :items="coming.items" :more="coming.more" :now="now" :loaded="loaded" whose="each device's">
           No heating or cooling device is planned to change in the next {{ COMING_HOURS }} hours.

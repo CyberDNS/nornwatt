@@ -230,7 +230,7 @@ describe('chips', () => {
     })
   })
 
-  it('offer the expected consumption of a load, off at first', () => {
+  it('draw the forecast of an uncontrolled load as its plan, labelled "plan"', () => {
     const tv = data({
       columns: ['kw', 'forecast_kw', 'price'],
       segments: [
@@ -239,12 +239,39 @@ describe('chips', () => {
         outlook([{ t: '2026-12-08T18:00:00+00:00', hours: 1, forecast_kw: 0.7 }]),
       ],
     })
+    // The forecast is the plan: no chip of its own, nothing to switch.
+    expect(chips(tv, seriesFor('consumer'), {}).map(c => c.key)).toEqual(['price'])
+    const { traces, layout } = buildTimeline(tv, seriesFor('consumer'), {}, ctx('consumer'))
+    const plan_ = traces.find(t => t.name === 'Expected (not controlled)')!
+    expect(plan_.y).toEqual([0.5, 0.6, 0.6])
+    expect(plan_.line.color).toBe('rgba(42,120,214,0.5)')
+    expect(plan_.hovertemplate).toContain('Expected (not controlled)')
+    const ahead = traces.find(t => t.name === 'Expected outlook (not controlled)')!
+    expect(ahead.y).toEqual([0.7])
+    expect(ahead.hovertemplate).toContain('Expected (not controlled), estimated prices')
+    expect(traces.some(t => t.name === 'Outlook')).toBe(false)
+    expect(traces.some(t => t.name === 'Expected consumption')).toBe(false)
+    const texts = (layout.annotations as { text: string }[]).map(a => a.text)
+    expect(texts).toContain('plan')
+    expect(texts).not.toContain('ahead')
+  })
+
+  it('keep the plan of a controlled load and its forecast as an optional line', () => {
+    const tv = data({
+      columns: ['kw', 'forecast_kw', 'price'],
+      segments: [
+        past([{ t: '2026-12-08T12:00:00+00:00', kw: 0.3 }]),
+        plan([{ t: '2026-12-08T12:00:00+00:00', kw: 1, forecast_kw: 0.5 }]),
+      ],
+    })
     expect(defaultChips(tv, seriesFor('consumer')).forecast).toBe(false)
     expect(chips(tv, seriesFor('consumer'), {}).map(c => c.key)).toEqual(['forecast', 'price'])
-    const { traces } = buildTimeline(tv, seriesFor('consumer'), { forecast: true }, ctx('consumer'))
-    const f = traces.find(t => t.name === 'Expected consumption')!
-    expect(f.y).toEqual([0.5, 0.6, 0.7, 0.7])
-    expect(f.line.color).toBe('rgba(42,120,214,0.5)')
+    const off = buildTimeline(tv, seriesFor('consumer'), {}, ctx('consumer')).traces
+    expect(names(off)).toContain('Plan')
+    expect(names(off)).not.toContain('Expected consumption')
+    expect(names(off)).not.toContain('Expected (not controlled)')
+    const on = buildTimeline(tv, seriesFor('consumer'), { forecast: true }, ctx('consumer')).traces
+    expect(on.find(t => t.name === 'Expected consumption')!.y).toEqual([0.5, 0.5])
     expect(chips(data(), seriesFor('consumer'), {}).map(c => c.key)).not.toContain('forecast')
   })
 })
