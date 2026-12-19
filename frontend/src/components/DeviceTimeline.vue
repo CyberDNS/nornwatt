@@ -8,6 +8,7 @@ import { useTimelineView } from '../composables/useTimelineView'
 import { colorway, series } from '../lib/chartTheme'
 import { deviceLink } from '../lib/deviceLinks'
 import { buildLanes, isShown, laneChips, MAX_LANES, visibleLanes } from '../lib/timeline/build'
+import { expectedAsPlan } from '../lib/timeline/series'
 import type { PlanGroup } from '../lib/timeline/series'
 import {
   COMBINED, houseLanes, housePrice, laneSeries, planLanes, price, priceEstimateNote, priceNote, priceRange,
@@ -204,8 +205,8 @@ const expectedNotes = computed(() => {
     return text ? [named ? `${c.label}: ${text}` : text] : []
   })
 })
-/** A device only measured counts ahead with its expected consumption. */
-const forecastAhead = computed(() => isGroup.value && (data.value?.devices.some(t => t.columns.includes('forecast_kw')) ?? false))
+/** A device Nornwatt does not control: ahead, its plan is what it is expected to consume. */
+const forecastAhead = computed(() => data.value?.devices.some(t => expectedAsPlan(t)) ?? false)
 
 const stepHint = computed(() => {
   const d = primary.value
@@ -280,7 +281,7 @@ const stepHint = computed(() => {
       <template v-if="shownView !== 'long'">
         Full colour: measured · lighter: plan<template v-if="hasOutlook"> · lightest: outlook, on estimated prices</template>.
       </template>
-      <template v-if="forecastAhead">Ahead, a device Nornwatt only measures counts with its expected consumption. </template>
+      <template v-if="forecastAhead">A device Nornwatt does not control shows what it is expected to consume as its plan (“Expected (not controlled)”). </template>
       {{ stepHint }} Drag to move in time, pinch or Ctrl + scroll to zoom, double-click to see everything.
     </p>
   </div>

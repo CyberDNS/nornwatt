@@ -105,7 +105,7 @@ const empty = computed(() => loaded.value && status.value != null && !live.value
         </div>
         <p v-else class="section-note" data-testid="purpose-plan-none">
           Nornwatt plans none of these devices. What they are expected to consume is in the timeline above
-          (the layer "Expected consumption").
+          as their plan ("Expected (not controlled)").
         </p>
       </TimeSection>
 

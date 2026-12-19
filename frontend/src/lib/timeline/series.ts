@@ -84,6 +84,14 @@ function points(d: TimelineData, kind: SegmentKind, col: Column, f = 1): { t: st
   if (!s) return []
   return s.rows.filter(r => r[col] != null).map(r => ({ t: r.t, ms: rowMs(s, r), y: f * (r[col] as number) }))
 }
+/** A device the plan does not control: its plan segment has no planned power
+ *  of its own, but a forecast.  Ahead, that forecast is what the plan counts
+ *  on, so it is drawn as the plan (and the layer "Expected consumption" is
+ *  not offered for it). */
+export function expectedAsPlan(d: TimelineData): boolean {
+  if (!has(d, 'forecast_kw') || rowsOf(d, 'plan').some(r => r.kw != null)) return false
+  return [...rowsOf(d, 'plan'), ...rowsOf(d, 'outlook')].some(r => r.forecast_kw != null)
+}
 const atEnd = (p: { t: string, ms: number }) => plotTime(new Date(new Date(p.t).getTime() + p.ms).toISOString())
 
 const isLong = (d: TimelineData) => d.view === 'long'
@@ -150,11 +158,24 @@ export const power: SeriesDescriptor = {
         hovertemplate: `%{x|${when(d)}}  %{y:.2f} kW%{customdata}<extra>Plan</extra>`,
       })
     }
-    const outlook = points(d, 'outlook', 'kw', s)
+    if (expectedAsPlan(d)) {
+      const expected = points(d, 'plan', 'forecast_kw', s)
+      if (expected.length) {
+        out.push({
+          name: 'Expected (not controlled)', ...powerTrace(d, 'plan', color, expected),
+          hovertemplate: `%{x|${when(d)}}  %{y:.2f} kW<extra>Expected (not controlled)</extra>`,
+        })
+      }
+    }
+    let outlook = points(d, 'outlook', 'kw', s)
+    // An uncontrolled device's outlook is its forecast, not a plan of Nornwatt's.
+    const expectedOutlook = !outlook.length && expectedAsPlan(d)
+    if (expectedOutlook) outlook = points(d, 'outlook', 'forecast_kw', s)
     if (outlook.length) {
+      const label = expectedOutlook ? 'Expected (not controlled), estimated prices' : 'Outlook (estimated prices)'
       out.push({
-        name: 'Outlook', ...barStyle('outlook', color), ...stepBars(outlook),
-        hovertemplate: '%{x|%a %d.%m. %H:%M}  %{y:.2f} kW<extra>Outlook (estimated prices)</extra>',
+        name: expectedOutlook ? 'Expected outlook (not controlled)' : 'Outlook', ...barStyle('outlook', color), ...stepBars(outlook),
+        hovertemplate: `%{x|%a %d.%m. %H:%M}  %{y:.2f} kW<extra>${label}</extra>`,
       })
     }
     return out
@@ -355,7 +376,7 @@ export const forecast: SeriesDescriptor = {
   label: 'Expected consumption',
   axis: 'kw',
   defaultOn: () => false,
-  available: d => !isLong(d) && has(d, 'forecast_kw'),
+  available: d => !isLong(d) && has(d, 'forecast_kw') && !expectedAsPlan(d),
   build(d, ctx) {
     // A line in the plan's tint over the plan and the outlook, without fill:
     // it is what the plan expects, not what it controls.
