@@ -175,6 +175,7 @@ from ..core.savings import (
     BATTERIES,
     KINDS,
     PROFILE_REPAIR,
+    SAVED_WINDOWS,
     DeviceLive,
     EvLive,
     LiveSample,
@@ -3668,12 +3669,12 @@ class Application:
 
     def _saved_figures(
         self, rows: list[dict], now: datetime, groups: set[str] | None = None,
-        pid: int | None = None,
+        pid: int | None = None, windows: Sequence[int] = SAVED_WINDOWS,
     ) -> list[dict[str, Any]]:
         """The saved figures of the windows (``core/savings.saved_figures``),
         with ``by_group`` for every savings group shown."""
         ids = [g["id"] for g in self._savings_groups(pid)] if groups is None else sorted(groups)
-        return saved_figures(rows, now, ids, self._savings._step_minutes, groups)
+        return saved_figures(rows, now, ids, self._savings._step_minutes, groups, windows)
 
     async def _savings_timeline(
         self, days: int, groups: set[str] | None = None, pid: int | None = None,
@@ -6083,7 +6084,8 @@ class Application:
             completed comparisons only); ``totals.open`` / ``open_by_kind``:
             what one house paid ahead of the other and is not booked yet, at
             the end (never part of the saved figure).  ``figures``: the
-            saved figure of today, the last 3 and 7 days."""
+            saved figure of today, the last 3 and 7 days;
+            ``window``: that figure (with ``by_group``) for *days*."""
             end = datetime.now(timezone.utc)
             if days is not None:
                 days = max(1, min(days, 3660))
@@ -6114,6 +6116,10 @@ class Application:
                            "open": open_total(held_now),
                            "open_by_kind": open_by_kind(held_now)},
                 "figures": self._saved_figures(all_rows, end, pid=pid),
+                # The same figure for the requested *days* (None: a rolling
+                # window of hours has none): what the Savings page's table shows.
+                "window": (self._saved_figures(all_rows, end, pid=pid, windows=(days,))[0]
+                           if days is not None else None),
                 "buckets": [
                     {"start": b.isoformat(), **_savings_totals([all_rows[i] for i in idx])}
                     for b, idx in sorted(by_bucket.items())

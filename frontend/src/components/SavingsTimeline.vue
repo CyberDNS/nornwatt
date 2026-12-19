@@ -4,6 +4,8 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { fetchSavingsTimeline } from '../api.js'
 import { planVersion } from '../composables/useStatus.js'
 import { chosenProfile } from '../lib/savingsProfile'
+import { chooseRange, savingsRange, SAVINGS_RANGES } from '../lib/savingsRange'
+import type { Range } from '../lib/savingsRange'
 import { isDark } from '../composables/useTheme'
 import { colorway, series, withAlpha } from '../lib/chartTheme'
 import { fmtEur } from '../lib/format'
@@ -26,12 +28,6 @@ import RangeButtons from './RangeButtons.vue'
 // over the kind's total as a quiet area.
 const props = withDefaults(defineProps<{ groups?: string[] | null }>(), { groups: null })
 
-interface Range { label: string, days: number }
-const RANGES: Range[] = [
-  { label: 'Today', days: 1 }, { label: '3 d', days: 3 }, { label: '7 d', days: 7 },
-  { label: '30 d', days: 30 }, { label: '90 d', days: 90 }, { label: '1 y', days: 365 },
-]
-
 interface Timeline {
   start: string
   now: string
@@ -46,8 +42,8 @@ interface Timeline {
   since?: string | null
 }
 
-const range = ref<Range>(RANGES[2])
-const pending = ref<Range | null>(null)
+/** The days of the window the data on screen is of. */
+const shownDays = ref<number | null>(null)
 const data = ref<Timeline | null>(null)
 const loaded = ref(false)
 /** The span of time shown after a zoom (ms); null: the whole window. */
@@ -55,25 +51,24 @@ const span = ref<number | null>(null)
 let request = 0
 let timer: ReturnType<typeof setInterval> | undefined
 
-async function load(r: Range = range.value) {
+async function load() {
   const mine = ++request
-  pending.value = r
+  const days = savingsRange.value.days
   try {
-    const resp = await fetchSavingsTimeline(r.days, props.groups) as Timeline
+    const resp = await fetchSavingsTimeline(days, props.groups) as Timeline
     if (mine !== request) return
-    if (r !== range.value) span.value = null
+    if (days !== shownDays.value) span.value = null
     data.value = resp
-    range.value = r
+    shownDays.value = days
   } catch {
     /* keep what is shown */
   }
-  if (mine === request) pending.value = null
   loaded.value = true
 }
 onMounted(() => { load(); timer = setInterval(() => load(), 5 * 60_000) })
 onUnmounted(() => clearInterval(timer))
 watch(planVersion, () => load())
-watch(chosenProfile, () => load())
+watch([chosenProfile, savingsRange], () => load())
 watch(() => (props.groups ?? []).join(','), () => load())
 
 const ms = (iso: string) => new Date(iso).getTime()
@@ -349,12 +344,11 @@ const titles = computed(() => {
   ]
 })
 
-const active = computed(() => pending.value ?? range.value)
 </script>
 
 <template>
   <div class="savings-timeline" data-testid="savings-timeline">
-    <RangeButtons :ranges="RANGES" :active="active" @pick="(r: Range) => load(r)" />
+    <RangeButtons :ranges="SAVINGS_RANGES" :active="savingsRange" @pick="(r: Range) => chooseRange(r)" />
     <p v-if="noDataBefore" class="panel-hint" style="margin:6px 0 0" data-testid="savings-no-data-before">{{ noDataBefore }}</p>
     <div v-if="data" class="savings-timeline-chart">
       <div v-for="t in titles" :key="t.key" class="lane-title" :style="{ top: t.top }"

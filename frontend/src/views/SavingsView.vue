@@ -10,6 +10,7 @@ import SavingsTimeline from '../components/SavingsTimeline.vue'
 import { savingsLink } from '../lib/deviceLinks'
 import { fmtEur, fmtKwh } from '../lib/format'
 import { figureWords, sinceWords, toneClass, windowName } from '../lib/savings'
+import { rangeWords, savedHeader, savingsRange } from '../lib/savingsRange'
 import { useSavings } from '../composables/useSavings.js'
 
 // What Nornwatt saved against a simulated house without it, on the same
@@ -18,16 +19,18 @@ import { useSavings } from '../composables/useSavings.js'
 // other is open, held for later, beside it and never in it.  All figures
 // come from the server (lib/savings).  The timeline shows them over time;
 // below, per group, with a link to the page of each group.
-const { RANGES, loaded, error, load, recomputed, groups, figures, totals } = useSavings()
-onMounted(() => load(RANGES[2]))   // the last 7 days: the figures and the groups
+const { loaded, error, load, recomputed, groups, figures, totals, window: shownWindow } = useSavings()
+onMounted(() => load())
 
+// The summary keeps its fixed windows; its open money is the one open now.
 const week = computed(() => figures.value.find(f => f.days === 7) ?? null)
+const windowText = computed(() => rangeWords(savingsRange.value))
 
-// Per group: saved over the last 7 days, and the money open now with its kWh.
+// Per group: saved over the range, and the money open now with its kWh.
 const byGroup = computed(() => groups.value.map(g => ({
   ...g,
-  saved: week.value?.by_group?.[g.id] ?? 0,
-  held: week.value?.held_by_group?.[g.id] ?? null,
+  saved: shownWindow.value?.by_group?.[g.id] ?? 0,
+  held: shownWindow.value?.held_by_group?.[g.id] ?? null,
   // The batteries' saving is net of their wear; this is that part of it
   // (+ = the real batteries were cycled less than those without Nornwatt).
   wear: g.kind === 'batteries' && g.wear && totals.value
@@ -88,14 +91,14 @@ const dateTime = iso => new Date(iso).toLocaleString(undefined, { day: 'numeric'
 
     <div v-if="byGroup.length" class="panel area-table" data-testid="savings-breakdown">
       <h2>Where it comes from <InfoHint>
-        <p>The last 7 days per group of devices.</p>
-        <p>Saved: the last 7 days per group of devices. Held for later: money paid before the house without Nornwatt for energy the group still holds (below zero: the house without Nornwatt paid first), not counted yet, with its kWh and since when.</p>
+        <p>Per group of devices, for the range picked above ({{ windowText }}).</p>
+        <p>Saved: what was settled {{ windowText }}. Held for later: the amount open now, whatever the range; money paid before the house without Nornwatt for energy the group still holds (below zero: the house without Nornwatt paid first), not counted yet, with its kWh and since when.</p>
       </InfoHint></h2>
       <div class="link-list">
         <div class="link-row savings-cols">
           <span class="link-row-main" />
-          <span class="link-row-value">Saved</span>
-          <span class="link-row-value">Held for later</span>
+          <span class="link-row-value" data-testid="savings-col-saved">{{ savedHeader(savingsRange) }}</span>
+          <span class="link-row-value" data-testid="savings-col-held">Held for later, now</span>
           <span class="link-row-chevron" />
         </div>
         <RouterLink v-for="g in byGroup" :key="g.id" :to="savingsLink(g)" class="link-row" :data-testid="`savings-group-${g.id}`">

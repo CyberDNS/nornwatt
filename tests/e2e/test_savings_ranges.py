@@ -119,6 +119,14 @@ FIGURES = [
 ]
 
 
+def _window(days: int) -> dict:
+    """The saved figure of *days* (what /api/savings gives as ``window``):
+    the 7-day figure, scaled, so each range has figures of its own."""
+    week = FIGURES[2]
+    return _figure(days, round(week["saved"] * days / 7, 4),
+                   {k: round(v * days / 7, 4) for k, v in week["by_group"].items()})
+
+
 def _savings(hours: float = 168, n_slots: int = 0) -> dict:
     """A /api/savings response: the figures, the groups and the days, and
     *n_slots* recent 15-minute slots for a window of up to 3 days (*hours*)."""
@@ -150,6 +158,7 @@ def _savings(hours: float = 168, n_slots: int = 0) -> dict:
     return {
         "bucket": "day", "totals": totals, "buckets": [], "all_time": totals,
         "figures": FIGURES,
+        "window": _window(round(hours / 24)),
         # Yesterday is over, today is half realized and half planned, tomorrow is planned.
         "days": [
             {"date": day(-1), "realized": 0.31, "planned": None, "day_ahead": 0.40,
@@ -670,3 +679,68 @@ def test_what_each_level_brought(server, page) -> None:
                            "?.textContent.trim() === '3 d'")
     assert "levels:3" in server.profiles_asked
     assert not page.errors
+
+
+def _pick(page, scope: str, label: str) -> None:
+    page.get_by_test_id(scope).locator(f'button.range-btn:text-is("{label}")').click()
+
+
+def _active(page, scope: str) -> str:
+    return page.get_by_test_id(scope).locator("button.range-btn.active").first.inner_text().strip()
+
+
+@pytest.mark.parametrize("server", [288], indirect=True, ids=["three_days"])
+def test_one_range_for_every_savings_view(server, page) -> None:
+    """Picking a range in the timeline changes the levels panel and the table
+    (its Saved column and its label) too; a group page opens at it, a pick
+    there is shown back on the Savings page, and a reload keeps it."""
+    expect = sync_api.expect
+    page.goto(f"{server}/#/savings")
+    table = page.get_by_test_id("savings-breakdown")
+    table.wait_for()
+    expect(page.get_by_test_id("savings-col-saved")).to_have_text("Saved, last 7 days")
+    expect(page.get_by_test_id("savings-group-batteries")).to_contain_text("+2.50")
+
+    _pick(page, "savings-timeline", "30 d")
+    expect(page.get_by_test_id("savings-col-saved")).to_have_text("Saved, last 30 days")
+    # 30 days: 2.50 × 30 / 7 per group, whatever the fixed 7-day figure says.
+    expect(page.get_by_test_id("savings-group-batteries")).to_contain_text("+10.71")
+    expect(page.get_by_test_id("savings-col-held")).to_contain_text("Held for later")
+    expect(page.get_by_test_id("savings-group-batteries")).to_contain_text("2.00 kWh")
+    assert _active(page, "savings-levels") == "30 d"
+    assert _active(page, "savings-timeline") == "30 d"
+    # The summary keeps its fixed windows.
+    expect(page.get_by_test_id("savings-figure-7d")).to_contain_text("+3.20")
+    assert page.evaluate("localStorage.getItem('nornwatt.savingsRange')") == "30"
+
+    # The levels panel changes it as well.
+    _pick(page, "savings-levels", "Today")
+    expect(page.get_by_test_id("savings-col-saved")).to_have_text("Saved today")
+    assert _active(page, "savings-timeline") == "Today"
+    _pick(page, "savings-levels", "30 d")
+
+    # A group page opens at it; a pick there is the range everywhere.
+    page.get_by_test_id("savings-group-batteries").click()
+    section = page.get_by_test_id("device-savings")
+    section.wait_for()
+    assert _active(page, "device-savings") == "30 d"
+    expect(page.get_by_test_id("device-savings-wear")).to_contain_text("over the last 30 days")
+    expect(page.get_by_test_id("device-savings-figure-7d")).to_be_visible()   # fixed windows stay
+    _pick(page, "device-savings", "3 d")
+    expect(page.get_by_test_id("device-savings-wear")).to_contain_text("over the last 3 days")
+    page.goto(f"{server}/#/savings")
+    page.get_by_test_id("savings-breakdown").wait_for()
+    assert _active(page, "savings-timeline") == "3 d"
+    expect(page.get_by_test_id("savings-col-saved")).to_have_text("Saved, last 3 days")
+
+    page.reload()
+    page.get_by_test_id("savings-breakdown").wait_for()
+    assert _active(page, "savings-timeline") == "3 d"
+    assert _active(page, "savings-levels") == "3 d"
+
+    # Switching the comparison profile keeps the range.
+    page.get_by_test_id("profile-selector").locator("select").select_option("3")
+    expect(page.get_by_test_id("savings-profile")).to_contain_text("Compared with: No PV/battery")
+    assert _active(page, "savings-timeline") == "3 d"
+    expect(page.get_by_test_id("savings-col-saved")).to_have_text("Saved, last 3 days")
+    assert page.errors == []

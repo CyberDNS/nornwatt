@@ -173,7 +173,8 @@ def build_mcp_server(api: FastAPI) -> MCPServer:
         of the other, not booked yet, at the end. 'figures': saved for today,
         the last 3 and 7 days, per group in 'by_group', with what is open now
         ('open', 'open_by_kind', 'held_by_group': eur, kwh, cost_eur, delta,
-        since). 'days': saved and open (at the day's end) per local day for
+        since); 'window': the same figure for *days*, per group (null for a rolling
+        *hours* window). 'days': saved and open (at the day's end) per local day for
         the last week, and 'planned' for today and the days the plan reaches.
         'planned': the active plan's expected saving in detail (a forecast,
         never part of a total). *profile*: id of the comparison profile
