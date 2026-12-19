@@ -457,6 +457,14 @@ async def test_cycle_correction_gives_quarter_points_then_the_daily_forecast():
     view = (await cycling.diagnostics(detail=False))["cycle"]
     assert view["used"] is True and view["model"]["n_runs"] > 20
     assert "cycle" not in (await cycling.diagnostics(detail=False))["model"]
+    # When the current state likely ends, within the corrected window; the
+    # per-slot probabilities are for the timeline only.
+    assert view["end"]["p50"] is not None
+    assert datetime.fromisoformat(view["end"]["p50"]) < datetime.fromisoformat(view["until"])
+    assert "slots" not in view
+    now = cycling.cycle_now()
+    assert now is not None and now["until"] == view["until"]
+    assert now["slots"] and all(0.0 <= s["hold"] <= 1.0 for s in now["slots"])
 
 
 async def test_cycle_correction_turned_off_or_without_power_keeps_the_forecast():
@@ -464,6 +472,8 @@ async def test_cycle_correction_turned_off_or_without_power_keeps_the_forecast()
     off = _provider(_make_ha(), recent_source=_cycling_source(), cycle_correction=False)
     assert await off.get_forecast(timedelta(hours=12)) == base
     assert (await off.diagnostics(detail=False))["cycle"]["reason"] == "turned off in the settings"
+    assert "end" not in (await off.diagnostics(detail=False))["cycle"]
+    assert off.cycle_now() is None
 
     async def silent(begin: datetime, end: datetime) -> list:
         return []
@@ -473,6 +483,7 @@ async def test_cycle_correction_turned_off_or_without_power_keeps_the_forecast()
     learned._recent_source = silent  # the device stopped reporting
     assert await learned.get_forecast(timedelta(hours=12)) == base
     assert (await learned.diagnostics(detail=False))["cycle"]["reason"] == "no current power reading"
+    assert learned.cycle_now() is None
 
 
 async def test_cycle_is_persisted_with_the_model(tmp_path):

@@ -402,3 +402,63 @@ describe('many devices', () => {
     expect(visibleLanes(many.slice(0, MAX_LANES), false)).toHaveLength(MAX_LANES)
   })
 })
+
+describe('the on/off cycle of a device that runs and pauses', () => {
+  const cycle = {
+    on: true, since: '2026-12-08T11:15:00+00:00', minutes: 55, until: '2026-12-08T13:00:00+00:00',
+    end: { p25: '2026-12-08T12:25:00+00:00', p50: '2026-12-08T12:40:00+00:00', p75: '2026-12-08T12:55:00+00:00' },
+    next_start: null, run_min: null,
+  }
+  const hp = (extra: Partial<TimelineData> = {}) => data({
+    device_id: 'hp',
+    columns: ['kw', 'forecast_kw', 'cycle_hold', 'cycle_on', 'price'],
+    segments: [
+      past([{ t: '2026-12-08T12:00:00+00:00', kw: 3 }]),
+      plan([
+        { t: '2026-12-08T12:00:00+00:00', forecast_kw: 2.9, cycle_hold: 0.72, cycle_on: 0.8 },
+        { t: '2026-12-08T12:15:00+00:00', forecast_kw: 2.3, cycle_hold: 0.3, cycle_on: 0.4 },
+        { t: '2026-12-08T12:30:00+00:00', forecast_kw: 1.2 },
+      ]),
+    ],
+    cycle,
+    ...extra,
+  })
+  const marked = (layout: Record<string, unknown>) => ({
+    labels: (layout.annotations as { text: string }[]).map(a => a.text).filter(t => t.startsWith('likely')),
+    dashed: (layout.shapes as { line?: { dash?: string } }[]).filter(s => s.line?.dash === 'dash'),
+  })
+
+  it('mark the corrected window and the likely stop, and name the cycle in the crosshair', () => {
+    const { traces, layout } = buildTimeline(hp(), seriesFor('consumer'), {}, ctx('consumer'))
+    const expected = traces.find(t => t.name === 'Expected (not controlled)')!
+    // The line keeps the values the plan uses.
+    expect(expected.y).toEqual([2.9, 2.3, 1.2, 1.2])
+    expect(expected.customdata).toEqual([
+      '<br>on/off cycle: 72 % likely still running', '<br>on/off cycle: 60 % likely paused', '', ''])
+    expect(expected.hovertemplate).toContain('%{customdata}')
+    const { labels, dashed } = marked(layout)
+    expect(labels).toHaveLength(1)
+    expect(dashed).toHaveLength(1)
+    const tint = (layout.shapes as { x1?: string }[]).filter(s => s.x1 === plotTime(cycle.until))
+    expect(tint).toHaveLength(1)
+  })
+
+  it('show nothing of it without a cycle in use', () => {
+    const { traces, layout } = buildTimeline(hp({ cycle: null }), seriesFor('consumer'), {}, ctx('consumer'))
+    expect(traces.find(t => t.name === 'Expected (not controlled)')!.customdata).toEqual(['', '', '', ''])
+    expect(marked(layout)).toEqual({ labels: [], dashed: [] })
+  })
+
+  it('mark it in the lane of its device in a group, not in the Combined lane', () => {
+    const { g } = group()
+    const lanes_: Lane[] = [
+      { key: 'combined', title: 'Combined', data: g, descriptors: COMBINED, ctx: { ...ctx('consumer'), parts } },
+      { key: 'hp', title: 'HP', data: hp(), descriptors: laneSeries('consumer'), ctx: { ...ctx('consumer'), color: parts[1].color } },
+    ]
+    const { layout } = buildLanes(lanes_, null, {}, COLORS)
+    const frame = laneLayout(2, false, true)
+    const { dashed } = marked(layout)
+    expect(dashed).toHaveLength(1)
+    expect(dashed[0]).toMatchObject({ y0: frame.lanes[1][0], y1: frame.lanes[1][1] })
+  })
+})

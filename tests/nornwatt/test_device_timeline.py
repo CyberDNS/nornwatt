@@ -563,6 +563,49 @@ async def test_a_flat_rate_of_its_own_had_that_price_before(app) -> None:
     assert {r["price"] for r in seg(t, "plan")["rows"]} == {0.178}
 
 
+class _CyclingForecast(_Forecast):
+    """The same forecast, whose first hour follows an on/off cycle: running,
+    likely stops at 12:40 (12:25–12:55)."""
+
+    def cycle_now(self) -> dict:
+        return {"on": True, "since": (PLAN_START - timedelta(minutes=55)).isoformat(), "minutes": 55,
+                "until": (PLAN_START + timedelta(hours=1)).isoformat(),
+                "end": {"p25": (PLAN_START + timedelta(minutes=25)).isoformat(),
+                        "p50": (PLAN_START + timedelta(minutes=40)).isoformat(),
+                        "p75": (PLAN_START + timedelta(minutes=55)).isoformat()},
+                "next_start": None, "run_min": None,
+                "slots": [{"t": (PLAN_START + timedelta(minutes=15 * k)).isoformat(),
+                           "hold": 0.9 - 0.2 * k, "on": 0.95 - 0.2 * k} for k in range(4)]}
+
+
+async def test_a_cycling_consumer_marks_the_slots_its_cycle_corrects(app) -> None:
+    app._device_forecast_providers = {"tv": _CyclingForecast()}
+    t = await build_timeline(app, "tv", "short", NOW)
+    assert t["cycle"]["end"]["p50"] == (PLAN_START + timedelta(minutes=40)).isoformat()
+    assert "slots" not in t["cycle"]
+    assert {"cycle_hold", "cycle_on"} <= set(t["columns"])
+    plan = seg(t, "plan")["rows"]
+    assert [r.get("cycle_hold") for r in plan[:5]] == [0.9, 0.7, 0.5, 0.3, None]
+    assert plan[0]["cycle_on"] == 0.95
+    # The forecast it shows is unchanged.
+    assert [r["forecast_kw"] for r in plan[:5]] == [0.5, 0.5, 0.5, 0.5, 0.6]
+    # The mid view: the hour's mean.
+    mid = await build_timeline(app, "tv", "mid", NOW)
+    assert seg(mid, "plan")["rows"][0]["cycle_hold"] == pytest.approx(0.6)
+    # A group passes it on per device; the group's own rows and the house have none.
+    out = await build_group_timeline(app, ["bat", "tv"], "short", NOW)
+    assert out["devices"][1]["cycle"] == t["cycle"] and out["devices"][0]["cycle"] is None
+    assert "cycle_hold" in out["devices"][1]["columns"]
+    assert "cycle_hold" not in out["group"]["columns"] and "cycle" not in out["group"]
+    house = await _house(app, "short")
+    assert "cycle" not in house and not {"cycle_hold", "cycle_on"} & set(house["columns"])
+
+
+async def test_without_the_cycle_correction_no_cycle_is_shown(app) -> None:
+    t = await build_timeline(app, "tv", "short", NOW)
+    assert t["cycle"] is None and "cycle_hold" not in t["columns"]
+
+
 # ── a group of devices ─────────────────────────────────────────────────────
 
 async def test_a_group_sums_the_devices_and_keeps_each_part(app) -> None:

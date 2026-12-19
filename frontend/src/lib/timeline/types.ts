@@ -1,3 +1,4 @@
+import type { CycleNow } from '../cycle'
 import type { ExpectedSession, NotExpected } from '../expected'
 // The timeline of one device (/api/devices/{id}/timeline): what was measured,
 // what the plan does next and what its outlook expects, in segments whose
@@ -26,7 +27,7 @@ export type Axis = 'kw' | 'pct' | 'value' | 'price'
 
 /** The values a row can carry (``columns`` names those that have data). */
 export type Column = 'kw' | 'in_kwh' | 'out_kwh' | 'soc_pct' | 'car_soc_pct' | 'value' | 'intended_kw'
-  | 'pv_forecast_kw' | 'forecast_kw' | 'price' | HouseColumn
+  | 'pv_forecast_kw' | 'forecast_kw' | 'cycle_hold' | 'cycle_on' | 'price' | HouseColumn
 
 /** The values of the house timeline (/api/timeline/house): power, and in
  *  the long view energy per day. */
@@ -57,6 +58,10 @@ export interface Row {
   pv_forecast_kw?: number | null
   /** A consumer's learned consumption forecast. */
   forecast_kw?: number | null
+  /** A slot the on/off cycle corrects: the probability that the current run
+   *  or pause still holds, and that the device is on. */
+  cycle_hold?: number | null
+  cycle_on?: number | null
   /** Import price (€/kWh). */
   price?: number | null
   price_source?: PriceSource | null
@@ -118,6 +123,9 @@ export interface TimelineData {
   /** The latest moment a plan reason ahead points to (its price is what the
    *  reason quotes); null without one. */
   reasons_until?: string | null
+  /** A device whose forecast follows its on/off cycle now: its state and
+   *  when it likely ends. */
+  cycle?: CycleNow | null
   columns: Column[]
   segments: Segment[]
   /** The house: the default tariff and each tariff a load is billed on apart from it. */
