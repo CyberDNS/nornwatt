@@ -272,7 +272,24 @@ export default defineComponent({
         return `Pulled towards ambient at ${fmt(m.a * 100, 1)} %/h of the gap`
           + (m.ambient_mean != null ? ` (rates at ${fmt(m.ambient_mean)} ${tUnit.value} ambient)` : '')
       }
+      if (m.form === 'equilibrium' && m.equilibrium != null) {
+        return `Drifts towards ${fmt(m.equilibrium)} ${tUnit.value} at ${fmt(m.a * 100, 1)} %/h of the gap`
+          + ' (learned from the device\'s own history, no ambient input)'
+      }
       return 'Constant rates (no ambient input)'
+    })
+    // "equilibrium" form: the value the device drifts towards while off, how
+    // fast (share of the gap per hour, and its time constant), and the drift
+    // at the thresholds and in the middle of the band.
+    const relax = computed(() => {
+      const r = item.value?.rates
+      if (r?.equilibrium == null) return null
+      return {
+        equilibrium: r.equilibrium,
+        rate: r.relax_per_h,
+        hours: r.relax_per_h > 0 ? 1 / r.relax_per_h : null,
+        at: r.drift_at ?? [],
+      }
     })
     const thermalTraces = computed(() => {
       // Break the lines where history has a gap (missing windows).
@@ -490,7 +507,7 @@ export default defineComponent({
       habitRows, habitTraces, habitLayout, share, quantileText,
       pvForecastTraces, azimuthText, shadedBins,
       pct, bal, measured, lossText, windowsNewestFirst, socTraces, socLayout,
-      tUnit, rate, thermalModes, modeName, thermalForm, thermalTraces, thermalLayout,
+      tUnit, rate, thermalModes, modeName, thermalForm, relax, thermalTraces, thermalLayout,
       startLoss, startLossModes,
       counts, formula, fittedAt, statusPill, fmt, fmtDateTime, dayLabel,
       scatterTraces, shapeTraces, seriesTraces, forecastTraces, forecastDays, excludedDays,
@@ -674,10 +691,24 @@ export default defineComponent({
 
       <div class="kpis">
         <div class="card">
-          <div class="k">Idle (drift)</div>
+          <div class="k">Idle (drift){{ relax ? ` at ${fmt(item.rates.reference_value, 2)} ${tUnit}` : '' }}</div>
           <div class="v">{{ rate(item.rates.drift_per_h) }}</div>
           <div class="savings-sub">configured {{ rate(item.configured.drift_per_h) }}</div>
         </div>
+        <template v-if="relax">
+          <div class="card" data-testid="thermal-equilibrium">
+            <div class="k">Drifts towards</div>
+            <div class="v">{{ fmt(relax.equilibrium) }} {{ tUnit }}</div>
+            <div class="savings-sub">
+              <template v-for="(p, i) in relax.at.filter((_, k) => k !== 1)" :key="p.value">{{ i ? ' · ' : '' }}{{ rate(p.drift_per_h) }} at {{ fmt(p.value, 2) }} {{ tUnit }}</template></div>
+          </div>
+          <div class="card" data-testid="thermal-relax-rate">
+            <div class="k">Relaxation rate</div>
+            <div class="v">{{ fmt(relax.rate * 100, 1) }} %/h</div>
+            <div class="savings-sub">of the gap to {{ fmt(relax.equilibrium) }} {{ tUnit }}<template
+              v-if="relax.hours != null"> · time constant {{ fmt(relax.hours, 0) }} h</template></div>
+          </div>
+        </template>
         <div class="card" v-for="m in thermalModes" :key="m">
           <div class="k">{{ modeName(m) }} (net)</div>
           <div class="v">{{ rate(item.rates.running_per_h[m]) }}</div>
@@ -731,6 +762,12 @@ export default defineComponent({
           and <code>{{ Object.values(item.entities.modes).join(', ') }}</code>
           <template v-if="item.entities.ambient"> with ambient <code>{{ item.entities.ambient }}</code></template>.
           The planner uses these rates; until a model is learned it uses the configured ones.
+          <template v-if="relax">
+            While off, the value drifts the faster the farther it is from {{ fmt(relax.equilibrium) }} {{ tUnit }},
+            so holding it at the edge of its band takes more running than in the middle. The planner counts
+            that, so it pre-cools or pre-heats only as far as the price difference pays for, and the savings'
+            thermostat drifts the same way.
+          </template>
           <template v-if="startLoss?.learned">
             Start-up loss: after a start the device needs a while before it acts
             <template v-for="[m, l] in startLossModes" :key="'dead-' + m">
