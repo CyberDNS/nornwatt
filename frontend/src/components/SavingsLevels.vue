@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import type { Levels } from '../lib/savings/levels'
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { fetchSavingsLevels } from '../api.js'
 import { isDark } from '../composables/useTheme'
 import { series, withAlpha } from '../lib/chartTheme'
 import { fmtEur } from '../lib/format'
 import { plotTime } from '../lib/plotTime'
 import { eurTickFormat } from '../lib/savings'
+import { chooseRange, savingsRange, SAVINGS_RANGES } from '../lib/savingsRange'
+import type { Range } from '../lib/savingsRange'
 import { hoverText, splitSigns, startNote, STEP_COLOUR, spanWords } from '../lib/savings/levels'
 import InfoHint from './InfoHint.vue'
 import PlotlyChart from './PlotlyChart.js'
@@ -20,32 +22,23 @@ import RangeButtons from './RangeButtons.vue'
 // server (/api/savings/levels); the built-in levels only, whatever profile
 // is chosen.
 
-interface Range { label: string, days: number }
-const RANGES: Range[] = [
-  { label: 'Today', days: 1 }, { label: '3 d', days: 3 }, { label: '7 d', days: 7 },
-  { label: '30 d', days: 30 }, { label: '90 d', days: 90 }, { label: '1 y', days: 365 },
-]
-const range = ref<Range>(RANGES[2])
-const pending = ref<Range | null>(null)
 const data = ref<Levels | null>(null)
 const loaded = ref(false)
 let request = 0
 let timer: ReturnType<typeof setInterval> | undefined
 
-async function load(r: Range = range.value) {
+async function load() {
   const mine = ++request
-  pending.value = r
   try {
-    const resp = await fetchSavingsLevels(r.days) as Levels
+    const resp = await fetchSavingsLevels(savingsRange.value.days) as Levels
     if (mine !== request) return
     data.value = resp
-    range.value = r
   } catch {
     /* keep what is shown */
   }
-  if (mine === request) pending.value = null
   loaded.value = true
 }
+watch(savingsRange, () => load())
 onMounted(() => { load(); timer = setInterval(() => load(), 5 * 60_000) })
 onUnmounted(() => clearInterval(timer))
 
@@ -108,12 +101,11 @@ const legend = computed(() => {
   if (!d) return []
   return [...d.steps].reverse().map(s => ({ ...s, colour: colourOf(s.id), help: spanWords(s) }))
 })
-const active = computed(() => pending.value ?? range.value)
 </script>
 
 <template>
   <div class="savings-levels" data-testid="savings-levels">
-    <RangeButtons :ranges="RANGES" :active="active" @pick="(r: Range) => load(r)" />
+    <RangeButtons :ranges="SAVINGS_RANGES" :active="savingsRange" @pick="(r: Range) => chooseRange(r)" />
     <p v-if="note" class="panel-hint" style="margin:6px 0 0" data-testid="savings-levels-note">{{ note }}</p>
     <template v-if="data && filled">
       <div class="savings-levels-chart" data-testid="savings-levels-chart">

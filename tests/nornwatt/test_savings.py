@@ -1096,6 +1096,54 @@ class TestServerWiring:
         finally:
             await app._storage.stop()
 
+    async def test_api_window_figure_per_group_follows_the_asked_days(self, tmp_path: Path) -> None:
+        import httpx
+
+        from nornwatt.core.savings import window_start
+
+        app = await self._app(tmp_path)
+        try:
+            now = datetime.now(UTC)
+            midnight = window_start(1, now)
+            # Slots 40, 20, 5 days ago and today, two groups; 40 d is out of a 30 d window.
+            for ago, bat, heat in ((40, 1.0, 0.5), (20, 0.20, 0.10), (5, 0.30, -0.05), (0, 0.05, 0.02)):
+                await app._storage.save_savings_slot(SavingsSlot(
+                    midnight - timedelta(days=ago), 0.25, 0.0, bat + heat, 0.0, bat + heat, 0.0,
+                    components={"batteries": bat, "cooler": heat}))
+            transport = httpx.ASGITransport(app=app._build_api(), client=("127.0.0.1", 1))
+            async with httpx.AsyncClient(transport=transport, base_url="http://ea") as c:
+                async def saved(days: int) -> dict:
+                    return (await c.get("/api/savings", params={"days": days})).json()
+
+                async def line(days: int, group: str) -> float:
+                    tl = (await c.get("/api/savings/timeline", params={"days": days, "groups": group})).json()
+                    return tl["saved"][-1]
+                month = await saved(30)
+                today = await saved(1)
+                huge = await saved(365)
+                rolling = (await c.get("/api/savings", params={"hours": 48})).json()
+                bat30 = await line(30, "batteries")
+                heat30 = await line(30, "cooler")
+            win = month["window"]
+            assert win["days"] == 30
+            assert win["by_group"]["batteries"] == pytest.approx(0.55)
+            assert win["by_group"]["cooler"] == pytest.approx(0.07)
+            # Same figure as the timeline's saved line of the group, and the groups add up.
+            assert win["by_group"]["batteries"] == pytest.approx(bat30)
+            assert win["by_group"]["cooler"] == pytest.approx(heat30)
+            assert sum(win["by_group"].values()) == pytest.approx(win["saved"])
+            assert win["saved"] == pytest.approx(month["totals"]["saved"])
+            # The fixed figures are unchanged by it.
+            assert [f["days"] for f in month["figures"]] == [1, 3, 7]
+            # Today, and a window longer than the recorded history.
+            assert today["window"]["by_group"]["batteries"] == pytest.approx(0.05)
+            assert today["window"]["saved"] == pytest.approx(today["figures"][0]["saved"])
+            assert huge["window"]["saved"] == pytest.approx(huge["totals"]["saved"])
+            assert huge["window"]["by_group"]["batteries"] == pytest.approx(1.55)
+            assert rolling["window"] is None
+        finally:
+            await app._storage.stop()
+
     async def test_api_timeline_lane_even_when_nothing_is_held(self, tmp_path: Path) -> None:
         import httpx
 

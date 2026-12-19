@@ -7,6 +7,7 @@ import { useSavings } from '../composables/useSavings.js'
 import { fmtEur } from '../lib/format'
 import { figureWords, toneClass, windowName } from '../lib/savings'
 import { useSavingsProfiles } from '../lib/savingsProfile'
+import { rangeWords, savingsRange } from '../lib/savingsRange'
 
 // What savings groups saved, the Savings page's timeline limited to them: one
 // group (*group*: the batteries together, a charger id or a device id) on a
@@ -48,7 +49,7 @@ const rows = computed(() => shown.value.map(m => ({
   open: fmtEur(figures.value.find(x => x.days === 1)?.held_by_group?.[m.id]?.eur ?? 0, true),
 })))
 // The batteries' saving is net of their wear; this is that part of it over the
-// last 7 days, as on the Savings page (+ = cycled less than without Nornwatt).
+// range shown, as on the Savings page (+ = cycled less than without Nornwatt).
 const wear = computed(() => props.group === 'batteries' && totals.value && groups.value.find(g => g.id === 'batteries')?.wear
   ? (totals.value.uncontrolled_wear ?? 0) - (totals.value.real_wear ?? 0) : null)
 
@@ -91,7 +92,7 @@ watch([loaded, ids], async () => {
     <p v-if="group === 'batteries'" class="footnote">
       All batteries together: the saving is accounted for the storage as a whole.
       <span v-if="wear != null" data-testid="device-savings-wear">
-        Of which battery wear over the last 7 days: <b :class="wear > 0 ? 'ok' : wear < 0 ? 'bad' : ''">{{ fmtEur(wear, true) }}</b>
+        Of which battery wear {{ rangeWords(savingsRange) === 'today' ? 'today' : 'over the ' + rangeWords(savingsRange) }}: <b :class="wear > 0 ? 'ok' : wear < 0 ? 'bad' : ''">{{ fmtEur(wear, true) }}</b>
         (each kWh stored costs the share of the purchase price that the capacity lost over the rated cycles
         stands for, in both houses; the plan's minimum gain for a trade is no cost and not in it;
         − = the real batteries were cycled more than those without Nornwatt).
