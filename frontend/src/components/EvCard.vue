@@ -65,6 +65,12 @@ export default defineComponent({
           default: 'working weekday', household: 'household', people: 'from its people' })[d.day_type.source] ?? d.day_type.source}${d.day_type.detail ? ': ' + d.day_type.detail : ''})`
       : null
 
+    // The strip's tooltip: the day type, and what sets the target.
+    const SOURCE_TITLES = { journey: 'Target of the journey', override: 'Changed for this day',
+      day_type: 'Target of the day type', weekly: 'Weekly plan' }
+    const dayTitle = (d) => [dayTypeTitle(d), d.away ? 'The car is away' : null,
+      SOURCE_TITLES[d.source] ?? null].filter(Boolean).join(' · ') || null
+
     // An away car's next target (the first day ahead with one).
     const nextTarget = computed(() => (props.ev.next_days ?? []).find(
       d => !d.passed && d.source !== 'skip' && d.target_soc_pct != null) ?? null)
@@ -173,7 +179,7 @@ export default defineComponent({
     const onEnable  = () => withBusy(() => enableChargepoint(props.ev.vehicle_id))
 
     return {
-      dayTypeTitle,
+      dayTypeTitle, dayTitle,
       busy, errMsg, socColor, socTitle, nextTarget, expected, journeyTitle, open, fmt, fmtDeadline, dayLabel, WEEKDAYS,
       editDay, editDaySoc, editDayTime, openDayEditor, onSkipDay, onSaveDay, onRevertDay,
       weeklyOpen, weeklyRows, weeklyDirty, toggleWeekly, onSaveWeekly,
@@ -250,13 +256,15 @@ export default defineComponent({
     </div>
 
     <template v-if="open">
+    <slot name="above-days" />
     <!-- Next 7 days strip -->
     <div class="ev-days">
       <button v-for="(day, i) in (ev.next_days ?? [])" :key="day.date"
         :class="['ev-day-chip', 'src-' + day.source,
                  { 'is-passed': day.passed, 'is-editing': editDay?.date === day.date,
-                   'is-weekend': day.weekday >= 6, 'is-today': i === 0 }]"
-        :disabled="busy" :title="dayTypeTitle(day)"
+                   'is-weekend': day.weekday >= 6, 'is-today': i === 0,
+                   'is-journey': !!day.journey, 'is-away': day.away }]"
+        :disabled="busy" :title="dayTitle(day)"
         @click="openDayEditor(day)">
         <span class="ev-day-name">{{ dayLabel(day.date) }}</span>
         <template v-if="day.source === 'skip'">
@@ -271,8 +279,12 @@ export default defineComponent({
           <span class="ev-day-soc ev-day-none">—</span>
           <span class="ev-day-time">&nbsp;</span>
         </template>
-        <span v-if="day.day_type" :class="['ev-day-type', 'dt-' + day.day_type.type]"
+        <span v-if="day.away && day.day_type?.type !== 'away'" class="ev-day-type dt-away"
+          data-testid="ev-day-type">Away</span>
+        <span v-else-if="day.day_type" :class="['ev-day-type', 'dt-' + day.day_type.type]"
           data-testid="ev-day-type">{{ day.day_type.label }}</span>
+        <span v-if="day.journey && !day.journey.complete" class="ev-day-dot ev-day-dot-warn"
+          title="Journey without a distance"></span>
         <span v-if="day.source === 'override' || day.source === 'skip'" class="ev-day-dot"
           title="Modified for this day"></span>
       </button>

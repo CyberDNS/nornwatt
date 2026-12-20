@@ -109,7 +109,8 @@ export interface TimelineData {
   /** A device kept between two thresholds: the band of its value. */
   band: { unit: string | null, bottom: number | null, top: number | null } | null
   /** The targets of the car's charge plan still ahead (at the charger):
-   *  ``source`` "weekly" (the weekly plan) or "override" (a day override). */
+   *  ``source`` "weekly" (the weekly plan), "override" (a day override),
+   *  "journey" (a planned journey's target) or "day_type". */
   car_targets: { soc_pct: number, by: string, source: string }[]
   /** The car's charge limit; a target above it is topped off just before it is due. */
   car_charge_limit_pct: number | null

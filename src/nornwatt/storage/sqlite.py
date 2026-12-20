@@ -69,6 +69,7 @@ from ..core.alerts import Alert, Severity
 from ..core.day_types import CalendarMatch, DayTypeTarget
 from ..core.execution_log import ExecutionSlot
 from ..core.forecast_archive import ForecastHour
+from ..core.journeys import JourneyEntry
 from ..core.models import EnergyPlan, Measurement
 from ..core.savings import SavingsSlot, SlotCorrection
 from ..core.savings_profiles import FIRST_PROFILE
@@ -295,7 +296,8 @@ CREATE TABLE IF NOT EXISTS day_type_calendar (
     day_type  TEXT NOT NULL,
     title     TEXT NOT NULL,
     car       TEXT,
-    start     TEXT
+    start     TEXT,
+    "end"     TEXT
 )
 """
 _CREATE_DAY_TYPE_CALENDAR_INDEX = (
@@ -333,6 +335,19 @@ CREATE TABLE IF NOT EXISTS ev_day_type_targets (
     target_soc_pct REAL,
     target_by      TEXT,
     PRIMARY KEY (asset_id, day_type)
+)
+"""
+
+# What the user entered for a car's journey, by its departure date
+# (``core/journeys.JourneyEntry``).
+_CREATE_EV_JOURNEYS_TABLE = """
+CREATE TABLE IF NOT EXISTS ev_journeys (
+    asset_id     TEXT NOT NULL,
+    date         TEXT NOT NULL,
+    distance_km  REAL,
+    round_trip   INTEGER,
+    departure    TEXT,
+    PRIMARY KEY (asset_id, date)
 )
 """
 
@@ -598,7 +613,7 @@ SELF_TESTS_KEEP = 5
 
 # Tables whose rows belong to a vehicle (keyed by its former asset id).
 _EV_ID_TABLES = ("ev_weekly_plan", "ev_day_overrides", "ev_force_charge", "ev_disabled",
-                 "ev_day_type_targets")
+                 "ev_day_type_targets", "ev_journeys")
 
 _UPSERT_LEDGER = """
 INSERT INTO ledger_state (device_id, cost_basis, stored_energy_kwh, updated_at)
@@ -709,6 +724,8 @@ class SqliteStorageBackend:
         await self._db.execute(_CREATE_DAY_TYPE_ENTRIES_TABLE)
         await self._db.execute(_CREATE_EV_DAY_TYPE_TARGETS_TABLE)
         await self._db.execute(_CREATE_DAY_TYPE_CALENDAR_TABLE)
+        await self._add_missing_columns("day_type_calendar", {'"end"': "TEXT"})
+        await self._db.execute(_CREATE_EV_JOURNEYS_TABLE)
         await self._db.execute(_CREATE_DAY_TYPE_CALENDAR_INDEX)
         await self._db.execute(_CREATE_DAY_TYPE_CARS_TABLE)
         await self._db.execute(_CREATE_CALENDAR_READS_TABLE)
@@ -839,7 +856,7 @@ class SqliteStorageBackend:
         async with self._db.execute(f"PRAGMA table_info({table})") as cursor:
             existing = {row[1] for row in await cursor.fetchall()}
         for name, decl in columns.items():
-            if name not in existing:
+            if name.strip('"') not in existing:
                 await self._db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
 
     async def stop(self) -> None:
@@ -1355,9 +1372,10 @@ class SqliteStorageBackend:
             args.append(end.isoformat())
         await self._db.execute(sql, args)
         await self._db.executemany(
-            "INSERT INTO day_type_calendar (calendar, owner, date, rule, day_type, title, car, start)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            [(calendar, m.owner, m.date.isoformat(), m.rule, m.day_type, m.title, m.car, m.start)
+            "INSERT INTO day_type_calendar (calendar, owner, date, rule, day_type, title, car, start,"
+            ' "end") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            [(calendar, m.owner, m.date.isoformat(), m.rule, m.day_type, m.title, m.car, m.start,
+              m.end)
              for m in matches if (start is None or m.date >= start) and (end is None or m.date <= end)],
         )
         await self._db.commit()
@@ -1374,13 +1392,15 @@ class SqliteStorageBackend:
     async def load_calendar_matches(self) -> list[CalendarMatch]:
         assert self._db is not None, "Call start() before load_calendar_matches()"
         async with self._db.execute(
-            "SELECT calendar, owner, date, rule, day_type, title, car, start FROM day_type_calendar"
+            'SELECT calendar, owner, date, rule, day_type, title, car, start, "end"'
+            " FROM day_type_calendar"
         ) as cursor:
             rows = await cursor.fetchall()
         return [CalendarMatch(owner=str(owner), date=date.fromisoformat(d), day_type=str(dt),
                               rule=int(rule), calendar=str(cal), title=str(title),
-                              car=str(car) if car else None, start=str(st) if st else None)
-                for cal, owner, d, rule, dt, title, car, st in rows]
+                              car=str(car) if car else None, start=str(st) if st else None,
+                              end=str(en) if en else None)
+                for cal, owner, d, rule, dt, title, car, st, en in rows]
 
     async def set_calendar_read(
         self, calendar: str, *, fingerprint: str | None = None, ok_at: datetime | None = None,
@@ -1462,6 +1482,43 @@ class SqliteStorageBackend:
                 target_soc_pct=float(soc) if soc is not None else None,
                 target_by=str(hhmm) if hhmm is not None else None,
             )
+        return out
+
+    async def set_ev_journey(self, asset_id: str, day: date, entry: JourneyEntry | None) -> None:
+        """Store what the user entered for the car's journey departing on
+        *day* (None or an empty entry: forget it)."""
+        assert self._db is not None, "Call start() before set_ev_journey()"
+        if entry is None or entry == JourneyEntry():
+            await self._db.execute("DELETE FROM ev_journeys WHERE asset_id = ? AND date = ?",
+                                   (asset_id, day.isoformat()))
+        else:
+            await self._db.execute(
+                "INSERT INTO ev_journeys (asset_id, date, distance_km, round_trip, departure)"
+                " VALUES (?, ?, ?, ?, ?) ON CONFLICT(asset_id, date) DO UPDATE SET"
+                " distance_km = excluded.distance_km, round_trip = excluded.round_trip,"
+                " departure = excluded.departure",
+                (asset_id, day.isoformat(), entry.distance_km,
+                 None if entry.round_trip is None else int(entry.round_trip), entry.departure))
+        await self._db.commit()
+
+    async def purge_ev_journeys_before(self, day: date) -> None:
+        """Forget the entries of journeys that departed before *day*."""
+        assert self._db is not None, "Call start() before purge_ev_journeys_before()"
+        await self._db.execute("DELETE FROM ev_journeys WHERE date < ?", (day.isoformat(),))
+        await self._db.commit()
+
+    async def load_ev_journeys(self) -> dict[str, dict[date, JourneyEntry]]:
+        assert self._db is not None, "Call start() before load_ev_journeys()"
+        async with self._db.execute(
+            "SELECT asset_id, date, distance_km, round_trip, departure FROM ev_journeys"
+        ) as cursor:
+            rows = await cursor.fetchall()
+        out: dict[str, dict[date, JourneyEntry]] = {}
+        for asset_id, d, km, rt, dep in rows:
+            out.setdefault(str(asset_id), {})[date.fromisoformat(d)] = JourneyEntry(
+                distance_km=float(km) if km is not None else None,
+                round_trip=None if rt is None else bool(rt),
+                departure=str(dep) if dep else None)
         return out
 
     async def set_ev_force_charge(self, asset_id: str, target_soc_pct: float) -> None:

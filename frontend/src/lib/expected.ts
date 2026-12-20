@@ -21,11 +21,13 @@ export interface ExpectedSession {
 }
 
 export interface NotExpected {
-  reason: 'no_target' | 'unlikely' | 'charger_taken' | 'charger_claimed' | 'no_charger' | 'no_soc' | string
+  reason: 'no_target' | 'unlikely' | 'away' | 'charger_taken' | 'charger_claimed' | 'no_charger' | 'no_soc' | string
   charger_id?: string | null
   by?: string | null
   by_label?: string | null
   evenings?: ExpectedEvening[]
+  /** ``away``: when it is expected back. */
+  back?: string | null
 }
 
 const pct = (p: number) => `${Math.round(p * 100)} %`
@@ -52,6 +54,8 @@ export function expectedNote(
     let text: string
     if (expected.basis === 'assumed') {
       text = `Not plugged in: assumed plugged in from ${at} with its ${soc} (no learned driving habits to go by).`
+    } else if (expected.basis === 'return') {
+      text = `Away: expected back ${at} with about ${soc} (its reserve).`
     } else if (expected.basis === 'override') {
       text = `Not plugged in, counted on from ${at} for the day override`
         + (p != null ? ` (by its habits only ${pct(p)} likely)` : '') + `, with about ${soc}.`
@@ -70,6 +74,10 @@ export function expectedNote(
           + 'nor on the other evenings the plan reaches: nothing planned.'
         : 'Not plugged in, and no evening the plan reaches is likely: nothing planned.'
     }
+    case 'away':
+      return notExpected.back
+        ? `Away until ${fmtWhen(notExpected.back, now)}: nothing planned before it is back.`
+        : 'Away: nothing planned before it is back.'
     case 'no_target':
       return 'Not plugged in, and no target, day override or learned need to charge towards: nothing planned.'
     case 'charger_taken':

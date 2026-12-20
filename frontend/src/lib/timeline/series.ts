@@ -281,13 +281,17 @@ export function carTargetTraces(d: TimelineData, ctx: SeriesContext): Trace[] {
       line: { color: withAlpha(ctx.colors.neutral, 0.7), width: 1, dash: 'dot' },
       hovertemplate: `Charge limit ${limit.toFixed(0)} %<extra></extra>` })
   }
-  for (const source of ['weekly', 'override']) {
-    const mine = inView.filter(t => (t.source === 'override') === (source === 'override'))
+  // A day override and a journey's target each get their own marker; every
+  // other target (the weekly plan, a day type's) is a weekly target.
+  const own = ['override', 'journey']
+  for (const source of ['weekly', ...own]) {
+    const mine = inView.filter(t => (own.includes(t.source) ? t.source : 'weekly') === source)
     if (!mine.length) continue
-    const name = source === 'override' ? 'Day override' : 'Weekly target'
+    const name = source === 'override' ? 'Day override' : source === 'journey' ? 'Journey' : 'Weekly target'
+    const symbol = source === 'override' ? 'diamond' : source === 'journey' ? 'star' : 'diamond-open'
     out.push({ name, mode: 'markers', x: mine.map(t => plotTime(t.by)), y: mine.map(t => t.soc_pct),
       customdata: mine.map(label),
-      marker: { symbol: source === 'override' ? 'diamond' : 'diamond-open', size: 13, color, line: { width: 2, color } },
+      marker: { symbol, size: 13, color, line: { width: 2, color } },
       hovertemplate: hover })
   }
   return out

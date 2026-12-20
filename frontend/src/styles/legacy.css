@@ -167,6 +167,11 @@ input[type="checkbox"], input[type="radio"] { accent-color:var(--primary); }
   width: 7px; height: 7px; border-radius: 50%; background: var(--primary);
 }
 .ev-day-chip.is-passed { opacity: .55; }
+/* A journey's target: its own accent; the days the car is away are muted */
+.ev-day-chip.src-journey { border-color: #b45309; border-width: 2px; padding: 4px 0; }
+.ev-day-chip.src-journey .ev-day-soc { color: #b45309; }
+.ev-day-chip.is-away .ev-day-soc { color: var(--muted-foreground); }
+.ev-day-dot-warn { background: var(--warning); }
 
 /* ── EV day editor ── */
 .ev-day-editor {

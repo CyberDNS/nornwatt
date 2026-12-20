@@ -93,6 +93,11 @@ export const setEvDayOverride = (id, date, override) =>
   call(`/api/vehicles/${encodeURIComponent(id)}/plan/${date}`, _json('PUT', override))
 export const clearEvDayOverride = (id, date) =>
   call(`/api/vehicles/${encodeURIComponent(id)}/plan/${date}`, { method: 'DELETE' })
+// What the user enters for a car's journey (core/journeys.JourneyEntry), by its departure date.
+export const setEvJourney = (id, date, entry) =>
+  call(`/api/vehicles/${encodeURIComponent(id)}/journeys/${date}`, _json('PUT', entry))
+export const clearEvJourney = (id, date) =>
+  call(`/api/vehicles/${encodeURIComponent(id)}/journeys/${date}`, { method: 'DELETE' })
 export const saveEvDayTypeTargets = (id, targets) =>
   call(`/api/vehicles/${encodeURIComponent(id)}/day_type_targets`, _json('PUT', { targets }))
 // Day types (core/day_types): every person, the household and every car, by date.
