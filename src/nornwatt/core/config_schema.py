@@ -21,9 +21,11 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
+from typing import Any
 
 from .appearance import GROUPS, PALETTE, SWATCH_NAMES
-from .day_types import holiday_choices
+from .calendar_source import DEFAULT_READ_INTERVAL_MIN, RULE_KIND_LABELS, RULE_KINDS
+from .day_types import DAY_TYPE_LABELS, DAY_TYPES, holiday_choices
 from .device_model import DeviceCategory, ParamSpec, specs_to_dict
 from .power_charge import POWER_CHARGES_SPEC
 
@@ -68,6 +70,61 @@ _PEOPLE = ParamSpec(
                                       "a working day away from home"),
     }),
 )
+
+#: ``calendars:`` (``core/calendar_source``).
+_CALENDAR_ENTITY: dict[str, Any] = {"entity": True, "domains": ("calendar",)}
+_CALENDARS = {
+    "sources": ParamSpec(
+        list, item_label="calendar", label="Calendars",
+        description="The Home Assistant calendars Nornwatt reads, and whose days each one "
+                    "describes. Calendars are only read, never changed",
+        items=ParamSpec(dict, summary="{entity}", fields={
+            "entity": ParamSpec(str, required=True, label="Calendar", **_CALENDAR_ENTITY,
+                                description="A calendar entity of Home Assistant, of any "
+                                            "calendar integration"),
+            "owner": ParamSpec(str, label="Owner",
+                               description="The id of the person whose days this calendar "
+                                           "describes, or household for a calendar shared by "
+                                           "everyone. Left empty: the household"),
+        }),
+    ),
+    "rules": ParamSpec(
+        list, item_label="rule", label="Rules",
+        description="Which events set which day type. Events no rule matches are ignored. "
+                    "Where several rules match the same person and day, the rule higher in "
+                    "the list wins",
+        items=ParamSpec(dict, summary="{title} → {day_type}", fields={
+            "match": ParamSpec(str, label="Match", choices=RULE_KINDS,
+                               choice_labels=RULE_KIND_LABELS, default="equals",
+                               description="How the event's title is compared, ignoring case "
+                                           "and surrounding spaces; or every event of the "
+                                           "calendar, whatever its title"),
+            "title": ParamSpec(str, label="Title", when={"match": ("equals", "contains",
+                                                                     "starts_with", "regex")},
+                               description="The text the title is compared with, or the "
+                                           "regular expression (at most 200 characters)"),
+            "calendar": ParamSpec(str, label="Calendar", **_CALENDAR_ENTITY,
+                                  description="The calendar the rule is for. Left empty: every "
+                                              "selected calendar"),
+            "day_type": ParamSpec(str, required=True, label="Day type", choices=DAY_TYPES,
+                                  choice_labels=DAY_TYPE_LABELS,
+                                  description="The day type a matching event sets for each "
+                                              "day it covers"),
+            "car": ParamSpec(str, ref=("vehicle",), label="Car",
+                             description="The car the day type applies to. An event that names "
+                                         "another car by its name applies to that one. Left "
+                                         "empty: the person's cars"),
+        }),
+    ),
+    "ignored_titles": ParamSpec(
+        list, items=ParamSpec(str), item_label="title", label="Titles that mean nothing",
+        description="Event titles hidden from the title suggestions"),
+    "read_interval_min": ParamSpec(
+        float, label="Read every (min)", minimum=5, default=DEFAULT_READ_INTERVAL_MIN, advanced=True,
+        description="How often the calendars are read, in minutes. They are also read at "
+                    "start and after every change of calendars or rules"),
+}
+
 
 @dataclass(frozen=True)
 class SectionSchema:
@@ -415,6 +472,14 @@ SECTION_SCHEMAS: dict[str, SectionSchema] = {
             "A car then plans and learns its trips per kind of day. Without people, every car "
             "plans by weekday.",
             {"people": _PEOPLE},
+        ),
+        SectionSchema(
+            "calendars", "Calendars",
+            "Home Assistant calendars Nornwatt reads to know each person's day types: a home "
+            "office entry, leave, a trip. Your own rules map the events to day types; Nornwatt "
+            "suggests them from the titles that occur often. Without calendars, day types come "
+            "from the working weekdays, public holidays and the entries in the calendar page.",
+            _CALENDARS,
         ),
         SectionSchema(
             "appearance", "Colours",

@@ -204,6 +204,7 @@ class YamlConfigLoader:
             alerts=raw.get("alerts") or {},
             appearance=group_colours(raw.get("appearance")),
             household=raw.get("household") or {},
+            calendars=raw.get("calendars") or {},
             habit_excludes=habit_excludes,
             default_tariff_id=resolution.site_import_tariff,
             feed_in_tariff_id=resolution.feed_in_tariff,

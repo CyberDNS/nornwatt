@@ -94,6 +94,7 @@ from ..config.yaml import YamlConfigLoader, fallback_config
 from ..core import restart_hold
 from ..core.appearance import appearance_state, palette_payload
 from ..core.baseline import BaselineInputs, is_baseline, taken_off
+from ..core.calendar_source import parse_calendars
 from ..core.change_gate import ChangeGate
 from ..core.composition import compose, threshold_constraints
 from ..core.config import AppConfig
@@ -109,6 +110,7 @@ from ..core.day_types import (
     DAY_TYPE_LABELS,
     DAY_TYPES,
     TEMPLATE_MODES,
+    CalendarMatch,
     DayTypeResolver,
     DayTypeTarget,
     car_owner,
@@ -271,6 +273,7 @@ from ..storage.sqlite import HISTORY_5M_RETENTION, SqliteStorageBackend
 from ..version import version_info, version_label
 from .alerting import AlertService
 from .backup_api import mount_backup_api
+from .calendars import CalendarSync, matches_changed, mount_calendar_api
 from .config_api import mount_config_api
 from .forecast_accuracy import build_forecast_accuracy
 from .mcp_tools import mount_mcp_server
@@ -1141,6 +1144,8 @@ class Application:
         # Day types (core/day_types): people of the config, entries by hand,
         # and each car's charge-target template per day type.
         self._day_types = DayTypeResolver()
+        # Day types from Home Assistant calendars (server/calendars.py).
+        self._calendar_sync = CalendarSync(self)
         self._ev_day_type_targets: dict[str, dict[str, DayTypeTarget]] = {}
         self._ev_force_charge: dict[str, float] = {}
         # When each car was plugged in (None = unplugged or not yet seen).
@@ -1339,6 +1344,8 @@ class Application:
             asyncio.create_task(self._control_task(), name="control"),
             asyncio.create_task(self._failsafe.watch(), name="failsafe"),
         ]
+        if self._calendar_sync.cfg.active:
+            self._runtime_tasks.append(asyncio.create_task(self._calendar_sync.run(), name="calendars"))
         self.tasks = [*self._runtime_tasks, *self._service_tasks]
 
     async def _build_runtime(self, cfg: AppConfig, previous: BuildContext | None = None) -> None:
@@ -1513,7 +1520,9 @@ class Application:
         self._ev_day_overrides = await self._storage.load_all_ev_day_overrides()
         await self._migrate_habit_excludes(cfg)
         self._day_types = DayTypeResolver(
-            parse_people(cfg.household.get("people")), await self._storage.load_day_types())
+            parse_people(cfg.household.get("people")), await self._storage.load_day_types(),
+            cars=await self._storage.load_day_type_cars())
+        await self._calendar_sync.configure(parse_calendars(cfg.calendars))
         self._wire_day_classes()
         self._ev_day_type_targets = await self._storage.load_all_ev_day_type_targets()
         self._ev_force_charge = await self._storage.load_all_ev_force_charge()
@@ -2173,6 +2182,46 @@ class Application:
             provider.invalidate()
         _log.info("Day types of %s: %d days set or removed", owner, len(days))
         asyncio.create_task(self._run_plan())
+
+    def _refit_day_types(self) -> None:
+        """After a change of day types: the habits learn from the new ones."""
+        for vid, learner in getattr(self, "_habits_learners", {}).items():
+            learner.day_type_of = self._day_types.car_function(vid)
+            learner.invalidate()
+
+    def _apply_calendar_matches(self, matches: list[CalendarMatch], *, replan: bool) -> bool:
+        """Use *matches* (all stored calendar matches) for the day types;
+        True when they changed.  *replan*: refit the habits and plan again
+        when they did."""
+        before = [m for days in self._day_types.calendar.values() for found in days.values()
+                  for m in found]
+        self._day_types.set_calendar(matches)
+        after = [m for days in self._day_types.calendar.values() for found in days.values()
+                 for m in found]
+        changed = matches_changed(before, after)
+        if changed and replan:
+            _log.info("Day types from the calendars changed (%d matched days)", len(after))
+            self._refit_day_types()
+            asyncio.create_task(self._run_plan())
+        return changed
+
+    async def _set_day_car(self, owner: str, day: date, car: str | None) -> None:
+        """Pick the car *owner*'s day applies to (None: the calendar's)."""
+        await self._storage.set_day_type_car(owner, day, car)
+        if car:
+            self._day_types.cars.setdefault(owner, {})[day] = car
+        else:
+            self._day_types.cars.get(owner, {}).pop(day, None)
+        self._refit_day_types()
+        asyncio.create_task(self._run_plan())
+
+    def _house_tz(self) -> tzinfo:
+        """The time zone dates of the calendars are local to: the first car's,
+        else the system's."""
+        cars = [a for a in getattr(self, "_ev_assets", []) if not a.asset_id.startswith("guest@")]
+        if cars:
+            return asset_zoneinfo(cars[0])
+        return datetime.now().astimezone().tzinfo or UTC
 
     async def _save_ev_day_type_targets(self, asset_id: str, targets: list[DayTypeTarget]) -> None:
         await self._storage.set_ev_day_type_targets(asset_id, targets)
@@ -6932,6 +6981,8 @@ class Application:
 
         # ── Configuration editor (server/config_api.py) ────────────────
         mount_config_api(api, self)
+        # ── Calendar sources of day types (server/calendars.py) ─────────
+        mount_calendar_api(api, self)
 
         # ── Support bundles (server/support_api.py) ─────────────────────
         mount_support_api(api, self)
@@ -7372,7 +7423,10 @@ class Application:
                     **(found.to_dict() if found else {"type": None, "label": None, "source": None,
                                                       "detail": None}),
                     "manual": self._day_types.manual(owner["owner"], day),
-                    "holiday": holiday}
+                    "holiday": holiday,
+                    **({"car": self._day_types.car_of(owner["owner"], day),
+                        "car_picked": self._day_types.cars.get(owner["owner"], {}).get(day)}
+                       if kind != "car" else {})}
 
         @api.get("/api/calendar")
         async def get_calendar(start: str | None = None, end: str | None = None) -> dict:
@@ -7393,6 +7447,9 @@ class Application:
                 "end": last.isoformat(),
                 "day_types": [{"type": t, "label": DAY_TYPE_LABELS[t]} for t in DAY_TYPES],
                 "owners": [{**o, "days": [_calendar_day(o, d) for d in dates]} for o in owners],
+                "calendars": {e: s.name or e for e, s in self._calendar_sync.status.items()},
+                "cars": [{"id": cid, "label": name}
+                         for cid, name in self._calendar_sync.cars().items()],
             }
 
         @api.put("/api/calendar")

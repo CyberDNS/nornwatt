@@ -4,10 +4,12 @@
 /** Where a day type came from (core/day_types.SOURCE_LABELS). */
 export const DAY_TYPE_SOURCES: Record<string, string> = {
   manual: 'entered by hand',
+  calendar: 'calendar',
   holiday: 'public holiday',
   default: 'working weekday',
   household: 'household',
   people: 'from its people',
+  named: 'assigned to this car',
 }
 
 /** The local date of *d* as YYYY-MM-DD. */

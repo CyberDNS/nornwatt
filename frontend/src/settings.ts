@@ -1,7 +1,7 @@
 // The categories of the Settings area.  `sections` are config.yaml sections
 // shown as forms; `panel` picks a dedicated editor.
 import type { Component } from 'vue'
-import { ArchiveRestore, BellRing, Cable, CloudSun, Cpu, FileCode, KeyRound, Palette, PiggyBank, PlugZap, ReceiptEuro, SwatchBook, Users } from '@lucide/vue'
+import { ArchiveRestore, BellRing, Cable, CalendarDays, CloudSun, Cpu, FileCode, KeyRound, Palette, PiggyBank, PlugZap, ReceiptEuro, SwatchBook, Users } from '@lucide/vue'
 
 export interface SettingsPage {
   id: string
@@ -10,7 +10,7 @@ export interface SettingsPage {
   icon: Component
   /** Tailwind classes of the icon tile. */
   tone: string
-  panel: 'devices' | 'collection' | 'sections' | 'secrets' | 'interface' | 'text' | 'backup' | 'profiles'
+  panel: 'devices' | 'collection' | 'sections' | 'secrets' | 'interface' | 'text' | 'backup' | 'profiles' | 'calendars'
   sections?: string[]
   /** Stored in this browser rather than in config.yaml. */
   local?: boolean
@@ -26,6 +26,8 @@ export const SETTINGS_PAGES: SettingsPage[] = [
   { id: 'people', title: 'People', icon: Users, tone: 'bg-indigo-600', panel: 'sections',
     sections: ['household'],
     description: 'Who lives here: working weekdays, public holidays and cars of each person' },
+  { id: 'calendars', title: 'Calendars', icon: CalendarDays, tone: 'bg-blue-600', panel: 'calendars',
+    description: 'Home Assistant calendars that set the day types: home office, leave, journeys' },
   { id: 'connections', title: 'Connections', icon: Cable, tone: 'bg-violet-600', panel: 'sections',
     sections: ['backends'],
     description: 'Home Assistant, MQTT and other systems the devices are reached through' },

@@ -9,6 +9,9 @@ Where a day type comes from (``DayType.source``), in order of precedence:
 
 * **manual**: an entry the user made in Nornwatt's calendar (for a person,
   the household or a car), also for past dates, so history can be labelled;
+* **calendar**: an event of a Home Assistant calendar the user selected,
+  matched by one of the user's rules (``core/calendar_source``); where
+  several match, the rule highest in the list wins;
 * **holiday**: a public holiday of the person's work region, on one of the
   person's working weekdays (a holiday on a day the person does not work
   changes nothing, and is only shown);
@@ -17,10 +20,13 @@ Where a day type comes from (``DayType.source``), in order of precedence:
 Any other day has no type: it behaves as before day types existed.
 
 A car's day type (``DayTypeResolver.for_car``): a manual entry for the car;
-else a household entry for ``away`` or ``journey``; else ``working_away`` as
-soon as one of the car's people has it; else the type of its people in the
-order of ``CAR_ORDER``.  A car without people only has its own and the
-household's entries.
+else the day type of a person or the household whose day names this car (a
+calendar rule's car, a car named in the event, or the car the user picked
+for that day, ``car_of``); else a household entry for ``away`` or
+``journey``; else ``working_away`` as soon as one of the car's people has
+it; else the type of its people in the order of ``CAR_ORDER``.  A person or
+the household whose day names another car says nothing about this one.  A
+car without people only has its own and the household's entries.
 """
 
 from __future__ import annotations
@@ -79,10 +85,12 @@ DEFAULT_WORKING_WEEKDAYS: tuple[int, ...] = (1, 2, 3, 4, 5)
 
 SOURCE_LABELS: dict[str, str] = {
     "manual": "entered by hand",
+    "calendar": "calendar",
     "holiday": "public holiday",
     "default": "working weekday",
     "household": "household",
     "people": "from its people",
+    "named": "assigned to this car",
 }
 
 
@@ -201,6 +209,29 @@ def holiday_choices() -> dict[str, list[str]]:
 
 
 @dataclass(frozen=True)
+class CalendarMatch:
+    """A calendar event matched by a rule, for one owner and date: what is
+    stored of it (``core/calendar_source``), nothing else of the event."""
+
+    owner: str
+    date: date
+    day_type: str
+    rule: int
+    """The rule's place in the list (0 = highest); the lowest wins."""
+    calendar: str
+    """The calendar entity the event was read from."""
+    title: str
+    car: str | None = None
+    start: str | None = None
+    """The start of a timed event (ISO, with its offset); None all day."""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"date": self.date.isoformat(), "day_type": self.day_type,
+                "label": label(self.day_type), "rule": self.rule, "calendar": self.calendar,
+                "title": self.title, "car": self.car, "start": self.start}
+
+
+@dataclass(frozen=True)
 class DayType:
     """The day type of one owner and date, and where it came from."""
 
@@ -209,7 +240,11 @@ class DayType:
     """``manual``, ``holiday``, ``default`` (a working weekday), or for a car
     ``household`` or ``people``."""
     detail: str | None = None
-    """The holiday's name, or the people a car's type was derived from."""
+    """The holiday's name, the event's title, or the people a car's type
+    was derived from."""
+    matches: tuple[CalendarMatch, ...] = ()
+    """``calendar``: the winning match first, then the others that also
+    matched the date (each event and rule once)."""
 
     @property
     def label(self) -> str:
@@ -223,7 +258,11 @@ class DayType:
         return f"{self.label}, {where}"
 
     def to_dict(self) -> dict[str, Any]:
-        return {"type": self.type, "label": self.label, "source": self.source, "detail": self.detail}
+        out = {"type": self.type, "label": self.label, "source": self.source, "detail": self.detail}
+        if self.matches:
+            out["calendar"] = self.matches[0].to_dict()
+            out["also"] = [m.to_dict() for m in self.matches[1:]]
+        return out
 
 
 @dataclass
@@ -231,17 +270,41 @@ class DayTypeResolver:
     """Resolves the day type of a person, the household or a car on a date.
 
     *entries*: manual entries, owner (``person:<id>``, ``household``,
-    ``car:<id>``) → date → day type.  Kept by reference: a change to the
-    mapping is seen at once.
+    ``car:<id>``) → date → day type.  *calendar*: the matched calendar
+    events, owner → date → matches (``set_calendar`` sorts them).  *cars*:
+    the car the user picked for one owner and date, over the calendar's.
+    All kept by reference: a change to a mapping is seen at once.
     """
 
     people: list[Person] = field(default_factory=list)
     entries: dict[str, dict[date, str]] = field(default_factory=dict)
+    calendar: dict[str, dict[date, tuple[CalendarMatch, ...]]] = field(default_factory=dict)
+    cars: dict[str, dict[date, str]] = field(default_factory=dict)
 
     @property
     def active(self) -> bool:
         """Anything at all to resolve (people or entries)."""
-        return bool(self.people) or any(self.entries.values())
+        return bool(self.people) or any(self.entries.values()) or any(self.calendar.values())
+
+    def set_calendar(self, matches: Iterable[CalendarMatch]) -> None:
+        """Replace the calendar matches: per owner and date by rule order,
+        each event and rule once (one event seen through two calendars)."""
+        grouped: dict[str, dict[date, list[CalendarMatch]]] = {}
+        for m in matches:
+            grouped.setdefault(m.owner, {}).setdefault(m.date, []).append(m)
+        out: dict[str, dict[date, tuple[CalendarMatch, ...]]] = {}
+        for owner, days in grouped.items():
+            for day, found in days.items():
+                seen: set[tuple[Any, ...]] = set()
+                unique = []
+                for m in sorted(found, key=lambda m: (m.rule, m.start or "", m.title, m.calendar)):
+                    key = (m.rule, m.title, m.start)
+                    if key not in seen:
+                        seen.add(key)
+                        unique.append(m)
+                out.setdefault(owner, {})[day] = tuple(unique)
+        self.calendar.clear()
+        self.calendar.update(out)
 
     def person(self, person_id: str) -> Person | None:
         return next((p for p in self.people if p.id == person_id), None)
@@ -252,13 +315,48 @@ class DayTypeResolver:
     def manual(self, owner: str, day: date) -> str | None:
         return self.entries.get(owner, {}).get(day)
 
+    def calendar_matches(self, owner: str, day: date) -> tuple[CalendarMatch, ...]:
+        return self.calendar.get(owner, {}).get(day, ())
+
+    def _from_calendar(self, owner: str, day: date) -> DayType | None:
+        found = self.calendar_matches(owner, day)
+        if not found:
+            return None
+        return DayType(found[0].day_type, "calendar", found[0].title, matches=found)
+
+    def car_of(self, owner: str, day: date) -> str | None:
+        """The car *owner*'s day on *day* names: the one the user picked for
+        that day, else the winning calendar match's (when no manual entry
+        overrides the calendar); None: no particular car."""
+        picked = self.cars.get(owner, {}).get(day)
+        if picked:
+            return picked
+        if self.manual(owner, day) is None:
+            found = self.calendar_matches(owner, day)
+            if found:
+                return found[0].car
+        return None
+
+    def for_owner(self, owner: str, day: date) -> DayType | None:
+        """``for_person`` / ``for_household`` / ``for_car`` by owner key."""
+        kind, _, ident = owner.partition(":")
+        if owner == HOUSEHOLD:
+            return self.for_household(day)
+        if kind == "person":
+            return self.for_person(ident, day)
+        return self.for_car(ident, day)
+
     def for_person(self, person: Person | str, day: date) -> DayType | None:
         p = self.person(person) if isinstance(person, str) else person
         if p is None:
             return None
-        found = self.manual(person_owner(p.id), day)
+        owner = person_owner(p.id)
+        found = self.manual(owner, day)
         if found:
             return DayType(found, "manual")
+        from_calendar = self._from_calendar(owner, day)
+        if from_calendar is not None:
+            return from_calendar
         works = day.isoweekday() in p.working_weekdays
         holiday = public_holiday(p.country, p.region, day)
         if holiday and works:
@@ -269,16 +367,30 @@ class DayTypeResolver:
 
     def for_household(self, day: date) -> DayType | None:
         found = self.manual(HOUSEHOLD, day)
-        return DayType(found, "manual") if found else None
+        if found:
+            return DayType(found, "manual")
+        return self._from_calendar(HOUSEHOLD, day)
 
     def for_car(self, car_id: str, day: date) -> DayType | None:
         found = self.manual(car_owner(car_id), day)
         if found:
             return DayType(found, "manual")
-        household = self.manual(HOUSEHOLD, day)
-        if household in HOUSEHOLD_FOR_CARS:
-            return DayType(household, "household")
-        typed = [(p, self.for_person(p, day)) for p in self.people_of(car_id)]
+        # A person's or the household's day that names this car.
+        for p in self.people:
+            if self.car_of(person_owner(p.id), day) == car_id:
+                typed = self.for_person(p, day)
+                if typed is not None:
+                    return DayType(typed.type, "named", p.display, typed.matches)
+        if self.car_of(HOUSEHOLD, day) == car_id:
+            typed = self.for_household(day)
+            if typed is not None:
+                return DayType(typed.type, "named", "Household", typed.matches)
+        household = self.for_household(day)
+        if (household is not None and household.type in HOUSEHOLD_FOR_CARS
+                and self.car_of(HOUSEHOLD, day) in (None, car_id)):
+            return DayType(household.type, "household")
+        typed = [(p, self.for_person(p, day)) for p in self.people_of(car_id)
+                 if self.car_of(person_owner(p.id), day) in (None, car_id)]
         typed = [(p, t) for p, t in typed if t is not None]
         for wanted in (WORKING_AWAY, *CAR_ORDER):
             who = [p.display for p, t in typed if t.type == wanted]

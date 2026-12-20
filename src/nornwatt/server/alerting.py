@@ -36,6 +36,7 @@ from ..core.device_model import DeviceCategory
 from ..core.forecast import ForecastQuantity
 from ..core.health import (
     CONFIGURATION_NEEDED,
+    CalendarHealth,
     CarChargeHealth,
     ConnectionHealth,
     ControlHealth,
@@ -208,6 +209,10 @@ class AlertService:
             failsafe=None if static else app._failsafe.to_dict(),
             planning=None if static else self._planning(now),
             under_test=frozenset() if static else frozenset(app._under_test()),
+            calendars=tuple(
+                CalendarHealth(c.entity, c.name or c.entity, None if static else c.error)
+                for c in getattr(getattr(app, "_calendar_sync", None), "status", {}).values()
+            ),
             unbound_power_sensors=tuple(
                 (sid, app._label(sid), entity)
                 for sid, entity in sorted(getattr(app, "_unbound_power_sensors", {}).items())
