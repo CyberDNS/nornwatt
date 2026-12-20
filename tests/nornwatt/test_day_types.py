@@ -177,13 +177,138 @@ def test_too_few_days_fall_back_to_the_day_type_then_the_weekday() -> None:
     habits = fit_habits(_week_records(6, typed), TZ, NOW)
     assert HOME_OFFICE not in habits.by_type
     assert habits.resolve(date(2026, 12, 15), HOME_OFFICE) == (habits.types[HOME_OFFICE], "type")
-    # Only two home office days: the weekday model.
+    # Only two home office days: a habit from those few days, with a wide
+    # spread (its busiest day as P80, the P95 of working days as P95).
     typed = {date(2026, 9, 8): HOME_OFFICE, date(2026, 9, 15): HOME_OFFICE}
+    records = _week_records(6, typed)
+    records[date(2026, 9, 15)].kwh = 9.0
+    habits = fit_habits(records, TZ, NOW)
+    few = habits.types[HOME_OFFICE]
+    assert habits.resolve(date(2026, 12, 15), HOME_OFFICE) == (few, "type")
+    assert (few.few_days, few.departure, few.p50_kwh, few.p80_kwh, few.p95_kwh) == \
+        (True, "12:30", 6.5, 9.0, 14.0)
+    # One home office day: the weekday model.
+    typed = {date(2026, 9, 8): HOME_OFFICE}
     habits = fit_habits(_week_records(6, typed), TZ, NOW)
     assert habits.resolve(date(2026, 12, 15), HOME_OFFICE) == (habits.weekdays[2], "weekday")
     # A public holiday or day off without learned days: no trip.
     assert habits.resolve(date(2026, 12, 15), PUBLIC_HOLIDAY) == (None, "none")
     assert habits.resolve(date(2026, 12, 15), DAY_OFF) == (None, "none")
+
+
+def test_a_type_weekday_without_departure_takes_the_types_and_keeps_its_trip() -> None:
+    records = _week_records(8, {})
+    tuesdays = [date(2026, 9, 8) + timedelta(weeks=k) for k in range(8)]
+    for d in tuesdays[:6]:            # seen leaving on only 2 of 8 Tuesdays
+        records[d].departure_min = None
+    habits = fit_habits(records, TZ, NOW)
+    tue = habits.by_type[WORKING_AWAY][2]
+    assert (tue.departure, tue.arrival, tue.p50_kwh) == ("07:00", "17:30", 14.0)
+    assert tue.origin == {"departure": "type"}
+    # The weekday model takes it from its kind of day.
+    assert (habits.weekdays[2].departure, habits.weekdays[2].origin) == ("07:00", {"departure": "kind"})
+    assert habits.weekdays[3].origin == {}
+    # Three seen departures (fewer than half the days) while it drives: its own.
+    records[tuesdays[5]].departure_min = 7 * 60
+    assert fit_habits(records, TZ, NOW).by_type[WORKING_AWAY][2].origin == {}
+
+
+def test_a_type_weekday_without_arrival_takes_the_types_and_keeps_its_trip() -> None:
+    records = _week_records(4, {})
+    for r in records.values():
+        if r.weekday == 1:
+            r.arrival_min = None
+    habits = fit_habits(records, TZ, NOW)
+    mon = habits.by_type[WORKING_AWAY][1]
+    assert (mon.departure, mon.arrival, mon.origin) == ("07:00", "17:30", {"arrival": "type"})
+    start = datetime(2026, 12, 20, 20, tzinfo=TZ)       # Sunday evening
+    journey = build_journey(WEEKLY, {}, habits, TZ, start=start, after=start,
+                            end=start + timedelta(days=1), charge_limit_soc_pct=100.0,
+                            days=_days({date(2026, 12, 21): DayType(WORKING_AWAY, "default")}))
+    (trip,) = journey.trips
+    assert trip.arrive.astimezone(TZ).strftime("%H:%M") == "17:30"
+
+
+def test_a_day_type_on_which_the_car_rarely_drives_borrows_no_trip() -> None:
+    tuesdays = [date(2026, 9, 8) + timedelta(weeks=k) for k in range(4)]
+    records = _week_records(4, {d: HOME_OFFICE for d in tuesdays})
+    for d in tuesdays:                 # stays home: no departure, no energy
+        records[d].departure_min = records[d].arrival_min = None
+        records[d].kwh = 0.2
+    habits = fit_habits(records, TZ, NOW)
+    office = habits.by_type[HOME_OFFICE][2]
+    assert (office.departure, office.arrival, office.origin) == (None, None, {})
+    # Seen leaving once in four: still mostly at home, no departure.
+    records[tuesdays[0]].departure_min, records[tuesdays[0]].arrival_min = 9 * 60, 10 * 60
+    assert fit_habits(records, TZ, NOW).by_type[HOME_OFFICE][2].departure is None
+    assert habits.types[HOME_OFFICE].departure is None
+    # A day off without days of its own still has no trip.
+    assert habits.resolve(date(2026, 12, 15), DAY_OFF) == (None, "none")
+
+
+def test_a_type_without_observed_evenings_takes_the_plug_in_share_from_its_kind() -> None:
+    tuesdays = [date(2026, 9, 8) + timedelta(weeks=k) for k in range(4)]
+    records = _week_records(4, {d: HOME_OFFICE for d in tuesdays})
+    for r in records.values():
+        r.plugged_evening = False if r.day_type == WORKING_AWAY else r.plugged_evening
+    for d in tuesdays:
+        records[d].plugged_evening = None
+        records[d].departure_min = records[d].arrival_min = None
+    habits = fit_habits(records, TZ, NOW)
+    office = habits.types[HOME_OFFICE]
+    assert (office.plug_in_share, office.origin["plug_in_share"]) == (0.0, "kind")
+    assert office.drives_share is None
+    # Its energy (4 kWh: it drives) brings the times along, from the kind.
+    assert (office.origin["departure"], office.p50_kwh) == ("kind", 4.0)
+
+
+def test_replay_every_working_day_of_the_coming_week_has_a_trip() -> None:
+    """The shape of a live history: 18 working days over five weeks, the
+    working Tuesdays seen leaving once in three, no arrival on Mondays."""
+    first = date(2026, 11, 16)                       # Monday
+    office = {first + timedelta(days=k) for k in (0, 1, 8, 16, 24, 31, 32)}
+    records = _week_records(5, {d: HOME_OFFICE for d in office}, first=first)
+    working_tuesdays = [r for r in records.values() if r.weekday == 2 and r.day_type == WORKING_AWAY]
+    for r in working_tuesdays[1:]:
+        r.departure_min = None
+    for r in records.values():
+        if r.weekday == 1:
+            r.arrival_min = None
+    habits = fit_habits(records, TZ, NOW)
+    assert sum(1 for r in records.values() if r.day_type == WORKING_AWAY) == 18
+    assert len(working_tuesdays) == 3
+    week = [date(2026, 12, 21) + timedelta(days=k) for k in range(5)]
+    start = datetime(2026, 12, 20, 20, tzinfo=TZ)
+    journey = build_journey(WEEKLY, {}, habits, TZ, start=start, after=start,
+                            end=start + timedelta(days=5), charge_limit_soc_pct=100.0,
+                            days=_days({d: DayType(WORKING_AWAY, "default") for d in week}))
+    assert [t.depart.astimezone(TZ).date() for t in journey.trips] == week
+
+
+def test_replay_departures_on_fewer_than_half_of_all_days_still_give_every_working_day_a_trip() -> None:
+    """Departures seen on fewer than half of the days at every level (8 of the
+    18 working days, the working Tuesdays once in three, 8 of 25 days Monday to
+    Friday): the times that were seen still give each working day its trip."""
+    first = date(2026, 11, 16)                       # Monday
+    office = {first + timedelta(days=k) for k in (0, 1, 8, 16, 24, 31, 32)}
+    records = _week_records(5, {d: HOME_OFFICE for d in office}, first=first)
+    working = sorted((r for r in records.values() if r.day_type == WORKING_AWAY), key=lambda r: r.day)
+    tuesdays = [r for r in working if r.weekday == 2]
+    keep = {tuesdays[0].day} | {r.day for r in [w for w in working if w.weekday != 2][:7]}
+    for r in records.values():
+        if r.weekday <= 5 and r.day not in keep:      # Monday to Friday: 8 of 25 seen
+            r.departure_min = None
+    habits = fit_habits(records, TZ, NOW)
+    assert (len(working), len(tuesdays), sum(1 for r in working if r.departure_min is not None)) == (18, 3, 8)
+    alone, tue = habits.types[WORKING_AWAY], habits.by_type[WORKING_AWAY][2]
+    assert (alone.departure, alone.origin) == ("07:00", {})
+    assert (tue.departure, tue.origin) == ("07:00", {"departure": "type"})
+    week = [date(2026, 12, 21) + timedelta(days=k) for k in range(5)]
+    start = datetime(2026, 12, 20, 20, tzinfo=TZ)
+    journey = build_journey(WEEKLY, {}, habits, TZ, start=start, after=start,
+                            end=start + timedelta(days=5), charge_limit_soc_pct=100.0,
+                            days=_days({d: DayType(WORKING_AWAY, "default") for d in week}))
+    assert [t.depart.astimezone(TZ).date() for t in journey.trips] == week
 
 
 def test_days_away_are_not_learned() -> None:
@@ -204,7 +329,7 @@ def test_habits_without_day_types_are_the_same_and_old_models_load() -> None:
     old = habits.to_dict()
     del old["by_type"], old["types"]
     for v in old["weekdays"].values():
-        del v["day_type"]
+        del v["day_type"], v["origin"], v["few_days"]
     loaded = DrivingHabits.from_dict(old)
     assert loaded.weekdays == habits.weekdays
     assert DrivingHabits.from_dict(habits.to_dict()) == habits
@@ -434,3 +559,20 @@ async def test_without_people_the_vehicle_plan_has_no_day_types() -> None:
         body = (await c.get("/api/vehicles/ev1/plan")).json()
         assert all(d["day_type"] is None for d in body["days"])
         assert {d["source"] for d in body["days"]} == {"weekly"}
+
+
+async def test_the_vehicles_goal_deadline_skips_a_day_whose_target_the_day_type_removed() -> None:
+    from nornwatt.core.models import DeviceState
+
+    app = _app()
+    app._registry.update_state(DeviceState(device_id="ev1", soc_pct=40.0))
+    today = datetime.now(TZ).date()
+    # The next two days are home office for both people: no target on them.
+    office = {today + timedelta(days=k): HOME_OFFICE for k in (0, 1)}
+    app._day_types = _resolver({person_owner("alex"): office, person_owner("robin"): office})
+    async with _client(app) as c:
+        (v,) = (await c.get("/api/vehicles")).json()
+        days = (await c.get("/api/vehicles/ev1/plan")).json()["days"]
+    first = next(d for d in days if d["deadline_utc"] and not d["passed"])
+    assert date.fromisoformat(first["date"]) > today + timedelta(days=1)
+    assert datetime.fromisoformat(v["goal"]["target_by"]) == datetime.fromisoformat(first["deadline_utc"])

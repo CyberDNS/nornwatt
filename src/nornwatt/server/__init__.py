@@ -7195,6 +7195,9 @@ class Application:
                 feasibility_margin=self._ev_feasibility_margin,
                 keep_met={vid for vid, lr in getattr(self, "_habits_learners", {}).items()
                           if lr.in_use},
+                # The day types, as for the plan and the day list: a day whose
+                # target its day type removed is no deadline.
+                car_days=self._all_car_days(),
             )
             loop = getattr(self, "_control_loop", None)
             vehicles_plan = self._display_plan or (loop._active_plan if loop is not None else None)

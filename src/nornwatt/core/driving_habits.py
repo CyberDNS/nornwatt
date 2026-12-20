@@ -44,7 +44,7 @@ from __future__ import annotations
 import math
 import statistics
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime, time, timedelta, tzinfo
 from typing import Any, ClassVar
 
@@ -62,6 +62,15 @@ MIN_DAYS_PER_WEEKDAY = 3
 #: A day type needs this many days on a weekday to be learned for that
 #: weekday, and this many days in all to be learned on its own.
 MIN_DAYS_PER_DAY_TYPE = MIN_DAYS_PER_WEEKDAY
+#: Fewer days of a day type than ``MIN_DAYS_PER_DAY_TYPE`` but at least this
+#: many: the type still gets a habit of its own, from these few days, with a
+#: wide energy spread (``WeekdayHabit.few_days``).
+MIN_FEW_DAYS_PER_DAY_TYPE = 2
+#: A habit on whose days the car mostly drives takes the typical (median)
+#: departure or arrival of the times that were seen once there are this many,
+#: also when they were seen on fewer than half of its days (presence history
+#: from Home Assistant is short, so many driving days have no times).
+MIN_SEEN_TIMES = 3
 #: Day types on which a car without learned days of that type is not
 #: expected to drive (no fall back to its weekday, which is a commute).
 NO_TRIP_WITHOUT_DAYS = frozenset({PUBLIC_HOLIDAY, DAY_OFF, AWAY, JOURNEY})
@@ -343,7 +352,9 @@ class WeekdayHabit:
     p80_kwh: float
     p95_kwh: float
     departure: str | None = None
-    """Typical (median) departure, ``HH:MM`` local; None when it rarely leaves."""
+    """Typical (median) departure, ``HH:MM`` local: when it was seen leaving on
+    at least half of its days, or on ``MIN_SEEN_TIMES`` days while the car
+    drives on most of them; None when it rarely leaves."""
     arrival: str | None = None
     drives_share: float | None = None
     """Share of the observed days the car drove: it was seen leaving home, or
@@ -357,6 +368,17 @@ class WeekdayHabit:
     day_type: str | None = None
     """The day type it is learned for; None for the weekday model.  With a
     day type, ``weekday`` 0 means all its days."""
+    origin: dict[str, str] = field(default_factory=dict)
+    """Where a value it lacked of its own came from, per value
+    (``departure``, ``arrival``, ``plug_in_share``): ``type`` (its day type
+    over all weekdays), ``weekday`` (the weekday model), ``kind`` (all days of
+    its kind, Monday to Friday or the weekend).  A value not named is its own.
+    A borrowed plug-in share brings the wider level's ``observed_days`` and
+    ``plugged_days`` along."""
+    few_days: bool = False
+    """A day type learned from only a few days (``MIN_FEW_DAYS_PER_DAY_TYPE``):
+    times from those days, its busiest day as P80 (at most the P95 of its kind
+    of day) and its kind's P95 as P95."""
 
     def need_kwh(self, q: int) -> float:
         return {50: self.p50_kwh, 80: self.p80_kwh, 95: self.p95_kwh}.get(q, self.p80_kwh)
@@ -506,7 +528,14 @@ def fit_habits(
         return [r for r in used if day_kind(r.weekday) == day_kind(weekday)] or used, True
 
     observed = [r for r in records.values() if r.plugged_evening is not None and not r.excluded]
-    weekdays: dict[int, WeekdayHabit] = {}
+    # All days of each kind (Monday to Friday, the weekend): the widest level
+    # a habit takes a value it lacks from.
+    kinds: dict[str, WeekdayHabit] = {}
+    for kind in ("weekday", "weekend"):
+        rows_k = [r for r in used if day_kind(r.weekday) == kind] or used
+        kinds[kind] = _habit(0, rows_k, [r for r in observed if day_kind(r.weekday) == kind], True)
+
+    raw_weekdays: dict[int, WeekdayHabit] = {}
     for wd in WEEKDAYS:
         rows, pooled = pool(wd)
         seen = [r for r in observed if r.weekday == wd]
@@ -514,23 +543,33 @@ def fit_habits(
             # Too few days of its own for a typical departure and arrival
             # (the plan makes a trip of them): the days of its kind.
             seen = [r for r in observed if day_kind(r.weekday) == day_kind(wd)]
-        weekdays[wd] = _habit(wd, rows, seen, pooled)
+        raw_weekdays[wd] = _habit(wd, rows, seen, pooled)
+    weekdays = {wd: _borrow(h, [("kind", kinds[day_kind(wd)])]) for wd, h in raw_weekdays.items()}
 
-    # Per day type: on its weekday with enough days, and over all its days.
+    # Per day type: on its weekday with enough days, and over all its days
+    # (from a few days on).  A value a habit lacks comes from the next wider
+    # level: its type, the weekday, the kind of day.
     by_type: dict[str, dict[int, WeekdayHabit]] = {}
     types: dict[str, WeekdayHabit] = {}
     for day_type in sorted({r.day_type for r in used if r.day_type}):
         rows_t = [r for r in used if r.day_type == day_type]
         seen_t = [r for r in observed if r.day_type == day_type]
-        if len(rows_t) >= MIN_DAYS_PER_DAY_TYPE:
-            types[day_type] = _habit(0, rows_t, seen_t, False, day_type)
+        if len(rows_t) < MIN_FEW_DAYS_PER_DAY_TYPE:
+            continue
+        on_weekdays = sum(1 for r in rows_t if day_kind(r.weekday) == "weekday")
+        kind = kinds["weekday" if on_weekdays * 2 >= len(rows_t) else "weekend"]
+        alone = _habit(0, rows_t, seen_t, False, day_type)
+        if len(rows_t) < MIN_DAYS_PER_DAY_TYPE:
+            alone = _few_days(alone, rows_t, kind)
+        types[day_type] = _borrow(alone, [("kind", kind)])
         for wd in WEEKDAYS:
             own = [r for r in rows_t if r.weekday == wd]
             if len(own) < MIN_DAYS_PER_DAY_TYPE:
                 continue
             seen = [r for r in seen_t if r.weekday == wd]
-            by_type.setdefault(day_type, {})[wd] = _habit(
-                wd, own, seen if len(seen) >= MIN_DAYS_PER_DAY_TYPE else seen_t, False, day_type)
+            habit = _habit(wd, own, seen if len(seen) >= MIN_DAYS_PER_DAY_TYPE else seen_t, False, day_type)
+            by_type.setdefault(day_type, {})[wd] = _borrow(
+                habit, [("type", alone), ("weekday", raw_weekdays[wd]), ("kind", kinds[day_kind(wd)])])
 
     # Leave-one-out: each day by the mean of the other days of its bucket
     # (day type and weekday, day type, weekday, kind of day).
@@ -580,6 +619,17 @@ def _habit(
     kwh = [r.kwh for r in rows if r.kwh is not None]
     deps = [r.departure_min for r in seen if r.departure_min is not None]
     arrs = [r.arrival_min for r in seen if r.arrival_min is not None]
+    drives = sum(1 for r in seen if r.departure_min is not None or (r.kwh or 0.0) >= DROVE_MIN_KWH)
+
+    def typical(times: list[int]) -> str | None:
+        # When it leaves on most of these days; or, while the car drives on
+        # most of them, from enough seen times.
+        if not seen or not times:
+            return None
+        if len(times) * 2 >= len(seen) or (drives * 2 >= len(seen) and len(times) >= MIN_SEEN_TIMES):
+            return _hhmm(statistics.median(times))
+        return None
+
     return WeekdayHabit(
         weekday=weekday,
         days=len(rows),
@@ -588,19 +638,58 @@ def _habit(
         p50_kwh=round(quantile(kwh, 50), 2),
         p80_kwh=round(quantile(kwh, 80), 2),
         p95_kwh=round(quantile(kwh, 95), 2),
-        # A typical departure only when it leaves on most of these days.
-        departure=_hhmm(statistics.median(deps)) if seen and len(deps) * 2 >= len(seen) else None,
-        arrival=_hhmm(statistics.median(arrs)) if seen and len(arrs) * 2 >= len(seen) else None,
-        drives_share=round(sum(
-            1 for r in seen
-            if r.departure_min is not None or (r.kwh or 0.0) >= DROVE_MIN_KWH
-        ) / len(seen), 2) if seen else None,
+        departure=typical(deps),
+        arrival=typical(arrs),
+        drives_share=round(drives / len(seen), 2) if seen else None,
         plug_in_share=round(sum(1 for r in seen if r.plugged_evening) / len(seen), 2)
         if seen else None,
         observed_days=len(seen),
         plugged_days=sum(1 for r in seen if r.plugged_evening),
         day_type=day_type,
     )
+
+
+def drives_mostly(habit: WeekdayHabit) -> bool:
+    """The car drives on most of the habit's days: it was seen leaving or used
+    energy (``drives_share``); without observed days, its typical day used
+    energy."""
+    if habit.drives_share is not None:
+        return habit.drives_share >= 0.5
+    return habit.p50_kwh >= DROVE_MIN_KWH
+
+
+def _borrow(habit: WeekdayHabit, wider: Sequence[tuple[str, WeekdayHabit | None]]) -> WeekdayHabit:
+    """*habit* with the values it lacks taken from the first of the *wider*
+    habits (``(level, habit)``, narrowest first) that has them.  A departure or
+    arrival only while the car drives on most of its days (a habit that stays
+    home keeps none); a plug-in share when none of its evenings was observed.
+    Its energy is always its own."""
+    changes: dict[str, Any] = {}
+    origin = dict(habit.origin)
+    drives = drives_mostly(habit)
+    for name in ("departure", "arrival"):
+        if getattr(habit, name) is not None or not drives:
+            continue
+        for level, other in wider:
+            if other is not None and getattr(other, name) is not None:
+                changes[name], origin[name] = getattr(other, name), level
+                break
+    if habit.observed_days == 0:
+        for level, other in wider:
+            if other is not None and other.observed_days > 0:
+                changes.update(plug_in_share=other.plug_in_share, observed_days=other.observed_days,
+                               plugged_days=other.plugged_days)
+                origin["plug_in_share"] = level
+                break
+    return replace(habit, **changes, origin=origin) if changes else habit
+
+
+def _few_days(habit: WeekdayHabit, rows: Sequence[DayRecord], kind: WeekdayHabit) -> WeekdayHabit:
+    """A day type's habit from only a few days: its busiest day as P80, at
+    most the P95 of its kind of day, and that P95 as its P95."""
+    busiest = max(r.kwh for r in rows if r.kwh is not None)
+    p80 = round(min(busiest, max(kind.p95_kwh, habit.p50_kwh)), 2)
+    return replace(habit, p80_kwh=p80, p95_kwh=round(max(p80, kind.p95_kwh), 2), few_days=True)
 
 
 def _logit(p: float) -> float:
