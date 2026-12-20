@@ -49,6 +49,7 @@ from ..core.config import (
     OcppConfig,
 )
 from ..core.device_model import DeviceConfigError, parse_devices
+from ..core.public_holidays import config_errors
 from ..core.tariff_resolution import TariffResolution
 from ..secrets import SecretNotFoundError, SecretsManager
 from .migrate import migrate
@@ -297,6 +298,21 @@ def colour_problems(text: str) -> list[str]:
     except yaml.YAMLError:
         return []
     return colour_errors(raw if isinstance(raw, dict) else None)
+
+
+def holiday_problems(text: str) -> list[str]:
+    """The unknown public holiday countries and regions of the people in config
+    file *text* (``core/public_holidays``).
+
+    Loading ignores them (that person gets no public holidays, or the national
+    ones); saving and validating report them.  A file that does not parse has
+    none here."""
+    try:
+        raw = yaml.load(text or "", Loader=_make_loader(None, []))
+    except yaml.YAMLError:
+        return []
+    household = raw.get("household") if isinstance(raw, dict) else None
+    return config_errors(household.get("people") if isinstance(household, dict) else None)
 
 
 #: Device plugin types that were renamed: old → new.

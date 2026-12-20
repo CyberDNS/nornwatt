@@ -590,3 +590,45 @@ async def test_an_unknown_colour_in_the_file_falls_back_and_blocks_nothing(runni
     # Validating the file names them.
     errors = (await client.get("/api/config/validate")).json()["errors"]
     assert len(errors) == 2 and all("is not a colour of the palette" in e for e in errors)
+
+
+async def test_public_holidays_are_chosen_by_name_and_checked_when_saved(running) -> None:
+    app, client, config = running
+    places = (await client.get("/api/calendar/holiday-places")).json()
+    countries = {c["code"]: c for c in places["countries"]}
+    assert countries["DE"]["name"] == "Germany" and countries["LU"]["regions"] == []
+    assert {"code": "BY", "name": "Bavaria"} in countries["DE"]["regions"]
+
+    preview = (await client.get("/api/calendar/holiday-preview",
+                                params={"country": "DE", "region": "BY"})).json()
+    assert (preview["country_name"], preview["region_name"], preview["problem"]) == ("Germany", "Bavaria", None)
+    assert 1 <= len(preview["holidays"]) <= 5 and preview["holidays"][0]["name"]
+    assert (await client.get("/api/calendar/holiday-preview")).json()["holidays"] == []
+    wrong = (await client.get("/api/calendar/holiday-preview", params={"country": "DE", "region": "ZH"})).json()
+    assert wrong["problem"].startswith("'ZH' is not a region of Germany")
+
+    # Codes are saved; a region of another country is rejected when saved or validated.
+    resp = await client.put("/api/config/sections/household", json={"value": {"people": [
+        {"id": "alex", "holiday_country": "DE", "holiday_region": "BY"}]}})
+    assert resp.status_code == 200, resp.text
+    assert "holiday_region: BY" in config.read_text()
+    bad = await client.put("/api/config/sections/household", json={"value": {"people": [
+        {"id": "alex", "holiday_country": "DE", "holiday_region": "ZH"}]}})
+    assert bad.status_code == 422
+    assert bad.json()["detail"]["errors"] == [
+        "household: people: alex: 'ZH' is not a region of Germany: only its national holidays apply"]
+    check = (await client.post("/api/config/validate", json={
+        "kind": "section", "id": "household", "value": {"people": [{"id": "alex", "holiday_country": "XX"}]}})).json()
+    assert check["ok"] is False and check["errors"] == [
+        "household: people: alex: 'XX' is not a country with public holidays"]
+
+    # A file with a wrong one still loads, raises the alert and blocks nothing else.
+    config.write_text(config.read_text().replace("holiday_region: BY", "holiday_region: ZH"))
+    resp = await client.post("/api/config/reload")
+    assert resp.status_code == 200, resp.text
+    assert app.config_problems == []
+    resp = await client.put("/api/config/sections/optimizer", json={"value": {"horizon_hours": 5}})
+    assert resp.status_code == 200, resp.text
+    assert len((await client.get("/api/config/validate")).json()["errors"]) == 1
+    assert app._alerts._snapshot().holiday_problems == (
+        ("alex", "'ZH' is not a region of Germany: only its national holidays apply"),)

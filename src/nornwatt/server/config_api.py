@@ -63,7 +63,7 @@ from ..config.store import (
     revision_of,
     unmask_secrets,
 )
-from ..config.yaml import colour_problems
+from ..config.yaml import colour_problems, holiday_problems
 from ..core.appearance import palette_payload
 from ..core.config_schema import (
     COLLECTIONS,
@@ -263,11 +263,15 @@ def mount_config_api(api: FastAPI, app: Application) -> None:
     async def _problems(text: str, before: str | None = None) -> list[str]:
         """Every problem of *text* as config file content (empty: valid).
 
-        Unknown colour names count only when the text adds them to *before*
-        (the file as it was), so an old one does not block other changes."""
-        colours = colour_problems(text)
+        Unknown colour names, and unknown public holiday countries and
+        regions, count only when the text adds them to *before* (the file as
+        it was), so an old one does not block other changes."""
+        def soft(t: str) -> list[str]:
+            return colour_problems(t) + holiday_problems(t)
+
+        colours = soft(text)
         if before is not None and colours:
-            old = set(colour_problems(before))
+            old = set(soft(before))
             colours = [p for p in colours if p not in old]
         try:
             await app.check_config_text(text)

@@ -509,7 +509,7 @@ export default defineComponent({
     // limit (a car's own; lib/powerCurve), with the minutes behind it.
     const curveDirections = computed(() => item.value?.directions ?? [])
     const curveName = d => (d.direction === 'charge' ? 'Charging' : 'Discharging')
-    const curveTraces = d => powerCurveTraces(d, item.value?.device_kind, C)
+    const curveTraces = d => powerCurveTraces(d, item.value?.device_kind, fitColours())
     const curveLayout = {
       xaxis: { title: 'SoC %', range: [0, 100] },
       yaxis: { title: 'kW', rangemode: 'tozero' },
