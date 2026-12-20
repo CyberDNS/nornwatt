@@ -5,6 +5,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { usePageTitle } from '../composables/usePageTitle'
 import BackupPanel from '../components/backup/BackupPanel.vue'
 import ProfileEditor from '../components/profiles/ProfileEditor.vue'
+import CalendarsPanel from '../config/CalendarsPanel.vue'
 import CollectionPanel from '../config/CollectionPanel.vue'
 import DevicesPanel from '../config/DevicesPanel.vue'
 import InterfacePanel from '../config/InterfacePanel.vue'
@@ -57,6 +58,7 @@ const noticeText = computed(() => {
     <TextPanel v-else-if="page.panel === 'text'" @notice="onNotice" />
     <BackupPanel v-else-if="page.panel === 'backup'" />
     <ProfileEditor v-else-if="page.panel === 'profiles'" />
+    <CalendarsPanel v-else-if="page.panel === 'calendars'" @notice="onNotice" />
     <template v-else>
       <SectionForm v-for="s in page.sections" :key="s" :name="s" @notice="onNotice" />
     </template>

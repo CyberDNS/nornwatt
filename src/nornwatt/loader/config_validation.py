@@ -16,6 +16,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from ..core.appearance import lenient_section
+from ..core.calendar_source import rules_errors
 from ..core.config_schema import (
     COLLECTIONS,
     LEARNING_KINDS,
@@ -157,6 +158,11 @@ def validate_sections(raw: Mapping[str, Any]) -> list[str]:
                 f"{name}: {entry_id}", cfg, collection.plugin_kind,
                 scope=collection.scope, common=collection.common,
             ))
+    if isinstance(raw.get("calendars"), Mapping):
+        household = raw.get("household") if isinstance(raw.get("household"), Mapping) else {}
+        people = [str(p.get("id")) for p in household.get("people") or []
+                  if isinstance(p, Mapping) and p.get("id")]
+        errors.extend(rules_errors(raw["calendars"], people))
     tariffs = _entries(raw.get("tariffs")) or {}
     errors.extend(_base_tariff_errors(tariffs))
     dashboard_tariff = (raw.get("energy_dashboard") or {}).get("tariff") \

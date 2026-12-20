@@ -108,6 +108,7 @@ class TestSqliteStorageRetention:
         backend = SqliteStorageBackend(db_path)
         await backend.start()
         await backend.enable_incremental_vacuum()
+        size_empty = db_path.stat().st_size          # the schema alone
         start = datetime.now(timezone.utc) - timedelta(days=30)
         for i in range(1500):
             await backend.append_ledger_history("m", 0.2, float(i), timestamp=start + timedelta(seconds=i))
@@ -116,7 +117,8 @@ class TestSqliteStorageRetention:
         await backend.purge_before(datetime.now(timezone.utc))
         await backend.stop()
 
-        assert db_path.stat().st_size < size_full / 2
+        # At least half of what the rows took is given back to the file system.
+        assert db_path.stat().st_size - size_empty < (size_full - size_empty) / 2
 
     async def test_drop_redundant_index(self, tmp_path: Path) -> None:
         db_path = tmp_path / "h.db"

@@ -7,7 +7,7 @@
 import { ChevronLeft, ChevronRight } from '@lucide/vue'
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
-import { fetchCalendar, setDayType } from '../api.js'
+import { fetchCalendar, setDayCar, setDayType } from '../api.js'
 import { DAY_TYPE_SOURCES, addDays, isoDate, mondayOf, rangeOf } from '../lib/calendar'
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -67,6 +67,26 @@ const selOwner = computed(() => owners.value.find(o => o.owner === sel.value?.ow
 const selDays = computed(() => sel.value ? rangeOf(sel.value.start, sel.value.end) : [])
 const selHasManual = computed(() => selDays.value.some(d => byOwner.value[sel.value!.owner]?.[d]?.manual))
 
+// One day of a person or the household: where its type came from, and its car.
+const selDay = computed(() => sel.value && sel.value.start === sel.value.end
+  ? byOwner.value[sel.value.owner]?.[sel.value.start] ?? null : null)
+const calName = (e: string) => data.value?.calendars?.[e] ?? e
+const cars = computed<any[]>(() => data.value?.cars ?? [])
+const carName = (id: string | null) => cars.value.find(c => c.id === id)?.label ?? id ?? ''
+const fmtTime = (iso: string | null) => iso ? new Date(iso).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }) : ''
+async function pickCar(car: string) {
+  if (!sel.value) return
+  busy.value = true
+  try {
+    await setDayCar(sel.value.owner, sel.value.start, car || null)
+    await load()
+  } catch (e) {
+    error.value = String((e as Error).message ?? e)
+  } finally {
+    busy.value = false
+  }
+}
+
 async function apply(type: string | null) {
   if (!sel.value) return
   busy.value = true
@@ -95,7 +115,11 @@ const short = (label: string | null) => label ?? ''
 function cellTitle(o: any, d: any) {
   if (!d) return ''
   const parts = [fmtLong(d.date)]
-  if (d.label) parts.push(`${d.label} (${DAY_TYPE_SOURCES[d.source] ?? d.source}${d.detail ? ': ' + d.detail : ''})`)
+  if (d.label) {
+    const where = d.calendar ? `${calName(d.calendar.calendar)}: ${d.calendar.title}` : d.detail
+    parts.push(`${d.label} (${DAY_TYPE_SOURCES[d.source] ?? d.source}${where ? ': ' + where : ''})`)
+  }
+  if (d.car) parts.push(`Car: ${carName(d.car)}`)
   if (d.holiday && d.source !== 'holiday') parts.push(`Public holiday: ${d.holiday} (not a working day of ${o.label})`)
   return parts.join('\n')
 }
@@ -107,6 +131,7 @@ function cellTitle(o: any, d: any) {
       What kind of day each date is, for each person, the household and each car. A car plans and learns its trips
       by it. Pick a date, or two dates for a range, and set a type; past dates too, so the history is labelled.
       <RouterLink v-if="!owners.some(o => o.kind === 'person')" class="section-link" to="/settings/people">Add people ›</RouterLink>
+      <RouterLink class="section-link" to="/settings/calendars">Read from Home Assistant calendars ›</RouterLink>
     </p>
 
     <div class="cal-toolbar">
@@ -118,7 +143,7 @@ function cellTitle(o: any, d: any) {
 
     <div class="cal-legend">
       <span v-for="t in dayTypes" :key="t.type" :class="['cal-chip', 'dt-' + t.type]">{{ t.label }}</span>
-      <span class="cal-legend-note"><span class="cal-dot" /> entered by hand · lighter: from the working weekdays, holidays or people</span>
+      <span class="cal-legend-note"><span class="cal-dot" /> entered by hand · <span class="cal-ring" /> from a calendar · lighter: from the working weekdays, holidays or people</span>
     </div>
 
     <p v-if="error" class="ev-error">{{ error }}</p>
@@ -150,6 +175,7 @@ function cellTitle(o: any, d: any) {
                 @click="pick(o.owner, d, $event.shiftKey || (!!sel && sel.owner === o.owner && sel.start === sel.end && sel.start !== d))">
               <span class="cal-cell-label">{{ short(byOwner[o.owner]?.[d]?.label) }}</span>
               <span v-if="byOwner[o.owner]?.[d]?.manual" class="cal-dot" />
+              <span v-else-if="byOwner[o.owner]?.[d]?.calendar" class="cal-ring" />
             </td>
           </tr>
         </tbody>
@@ -162,6 +188,30 @@ function cellTitle(o: any, d: any) {
         <b>{{ selOwner.label }}</b>:
         {{ fmtLong(sel.start) }}<template v-if="sel.end !== sel.start"> – {{ fmtLong(sel.end) }} ({{ selDays.length }} days)</template>
         <span class="cal-editor-hint">· click another date (or shift-click) for a range</span>
+      </div>
+      <div v-if="selDay && selOwner.kind !== 'car'" class="cal-source" data-testid="calendar-source">
+        <div>
+          <span class="cal-source-k">From</span>
+          <template v-if="selDay.calendar">
+            {{ calName(selDay.calendar.calendar) }}: <b>{{ selDay.calendar.title }}</b>
+            <template v-if="selDay.calendar.start"> at {{ fmtTime(selDay.calendar.start) }}</template>
+            <span class="cal-source-rule">(rule {{ selDay.calendar.rule + 1 }})</span>
+          </template>
+          <template v-else-if="selDay.source">{{ DAY_TYPE_SOURCES[selDay.source] ?? selDay.source }}<template v-if="selDay.detail">: {{ selDay.detail }}</template></template>
+          <template v-else>nothing: no type on this day</template>
+        </div>
+        <div v-if="selDay.also?.length" class="cal-source-also">
+          Also matched:
+          <span v-for="m in selDay.also" :key="m.rule + m.title">{{ m.label }} from “{{ m.title }}” (rule {{ m.rule + 1 }})</span>
+        </div>
+        <div v-if="selDay.calendar && selDay.manual" class="cal-source-also">The entry by hand wins over the calendar.</div>
+        <label v-if="cars.length && selDay.type" class="cal-car">
+          <span class="cal-source-k">Car</span>
+          <select :value="selDay.car_picked ?? ''" :disabled="busy" data-testid="day-car" @change="pickCar(($event.target as HTMLSelectElement).value)">
+            <option value="">{{ selDay.calendar?.car ? `As the calendar says (${carName(selDay.calendar.car)})` : 'Their usual cars' }}</option>
+            <option v-for="c in cars" :key="c.id" :value="c.id">{{ c.label }}</option>
+          </select>
+        </label>
       </div>
       <div class="cal-editor-actions">
         <button v-for="t in dayTypes" :key="t.type" type="button" :disabled="busy"
@@ -198,6 +248,8 @@ function cellTitle(o: any, d: any) {
 .cal-cell.is-sel { outline:3px solid var(--foreground); outline-offset:-3px; }
 .cal-dot { position:absolute; top:3px; right:3px; width:6px; height:6px; border-radius:50%; background:currentColor; display:inline-block; }
 .cal-legend-note .cal-dot { position:static; }
+.cal-ring { position:absolute; top:3px; right:3px; width:7px; height:7px; border-radius:50%; border:1.5px solid currentColor; display:inline-block; }
+.cal-legend-note .cal-ring { position:static; }
 /* Day types: a light tint where inferred, the full colour where entered by hand. */
 .dt-working_away { background:color-mix(in oklab, #64748b 18%, transparent); color:#334155; }
 .dt-home_office { background:color-mix(in oklab, #2563eb 18%, transparent); color:#1d4ed8; }
@@ -218,4 +270,9 @@ function cellTitle(o: any, d: any) {
 .cal-editor-hint { color:var(--muted-foreground); font-size:.8rem; }
 .cal-editor-actions { display:flex; flex-wrap:wrap; gap:6px; }
 .cal-type-btn { border:1px solid transparent; }
+.cal-source { display:grid; gap:4px; font-size:.84rem; margin-bottom:10px; }
+.cal-source-k { color:var(--muted-foreground); margin-right:6px; }
+.cal-source-rule { color:var(--muted-foreground); font-size:.78rem; margin-left:4px; }
+.cal-source-also { color:var(--muted-foreground); font-size:.8rem; display:flex; flex-wrap:wrap; gap:4px 10px; }
+.cal-car { display:flex; align-items:center; gap:4px; }
 </style>

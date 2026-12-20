@@ -101,6 +101,18 @@ export const fetchCalendar = (start, end) =>
 // Set a day type from start to end (both included); dayType null removes it.
 export const setDayType = (owner, start, end, dayType) =>
   call('/api/calendar', _json('PUT', { owner, start, end, day_type: dayType }))
+// Day types from Home Assistant calendars (server/calendars.py): setup help.
+export const fetchCalendarSources = () => call('/api/calendar/sources')
+export const fetchCalendarSuggestions = (calendars, includeIgnored = false) =>
+  call(`/api/calendar/suggestions?include_ignored=${includeIgnored}`
+       + (calendars?.length ? `&calendars=${encodeURIComponent(calendars.join(','))}` : ''))
+export const previewCalendarRule = (rule, calendars) =>
+  call('/api/calendar/preview', _json('POST', { rule, calendars }))
+export const readCalendars = (full = false) =>
+  call(`/api/calendar/read?full=${full}`, { method: 'POST' })
+// The car one person's or the household's day applies to (null: the calendar's).
+export const setDayCar = (owner, date, car) =>
+  call('/api/calendar/car', _json('PUT', { owner, date, car }))
 export const startForceCharge = (id, socPct) =>
   call(`/api/vehicles/${encodeURIComponent(id)}/force_charge?target_soc_pct=${socPct}`, { method: 'POST' })
 export const stopForceCharge = (id) =>

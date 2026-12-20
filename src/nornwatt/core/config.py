@@ -126,6 +126,9 @@ class AppConfig:
     appearance: dict[str, str] = field(default_factory=dict)
     household: dict[str, Any] = field(default_factory=dict)
     """The people of the household (``core/day_types.parse_people``)."""
+    calendars: dict[str, Any] = field(default_factory=dict)
+    """The Home Assistant calendars read into day types, and the rules
+    (``core/calendar_source.parse_calendars``)."""
     habit_excludes: dict[str, list[Any]] = field(default_factory=dict)
     """Car id → the excluded periods of an older version's habits learning,
     still in the file (``config/yaml.pop_habit_excludes``)."""
