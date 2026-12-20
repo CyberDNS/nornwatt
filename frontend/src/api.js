@@ -108,6 +108,12 @@ export const setDayType = (owner, start, end, dayType) =>
   call('/api/calendar', _json('PUT', { owner, start, end, day_type: dayType }))
 // Day types from Home Assistant calendars (server/calendars.py): setup help.
 export const fetchCalendarSources = () => call('/api/calendar/sources')
+// Public holidays by name (core/public_holidays): the countries and their
+// regions, and the next holidays of a choice before it is saved.
+export const fetchHolidayPlaces = (lang) => call(`/api/calendar/holiday-places?lang=${encodeURIComponent(lang)}`)
+export const fetchHolidayPreview = (country, region, lang) =>
+  call('/api/calendar/holiday-preview?' + new URLSearchParams(
+    Object.entries({ country, region, lang }).filter(([, v]) => v)))
 export const fetchCalendarSuggestions = (calendars, includeIgnored = false) =>
   call(`/api/calendar/suggestions?include_ignored=${includeIgnored}`
        + (calendars?.length ? `&calendars=${encodeURIComponent(calendars.join(','))}` : ''))

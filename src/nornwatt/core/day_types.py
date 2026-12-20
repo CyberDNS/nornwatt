@@ -35,8 +35,9 @@ import logging
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import date, timedelta
-from functools import lru_cache
 from typing import Any
+
+from .public_holidays import holidays_of_year
 
 _log = logging.getLogger(__name__)
 
@@ -181,31 +182,13 @@ def parse_people(raw: Any) -> list[Person]:
     return out
 
 
-@lru_cache(maxsize=256)
-def _holidays(country: str, region: str | None, year: int) -> dict[date, str]:
-    try:
-        import holidays as _lib
-        cal = _lib.country_holidays(country, subdiv=region, years=year, language="en_US")
-    except Exception as exc:  # noqa: BLE001 — an unknown country or region: no holidays
-        _log.warning("No public holidays for %s%s: %s", country, f"-{region}" if region else "", exc)
-        return {}
-    return {d: str(name) for d, name in cal.items()}
-
-
 def public_holiday(country: str | None, region: str | None, day: date) -> str | None:
-    """The name of the public holiday on *day* in *country* / *region*, or None."""
+    """The name of the public holiday on *day* in *country* / *region*, or None
+    (an unknown country has none, an unknown region only the national ones:
+    ``core/public_holidays.problem`` reports them)."""
     if not country:
         return None
-    return _holidays(country, region, day.year).get(day)
-
-
-def holiday_choices() -> dict[str, list[str]]:
-    """Supported countries and their regions (for the settings form)."""
-    try:
-        import holidays as _lib
-        return {c: list(r) for c, r in sorted(_lib.list_supported_countries().items())}
-    except Exception:  # noqa: BLE001
-        return {}
+    return holidays_of_year(country, region, day.year).get(day)
 
 
 @dataclass(frozen=True)

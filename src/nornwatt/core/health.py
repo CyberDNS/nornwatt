@@ -33,6 +33,8 @@ negative_load          a calculated consumer reports negative consumption
 car_not_charging       a car that must charge now for its goal draws nothing
 calendar_unreadable    a selected Home Assistant calendar cannot be read:
                        the day types it gave before stay in use
+public_holidays        a person's public holiday country or region is not
+                       known: no holidays, or only the national ones
 vehicle_max_power      a car has no max charge power of its own: its power
                        curve is learned against the chargers' limit (info)
 =====================  ====================================================
@@ -61,6 +63,7 @@ PLAN_TIME_LIMIT = "plan_time_limit"
 PRICES_MISSING = "prices_missing"
 PV_FORECAST_MISSING = "pv_forecast_missing"
 CALENDAR_UNREADABLE = "calendar_unreadable"
+PUBLIC_HOLIDAYS = "public_holidays"
 PRICE_OUTLOOK_MISSING = "price_outlook_missing"
 SOC_JUMP = "soc_jump"
 NEGATIVE_LOAD = "negative_load"
@@ -242,6 +245,9 @@ class HealthSnapshot:
     """``(switch id, label, entity)``: a power sensor of the switch's Home
     Assistant device that is not bound."""
     calendars: tuple[CalendarHealth, ...] = ()
+    holiday_problems: tuple[tuple[str, str], ...] = ()
+    """``(person, problem)``: a person whose public holiday country or region
+    is not known (``core/public_holidays.problem``)."""
     under_test: frozenset[str] = frozenset()
     """Devices under a self-test (``core/self_test.py``): the test judges
     them, not the "does not follow" check."""
@@ -287,6 +293,8 @@ def catalog(snapshot: HealthSnapshot, settings: HealthSettings) -> list[AlertDef
              if not car.max_charge_kw_set and car.vehicle_id not in settings.ignore_devices]
     defs += [one(CALENDAR_UNREADABLE, f"Calendar {c.label} cannot be read", c.entity)
              for c in snapshot.calendars]
+    if snapshot.holiday_problems:
+        defs.append(one(PUBLIC_HOLIDAYS, "Public holidays not found"))
     defs += [one(POWER_SENSOR_UNBOUND, f"{label} has a power sensor that is not used", sid)
              for sid, label, _entity in snapshot.unbound_power_sensors
              if sid not in settings.ignore_devices]
@@ -317,6 +325,7 @@ class HealthChecks:
         findings += self._planning(snapshot)
         findings += self._plausibility(snapshot)
         findings += self._calendars(snapshot)
+        findings += self._public_holidays(snapshot)
         ignore = self.settings.ignore_devices
         return [f for f in findings if f.device_id is None or f.device_id not in ignore]
 
@@ -624,6 +633,18 @@ class HealthChecks:
             "calendar in Home Assistant, or its selection under Settings, Calendars.",
             device_id=c.entity, link="/settings/calendars",
         ) for c in snapshot.calendars if c.error]
+
+    @staticmethod
+    def _public_holidays(snapshot: HealthSnapshot) -> list[Finding]:
+        if not snapshot.holiday_problems:
+            return []
+        who = "; ".join(f"{person}: {why}" for person, why in snapshot.holiday_problems)
+        return [Finding(
+            PUBLIC_HOLIDAYS, Severity.WARNING,
+            "The public holidays of a person cannot be found",
+            f"{who}. Choose the country and region again under Settings, People.",
+            link="/settings/people",
+        )]
 
     def _plausibility(self, snapshot: HealthSnapshot) -> list[Finding]:
         findings = []

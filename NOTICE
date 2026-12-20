@@ -4,3 +4,7 @@ Copyright 2026 David Ney
 This product is licensed under the Apache License, Version 2.0 (see LICENSE).
 
 The name "Nornwatt" and the Nornwatt logo are not covered by that license.
+
+The country and region names in src/nornwatt/core/place_names.json come from the
+Unicode Common Locale Data Repository (CLDR), Copyright © 2001–2026 Unicode, Inc.,
+under the Unicode License v3 (see src/nornwatt/core/place_names.LICENSE).

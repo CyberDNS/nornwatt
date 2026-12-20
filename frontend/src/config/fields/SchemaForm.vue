@@ -17,6 +17,8 @@ export { applies, selected }
 //   spec.advanced  under "More settings"
 //   spec.legacy    only where the file already uses it
 //   spec.hidden    never (kept in the file as it is)
+//   spec.widget 'part_of:<key>'  never on its own: the editor of field <key>
+//                  edits it too (through the scope's update)
 //   spec.selector  a switch between alternative sets of fields (one entity or
 //                  import + export): never written to the file; its value is
 //                  the choice whose fields are set, else what was picked here,
@@ -44,6 +46,8 @@ export default defineComponent({
     provide(FORM_SCOPE, {
       lookup: (key, accept = () => true) => (key in values.value && accept(values.value[key]) ? values.value[key]
         : key in props.context && accept(props.context[key]) ? props.context[key] : parentScope?.lookup(key, accept)),
+      // Several fields of this mapping at once (undefined removes one).
+      update: (patch) => emitValues({ ...values.value, ...patch }),
     })
     const extra = computed(() => Object.fromEntries(
       Object.entries(values.value).filter(([k]) => !(k in props.specs))))
@@ -78,7 +82,7 @@ export default defineComponent({
     }
     const isSet = (name) => !props.specs[name]?.selector && holds(values.value[name])
     const visible = computed(() => Object.entries(props.specs).filter(([name, spec]) =>
-      !spec.hidden && (isSet(name) || (!spec.legacy && applies(spec, shown.value, props.specs)))))
+      !spec.hidden && !spec.widget?.startsWith('part_of:') && (isSet(name) || (!spec.legacy && applies(spec, shown.value, props.specs)))))
     // A selector shows its derived value; everything else the file's.
     const valueOf = (name) => (props.specs[name]?.selector ? shown.value[name] : values.value[name])
     const main = computed(() => visible.value.filter(([, spec]) => !spec.advanced))

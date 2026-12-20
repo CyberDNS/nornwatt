@@ -24,6 +24,7 @@ from ..core.config_schema import (
     THERMAL_LEARNING,
 )
 from ..core.device_model import DeviceSpec, ParamSpec, check_fields
+from ..core.public_holidays import lenient_household
 from ..core.tariff_resolution import EXPORT, IMPORT, tariff_direction
 from ..plugins import registry as plugin_registry
 from ..plugins.learned import LEARNING_OPTIONS
@@ -142,6 +143,10 @@ def validate_sections(raw: Mapping[str, Any]) -> list[str]:
             # An unknown colour falls back to its default here; only saving
             # and validating report it (core/appearance.colour_errors).
             values = lenient_section(values)
+        if name == "household":
+            # The same for an unknown public holiday country or region
+            # (core/public_holidays.config_errors).
+            values = lenient_household(values)
         errors.extend(f"{name}: {p}" for p in check_fields(values, schema.fields, what="setting"))
         learning = values.get("learning") if name == "energy_dashboard" else None
         if isinstance(learning, Mapping):
