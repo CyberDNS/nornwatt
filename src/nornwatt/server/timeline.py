@@ -749,7 +749,7 @@ def _vehicle_charger(app: Any, vehicle_id: str, ev_assets: list[Any]) -> str | N
 def _car_targets(app: Any, device_id: str, ev_assets: list[Any], now: datetime) -> dict[str, Any]:
     """The charge plan of the car at charger *device_id* (or of the car
     *device_id*): ``car_targets``, each target still ahead as ``{soc_pct, by,
-    source}`` (source "weekly" or "override"), and ``car_charge_limit_pct``,
+    source}`` (source "weekly", "day_type", "journey" or "override"), and ``car_charge_limit_pct``,
     the car's charge limit (a target above it is topped off just before it
     is due)."""
     asset = next((a for a in ev_assets if a.asset_id == device_id), None) or next(

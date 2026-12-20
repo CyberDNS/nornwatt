@@ -567,6 +567,10 @@ def _journey_next(journey: EvJourney, start: datetime) -> str:
             f" and come home with {journey.reserve_soc_pct:.0f}%"
             if journey.reserve_soc_pct > 0 else ""
         )
+        if trip.what is not None:
+            if trip.use_kwh <= 0:
+                return f"before {trip.what}, from {_when(trip.depart)}"
+            return f"for {trip.what} from {_when(trip.depart)}{reserve}"
         habits = (f"the learned driving habits of a day typed {trip.day_type}" if trip.day_type
                   else "the learned driving habits")
         return (
@@ -624,7 +628,8 @@ def _explain_ev(goal: EvChargingGoal, inp: ExplainInputs, duals, marginal, site_
                     f"Instant charging from {_when(goal.phase2_start_time)} to reach "
                     f"{goal.target_soc_pct:.0f}% by {_when(goal.target_by)} "
                     f"(the last {goal.phase2_required_kwh:.1f} kWh above the "
-                    f"{goal.charge_limit_soc_pct:.0f}% charge limit)."
+                    f"{goal.charge_limit_soc_pct:.0f}% charge limit"
+                    + (f", for {goal.target_journey}" if goal.target_journey else "") + ")."
                 ),
                 binding=["ev_mandatory"],
             )
@@ -637,7 +642,9 @@ def _explain_ev(goal: EvChargingGoal, inp: ExplainInputs, duals, marginal, site_
         grid = (pulp.value(v["ev_grid"].get((a, t))) or 0.0) > 0.5
         target = (
             f" towards {goal.charge_limit_soc_pct:.0f}% by {_when(deadline)}"
-            + (f" (the target of a day typed {goal.target_day_type})" if goal.target_day_type else "")
+            + (f" (the target of {goal.target_journey})" if goal.target_journey
+               else f" (the target of a day typed {goal.target_day_type})" if goal.target_day_type
+               else "")
             if goal.phase1_required_kwh > 0.01 else ""
         )
         if journey is not None and inp.timestamps[t] >= goal.target_by:
@@ -713,6 +720,8 @@ def _expected_prefix(goal: EvChargingGoal) -> str:
     p = (f" ({goal.plug_in_probability:.0%} likely)" if goal.plug_in_probability is not None else "")
     towards = {"weekly": "the weekly plan", "override": "the day override",
                "day_type": "the day type's target",
+               "journey": f"the target of {goal.target_journey}" if goal.target_journey
+               else "the journey's target",
                "learned": "the learned need of the next day"}.get(goal.expected_target_source or "")
     if goal.target_day_type and towards:
         towards = f"{towards}, on a day typed {goal.target_day_type}"
@@ -720,6 +729,9 @@ def _expected_prefix(goal: EvChargingGoal) -> str:
     if goal.expected_basis == "assumed":
         start = (f"Expected: no learned driving habits, so the car is assumed plugged in from "
                  f"{_when(goal.available_from)} with its {goal.current_soc_pct:.0f}% now")
+    elif goal.expected_basis == "return":
+        start = (f"Expected: the car is away and expected back {_when(goal.available_from)}, "
+                 f"with about {goal.current_soc_pct:.0f}% (its reserve)")
     elif goal.expected_basis == "override":
         start = (f"Expected: the car is needed for the day override, so it is counted on from "
                  f"{_when(goal.available_from)}{p}, with about {goal.current_soc_pct:.0f}%")

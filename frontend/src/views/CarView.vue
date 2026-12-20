@@ -8,6 +8,7 @@ import DeviceSavings from '../components/DeviceSavings.vue'
 import DeviceTimeline from '../components/DeviceTimeline.vue'
 import DayTypeTargets from '../components/DayTypeTargets.vue'
 import EvCard from '../components/EvCard.vue'
+import JourneyBreakdown from '../components/JourneyBreakdown.vue'
 import LearnedModel from '../components/LearnedModel.vue'
 import TimeSection from '../components/TimeSection.vue'
 import { useCars } from '../composables/useCars'
@@ -63,6 +64,9 @@ async function loadLearned(id: string | undefined) {
 }
 watch(() => (embed.value ? undefined : car.value?.vehicle_id), loadLearned, { immediate: true })
 
+// The car's coming journeys, in a card above the day strip.
+const journeys = computed(() => (car.value?.journeys ?? []) as any[])
+
 usePageTitle(() => car.value?.label ?? (loaded.value ? 'Unknown car' : ''), [{ title: 'Cars', to: '/cars' }])
 </script>
 
@@ -97,7 +101,15 @@ usePageTitle(() => car.value?.label ?? (loaded.value ? 'Unknown car' : ''), [{ t
 
       <TimeSection when="now">
         <div class="full">
-          <EvCard :key="car.vehicle_id" :ev="car" :chargers="chargers" @refresh="refresh" />
+          <EvCard :key="car.vehicle_id" :ev="car" :chargers="chargers" @refresh="refresh">
+            <template v-if="journeys.length" #above-days>
+              <div class="journey-card" data-testid="journey-card">
+                <h3>{{ journeys.length === 1 ? 'Journey' : 'Journeys' }}</h3>
+                <JourneyBreakdown v-for="j in journeys" :key="j.date" :vehicle-id="car.vehicle_id"
+                                  :journey="j" @saved="refresh" />
+              </div>
+            </template>
+          </EvCard>
         </div>
         <DeviceControls :device-id="car.vehicle_id" @changed="refreshStatus(); refresh()" />
       </TimeSection>
@@ -140,3 +152,11 @@ usePageTitle(() => car.value?.label ?? (loaded.value ? 'Unknown car' : ''), [{ t
     </div>
   </div>
 </template>
+
+<style scoped>
+.journey-card {
+  border: 1px solid #b45309; border-radius: 8px; padding: 10px 12px;
+  background: color-mix(in srgb, #b45309 5%, var(--card));
+}
+.journey-card h3 { margin: 0 0 8px; font-size: .9rem; }
+</style>

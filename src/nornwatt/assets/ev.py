@@ -173,6 +173,8 @@ class EvTrip:
     # The day type of the trip's day and where it came from
     # (``core/day_types.DayType.describe``); None without day types.
     day_type: str | None = None
+    # Not a learned trip: what it is (a journey, the days away).
+    what: str | None = None
 
 
 @dataclass(frozen=True)
@@ -297,10 +299,12 @@ class EvChargingGoal:
     predicted: bool = False
     plug_in_probability: float | None = None
     # Why it is expected: ``habits`` (its first likely evening), ``override``
-    # (an evening below the threshold before a day override's deadline) or
+    # (an evening below the threshold before a day override's or a journey's
+    # deadline), ``return`` (back from days away, with its reserve) or
     # ``assumed`` (no learned habits: plugged in from now on, current SoC).
     expected_basis: str | None = None
-    # What it charges towards: ``weekly``, ``override`` or ``learned`` (need).
+    # What it charges towards: ``weekly``, ``override``, ``journey``,
+    # ``day_type`` or ``learned`` (need).
     expected_target_source: str | None = None
     # The evenings skipped before it (below the threshold):
     # ``(arrival, SoC on arrival, probability)`` each.
@@ -313,6 +317,8 @@ class EvChargingGoal:
     # The day type of the target's day and where it came from
     # (``core/day_types.DayType.describe``); None without day types.
     target_day_type: str | None = None
+    # The journey the target is for (``core/journeys.Journey.note``), or None.
+    target_journey: str | None = None
 
     @property
     def phase2_power_kw(self) -> float:

@@ -52,6 +52,7 @@ import time
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta, timezone, tzinfo
+from datetime import time as dtime
 from itertools import pairwise
 from pathlib import Path
 from typing import Any
@@ -129,6 +130,7 @@ from ..core.device_model import (
     Purpose,
     controlled_devices,
     device_purpose,
+    parse_time_of_day,
 )
 from ..core.device_model import Capability as _Capability
 from ..core.energy_flows import (
@@ -155,6 +157,20 @@ from ..core.forecast_archive import (
     origin_day,
 )
 from ..core.grid_limit import GridLimit
+from ..core.journeys import DAYS_AHEAD as JOURNEY_DAYS_AHEAD
+from ..core.journeys import (
+    DEFAULT_DEPARTURE,
+    DEFAULT_KWH_PER_100KM,
+    LOOK_BACK_DAYS,
+    Consumption,
+    JourneyEntry,
+    away_dates,
+    away_periods,
+    find_journeys,
+    plan_journey,
+    valid_hhmm,
+)
+from ..core.journeys import consumption as journey_consumption
 from ..core.ledger import BatteryCostLedger
 from ..core.models import (
     Behaviour,
@@ -1012,6 +1028,12 @@ class DayOverrideBody(BaseModel):
     target_by: str | None = None   # "HH:MM" asset-local
 
 
+class JourneyBody(BaseModel):
+    distance_km: float | None = None   # None: the title's
+    round_trip: bool | None = None     # None: by the event's length
+    departure: str | None = None       # "HH:MM" asset-local; None: the event's
+
+
 class DayTypeBody(BaseModel):
     owner: str                     # person:<id>, household or car:<id>
     start: str                     # YYYY-MM-DD
@@ -1147,6 +1169,8 @@ class Application:
         # Day types from Home Assistant calendars (server/calendars.py).
         self._calendar_sync = CalendarSync(self)
         self._ev_day_type_targets: dict[str, dict[str, DayTypeTarget]] = {}
+        # What the user entered for each car's journeys (core/journeys).
+        self._ev_journeys: dict[str, dict[date, JourneyEntry]] = {}
         self._ev_force_charge: dict[str, float] = {}
         # When each car was plugged in (None = unplugged or not yet seen).
         # A missed deadline is only caught up at full power if the car was
@@ -1525,6 +1549,7 @@ class Application:
         await self._calendar_sync.configure(parse_calendars(cfg.calendars))
         self._wire_day_classes()
         self._ev_day_type_targets = await self._storage.load_all_ev_day_type_targets()
+        self._ev_journeys = await self._storage.load_ev_journeys()
         self._ev_force_charge = await self._storage.load_all_ev_force_charge()
         self._disabled_chargepoints = await self._storage.load_all_ev_disabled()
         self._apply_sessions()
@@ -2144,14 +2169,145 @@ class Application:
 
     # -- day types (core/day_types) -------------------------------------
 
-    def _car_days(self, asset_id: str) -> CarDays | None:
-        """The car's day types and their target templates; None when nothing
-        types its days (no people, no entries): it plans as before."""
+    def _car_days(self, asset_id: str, now: datetime | None = None) -> CarDays | None:
+        """The car's day types and their target templates, its journeys and
+        the periods it is away (``core/journeys``); None when nothing types
+        its days (no people, no entries): it plans as before."""
         resolver = getattr(self, "_day_types", None)
         fn = resolver.car_function(asset_id) if resolver is not None else None
         if fn is None:
             return None
-        return CarDays(fn, day_type_targets(getattr(self, "_ev_day_type_targets", {}).get(asset_id)))
+        cache: dict[date, Any] = {}
+
+        def typed(day: date) -> Any:
+            if day not in cache:
+                cache[day] = fn(day)
+            return cache[day]
+
+        templates = day_type_targets(getattr(self, "_ev_day_type_targets", {}).get(asset_id))
+        asset = next((a for a in getattr(self, "_ev_assets", []) if a.asset_id == asset_id), None)
+        if asset is None:
+            return CarDays(typed, templates)
+        tz = asset_zoneinfo(asset)
+        today = (now or datetime.now(UTC)).astimezone(tz).date()
+        last = today + timedelta(days=JOURNEY_DAYS_AHEAD)
+        usual_departure, usual_arrival = self._journey_times(asset_id)
+        # A journey under way (departed before today) still makes the car
+        # away until it is back; only the coming ones set a target.
+        spans = find_journeys(typed, today, last, tz, under_way=True)
+        if not spans and not any(
+                (found := typed(today + timedelta(days=k))) is not None and found.type == AWAY
+                for k in range(-LOOK_BACK_DAYS, JOURNEY_DAYS_AHEAD + LOOK_BACK_DAYS)):
+            return CarDays(typed, templates)
+        planned = {
+            span.first: plan_journey(
+                span, getattr(self, "_ev_journeys", {}).get(asset_id, {}).get(span.first),
+                tz=tz, capacity_kwh=asset.capacity_kwh,
+                reserve_soc_pct=self._reserve_soc_pct(asset_id),
+                charge_limit_soc_pct=asset.charge_limit_soc_pct,
+                consumption=self._journey_consumption(asset_id, today),
+                usual_departure=usual_departure, usual_arrival=usual_arrival,
+            )
+            for span in spans
+        }
+        journeys = {day: j for day, j in planned.items() if day >= today}
+        periods = away_periods(typed, planned.values(), today, last, tz,
+                               usual_departure=usual_departure, usual_arrival=usual_arrival)
+        return CarDays(typed, templates, journeys=journeys, away=periods,
+                       away_days=frozenset(away_dates(periods, journeys)))
+
+    def _journeys_json(
+        self, asset: EvChargingAsset, soc_pct: float | None, now: datetime | None = None,
+    ) -> list[dict[str, Any]]:
+        """The car's journeys that have not departed yet, for the car page:
+        the numbers of each target, which source decides the day (a day
+        override comes first) and whether the target can be reached by the
+        departure at the car's charging power from its SoC now."""
+        now = now or datetime.now(UTC)
+        days = self._car_days(asset.asset_id, now)
+        if days is None:
+            return []
+        weekly = self._ev_weekly_plans.get(asset.asset_id, {})
+        overrides = self._ev_day_overrides.get(asset.asset_id, {})
+        out = []
+        for day, journey in sorted(days.journeys.items()):
+            if journey.departure <= now:
+                continue
+            item = journey.to_dict()
+            found = effective_day_target(weekly, overrides, day, days)
+            item["day_source"] = ("skip" if overrides.get(day) is not None and overrides[day].skip
+                                  else found[2] if found is not None else "none")
+            item["day_target_soc_pct"] = found[0] if found is not None else None
+            target = journey.target_soc_pct
+            if target is not None and soc_pct is not None and asset.capacity_kwh > 0:
+                kwh = max(0.0, target - soc_pct) / 100.0 * asset.capacity_kwh
+                hours = kwh / max(asset.max_charge_kw, 0.1)
+                left = (journey.departure - now).total_seconds() / 3600.0
+                item["reach"] = {"soc_pct": soc_pct, "kwh": round(kwh, 1),
+                                 "hours_needed": round(hours, 1), "hours_left": round(left, 1),
+                                 "max_charge_kw": asset.max_charge_kw,
+                                 "reachable": hours <= left}
+            else:
+                item["reach"] = None
+            out.append(item)
+        return out
+
+    def _reserve_soc_pct(self, asset_id: str) -> float:
+        learner = getattr(self, "_habits_learners", {}).get(asset_id)
+        return float(learner.reserve_soc_pct) if learner is not None else 20.0
+
+    def _journey_settings(self, asset_id: str) -> dict[str, Any]:
+        spec = self._fleet.vehicles.get(asset_id) if hasattr(self, "_fleet") else None
+        return dict(((spec.params if spec is not None else None) or {}).get("habits_learning") or {})
+
+    def _journey_consumption(self, asset_id: str, today: date) -> Consumption:
+        """The consumption a journey of the car uses: its recent days, else
+        all its learned days, else its setting."""
+        learner = getattr(self, "_habits_learners", {}).get(asset_id)
+        habits = learner.habits if learner is not None else None
+        setting = float(self._journey_settings(asset_id).get("journey_kwh_per_100km")
+                        or DEFAULT_KWH_PER_100KM)
+        return journey_consumption(
+            learner.recent_kwh_per_km(today) if learner is not None else None,
+            habits.kwh_per_km if habits is not None else None, setting)
+
+    def _journey_times(self, asset_id: str) -> tuple[Any, Any]:
+        """A day's departure without an event time (the weekly target's
+        time, else the learned departure, else the setting) and its learned
+        arrival, for the car's journeys and away days."""
+        weekly = getattr(self, "_ev_weekly_plans", {}).get(asset_id, {})
+        learner = getattr(self, "_habits_learners", {}).get(asset_id)
+        habits = learner.habits if learner is not None else None
+        raw = self._journey_settings(asset_id).get("journey_departure")
+        minute = parse_time_of_day(raw) if raw is not None else None
+        setting = (f"{minute // 60:02d}:{minute % 60:02d}" if minute is not None
+                   else DEFAULT_DEPARTURE)
+
+        def departure(day: date) -> tuple[str, str]:
+            wt = weekly.get(day.isoweekday())
+            if wt is not None and wt.enabled:
+                return wt.target_by, "weekly"
+            habit = habits.weekdays.get(day.isoweekday()) if habits is not None else None
+            if habit is not None and habit.departure:
+                return habit.departure, "learned"
+            return setting, "setting"
+
+        def arrival(day: date) -> dtime | None:
+            habit = habits.weekdays.get(day.isoweekday()) if habits is not None else None
+            if habit is None or not habit.arrival:
+                return None
+            h, _, m = habit.arrival.partition(":")
+            return dtime(int(h), int(m or 0))
+
+        return departure, arrival
+
+    async def _set_ev_journey(self, asset_id: str, day: date, entry: JourneyEntry | None) -> None:
+        await self._storage.set_ev_journey(asset_id, day, entry)
+        if entry is None or entry == JourneyEntry():
+            self._ev_journeys.get(asset_id, {}).pop(day, None)
+        else:
+            self._ev_journeys.setdefault(asset_id, {})[day] = entry
+        asyncio.create_task(self._run_plan())
 
     def _wire_day_classes(self) -> list[Any]:
         """Give every learned consumption forecast the household's day class
@@ -2268,8 +2424,15 @@ class Application:
                 "'away' in the calendar; %s", car_id, len(days), note)
 
     async def _purge_expired_ev_overrides(self) -> None:
-        """Drop overrides whose local calendar day has passed (asset timezone)."""
+        """Drop overrides whose local calendar day has passed (asset timezone),
+        and what was entered for journeys that departed long ago."""
         now = datetime.now(timezone.utc)
+        keep_from = now.date() - timedelta(days=LOOK_BACK_DAYS + 1)
+        if any(d < keep_from for days in self._ev_journeys.values() for d in days):
+            await self._storage.purge_ev_journeys_before(keep_from)
+            for days in self._ev_journeys.values():
+                for d in [d for d in days if d < keep_from]:
+                    days.pop(d)
         for asset in self._ev_assets:
             today_local = now.astimezone(asset_zoneinfo(asset)).date()
             overrides = self._ev_day_overrides.get(asset.asset_id)
@@ -4783,6 +4946,11 @@ class Application:
                 template, self._fleet.chargers[cid],
                 self._fleet.vehicles[vid].params.get("max_charge_kw")))
             skipped: tuple = ()
+            # The periods it is gone (away days, journeys): no session then,
+            # back at their end with its reserve (core/journeys).
+            car_days = self._car_days(vid, now)
+            gone = [(p.leave.astimezone(UTC), p.back.astimezone(UTC))
+                    for p in (car_days.away if car_days is not None else [])]
             if use_habits:
                 used = None
                 left = self._ev_left_soc.get(vid)
@@ -4793,17 +4961,29 @@ class Application:
                     habits, now, tz, state.soc_pct, template.capacity_kwh,
                     until=horizon_end, threshold=learner.plug_in_threshold, used_today_kwh=used,
                     sure_before=self._override_deadlines(asset, now, plan_end),
+                    away=gone, back_soc_pct=self._reserve_soc_pct(vid),
                 )
                 skipped = tuple((e.at, e.soc_pct, e.probability) for e in walk.skipped)
                 if walk.arrival is None:
                     why[vid] = {"reason": "unlikely", "charger_id": cid,
                                 "evenings": [_evening_json(e) for e in walk.skipped]}
+                    if any(lo <= horizon_end and hi >= horizon_end for lo, hi in gone):
+                        why[vid] = {"reason": "away", "charger_id": cid,
+                                    "back": max(hi for _lo, hi in gone).isoformat()}
                     continue
                 start = max(walk.arrival.at, now + step)  # never the slot running now
                 soc, probability = walk.arrival.soc_pct, walk.arrival.probability
-                basis = "override" if walk.arrival.for_override else "habits"
+                basis = ("return" if walk.arrival.for_return
+                         else "override" if walk.arrival.for_override else "habits")
             else:
                 start, soc, probability, basis = now + step, state.soc_pct, None, "assumed"
+                back = next((hi for lo, hi in gone if lo <= start < hi), None)
+                if back is not None:
+                    if back >= horizon_end:
+                        why[vid] = {"reason": "away", "charger_id": cid, "back": back.isoformat()}
+                        continue
+                    start, basis = back, "return"
+                    soc = min(soc, self._reserve_soc_pct(vid))
             target = self._expected_target(asset, habits if use_habits else None, learner,
                                            start, plan_end)
             if target is None:
@@ -4848,14 +5028,16 @@ class Application:
     def _override_deadlines(
         self, asset: EvChargingAsset, now: datetime, until: datetime,
     ) -> list[datetime]:
-        """The deadlines of the car's day overrides between *now* and *until*."""
+        """The deadlines of the car's day overrides and journeys between *now*
+        and *until*: the car is needed by then, whatever its habits say."""
         tz = asset_zoneinfo(asset)
         weekly = self._ev_weekly_plans.get(asset.asset_id, {})
+        overrides = self._ev_day_overrides.get(asset.asset_id, {})
         days = self._car_days(asset.asset_id)
         out = []
-        for day in self._ev_day_overrides.get(asset.asset_id, {}):
-            found = effective_day_target(weekly, self._ev_day_overrides[asset.asset_id], day, days)
-            if found is None or found[2] != "override":
+        for day in set(overrides) | set(days.journeys if days is not None else ()):
+            found = effective_day_target(weekly, overrides, day, days)
+            if found is None or found[2] not in ("override", "journey"):
                 continue
             by = _local_at(day, found[1], tz)
             if now < by <= until:
@@ -7085,6 +7267,8 @@ class Application:
                         self._ev_day_overrides.get(asset.asset_id, {}),
                         car_days=self._car_days(asset.asset_id),
                     ),
+                    # Its coming journeys and the target each sets (core/journeys).
+                    "journeys": self._journeys_json(asset, state.soc_pct if state else None),
                     "disabled": asset.asset_id in self._disabled_chargepoints,
                 })
             return result
@@ -7387,6 +7571,33 @@ class Application:
             await self._clear_ev_day_override(vehicle_id, d)
             _log.info("EV day override cleared: %r %s", vehicle_id, day)
             asyncio.create_task(self._run_plan())
+            return {"status": "ok", "vehicle_id": vehicle_id, "date": day}
+
+        # ── Journeys (core/journeys): what the user enters on the car page ──
+
+        @api.put("/api/vehicles/{vehicle_id}/journeys/{day}")
+        async def put_ev_journey(vehicle_id: str, day: str, body: JourneyBody) -> dict:
+            """Set the distance, one way / there and back and the departure of
+            the car's journey departing on *day*; a field left empty keeps the
+            event's (the title's distance, the default by its length, its
+            start)."""
+            _parse_ev_asset(vehicle_id)
+            d = _parse_date(day)
+            if body.distance_km is not None and not (0 < body.distance_km <= 10000):
+                raise HTTPException(400, "distance_km must be above 0 and at most 10000")
+            if body.departure is not None and not valid_hhmm(body.departure):
+                raise HTTPException(400, "departure must be HH:MM")
+            entry = JourneyEntry(distance_km=body.distance_km, round_trip=body.round_trip,
+                                 departure=body.departure)
+            await self._set_ev_journey(vehicle_id, d, entry)
+            _log.info("Journey of %r on %s: %s", vehicle_id, day, entry)
+            return {"status": "ok", "vehicle_id": vehicle_id, "date": day}
+
+        @api.delete("/api/vehicles/{vehicle_id}/journeys/{day}")
+        async def delete_ev_journey(vehicle_id: str, day: str) -> dict:
+            """Forget what was entered for the journey: back to the event's."""
+            _parse_ev_asset(vehicle_id)
+            await self._set_ev_journey(vehicle_id, _parse_date(day), None)
             return {"status": "ok", "vehicle_id": vehicle_id, "date": day}
 
         # ── Day types (core/day_types): the calendar ──

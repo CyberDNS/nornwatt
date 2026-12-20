@@ -21,6 +21,8 @@ has ``use_learned_habits: false``::
           lookahead_days: 7
           reserve_soc_pct: 20
           need_quantile: 80
+          journey_kwh_per_100km: 20  # a journey's consumption until learned
+          journey_departure: "08:00" # an all-day journey's departure
 
 Days away or on a journey are left out, and the habits are learned per day
 type as well (``core/day_types``): the server sets ``day_type_of``.  An
@@ -67,6 +69,7 @@ from ...core.driving_habits import (
     plug_in_probability,
     presence_days,
 )
+from ...core.journeys import recent_kwh_per_km
 from .._homeassistant.bindings import _GONE, DEFAULT_ON
 
 _log = logging.getLogger(__name__)
@@ -361,6 +364,11 @@ class HabitsLearner:
                 min(observed) if observed else None, recorder_from)
 
     # -- planning ----------------------------------------------------------
+
+    def recent_kwh_per_km(self, today: date) -> tuple[float, int] | None:
+        """Energy per km of the car's recent days with an odometer, and how
+        many days (``core/journeys.recent_kwh_per_km``); None without enough."""
+        return recent_kwh_per_km(self._records.values(), today)
 
     def settings(self) -> dict[str, Any]:
         return {

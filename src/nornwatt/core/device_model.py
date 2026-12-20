@@ -673,7 +673,9 @@ _VEHICLE_PARAMS = {
         description="Usable capacity of the car's battery, from its data sheet"),
     "charge_limit_soc_pct": ParamSpec(
         float, default=100, label="Charge limit (%)", minimum=0, maximum=100,
-        description="Nornwatt never charges the car above this SoC, whatever the target"),
+        description="Nornwatt charges the car up to this SoC. A target set higher (for one day, in the "
+                    "weekly plan or for a journey) is reached by charging the rest just before "
+                    "it is due"),
     "max_charge_kw": ParamSpec(
         float, label="Max charge power (kW)", ui_required=True, minimum=0, exclusive_minimum=True,
         description="The on-board charger's AC power, from the car's data sheet (e.g. 11). "
@@ -746,6 +748,19 @@ _VEHICLE_PARAMS = {
                                                      "comes home from an expected trip. The "
                                                      "plan charges for it before the trip, "
                                                      "also beyond the target"),
+            "journey_kwh_per_100km": ParamSpec(
+                float, minimum=1, maximum=100, default=20,
+                label="Consumption for journeys (kWh/100 km)",
+                description="What the car uses per 100 km on a planned journey, as long as "
+                            "Nornwatt has not learned it. Nornwatt learns it from the car's "
+                            "recent days when the car reports its odometer. A journey's charge "
+                            "target is the reserve plus the distance times the consumption"),
+            "journey_departure": ParamSpec(
+                str, default="08:00", label="Departure of a journey",
+                validator=_check_time_of_day,
+                description="When the car leaves on a journey that is an all-day event in "
+                            "the calendar, if the day has no weekly target and no learned "
+                            "departure. You can change it for each journey on the car page"),
             "need_quantile": ParamSpec(int, choices=(50, 80, 95), default=80,
                                        label="Expected use",
                                        choice_labels={"50": "Typical day (P50)",

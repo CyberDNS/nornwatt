@@ -48,7 +48,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, time, timedelta, tzinfo
 from typing import Any, ClassVar
 
-from .day_types import DAY_OFF, NOT_LEARNED, PUBLIC_HOLIDAY
+from .day_types import AWAY, DAY_OFF, JOURNEY, NOT_LEARNED, PUBLIC_HOLIDAY
 
 #: A change of the SoC smaller than this (percentage points) against the
 #: last counted value is noise (integer readings flipping, hourly means).
@@ -64,7 +64,7 @@ MIN_DAYS_PER_WEEKDAY = 3
 MIN_DAYS_PER_DAY_TYPE = MIN_DAYS_PER_WEEKDAY
 #: Day types on which a car without learned days of that type is not
 #: expected to drive (no fall back to its weekday, which is a commute).
-NO_TRIP_WITHOUT_DAYS = frozenset({PUBLIC_HOLIDAY, DAY_OFF})
+NO_TRIP_WITHOUT_DAYS = frozenset({PUBLIC_HOLIDAY, DAY_OFF, AWAY, JOURNEY})
 DROVE_MIN_KWH = 1.0
 """A day the car used at least this much, it drove, whether or not it was
 seen leaving (a car whose presence is only known from its plug is seen
@@ -736,6 +736,9 @@ class Evening:
     """At least the threshold, or a day override needs the car this night."""
     for_override: bool = False
     """Likely only because a day override needs the car (``sure_before``)."""
+    for_return: bool = False
+    """The car comes back from days away (``away``): expected then, with
+    its reserve or less."""
 
 
 @dataclass(frozen=True)
@@ -768,6 +771,8 @@ def likely_arrival(
     threshold: float,
     used_today_kwh: float | None = None,
     sure_before: Iterable[datetime] = (),
+    away: Iterable[tuple[datetime, datetime]] = (),
+    back_soc_pct: float | None = None,
 ) -> ArrivalWalk:
     """The first evening from today on a car that is away is likely plugged
     in, before *until*.
@@ -781,9 +786,15 @@ def likely_arrival(
     likely: the car is needed by then.  A day without a learned arrival
     takes the start of the evening; an arrival that has passed while the car
     is still away moves to *now* (it is late), also late at night.
+
+    *away*: periods ``(leave, back)`` the car is gone (days away, a
+    journey).  An evening in one is no evening at home: the car is expected
+    back at its end, with *back_soc_pct* (its reserve) or the lower SoC it
+    would have by then, and that evening counts as likely.
     """
     local = now.astimezone(tz)
     deadlines = sorted(d for d in sure_before if d > now)
+    periods = sorted(p for p in away if p[1] > now)
     out_tz = now.tzinfo or tz
     soc = soc_pct
     skipped: list[Evening] = []
@@ -796,6 +807,18 @@ def likely_arrival(
         if capacity_kwh > 0:
             soc = max(0.0, soc - p50 / capacity_kwh * 100.0)
         at = max(_arrival_on(habits, day, tz), now)
+        gone = next((p for p in periods if p[0] <= at < p[1]), None)
+        if gone is not None:
+            back = max(gone[1], now)
+            if back >= until:
+                return ArrivalWalk(None, tuple(skipped))
+            if back_soc_pct is not None:
+                soc = min(soc, back_soc_pct)
+            return ArrivalWalk(Evening(
+                at=back.astimezone(out_tz), soc_pct=round(soc, 1),
+                probability=plug_in_probability(habits, back.astimezone(tz).isoweekday(), soc),
+                likely=True, for_return=True,
+            ), tuple(skipped))
         if at >= until:
             return ArrivalWalk(None, tuple(skipped))
         nxt = _arrival_on(habits, day + timedelta(days=1), tz)

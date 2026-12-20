@@ -224,11 +224,13 @@ class CalendarMatch:
     car: str | None = None
     start: str | None = None
     """The start of a timed event (ISO, with its offset); None all day."""
+    end: str | None = None
+    """The end of a timed event (ISO, with its offset); None all day."""
 
     def to_dict(self) -> dict[str, Any]:
         return {"date": self.date.isoformat(), "day_type": self.day_type,
                 "label": label(self.day_type), "rule": self.rule, "calendar": self.calendar,
-                "title": self.title, "car": self.car, "start": self.start}
+                "title": self.title, "car": self.car, "start": self.start, "end": self.end}
 
 
 @dataclass(frozen=True)
@@ -388,14 +390,16 @@ class DayTypeResolver:
         household = self.for_household(day)
         if (household is not None and household.type in HOUSEHOLD_FOR_CARS
                 and self.car_of(HOUSEHOLD, day) in (None, car_id)):
-            return DayType(household.type, "household")
+            return DayType(household.type, "household", matches=household.matches)
         typed = [(p, self.for_person(p, day)) for p in self.people_of(car_id)
                  if self.car_of(person_owner(p.id), day) in (None, car_id)]
         typed = [(p, t) for p, t in typed if t is not None]
         for wanted in (WORKING_AWAY, *CAR_ORDER):
-            who = [p.display for p, t in typed if t.type == wanted]
+            who = [(p, t) for p, t in typed if t.type == wanted]
             if who:
-                return DayType(wanted, "people", ", ".join(who))
+                # The first of them with an event keeps it (a journey's title and times).
+                matches = next((t.matches for _p, t in who if t.matches), ())
+                return DayType(wanted, "people", ", ".join(p.display for p, _t in who), matches)
         return None
 
     def car_function(self, car_id: str) -> Callable[[date], DayType | None] | None:

@@ -26,7 +26,7 @@ holidays; away and a journey apply to every day.
 Where several rules match the same owner and date, the rule highest in the
 list wins (``DayTypeResolver`` sorts the matches by ``rule``).  Only what the
 day type needs is kept: owner, date, day type, car, the title, the calendar,
-the rule and the start of a timed event; never the description, the location
+the rule and the start and end of a timed event; never the description, the location
 or attendees.  Nothing here does I/O (``server/calendars.py`` reads).
 """
 
@@ -396,6 +396,7 @@ def event_matches(
     dates = event_dates(event, tz)
     named = car_named(event, cars or {})
     start = event.start.isoformat() if isinstance(event.start, datetime) else None
+    end = event.end.isoformat() if isinstance(event.end, datetime) else None
     out: list[CalendarMatch] = []
     for rule in found:
         for day in dates:
@@ -404,7 +405,7 @@ def event_matches(
             out.append(CalendarMatch(
                 owner=owner, date=day, day_type=rule.day_type, rule=rule.index,
                 calendar=event.calendar, title=event.title[:MAX_TITLE_LENGTH],
-                car=named or rule.car, start=start,
+                car=named or rule.car, start=start, end=end,
             ))
     return out
 

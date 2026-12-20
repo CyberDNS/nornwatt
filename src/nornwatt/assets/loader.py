@@ -14,9 +14,10 @@ from datetime import UTC, date, datetime, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from ..core.day_types import DayType, DayTypeTarget, day_type_targets
+from ..core.day_types import AWAY, DayType, DayTypeTarget, day_type_targets
 from ..core.device_model import DeviceCategory, DeviceSpec
 from ..core.driving_habits import DrivingHabits, weekday_plug_share
+from ..core.journeys import AwayPeriod, Journey
 from ..core.models import DeviceState
 from .ev import (
     _FEASIBILITY_MARGIN,
@@ -54,9 +55,21 @@ class CarDays:
 
     day_type_of: Callable[[date], DayType | None]
     templates: dict[str, DayTypeTarget] = field(default_factory=lambda: day_type_targets(None))
+    journeys: dict[date, Journey] = field(default_factory=dict)
+    """The car's journeys by departure date (``core/journeys``)."""
+    away: list[AwayPeriod] = field(default_factory=list)
+    """The periods the car is gone (away days, and journeys until back)."""
+    away_days: frozenset[date] = frozenset()
+    """The dates without a weekly target or a learned trip: the days of
+    ``away`` except a journey's departure day."""
 
     def day_type(self, day: date) -> DayType | None:
         return self.day_type_of(day)
+
+    def journey(self, day: date) -> Journey | None:
+        """The complete journey departing on *day* (with a distance), or None."""
+        found = self.journeys.get(day)
+        return found if found is not None and found.complete else None
 
 
 def vehicle_assets(devices: Mapping[str, DeviceSpec]) -> dict[str, EvChargingAsset]:
@@ -288,11 +301,19 @@ def resolve_active_goals(
 
 
 def with_day_type(goal: EvChargingGoal, days: CarDays | None, tz: ZoneInfo) -> EvChargingGoal:
-    """*goal* with the day type of its target's day (for the explanation)."""
+    """*goal* with the day type of its target's day, and the journey whose
+    target it is (for the explanation)."""
     if days is None:
         return goal
-    found = days.day_type(goal.target_by.astimezone(tz).date())
-    return replace(goal, target_day_type=found.describe()) if found is not None else goal
+    day = goal.target_by.astimezone(tz).date()
+    found = days.day_type(day)
+    if found is not None:
+        goal = replace(goal, target_day_type=found.describe())
+    journey = days.journey(day)
+    if journey is not None and journey.departure == goal.target_by.astimezone(tz) \
+            and abs((journey.target_soc_pct or 0.0) - goal.target_soc_pct) < 0.05:
+        goal = replace(goal, target_journey=journey.note())
+    return goal
 
 
 def asset_zoneinfo(asset: EvChargingAsset) -> ZoneInfo:
@@ -313,12 +334,15 @@ def effective_day_target(
     """Effective target for one local calendar date.
 
     Returns ``(target_soc_pct, target_by "HH:MM", source)`` where source is
-    ``"override"``, ``"day_type"`` or ``"weekly"``, or ``None`` when the day
-    has no target (skipped, weekday disabled, nothing planned, or its day
-    type's template says no deadline).
+    ``"override"``, ``"journey"``, ``"day_type"`` or ``"weekly"``, or
+    ``None`` when the day has no target (skipped, weekday disabled, nothing
+    planned, its day type's template says no deadline, or the car is away).
 
-    Precedence: the day override, then the template of the day's type
-    (*days*; ``weekly`` defers to the weekly plan), then the weekly plan.
+    Precedence: the day override, then a journey departing that day (its
+    computed target by its departure, ``core/journeys``), then the template
+    of the day's type (*days*; ``weekly`` defers to the weekly plan), then
+    the weekly plan.  On a day the car is away (*days*' ``away_days``) there
+    is no weekly target: only an override or a template's own target.
     """
     ov = overrides.get(day)
     if ov is not None and ov.skip:
@@ -329,12 +353,20 @@ def effective_day_target(
         (wt.target_soc_pct, wt.target_by, "weekly") if wt is not None and wt.enabled else None
     )
     day_type = days.day_type(day) if days is not None else None
+    away = days is not None and day in days.away_days
+    if away:
+        base = None
     template = days.templates.get(day_type.type) if days is not None and day_type is not None else None
+    if away and day_type is not None and day_type.type != AWAY:
+        template = days.templates.get(AWAY) if days is not None else None
     if template is not None and template.mode == "none":
         base = None
     elif (template is not None and template.mode == "target"
           and template.target_soc_pct is not None and template.target_by):
         base = (template.target_soc_pct, template.target_by, "day_type")
+    journey = days.journey(day) if days is not None else None
+    if journey is not None and journey.target_soc_pct is not None:
+        base = (journey.target_soc_pct, journey.hhmm, "journey")
 
     if ov is not None:
         soc = ov.target_soc_pct
@@ -446,6 +478,11 @@ def build_journey(
     With day types (*days*) each date's trip is that of its day type
     (``DrivingHabits.habit_on``): no trip on a public holiday or a day off
     without learned driving, and targets follow the day type's template.
+    A journey (``core/journeys``) is one trip from its departure until it is
+    back, down to the reserve; the days it is away have no learned trip.  A
+    period away whose use is unknown (away days, a journey without a
+    distance) ends the journey there: the car is gone, and nothing after it
+    is planned for until it is back.
     """
     first_day = start.astimezone(tz).date()
     last_day = end.astimezone(tz).date()
@@ -461,10 +498,34 @@ def build_journey(
         day += timedelta(days=1)
 
     raw: list[tuple[datetime, datetime, float, float, str | None]] = []
+    planned: list[EvTrip] = []
+    # Away: a journey with a target is a trip down to the reserve; a period
+    # whose use is unknown (away days, a journey without a distance) ends
+    # what the plan can count on: the car is gone from then on.
+    for period in (days.away if days is not None else []):
+        leave = period.leave.astimezone(UTC)
+        if not start < leave < end:
+            continue
+        journey = days.journey(period.first) if days is not None else None
+        if journey is not None and period.leave == journey.departure:
+            back = min(period.back.astimezone(UTC), end)
+            if back > leave:
+                planned.append(EvTrip(depart=leave, arrive=back, use_kwh=round(journey.use_kwh, 3),
+                                      plugged=True, what=journey.note()))
+            continue
+        planned.append(EvTrip(depart=leave, arrive=end, use_kwh=0.0, plugged=False,
+                              what="the days it is away"))
+        end = leave
+        last_day = leave.astimezone(tz).date()
+        deadlines = {d: v for d, v in deadlines.items() if v[0] <= leave}
+        break
+    gone = [(t.depart, t.arrive) for t in planned]
     day = first_day
     while day <= last_day:
         day_type = days.day_type(day) if days is not None else None
         habit = habits.habit_on(day, day_type.type if day_type is not None else None)
+        if days is not None and (day in days.away_days or day in days.journeys):
+            habit = None
         day += timedelta(days=1)
         if habit is None or not habit.departure or not habit.arrival:
             continue
@@ -477,6 +538,8 @@ def build_journey(
             depart = max(depart, deadlines[this][0])
         if depart <= start or arrive <= depart or depart >= end:
             continue
+        if any(lo < arrive and depart < hi for lo, hi in gone):
+            continue
         raw.append((depart, arrive, max(0.0, habit.need_kwh(quantile)), weekday_plug_share(habit),
                     day_type.describe() if day_type is not None else None))
 
@@ -485,13 +548,15 @@ def build_journey(
         for by, soc in sorted(deadlines.values()) if after < by <= end
     )
     trips: list[EvTrip] = []
-    for k, (depart, arrive, use, share, described) in enumerate(raw):
-        leaves_again = raw[k + 1][0] if k + 1 < len(raw) else end
+    departs = sorted([r[0] for r in raw] + [t.depart for t in planned])
+    for depart, arrive, use, share, described in raw:
+        leaves_again = next((d for d in departs if d > depart), end)
         wanted = any(arrive < t.by <= leaves_again for t in targets) or arrive < after <= leaves_again
         trips.append(EvTrip(
             depart=depart, arrive=arrive, use_kwh=round(use, 3),
             plugged=wanted or share >= rarely_plugged_below, day_type=described,
         ))
+    trips = sorted(trips + planned, key=lambda t: t.depart)
     return EvJourney(trips=tuple(trips), targets=targets, reserve_soc_pct=reserve_soc_pct,
                      charge_limit_soc_pct=charge_limit_soc_pct)
 
@@ -533,10 +598,12 @@ def upcoming_days(
     """Effective plan for the next *days* local calendar days (UI strip).
 
     Each entry: ``{date, weekday, source, target_soc_pct, target_by,
-    deadline_utc, passed, day_type}`` — source is "weekly" | "day_type" |
-    "override" | "skip" | "none"; passed marks deadlines already behind us
-    (today, after the deadline); day_type is the day's type and where it
-    came from (``DayType.to_dict``), None without one.
+    deadline_utc, passed, day_type, away, journey}`` — source is "weekly" |
+    "day_type" | "journey" | "override" | "skip" | "none"; passed marks
+    deadlines already behind us (today, after the deadline); day_type is the
+    day's type and where it came from (``DayType.to_dict``), None without
+    one; away: the car is gone that day; journey: the journey departing that
+    day (``core/journeys.Journey.to_dict``), complete or not.
     """
     if now is None:
         now = datetime.now(timezone.utc)
@@ -559,6 +626,9 @@ def upcoming_days(
             "deadline_utc": None,
             "passed": False,
             "day_type": day_type.to_dict() if day_type is not None else None,
+            "away": car_days is not None and day in car_days.away_days,
+            "journey": (car_days.journeys[day].to_dict()
+                        if car_days is not None and day in car_days.journeys else None),
         }
         if ov is not None and ov.skip:
             entry["source"] = "skip"

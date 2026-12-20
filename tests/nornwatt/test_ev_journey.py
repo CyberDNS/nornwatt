@@ -502,7 +502,7 @@ def _app(habits, weekly, *, in_use: bool = True, lookahead_days: int = 7):
     return SimpleNamespace(
         _habits_learners={"ev1": learner},
         _ev_assets=[SimpleNamespace(asset_id="ev1", charge_limit_soc_pct=90.0)],
-        _ev_weekly_plans={"ev1": weekly}, _ev_day_overrides={}, _car_days=lambda vid: None,
+        _ev_weekly_plans={"ev1": weekly}, _ev_day_overrides={}, _car_days=lambda vid, now=None: None,
         _storage=SimpleNamespace(query_savings_slots=no_slots),
     )
 
