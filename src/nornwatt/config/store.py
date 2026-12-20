@@ -51,7 +51,7 @@ _ID_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 _SECRET_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*$")
 
 #: Key order of a newly written entry (plugin settings follow the tariffs).
-_HEAD_KEYS = ("id", "category", "label", "type", "default", "import_tariff", "export_tariff")
+_HEAD_KEYS = ("id", "category", "label", "color", "type", "default", "import_tariff", "export_tariff")
 _TAIL_KEYS = ("capabilities", "params", *(c.value for c in ConnectionType),
               "forecast", "learning", "history", "ha_discovery", "energy_dashboard", "control")
 
@@ -283,6 +283,7 @@ def entry_to_form(
         "category": entry.get("category"),
         "type": entry.get("type"),
         "label": entry.get("label"),
+        "color": entry.get("color"),
         "import_tariff": entry.get("import_tariff"),
         "export_tariff": entry.get("export_tariff"),
         "default": entry.get("default") is True,
@@ -320,6 +321,7 @@ def form_to_entry(form: Mapping[str, Any], existing: Mapping[str, Any] | None = 
 
     put("category", form.get("category"))
     put("label", form.get("label"))
+    put("color", form.get("color"))
     put("type", form.get("type"))
     if form.get("default") is True:
         entry["default"] = True

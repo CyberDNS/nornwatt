@@ -27,6 +27,7 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 
+from nornwatt.core.appearance import appearance_state, palette_payload
 from nornwatt.core.savings import window_start
 from nornwatt.core.savings_profiles import (
     NEEDS_PV,
@@ -268,6 +269,10 @@ def server(request):
                     body = json.dumps(_levels(days, n_slots)).encode()
                 elif url.path == "/api/savings/profiles":
                     body = json.dumps(_profiles()).encode()
+                elif url.path == "/api/appearance":
+                    # The two cars of the Savings timeline, each with its own colour.
+                    cars = [(i, "mobility", "vehicle", None) for i in ("cp", "cp2")]
+                    body = json.dumps({**palette_payload(), "configured": appearance_state({}, cars)}).encode()
                 if "profile" in parse_qs(url.query):
                     asked.extend(parse_qs(url.query)["profile"])
                 self.send_response(200)

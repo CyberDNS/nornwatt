@@ -14,6 +14,8 @@ import {
 import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
 import { powerBar } from '../lib/deviceNow'
+import { colours } from '../lib/colors'
+import type { GroupKey } from '../lib/colors'
 import { fmt, fmtPower } from '../lib/format'
 import { PURPOSE_ICONS } from '../lib/purposes'
 
@@ -31,13 +33,18 @@ const BADGE_ICON: Record<BadgeIcon, Component> = {
   calculated: Calculator, estimated: Calculator,
 }
 const bar = computed(() => powerBar(props.row, props.scaleW ?? 1000))
+// The device's colour (lib/colors): the same as in its charts.
+const KIND_GROUP: Record<NowKind, GroupKey> = {
+  battery: 'battery', car: 'car', charger: 'car', heating: 'heating', appliance: 'appliance', solar: 'solar', meter: 'grid_import',
+}
+const tone = computed(() => ({ '--tone': colours().device(props.row.id, KIND_GROUP[props.row.kind]) }))
 const pct = (v: number) => Math.min(Math.max(v, 0), 100)
 const power = computed(() => (props.row.estimated ? `≈ ${fmtPower(props.row.powerW)}` : fmtPower(Math.abs(props.row.powerW))))
 </script>
 
 <template>
   <component
-    :is="to ? RouterLink : 'div'" :to="to || undefined" :class="['now-row', `kind-${row.kind}`, { active: row.active }]"
+    :is="to ? RouterLink : 'div'" :to="to || undefined" :class="['now-row', `kind-${row.kind}`, { active: row.active }]" :style="tone"
     :data-testid="`device-now-${row.id}`" :data-kind="row.kind"
   >
     <span class="now-icon" aria-hidden="true"><component :is="KIND_ICON[row.kind]" :size="16" /></span>
@@ -87,13 +94,6 @@ const power = computed(() => (props.row.estimated ? `≈ ${fmtPower(props.row.po
 }
 .now-row:first-of-type { border-top: none; }
 a.now-row:hover { background: var(--accent); }
-.kind-battery { --tone: var(--series-battery); }
-.kind-car { --tone: var(--series-car); }
-.kind-heating { --tone: var(--series-heating); }
-.kind-appliance { --tone: var(--series-home); }
-.kind-solar { --tone: var(--series-solar); }
-.kind-charger { --tone: var(--series-car); }
-.kind-meter { --tone: var(--series-import); }
 
 .now-icon {
   grid-area: icon; align-self: start; display: inline-flex; align-items: center; justify-content: center;

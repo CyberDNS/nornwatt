@@ -3,6 +3,7 @@ import { defineComponent, ref, computed } from 'vue'
 import { RouterLink } from 'vue-router'
 import { refitLearned } from '../api.js'
 import PlotlyChart from './PlotlyChart.js'
+import { meaning, series, withAlpha } from '../lib/chartTheme.ts'
 import { learnedStatus, onPowerText } from '../lib/learned'
 import { curveHeadline, curveSubline, curveTraces as powerCurveTraces, curveWhere } from '../lib/powerCurve'
 import { fmtDateTime, fmtTime } from '../lib/format.ts'
@@ -11,23 +12,28 @@ import { cycleMarks, cycleTimesText } from '../lib/cycle'
 // Everything learned about one device (one entry of /api/learned), ordered
 // from what is useful every day to how the model works.
 
-// One colour per thing, the same in every chart.
-const C = {
-  actual:   '#2a78d6',  // measured consumption
-  model:    '#eb6834',  // what the model says
-  outlier:  '#1baf7a',  // days the fit dropped on its own
-  excluded: '#8b93a7',  // days removed by exclude / exclude_when
-  active:   '#6250d6',  // hourly shape on days the temperature term is active
-  idle:     '#008300',  // hourly shape on the other days
-  running:  'rgba(42,120,214,.16)',  // thermal: share of a window the device ran
-  ambient:  '#8b93a7',  // thermal: ambient input
-  limit:    '#b8574a',  // thermal: thresholds
-  power:    'rgba(42,120,214,.30)',  // efficiency: battery power
-  window:   'rgba(235,104,52,.10)',  // efficiency: balance windows
-  windowAlt: 'rgba(235,104,52,.18)',
-  configured: '#8b93a7',             // efficiency: configured value
-  odometer: 'rgba(42,120,214,.45)',  // habits: energy from the odometer
-  limited:  'rgba(235,104,52,.25)',  // power curve: minutes the device gave less than asked
+// One colour per thing, the same in every chart: colours of meaning
+// (lib/chartTheme meaning()), apart from the groups' and devices' colours.
+function fitColours() {
+  const m = meaning()
+  const n = series().neutral
+  return {
+    actual:   m.actual,   // measured consumption
+    model:    m.model,    // what the model says
+    outlier:  m.outlier,  // days the fit dropped on its own
+    excluded: n,          // days removed by exclude / exclude_when
+    active:   m.active,   // hourly shape on days the temperature term is active
+    idle:     series().saving,  // hourly shape on the other days
+    running:  withAlpha(m.actual, 0.16),  // thermal: share of a window the device ran
+    ambient:  n,          // thermal: ambient input
+    limit:    m.limit,    // thermal: thresholds
+    power:    withAlpha(m.actual, 0.30),  // efficiency: battery power
+    window:   withAlpha(m.model, 0.10),   // efficiency: balance windows
+    windowAlt: withAlpha(m.model, 0.18),
+    configured: n,                        // efficiency: configured value
+    odometer: withAlpha(m.actual, 0.45),  // habits: energy from the odometer
+    limited:  withAlpha(m.model, 0.25),   // power curve: minutes the device gave less than asked
+  }
 }
 
 const WEEKDAY_NAMES = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
@@ -155,11 +161,11 @@ export default defineComponent({
       const xs = []
       for (let t = lo; t <= hi; t += 0.5) xs.push(t)
       return [
-        pts('excluded', 'Excluded', { color: C.excluded, size: 7, symbol: 'x-thin-open', line: { width: 1.5 } }),
-        pts('used', 'Used for training', { color: C.actual, size: 6, opacity: 0.65 }),
-        pts('outlier', 'Dropped as outlier', { color: C.outlier, size: 9, symbol: 'diamond-open', line: { width: 2 } }),
+        pts('excluded', 'Excluded', { color: fitColours().excluded, size: 7, symbol: 'x-thin-open', line: { width: 1.5 } }),
+        pts('used', 'Used for training', { color: fitColours().actual, size: 6, opacity: 0.65 }),
+        pts('outlier', 'Dropped as outlier', { color: fitColours().outlier, size: 9, symbol: 'diamond-open', line: { width: 2 } }),
         {
-          name: 'Model', type: 'scatter', mode: 'lines', line: { color: C.model, width: 2.5 },
+          name: 'Model', type: 'scatter', mode: 'lines', line: { color: fitColours().model, width: 2.5 },
           x: xs, y: xs.map(t => m.floor_kwh + m.slope_kwh_per_k * hinge(m, t)),
           hovertemplate: '%{x:.1f} °C · %{y:.1f} kWh<extra>Model</extra>',
         },
@@ -178,14 +184,14 @@ export default defineComponent({
       const active = model.value?.direction === 'cooling' ? 'Cooling day' : 'Heating day'
       const traces = isTemp.value
         ? [
-            line('active|weekday', `${active}, weekday`, C.active, 'solid') ?? line('active', active, C.active, 'solid'),
-            line('active|weekend', `${active}, weekend`, C.active, 'dot'),
-            line('idle|weekday', 'Mild day, weekday', C.idle, 'solid') ?? line('idle', 'Mild day', C.idle, 'solid'),
-            line('idle|weekend', 'Mild day, weekend', C.idle, 'dot'),
+            line('active|weekday', `${active}, weekday`, fitColours().active, 'solid') ?? line('active', active, fitColours().active, 'solid'),
+            line('active|weekend', `${active}, weekend`, fitColours().active, 'dot'),
+            line('idle|weekday', 'Mild day, weekday', fitColours().idle, 'solid') ?? line('idle', 'Mild day', fitColours().idle, 'solid'),
+            line('idle|weekend', 'Mild day, weekend', fitColours().idle, 'dot'),
           ]
         : [
-            line('weekday', 'Weekday', C.active, 'solid') ?? line('all', 'All days', C.active, 'solid'),
-            line('weekend', 'Weekend', C.active, 'dot'),
+            line('weekday', 'Weekday', fitColours().active, 'solid') ?? line('all', 'All days', fitColours().active, 'solid'),
+            line('weekend', 'Weekend', fitColours().active, 'dot'),
           ]
       return traces.filter(Boolean)
     })
@@ -207,18 +213,18 @@ export default defineComponent({
       const modelled = days.filter(d => d.model_kwh != null)
       return [
         {
-          name: 'Actual', type: 'scatter', mode: 'lines', line: { color: C.actual, width: 2 },
+          name: 'Actual', type: 'scatter', mode: 'lines', line: { color: fitColours().actual, width: 2 },
           x: trained.map(d => d.date), y: trained.map(d => d.kwh), connectgaps: false,
           hovertemplate: '%{x|%d.%m.%Y} · %{y:.1f} kWh<extra>Actual</extra>',
         },
         {
-          name: 'Model', type: 'scatter', mode: 'lines', line: { color: C.model, width: 2 },
+          name: 'Model', type: 'scatter', mode: 'lines', line: { color: fitColours().model, width: 2 },
           x: modelled.map(d => d.date), y: modelled.map(d => d.model_kwh),
           hovertemplate: '%{x|%d.%m.%Y} · %{y:.1f} kWh<extra>Model</extra>',
         },
-        mark('excluded', 'Excluded', { color: C.excluded, size: 7, symbol: 'x-thin-open', line: { width: 1.5 } }),
-        mark('outlier', 'Dropped as outlier', { color: C.outlier, size: 9, symbol: 'diamond-open', line: { width: 2 } }),
-        mark('suspect', 'Snow or fog on the panels', { color: C.excluded, size: 7, symbol: 'x-thin-open', line: { width: 1.5 } }),
+        mark('excluded', 'Excluded', { color: fitColours().excluded, size: 7, symbol: 'x-thin-open', line: { width: 1.5 } }),
+        mark('outlier', 'Dropped as outlier', { color: fitColours().outlier, size: 9, symbol: 'diamond-open', line: { width: 2 } }),
+        mark('suspect', 'Snow or fog on the panels', { color: fitColours().excluded, size: 7, symbol: 'x-thin-open', line: { width: 1.5 } }),
       ].filter(t => t.x.length)
     })
 
@@ -228,7 +234,7 @@ export default defineComponent({
       if (!pts.length) return []
       return [{
         name: 'Forecast', type: 'scatter', mode: 'lines',
-        line: { color: C.model, width: 2, shape: 'hv' },
+        line: { color: fitColours().model, width: 2, shape: 'hv' },
         // The first hours may be 15-minute points (short-term cycle forecast).
         x: pts.map(p => toPlotlyMinute(p.t)), y: pts.map(p => p.kw),
         hovertemplate: '%{x|%a %H:%M} · %{y:.2f} kW<extra></extra>',
@@ -250,7 +256,7 @@ export default defineComponent({
     const forecastMarks = computed(() => {
       const c = cycle.value
       if (!c?.used || !c.until) return null
-      return cycleMarks(c, c.at ?? new Date().toISOString(), 0, 1, C.model)
+      return cycleMarks(c, c.at ?? new Date().toISOString(), 0, 1, fitColours().model)
     })
     const forecastLayout = computed(() => ({
       xaxis: { type: 'date', tickformat: '%H' }, yaxis: { title: 'kW', rangemode: 'tozero' },
@@ -308,19 +314,19 @@ export default defineComponent({
       const on = rows.map(r => Object.values(r.on ?? {}).reduce((a, b) => a + b, 0))
       const traces = [
         // Each point ends its 15-minute window: draw the bar over that window.
-        { name: 'Device running', type: 'bar', x, y: on, yaxis: 'y2', marker: { color: C.running },
+        { name: 'Device running', type: 'bar', x, y: on, yaxis: 'y2', marker: { color: fitColours().running },
           width: 15 * 60000, offset: -15 * 60000,
           hovertemplate: '%{x|%d.%m. %H:%M} · ran %{y:.0%} of 15 min<extra></extra>' },
         { name: 'Measured', type: 'scatter', mode: 'lines', x, y: rows.map(r => r.value),
-          line: { color: C.actual, width: 2, shape: 'hv' },
+          line: { color: fitColours().actual, width: 2, shape: 'hv' },
           hovertemplate: '%{x|%d.%m. %H:%M} · %{y:.2f} ' + tUnit.value + '<extra>Measured</extra>' },
         { name: 'Model', type: 'scatter', mode: 'lines', x, y: rows.map(r => r.model),
-          line: { color: C.model, width: 2, dash: 'dot' },
+          line: { color: fitColours().model, width: 2, dash: 'dot' },
           hovertemplate: '%{x|%d.%m. %H:%M} · %{y:.2f} ' + tUnit.value + '<extra>Model</extra>' },
       ]
       if (rows.some(r => r.ambient != null)) {
         traces.push({ name: 'Ambient', type: 'scatter', mode: 'lines', x, y: rows.map(r => r.ambient),
-          line: { color: C.ambient, width: 1.5 },
+          line: { color: fitColours().ambient, width: 1.5 },
           hovertemplate: '%{x|%d.%m. %H:%M} · %{y:.2f} ' + tUnit.value + '<extra>Ambient</extra>' })
       }
       return traces
@@ -328,7 +334,7 @@ export default defineComponent({
     const thermalLayout = computed(() => {
       const it = item.value ?? {}
       const line = y => ({ type: 'line', xref: 'paper', x0: 0, x1: 1, y0: y, y1: y,
-                           line: { color: C.limit, width: 1, dash: 'dash' } })
+                           line: { color: fitColours().limit, width: 1, dash: 'dash' } })
       return {
         xaxis: { type: 'date', tickformat: '%d.%m. %H:%M' },
         yaxis: { title: it.unit || 'value' },
@@ -370,10 +376,10 @@ export default defineComponent({
       const x = rows.map(r => toPlotlyMinute(r.t))
       return [
         { name: 'Power (kW, + charging)', type: 'bar', x, y: rows.map(r => r.power_w / 1000), yaxis: 'y2',
-          marker: { color: C.power }, width: 15 * 60000, offset: 0,
+          marker: { color: fitColours().power }, width: 15 * 60000, offset: 0,
           hovertemplate: '%{x|%d.%m. %H:%M} · %{y:.2f} kW<extra>Power</extra>' },
         { name: 'SoC', type: 'scatter', mode: 'lines', x, y: rows.map(r => r.soc_pct),
-          line: { color: C.actual, width: 2, shape: 'hv' },
+          line: { color: fitColours().actual, width: 2, shape: 'hv' },
           hovertemplate: '%{x|%d.%m. %H:%M} · %{y:.0f} %<extra>SoC</extra>' },
       ]
     })
@@ -384,7 +390,7 @@ export default defineComponent({
         .filter(w => new Date(w.end).getTime() >= first)
         .map((w, i) => ({ type: 'rect', xref: 'x', yref: 'paper', y0: 0, y1: 1,
                           x0: toPlotlyMinute(w.start), x1: toPlotlyMinute(w.end),
-                          fillcolor: i % 2 ? C.window : C.windowAlt, line: { width: 0 }, layer: 'below' }))
+                          fillcolor: i % 2 ? fitColours().window : fitColours().windowAlt, line: { width: 0 }, layer: 'below' }))
       // Symmetric power axis: its zero sits at 50 % SoC.
       const kw = Math.max(0.5, ...rows.map(r => Math.abs(r.power_w) / 1000)) * 1.05
       return {
@@ -406,14 +412,14 @@ export default defineComponent({
           x, y: pts.map(p => p.cloud), hovertemplate: '%{x|%a %H:%M} · %{y:.0f} %<extra>Cloud cover</extra>',
         },
         {
-          name: 'Forecast', type: 'scatter', mode: 'lines', line: { color: C.model, width: 2, shape: 'hv' },
+          name: 'Forecast', type: 'scatter', mode: 'lines', line: { color: fitColours().model, width: 2, shape: 'hv' },
           x, y: pts.map(p => p.kw), hovertemplate: '%{x|%a %H:%M} · %{y:.2f} kW<extra>Forecast</extra>',
         },
       ]
       if (pts.some(p => Math.abs(p.kw - p.model_kw) > 0.01)) {
         traces.push({
           name: 'Before the correction', type: 'scatter', mode: 'lines',
-          line: { color: C.model, width: 1.5, dash: 'dot', shape: 'hv' },
+          line: { color: fitColours().model, width: 1.5, dash: 'dot', shape: 'hv' },
           x, y: pts.map(p => p.model_kw), hovertemplate: '%{x|%a %H:%M} · %{y:.2f} kW<extra>Before the correction</extra>',
         })
       }
@@ -445,10 +451,10 @@ export default defineComponent({
         } : null
       }
       return [
-        group('From the SoC', C.actual, d => d.source === 'soc' && !d.outlier && !d.excluded),
-        group('From the odometer', C.odometer, d => d.source === 'odometer' && !d.outlier && !d.excluded),
-        group('Long trip (left out)', C.outlier, d => d.outlier),
-        group('Excluded', C.excluded, d => d.excluded && !d.outlier),
+        group('From the SoC', fitColours().actual, d => d.source === 'soc' && !d.outlier && !d.excluded),
+        group('From the odometer', fitColours().odometer, d => d.source === 'odometer' && !d.outlier && !d.excluded),
+        group('Long trip (left out)', fitColours().outlier, d => d.outlier),
+        group('Excluded', fitColours().excluded, d => d.excluded && !d.outlier),
       ].filter(Boolean)
     })
     const habitLayout = {
@@ -481,14 +487,14 @@ export default defineComponent({
         x: runs.map(r => r.start), y: runs.map(r => r.median_w),
         customdata: runs.map(r => Math.round(r.running_h * 60)),
         hovertemplate: '%{y:.0f} W · %{customdata} min running<extra></extra>',
-        marker: { color: C.actual },
+        marker: { color: fitColours().actual },
       }, ...(item.value?.learned_w != null ? [{
         type: 'scatter', mode: 'lines', name: 'Learned', x: [runs[0]?.start, runs.at(-1)?.start],
-        y: [item.value.learned_w, item.value.learned_w], line: { color: C.model, width: 2 },
+        y: [item.value.learned_w, item.value.learned_w], line: { color: fitColours().model, width: 2 },
       }] : []), ...(item.value?.configured_w != null ? [{
         type: 'scatter', mode: 'lines', name: 'Configured', x: [runs[0]?.start, runs.at(-1)?.start],
         y: [item.value.configured_w, item.value.configured_w],
-        line: { color: C.configured, width: 2, dash: 'dot' },
+        line: { color: fitColours().configured, width: 2, dash: 'dot' },
       }] : [])]
     })
     const onPowerLayout = {

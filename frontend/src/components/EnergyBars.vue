@@ -5,13 +5,13 @@
 // part labelled in kWh.
 import type { Flow, FlowNode } from '../lib/energyFlows'
 import { computed } from 'vue'
-import { series } from '../lib/chartTheme'
+import { chartColors } from '../lib/colors'
 import { flowBars, nodeColor } from '../lib/energyFlows'
 import { fmt, fmtKwh } from '../lib/format'
 
 const props = defineProps<{ nodes: FlowNode[], flows: Flow[] }>()
 const bars = computed(() => {
-  const c = series() as unknown as Record<string, string>
+  const c = chartColors()
   const b = flowBars(props.nodes, props.flows)
   const grids = b.from.filter(p => p.id.startsWith('grid:')).map(p => p.id)
   const colored = (list: typeof b.from) => list.map(p => ({ ...p, color: nodeColor(p.id, c, grids.indexOf(p.id)) }))

@@ -17,6 +17,7 @@ export function editorFor(spec, value) {
   if (spec.widget === 'month_day') return 'month_day'
   if (spec.widget === 'tou_periods') return 'tou_periods'
   if (spec.widget === 'notify_target') return 'notify_target'
+  if (spec.widget === 'swatch') return 'swatch'
   if (spec.plugin) return 'plugin'
   if (spec.ref) return 'device'
   if (spec.tariff) return 'tariff'
@@ -80,6 +81,7 @@ export default defineComponent({
   <WeekdaysEditor v-else-if="editor === 'weekdays'" :model-value="modelValue" :aria-label="ariaLabel" @update:model-value="set" />
   <TimeInput v-else-if="editor === 'time'" :model-value="modelValue" :end="spec.widget === 'time_end'" :aria-label="ariaLabel" @update:model-value="set" />
   <MonthDayInput v-else-if="editor === 'month_day'" :model-value="modelValue" :aria-label="ariaLabel" @update:model-value="set" />
+  <SwatchPicker v-else-if="editor === 'swatch'" :spec="spec" :model-value="modelValue" :self-id="selfId" :aria-label="ariaLabel" @update:model-value="set" />
   <NotifyTargetPicker v-else-if="editor === 'notify_target'" :model-value="modelValue" :aria-label="ariaLabel" @update:model-value="set" />
   <TouPeriodsEditor v-else-if="editor === 'tou_periods'" :spec="spec" :model-value="modelValue" :self-id="selfId" @update:model-value="set" />
   <CardListEditor v-else-if="editor === 'cards'" :spec="spec" :model-value="modelValue" :self-id="selfId" @update:model-value="set" />

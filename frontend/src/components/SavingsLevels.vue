@@ -4,6 +4,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { fetchSavingsLevels } from '../api.js'
 import { isDark } from '../composables/useTheme'
 import { series, withAlpha } from '../lib/chartTheme'
+import { chartColors } from '../lib/colors'
 import { fmtEur } from '../lib/format'
 import { plotTime } from '../lib/plotTime'
 import { eurTickFormat } from '../lib/savings'
@@ -44,7 +45,8 @@ onUnmounted(() => clearInterval(timer))
 
 const filled = computed(() => (data.value?.t.length ?? 0) > 0)
 const note = computed(() => startNote(data.value))
-const colourOf = (id: string) => series()[STEP_COLOUR[id] ?? 'neutral']
+// A level's step in its group's colour (lib/colors); Nornwatt's own as the saving.
+const colourOf = (id: string) => chartColors()[STEP_COLOUR[id] ?? 'neutral']
 
 const traces = computed(() => {
   const d = data.value

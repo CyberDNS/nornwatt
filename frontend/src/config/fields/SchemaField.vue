@@ -28,7 +28,7 @@ export default defineComponent({
       return parts.join(' · ')
     })
     // Compound editors are a group of controls, not one control to label.
-    const group = computed(() => wide.value || ['secret', 'entity', 'entity-value', 'time', 'month_day', 'weekdays'].includes(editor.value) || !!props.spec.selector)
+    const group = computed(() => wide.value || ['secret', 'entity', 'entity-value', 'time', 'month_day', 'weekdays', 'swatch'].includes(editor.value) || !!props.spec.selector)
     return { editor, wide, hint, group }
   },
 })

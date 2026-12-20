@@ -1,7 +1,7 @@
 <script>
 import { defineComponent, computed, h, onMounted, onUnmounted, ref, watch } from 'vue'
 import Plotly from 'plotly.js-basic-dist-min'
-import { baseLayout, themeAxes } from '../lib/chartTheme.ts'
+import { baseLayout, meaning, series, themeAxes } from '../lib/chartTheme.ts'
 import { isDark } from '../composables/useTheme.ts'
 import { wrapLines } from '../lib/format.ts'
 import { expectedNote } from '../lib/expected.ts'
@@ -21,19 +21,20 @@ function fmt(v, dec = 1) {
   return v == null ? '—' : Number(v).toFixed(dec)
 }
 
-const MODE_COLOR = {
-  'run':              '#4caf7d',
-  'charge_from_pv':   '#c98500',  // EV PV surplus — solar amber
-  'charge_from_grid': '#00acc1',  // EV Phase 1 — teal
-  'charge_phase2':    '#f57c00',  // EV Phase 2 mandatory — deep orange
-  'force_charging':   '#f57c00',  // EV force charge (max speed) — deep orange
-  'discharge':        '#4caf7d',
-  'grid_feed_in':     '#3a9ad9',
-  'idle':             'rgba(130,130,130,0.18)',
-  'standby':          'rgba(130,130,130,0.18)',
+// The intents in their colours of meaning (lib/chartTheme meaning()), not
+// a group's: running / discharging, charging from solar, from the grid,
+// at full speed, feeding in.
+function modeColor() {
+  const m = meaning()
+  const idle = 'rgba(130,130,130,0.18)'
+  return {
+    run: m.run, charge_from_pv: m.solar, charge_from_grid: m.grid, charge_phase2: m.boost,
+    force_charging: m.boost, discharge: m.run, grid_feed_in: m.feedIn, idle, standby: idle,
+  }
 }
 
-const SOC_COLOR = '#6250d6'
+/** A charge level, the same in every chart. */
+const socColor = () => series().soc
 const PRICE_COLOR = 'rgba(130,130,130,0.75)'
 
 function buildPowerTraces(device) {
@@ -42,7 +43,8 @@ function buildPowerTraces(device) {
 
   const xs     = steps.map(s => toPlotlyDate(s.ts))
   const ys     = steps.map(s => s.planned_kw ?? 0)
-  const colors = steps.map(s => MODE_COLOR[s.mode] ?? 'rgba(130,130,130,0.18)')
+  const modes = modeColor()
+  const colors = steps.map(s => modes[s.mode] ?? 'rgba(130,130,130,0.18)')
 
   const traces = [{
     type: 'bar',
@@ -73,7 +75,7 @@ function buildPowerTraces(device) {
     })
     traces.push({
       type: 'scatter', mode: 'lines', yaxis: 'y2', x, y,
-      line: { color: SOC_COLOR, width: 1.8 },
+      line: { color: socColor(), width: 1.8 },
       hovertemplate: '%{x|%H:%M}  %{y:.0f} %<extra>State of charge</extra>',
     })
   }
@@ -83,7 +85,7 @@ function buildPowerTraces(device) {
     traces.push({
       type: 'scatter', mode: 'lines', yaxis: 'y2',
       x: valueSteps.map(s => toPlotlyDate(s.ts)), y: valueSteps.map(s => s.predicted_value),
-      line: { color: SOC_COLOR, width: 1.8 },
+      line: { color: socColor(), width: 1.8 },
       hovertemplate: `%{x|%H:%M}  %{y:.1f} ${device.unit ?? ''}<extra>Expected</extra>`,
     })
   }
@@ -106,9 +108,9 @@ function arrivalShapes(device) {
   const x = toPlotlyDate(from)
   return {
     shapes: [{ type: 'line', xref: 'x', yref: 'paper', x0: x, x1: x, y0: 0, y1: 1,
-      line: { color: SOC_COLOR, width: 1.2, dash: 'dash' } }],
+      line: { color: socColor(), width: 1.2, dash: 'dash' } }],
     annotations: [{ x, xref: 'x', y: 1, yref: 'paper', text: 'expected', showarrow: false,
-      xanchor: 'left', yanchor: 'top', font: { size: 9, color: SOC_COLOR } }],
+      xanchor: 'left', yanchor: 'top', font: { size: 9, color: socColor() } }],
   }
 }
 
@@ -205,18 +207,18 @@ export default defineComponent({
         yaxis2: {
           overlaying: 'y', side: 'right', range: [0, 100], fixedrange: true,
           showgrid: false, ticksuffix: ' %', tickvals: [0, 50, 100],
-          tickfont: { color: SOC_COLOR },
+          tickfont: { color: socColor() },
         },
       } : plot.value.hasValue ? {
         margin: { t: 4, r: 44, b: 36, l: 50 },
         yaxis2: {
           overlaying: 'y', side: 'right', fixedrange: true, showgrid: false,
-          ticksuffix: ' ' + (props.device.unit ?? ''), nticks: 4, tickfont: { color: SOC_COLOR },
+          ticksuffix: ' ' + (props.device.unit ?? ''), nticks: 4, tickfont: { color: socColor() },
         },
         // The band the value is kept in.
         shapes: [props.device.bottom_threshold, props.device.top_threshold].filter(y => y != null).map(y => ({
           type: 'line', xref: 'paper', x0: 0, x1: 1, yref: 'y2', y0: y, y1: y,
-          line: { color: SOC_COLOR, width: 1, dash: 'dot' },
+          line: { color: socColor(), width: 1, dash: 'dot' },
         })),
       } : {}),
     }))

@@ -7,6 +7,7 @@ import { carTargetTraces, COMBINED, LAYERS, laneSeries, lineStyle, price, series
 const COLORS = {
   solar: '#b86e00', battery: '#2a78d6', import: '#e34948', export: '#e87ba4', home: '#6250d6',
   car: '#1baf7a', heating: '#eb6834', importAlt: '#a3302f', saving: '#008300', neutral: '#8b93a7',
+  soc: '#3d4a63', appliance: '#6250d6', gridImport: '#e34948', gridExport: '#e87ba4',
 }
 const ctx = (category: string): SeriesContext => ({ category, colors: COLORS })
 
@@ -244,7 +245,7 @@ describe('chips', () => {
     const { traces, layout } = buildTimeline(tv, seriesFor('consumer'), {}, ctx('consumer'))
     const plan_ = traces.find(t => t.name === 'Expected (not controlled)')!
     expect(plan_.y).toEqual([0.5, 0.6, 0.6])
-    expect(plan_.line.color).toBe('rgba(42,120,214,0.5)')
+    expect(plan_.line.color).toBe('rgba(98,80,214,0.5)')   // an appliance's colour
     expect(plan_.hovertemplate).toContain('Expected (not controlled)')
     const ahead = traces.find(t => t.name === 'Expected outlook (not controlled)')!
     expect(ahead.y).toEqual([0.7])

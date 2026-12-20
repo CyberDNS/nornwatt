@@ -5,7 +5,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { fetchGroupTimeline, fetchHouseTimeline, fetchTimeline } from '../api.js'
 import { planVersion } from '../composables/useStatus.js'
 import { useTimelineView } from '../composables/useTimelineView'
-import { colorway, series } from '../lib/chartTheme'
+import { chartColors, colours, groupOfCategory } from '../lib/colors'
 import { deviceLink } from '../lib/deviceLinks'
 import { buildLanes, isShown, laneChips, MAX_LANES, visibleLanes } from '../lib/timeline/build'
 import { expectedAsPlan } from '../lib/timeline/series'
@@ -109,7 +109,8 @@ const phone = ref(typeof window !== 'undefined' && window.matchMedia('(max-width
 const allLanes = computed<{ device: Lane[], combined: Lane | null, price: Price | null }>(() => {
   const d = data.value
   if (!d) return { device: [], combined: null, price: null }
-  const colors = series() as unknown as Record<string, string>
+  const colors = chartColors()
+  const tone = (dev: Device) => colours().device(dev.device_id, groupOfCategory(dev.category))
   if (houseMode.value) {
     const t = d.devices[0]
     if (!t || t.device_id !== null) return { device: [], combined: null, price: null }
@@ -129,15 +130,14 @@ const allLanes = computed<{ device: Lane[], combined: Lane | null, price: Price 
     if (!t || t.device_id !== dev.device_id) return { device: [], combined: null, price: null }
     return {
       device: [{ key: dev.device_id, title: null, data: t, descriptors: laneSeries(dev.category),
-        ctx: { category: dev.category ?? null, colors } }],
+        ctx: { category: dev.category ?? null, colors, color: tone(dev) } }],
       combined: null,
       price: { data: t, descriptor: price, under: [priceRange] },
     }
   }
-  // Each device keeps one colour, in the Combined lane and in its own.
-  const palette = colorway()
-  const parts: Part[] = props.devices.map((dev, i) => ({
-    id: dev.device_id, label: dev.label ?? dev.device_id, color: palette[i % palette.length] }))
+  // Each device has its one colour (lib/colors), in the Combined lane and in its own.
+  const parts: Part[] = props.devices.map(dev => ({
+    id: dev.device_id, label: dev.label ?? dev.device_id, color: tone(dev) }))
   const device: Lane[] = props.devices.flatMap((dev, i) => {
     const t = byId.get(dev.device_id)
     return t
@@ -150,6 +150,8 @@ const allLanes = computed<{ device: Lane[], combined: Lane | null, price: Price 
     ctx: { category: kind.value, colors, parts } }
   return { device, combined, price: { data: d.group, descriptor: price, under: [priceRange] } }
 })
+/** Each device's colour as drawn ("id=#rrggbb,…"), for tests. */
+const deviceColours = computed(() => allLanes.value.device.filter(l => l.ctx.color).map(l => `${l.key}=${l.ctx.color}`).join(','))
 /** The lanes with their layers (for the chips); a lane none of whose series
  *  is on is left out of the chart (the Plan page's solar and grid). */
 const chipLanes = computed<Lane[]>(() => {
@@ -163,7 +165,7 @@ const hidden = computed(() => allLanes.value.device.length - (lanes.value.length
 
 const chart = computed(() => {
   if (!lanes.value.length) return null
-  const built = buildLanes(lanes.value, allLanes.value.price, on.value, series() as unknown as Record<string, string>,
+  const built = buildLanes(lanes.value, allLanes.value.price, on.value, chartColors(),
     houseMode.value && phone.value ? { stripPx: 50 } : {})
   const d = lanes.value[0].data
   // The plan in focus: from a few hours back to the end of the outlook
@@ -221,6 +223,7 @@ const stepHint = computed(() => {
   <div
     class="full panel device-timeline" :data-testid="planMode ? 'plan-timeline' : houseMode ? 'house-timeline' : 'device-timeline'" :data-view="shownView"
     :data-lanes="lanes.map(l => l.key).join(',')" :data-price="hasPrice ? 'shown' : 'hidden'"
+    :data-colours="deviceColours"
   >
     <div class="panel-head">
       <slot name="title"><h3>Timeline</h3></slot>

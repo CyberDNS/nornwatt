@@ -40,6 +40,7 @@ from typing import Any
 
 import yaml
 
+from ..core.appearance import colour_errors, group_colours
 from ..core.config import (
     AppConfig,
     BackendsConfig,
@@ -200,6 +201,7 @@ class YamlConfigLoader:
             logging=raw.get("logging") or {},
             energy_dashboard=raw.get("energy_dashboard") or {},
             alerts=raw.get("alerts") or {},
+            appearance=group_colours(raw.get("appearance")),
             default_tariff_id=resolution.site_import_tariff,
             feed_in_tariff_id=resolution.feed_in_tariff,
         )
@@ -277,7 +279,20 @@ def fallback_config(text: str) -> AppConfig:
         logging=section("logging") or {},
         # Kept, so "configuration needed" itself reaches Home Assistant.
         alerts=section("alerts") or {},
+        appearance=group_colours(section("appearance")),
     )
+
+
+def colour_problems(text: str) -> list[str]:
+    """The unknown colour names in config file *text* (``core/appearance``).
+
+    Loading ignores them (the colour falls back to its default); saving and
+    validating report them.  A file that does not parse has none here."""
+    try:
+        raw = yaml.load(text or "", Loader=_make_loader(None, []))
+    except yaml.YAMLError:
+        return []
+    return colour_errors(raw if isinstance(raw, dict) else None)
 
 
 #: Device plugin types that were renamed: old → new.

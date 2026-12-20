@@ -31,8 +31,9 @@ export function powerColor(ctx: SeriesContext): string {
     case 'pv': return ctx.colors.solar
     case 'charger': case 'vehicle': return ctx.colors.car
     case 'thermal_load': return ctx.colors.heating
-    case 'meter': return ctx.colors.import
-    default: return ctx.colors.battery
+    case 'meter': case 'sensor': return ctx.colors.gridImport
+    case 'battery': return ctx.colors.battery
+    default: return ctx.colors.appliance ?? ctx.colors.home
   }
 }
 
@@ -249,7 +250,7 @@ export const soc: SeriesDescriptor = {
   axis: 'pct',
   defaultOn: () => true,
   available: d => !isLong(d) && has(d, 'soc_pct'),
-  build: (d, ctx) => socTraces(d, 'soc_pct', ctx.colors.home, 'State of charge'),
+  build: (d, ctx) => socTraces(d, 'soc_pct', ctx.colors.soc, 'State of charge'),
 }
 
 // ── a charger or a car: the car's charge level and the targets of its charge plan ──
@@ -274,7 +275,7 @@ export function carTargetTraces(d: TimelineData, ctx: SeriesContext): Trace[] {
   const label = (t: { soc_pct: number, source: string }) => (TARGET_SOURCE[t.source] ?? 'Target')
     + (above && limit != null && t.soc_pct > limit + 0.05 ? ` · above the ${limit.toFixed(0)} % limit: topped off just before` : '')
   const hover = '%{x|%a %d.%m. %H:%M}  %{y:.0f} %<extra>%{customdata}</extra>'
-  const color = ctx.colors.car
+  const color = ctx.color ?? ctx.colors.car
   if (above && limit != null) {
     out.push({ name: 'Charge limit', mode: 'lines', x: [plotTime(d.start), plotTime(d.end)], y: [limit, limit],
       line: { color: withAlpha(ctx.colors.neutral, 0.7), width: 1, dash: 'dot' },
@@ -302,7 +303,7 @@ export function expectedArrivalTraces(d: TimelineData, ctx: SeriesContext): Trac
   const how = e.probability != null ? `${Math.round(e.probability * 100)} % likely` : 'assumed'
   return [{ name: 'Expected plugged in', mode: 'markers', x: [plotTime(e.from)], y: [e.soc_pct],
     customdata: [`Expected plugged in · ${how}`],
-    marker: { symbol: 'circle-open', size: 11, color: ctx.colors.car, line: { width: 2, color: ctx.colors.car } },
+    marker: { symbol: 'circle-open', size: 11, color: ctx.color ?? ctx.colors.car, line: { width: 2, color: ctx.color ?? ctx.colors.car } },
     hovertemplate: '%{x|%a %H:%M}  %{y:.0f} %<extra>%{customdata}</extra>' }]
 }
 
@@ -313,7 +314,7 @@ export const carSoc: SeriesDescriptor = {
   defaultOn: () => true,
   available: d => !isLong(d) && has(d, 'car_soc_pct'),
   build(d, ctx) {
-    return [...socTraces(d, 'car_soc_pct', ctx.colors.home, 'Car charge level'), ...carTargetTraces(d, ctx),
+    return [...socTraces(d, 'car_soc_pct', ctx.colors.soc, 'Car charge level'), ...carTargetTraces(d, ctx),
       ...expectedArrivalTraces(d, ctx)]
   },
 }
@@ -328,7 +329,7 @@ export const temperature: SeriesDescriptor = {
   build(d, ctx) {
     const unit = d.band?.unit ?? ''
     const name = unit === '°C' ? 'Temperature' : 'Value'
-    const color = ctx.colors.home
+    const color = ctx.colors.soc
     const out: Trace[] = []
     const measured = points(d, 'past', 'value')
     if (measured.length) {
@@ -353,7 +354,7 @@ export const pvForecast: SeriesDescriptor = {
   defaultOn: () => true,
   available: d => !isLong(d) && has(d, 'pv_forecast_kw'),
   build(d, ctx) {
-    const color = ctx.colors.solar
+    const color = ctx.color ?? ctx.colors.solar
     const out: Trace[] = []
     const past = seg(d, 'past')
     if (past && past.rows.some(r => r.pv_forecast_kw != null)) {
@@ -575,7 +576,7 @@ export const combinedPower: SeriesDescriptor = {
 /** The batteries together: what they store of what they can hold. */
 export const combinedSoc: SeriesDescriptor = {
   ...soc,
-  build: (d, ctx) => socTraces(d, 'soc_pct', ctx.colors.home, 'State of charge'),
+  build: (d, ctx) => socTraces(d, 'soc_pct', ctx.colors.soc, 'State of charge'),
 }
 
 /** The series of the Combined lane of a group. */
@@ -644,8 +645,8 @@ export const housePart = {
     value: (r, long) => { const v = long ? num(r.charge_kwh) : pos(num(r.battery_kw)); return v == null ? null : f * v } }),
   discharge: (c: Record<string, string>, f = 1): HousePart => ({ key: 'discharge', label: 'Battery discharging', color: c.battery,
     value: (r, long) => { const v = long ? num(r.discharge_kwh) : neg(num(r.battery_kw)); return v == null ? null : f * Math.abs(v) } }),
-  imported: (c: Record<string, string>, f = 1): HousePart => ({ key: 'import', label: 'From the grid', color: c.import, value: col('import_kw', 'import_kwh', f) }),
-  exported: (c: Record<string, string>, f = 1): HousePart => ({ key: 'export', label: 'To the grid', color: c.export, value: col('export_kw', 'export_kwh', f) }),
+  imported: (c: Record<string, string>, f = 1): HousePart => ({ key: 'import', label: 'From the grid', color: c.gridImport, value: col('import_kw', 'import_kwh', f) }),
+  exported: (c: Record<string, string>, f = 1): HousePart => ({ key: 'export', label: 'To the grid', color: c.gridExport, value: col('export_kw', 'export_kwh', f) }),
 }
 
 /** Whether a part has a value other than zero somewhere. */
@@ -729,7 +730,7 @@ export const houseSolarLine: SeriesDescriptor = {
 export const houseSoc: SeriesDescriptor = {
   key: 'soc', label: 'State of charge', axis: 'pct', always: true, defaultOn: () => true,
   available: d => !isLong(d) && has(d, 'soc_pct'),
-  build: (d, ctx) => socTraces(d, 'soc_pct', ctx.colors.home, 'State of charge'),
+  build: (d, ctx) => socTraces(d, 'soc_pct', ctx.colors.soc, 'State of charge'),
 }
 
 /** The grid: import up, export down, as lines over the lane; off at first. */

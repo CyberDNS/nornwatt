@@ -7,10 +7,12 @@ import { chosenProfile } from '../lib/savingsProfile'
 import { chooseRange, savingsRange, SAVINGS_RANGES } from '../lib/savingsRange'
 import type { Range } from '../lib/savingsRange'
 import { isDark } from '../composables/useTheme'
-import { colorway, series, withAlpha } from '../lib/chartTheme'
+import { series, withAlpha } from '../lib/chartTheme'
+import { colours } from '../lib/colors'
+import type { GroupKey } from '../lib/colors'
 import { fmtEur } from '../lib/format'
 import { plotTime } from '../lib/plotTime'
-import { changeBars, eurTickFormat, hourlyFor, laneColour, LANES, laneTitle, nowLabel, openWords, signed, splitAtZero } from '../lib/savings'
+import { changeBars, eurTickFormat, hourlyFor, LANES, laneTitle, nowLabel, openWords, signed, splitAtZero } from '../lib/savings'
 import { laneLayout } from '../lib/timeline/build'
 import InfoHint from './InfoHint.vue'
 import PlotlyChart from './PlotlyChart.js'
@@ -156,15 +158,15 @@ const nowSide = computed(() => {
   return (ms(d.t.at(-1)!) - ms(d.start)) / wholeSpan.value > 0.6 ? 'left' : 'right'
 })
 
-const KIND_COLOUR = (c: ReturnType<typeof series>): Record<LaneKind, string> =>
-  ({ batteries: c.battery, car: c.car, device: c.heating })
-/** A lane's series with the colour and the name each is drawn with. */
+/** The group of a lane's kind: its devices without a colour of their own take its colour. */
+const KIND_GROUP: Record<LaneKind, GroupKey> = { batteries: 'battery', car: 'car', device: 'heating' }
+/** A lane's series with the colour and the name each is drawn with: the
+ *  device's own colour (lib/colors), the batteries together their group's. */
 function drawn(lane: Lane) {
-  const own = KIND_COLOUR(series())[lane.kind]
-  const palette = colorway()
-  return lane.series.map((s, j) => ({
+  const r = colours()
+  return lane.series.map(s => ({
     s,
-    colour: laneColour(lane.kind, j, own, palette),
+    colour: r.device(s.id, KIND_GROUP[lane.kind]),
     label: lane.series.length > 1 || lane.kind !== 'batteries' ? s.label : 'Batteries',
   }))
 }
@@ -356,7 +358,7 @@ const titles = computed(() => {
         <span class="lane-title-text">{{ t.title }}</span>
         <InfoHint v-if="t.info" :label="`About ${t.title}`">{{ t.info }}</InfoHint>
         <span v-if="t.legend.length" class="lane-legend" data-testid="savings-car-legend">
-          <span v-for="car in t.legend" :key="car.id" class="lane-legend-item">
+          <span v-for="car in t.legend" :key="car.id" class="lane-legend-item" :data-id="car.id" :data-colour="car.colour">
             <span class="lane-legend-swatch" :style="{ background: car.colour }" />{{ car.label }}
           </span>
         </span>

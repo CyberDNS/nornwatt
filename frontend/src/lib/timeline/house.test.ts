@@ -6,6 +6,7 @@ import { houseLanes, housePrice, planLanes, priceEstimateNote, priceNote, priceR
 const COLORS = {
   solar: '#b86e00', battery: '#2a78d6', import: '#e34948', export: '#e87ba4', home: '#6250d6',
   car: '#1baf7a', heating: '#eb6834', importAlt: '#a3302f', saving: '#008300', neutral: '#8b93a7',
+  soc: '#3d4a63', appliance: '#6250d6', gridImport: '#e34948', gridExport: '#e87ba4',
 }
 
 function house(rows: Partial<Row>[], extra: Partial<TimelineData> = {}): TimelineData {

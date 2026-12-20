@@ -66,9 +66,11 @@ export function flowBars(nodes: FlowNode[], flows: Flow[]): { from: BarPart[], t
   return { from, to: parts('sink', f => f.target), total: from.reduce((a, p) => a + p.kwh, 0) }
 }
 
-/** The colour of a node (series() of lib/chartTheme). */
+/** The colour of a node: its group's (chartColors() of lib/colors); the
+ *  grid on a second tariff in its own colour of meaning. */
 export function nodeColor(id: string, c: Record<string, string>, gridIndex = 0): string {
-  if (id.startsWith('grid:')) return gridIndex > 0 ? c.importAlt : c.import
+  if (id.startsWith('grid:')) return gridIndex > 0 ? c.importAlt : c.gridImport
   if (id === BATTERY_OUT || id === BATTERY_IN || id === 'battery') return c.battery
-  return ({ solar: c.solar, household: c.home, heating_cooling: c.heating, mobility: c.car, export: c.export } as Record<string, string>)[id] ?? c.neutral
+  return ({ solar: c.solar, household: c.home, heating_cooling: c.heating, mobility: c.car, appliance: c.appliance,
+    export: c.gridExport } as Record<string, string>)[id] ?? c.neutral
 }

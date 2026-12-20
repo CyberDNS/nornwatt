@@ -2,6 +2,7 @@
 import type { AccuracyData, Metric } from '../lib/forecastAccuracy'
 import { computed } from 'vue'
 import { series } from '../lib/chartTheme'
+import { colours } from '../lib/colors'
 import {
   accuracyTraces, dailyTraces, deviationText, rangeText, UNIT,
 } from '../lib/forecastAccuracy'
@@ -40,7 +41,8 @@ const TEXT: Record<Metric, { title: string; about: string }> = {
 const text = computed(() => TEXT[props.metric])
 const colors = () => {
   const c = series()
-  return { price: c.import, solar: c.solar, load: c.home }
+  const r = colours()
+  return { price: c.import, solar: r.group('solar'), load: r.group('home') }
 }
 const byDay = computed(() => props.metric !== 'price')
 const traces = computed(() => byDay.value
