@@ -37,6 +37,13 @@ function fitColours() {
 }
 
 const WEEKDAY_NAMES = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
+// core/day_types: the fixed set, in its order, and how each is shown.
+const DAY_TYPE_NAMES = {
+  working_away: 'Working day', home_office: 'Home office', day_off: 'Day off',
+  public_holiday: 'Public holiday', away: 'Away', journey: 'Journey',
+}
+const NO_TRIP_WITHOUT_DAYS = new Set(['public_holiday', 'day_off'])
+const NOT_LEARNED = new Set(['away', 'journey'])
 const QUANTILE_TEXT = { 50: 'a typical day (P50)', 80: 'a busier day (P80)', 95: 'almost every day (P95)' }
 
 const RANGES = [
@@ -435,6 +442,34 @@ export default defineComponent({
       return [1, 2, 3, 4, 5, 6, 7].map(d => ({ name: WEEKDAY_NAMES[d - 1], ...(w[d] ?? w[String(d)] ?? {}) }))
     })
     const share = v => (v == null ? '—' : `${Math.round(v * 100)} %`)
+    // Per day type: all its days, then each weekday with enough days of it;
+    // a type with too few days says what the plan uses instead.
+    const dayTypeRows = computed(() => {
+      const m = model.value ?? {}
+      const counts = {}
+      for (const d of item.value?.days ?? []) if (d.day_type) counts[d.day_type] = (counts[d.day_type] ?? 0) + 1
+      const out = []
+      for (const [type, name] of Object.entries(DAY_TYPE_NAMES)) {
+        const alone = m.types?.[type]
+        const byWd = m.by_type?.[type] ?? {}
+        if (!counts[type] && !alone) continue
+        if (NOT_LEARNED.has(type)) {
+          out.push({ key: type, type: name, weekday: 'All days', days: counts[type], note: 'not learned from (no normal day)' })
+          continue
+        }
+        if (!alone) {
+          out.push({ key: type, type: name, weekday: 'All days', days: counts[type],
+            note: NO_TRIP_WITHOUT_DAYS.has(type) ? 'too few days: no trip expected' : 'too few days: the weekday model' })
+          continue
+        }
+        out.push({ ...alone, key: type, type: name, weekday: 'All days' })
+        for (const wd of [1, 2, 3, 4, 5, 6, 7]) {
+          const h = byWd[wd] ?? byWd[String(wd)]
+          if (h) out.push({ ...h, key: `${type}-${wd}`, type: '', weekday: WEEKDAY_NAMES[wd - 1] })
+        }
+      }
+      return out
+    })
     const quantileText = computed(() => QUANTILE_TEXT[item.value?.settings?.need_quantile] ?? QUANTILE_TEXT[80])
     const habitDays = computed(() => (item.value?.days ?? []).filter(d => d.kwh != null))
     const habitTraces = computed(() => {
@@ -510,7 +545,7 @@ export default defineComponent({
     return {
       item, model, cycle, cycleModel, cycleSince, cycleTimes, forecastLayout, isTemp, isThermal, isEfficiency, isPv, isHabits, isPowerCurve, isOnPower, onPower, onPowerTraces, onPowerLayout, showForecast, showLearned, error, busy, refit,
       curveDirections, curveName, curveTraces, curveLayout, curveValue, curveSub, curveWhere,
-      habitRows, habitTraces, habitLayout, share, quantileText,
+      habitRows, dayTypeRows, habitTraces, habitLayout, share, quantileText,
       pvForecastTraces, azimuthText, shadedBins,
       pct, bal, measured, lossText, windowsNewestFirst, socTraces, socLayout,
       tUnit, rate, thermalModes, modeName, thermalForm, relax, thermalTraces, thermalLayout,
@@ -842,6 +877,36 @@ export default defineComponent({
           Energy the car's battery used per day. * Too few days of its own yet: learned from all
           weekdays (Monday to Friday) or the weekend. Leaves and back are the typical (median) times, shown
           when the car leaves on most of those days.
+        </div>
+      </div>
+
+      <div v-if="dayTypeRows.length" class="subpanel">
+        <h3>By day type</h3>
+        <div class="table-scroll"><table data-testid="habits-day-types">
+          <thead><tr>
+            <th>Day type</th><th>Weekday</th><th>Days</th><th>Typical</th><th>Busier (P80)</th>
+            <th>Leaves</th><th>Back</th>
+          </tr></thead>
+          <tbody>
+            <tr v-for="r in dayTypeRows" :key="r.key">
+              <td>{{ r.type }}</td>
+              <td>{{ r.weekday }}</td>
+              <td>{{ r.days ?? '—' }}</td>
+              <template v-if="r.note"><td colspan="4" style="color:var(--muted-foreground)">{{ r.note }}</td></template>
+              <template v-else>
+                <td>{{ fmt(r.p50_kwh) }} kWh</td>
+                <td>{{ fmt(r.p80_kwh) }} kWh</td>
+                <td>{{ r.departure ?? '—' }}</td>
+                <td>{{ r.arrival ?? '—' }}</td>
+              </template>
+            </tr>
+          </tbody>
+        </table></div>
+        <div class="footnote">
+          Learned from the days of each type (Calendar). A day uses its type on its weekday when that
+          has at least three days, else its type over all weekdays, else the weekday model above;
+          a public holiday or day off without learned days has no trip. Days away or on a journey are
+          not learned from.
         </div>
       </div>
 

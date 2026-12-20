@@ -39,6 +39,8 @@ export default defineComponent({
     startCollapsed: { type: Boolean, default: false },
     // Route of the car's own page; makes the name a link.
     to: { type: String, default: null },
+    // The targets per day type as rows under the weekly plan (false: the
+    // page shows them elsewhere).
   },
   emits: ['refresh'],
 
@@ -57,6 +59,11 @@ export default defineComponent({
     const weeklyDirty = ref(false)
 
     const forceActive = computed(() => props.ev.force_charge != null)
+    // The car has day types (people or calendar entries): its targets per day type apply.
+    const dayTypeTitle = (d) => d.day_type
+      ? `${d.day_type.label} (${({ manual: 'entered by hand', holiday: 'public holiday',
+          default: 'working weekday', household: 'household', people: 'from its people' })[d.day_type.source] ?? d.day_type.source}${d.day_type.detail ? ': ' + d.day_type.detail : ''})`
+      : null
 
     // An away car's next target (the first day ahead with one).
     const nextTarget = computed(() => (props.ev.next_days ?? []).find(
@@ -166,6 +173,7 @@ export default defineComponent({
     const onEnable  = () => withBusy(() => enableChargepoint(props.ev.vehicle_id))
 
     return {
+      dayTypeTitle,
       busy, errMsg, socColor, socTitle, nextTarget, expected, journeyTitle, open, fmt, fmtDeadline, dayLabel, WEEKDAYS,
       editDay, editDaySoc, editDayTime, openDayEditor, onSkipDay, onSaveDay, onRevertDay,
       weeklyOpen, weeklyRows, weeklyDirty, toggleWeekly, onSaveWeekly,
@@ -248,7 +256,7 @@ export default defineComponent({
         :class="['ev-day-chip', 'src-' + day.source,
                  { 'is-passed': day.passed, 'is-editing': editDay?.date === day.date,
                    'is-weekend': day.weekday >= 6, 'is-today': i === 0 }]"
-        :disabled="busy"
+        :disabled="busy" :title="dayTypeTitle(day)"
         @click="openDayEditor(day)">
         <span class="ev-day-name">{{ dayLabel(day.date) }}</span>
         <template v-if="day.source === 'skip'">
@@ -263,6 +271,8 @@ export default defineComponent({
           <span class="ev-day-soc ev-day-none">—</span>
           <span class="ev-day-time">&nbsp;</span>
         </template>
+        <span v-if="day.day_type" :class="['ev-day-type', 'dt-' + day.day_type.type]"
+          data-testid="ev-day-type">{{ day.day_type.label }}</span>
         <span v-if="day.source === 'override' || day.source === 'skip'" class="ev-day-dot"
           title="Modified for this day"></span>
       </button>

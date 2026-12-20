@@ -3,10 +3,11 @@
 // and ranges such as mon-fri (also over the week end, e.g. fri-mon).
 export const DAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']
 
-// Value from the config → set of day indexes (0 = mon).  Unset = every day;
-// null when it holds something that is not a day.
-export function parseDays(value) {
-  if (value == null) return new Set(DAYS.keys())
+// Value from the config → set of day indexes (0 = mon).  Unset = every day
+// (or *unset*, the days an unset value stands for); null when it holds
+// something that is not a day.
+export function parseDays(value, unset = null) {
+  if (value == null || (unset && Array.isArray(value) && !value.length)) return new Set(unset ?? DAYS.keys())
   const items = typeof value === 'string' ? [value] : value
   if (!Array.isArray(items)) return null
   const out = new Set()
@@ -21,9 +22,10 @@ export function parseDays(value) {
 }
 
 // Set of day indexes → the shortest list of names and ranges (undefined =
-// every day, the default).  Runs of three or more days become a range.
-export function formatDays(set) {
-  if (set.size === 7) return undefined
+// the default: every day, or the days of *unset*).  Runs of three or more
+// days become a range.
+export function formatDays(set, unset = null) {
+  if (unset ? (set.size === unset.length && unset.every(i => set.has(i))) : set.size === 7) return undefined
   const out = []
   let i = 0
   while (i < 7) {

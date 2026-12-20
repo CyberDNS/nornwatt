@@ -124,6 +124,11 @@ class AppConfig:
     """Where alerts go and when they are raised (``core/health.py``,
     ``server/alert_channels.py``)."""
     appearance: dict[str, str] = field(default_factory=dict)
+    household: dict[str, Any] = field(default_factory=dict)
+    """The people of the household (``core/day_types.parse_people``)."""
+    habit_excludes: dict[str, list[Any]] = field(default_factory=dict)
+    """Car id → the excluded periods of an older version's habits learning,
+    still in the file (``config/yaml.pop_habit_excludes``)."""
     """The configured colour of each group (swatch names, ``core/appearance``);
     unknown names are left out."""
     """Import of the Home Assistant Energy dashboard's consumers

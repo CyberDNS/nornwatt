@@ -1,7 +1,7 @@
 // The categories of the Settings area.  `sections` are config.yaml sections
 // shown as forms; `panel` picks a dedicated editor.
 import type { Component } from 'vue'
-import { ArchiveRestore, BellRing, Cable, CloudSun, Cpu, FileCode, KeyRound, Palette, PiggyBank, PlugZap, ReceiptEuro, SwatchBook } from '@lucide/vue'
+import { ArchiveRestore, BellRing, Cable, CloudSun, Cpu, FileCode, KeyRound, Palette, PiggyBank, PlugZap, ReceiptEuro, SwatchBook, Users } from '@lucide/vue'
 
 export interface SettingsPage {
   id: string
@@ -23,6 +23,9 @@ export const SETTINGS_PAGES: SettingsPage[] = [
     description: 'What electricity costs to import and what export pays' },
   { id: 'forecasts', title: 'Forecasts', icon: CloudSun, tone: 'bg-sky-600', panel: 'collection',
     description: 'Where PV production and consumption forecasts come from' },
+  { id: 'people', title: 'People', icon: Users, tone: 'bg-indigo-600', panel: 'sections',
+    sections: ['household'],
+    description: 'Who lives here: working weekdays, public holidays and cars of each person' },
   { id: 'connections', title: 'Connections', icon: Cable, tone: 'bg-violet-600', panel: 'sections',
     sections: ['backends'],
     description: 'Home Assistant, MQTT and other systems the devices are reached through' },

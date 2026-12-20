@@ -19,7 +19,11 @@ Pure computation on plain Python data (no backend), in three steps:
    (mean, P50, P80, P95), the typical departure and arrival (median) and the
    share of evenings it was plugged in.  A weekday with too few days takes
    the days of its kind (Monday–Friday or the weekend).  Long trips are
-   outliers (far above the rest) and are left out, as are excluded periods.
+   outliers (far above the rest) and are left out, as are excluded periods
+   and days typed away or on a journey (``core/day_types``).  Days with a
+   day type are also learned per day type and weekday (``by_type``) and per
+   day type alone (``types``); ``habit_on`` picks the most specific one with
+   enough days, else the weekday model.
 
 4. **Plug-in** (``plug_in_probability``): the chance the car is plugged in
    in the evening, a logistic model on the SoC it came home with, around
@@ -39,10 +43,12 @@ from __future__ import annotations
 
 import math
 import statistics
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, time, timedelta, tzinfo
-from typing import Any
+from typing import Any, ClassVar
+
+from .day_types import DAY_OFF, NOT_LEARNED, PUBLIC_HOLIDAY
 
 #: A change of the SoC smaller than this (percentage points) against the
 #: last counted value is noise (integer readings flipping, hourly means).
@@ -53,6 +59,12 @@ MIN_HOURS_PER_DAY = 20
 #: A weekday needs this many days to stand on its own; with fewer it takes
 #: all days of its kind.
 MIN_DAYS_PER_WEEKDAY = 3
+#: A day type needs this many days on a weekday to be learned for that
+#: weekday, and this many days in all to be learned on its own.
+MIN_DAYS_PER_DAY_TYPE = MIN_DAYS_PER_WEEKDAY
+#: Day types on which a car without learned days of that type is not
+#: expected to drive (no fall back to its weekday, which is a commute).
+NO_TRIP_WITHOUT_DAYS = frozenset({PUBLIC_HOLIDAY, DAY_OFF})
 DROVE_MIN_KWH = 1.0
 """A day the car used at least this much, it drove, whether or not it was
 seen leaving (a car whose presence is only known from its plug is seen
@@ -124,6 +136,8 @@ class DayRecord:
     plug-in model learns the chance of plugging in from."""
     outlier: bool = False
     excluded: bool = False
+    day_type: str | None = None
+    """The car's day type that day (``core/day_types``), set before each fit."""
 
     @property
     def weekday(self) -> int:
@@ -340,6 +354,9 @@ class WeekdayHabit:
     """Days its departure, arrival and plug-in were observed on."""
     plugged_days: int = 0
     """Of those, the evenings it was plugged in."""
+    day_type: str | None = None
+    """The day type it is learned for; None for the weekday model.  With a
+    day type, ``weekday`` 0 means all its days."""
 
     def need_kwh(self, q: int) -> float:
         return {50: self.p50_kwh, 80: self.p80_kwh, 95: self.p95_kwh}.get(q, self.p80_kwh)
@@ -371,22 +388,65 @@ class DrivingHabits:
     """Plug-in model: the mean SoC on arrival the slope is centred on."""
     plug_evenings: int = 0
     """Evenings with a SoC on arrival the plug-in model learned from."""
+    by_type: dict[str, dict[int, WeekdayHabit]] = field(default_factory=dict)
+    """Per day type, per ISO weekday with enough days of that type."""
+    types: dict[str, WeekdayHabit] = field(default_factory=dict)
+    """Per day type with enough days, over all its weekdays."""
+
+    #: The car's day type of a date (``core/day_types``), set at run time by
+    #: whoever plans with the habits; None: the weekday model only.  Not a
+    #: field: it is never stored.
+    day_type_of: ClassVar[Callable[[date], Any] | None] = None
+
+    def resolve(self, day: date, day_type: str | None = None) -> tuple[WeekdayHabit | None, str]:
+        """The habit of *day*, and which one it is: ``type_weekday`` (its day
+        type on its weekday), ``type`` (its day type alone), ``weekday`` (the
+        weekday model) or ``none`` (a day type without learned days on which
+        the car is not expected to drive).
+
+        *day_type*: the day's type; None asks ``day_type_of``.
+        """
+        if day_type is None and self.day_type_of is not None:
+            found = self.day_type_of(day)
+            day_type = getattr(found, "type", found)
+        if day_type:
+            own = self.by_type.get(day_type, {}).get(day.isoweekday())
+            if own is not None:
+                return own, "type_weekday"
+            alone = self.types.get(day_type)
+            if alone is not None:
+                return alone, "type"
+            if day_type in NO_TRIP_WITHOUT_DAYS:
+                return None, "none"
+        return self.weekdays.get(day.isoweekday()), "weekday"
+
+    def habit_on(self, day: date, day_type: str | None = None) -> WeekdayHabit | None:
+        """The habit of *day* (``resolve``)."""
+        return self.resolve(day, day_type)[0]
 
     def need_kwh(self, day: date, q: int = 80) -> float:
         """Expected battery energy the car uses on *day* (the *q*-th percentile)."""
-        habit = self.weekdays.get(day.isoweekday())
+        habit = self.habit_on(day)
         return habit.need_kwh(q) if habit is not None else 0.0
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
         d["weekdays"] = {str(k): asdict(v) for k, v in self.weekdays.items()}
+        d["by_type"] = {t: {str(k): asdict(v) for k, v in wds.items()} for t, wds in self.by_type.items()}
+        d["types"] = {t: asdict(v) for t, v in self.types.items()}
         return d
 
     @classmethod
     def from_dict(cls, d: Mapping[str, Any]) -> DrivingHabits:
-        weekdays = {int(k): WeekdayHabit(**v) for k, v in (d.get("weekdays") or {}).items()}
-        rest = {k: v for k, v in d.items() if k in cls.__dataclass_fields__ and k != "weekdays"}
-        return cls(weekdays=weekdays, **rest)
+        def habit(v: Mapping[str, Any]) -> WeekdayHabit:
+            return WeekdayHabit(**{k: x for k, x in v.items() if k in WeekdayHabit.__dataclass_fields__})
+        weekdays = {int(k): habit(v) for k, v in (d.get("weekdays") or {}).items()}
+        by_type = {t: {int(k): habit(v) for k, v in (wds or {}).items()}
+                   for t, wds in (d.get("by_type") or {}).items()}
+        types = {t: habit(v) for t, v in (d.get("types") or {}).items()}
+        rest = {k: v for k, v in d.items() if k in cls.__dataclass_fields__
+                and k not in ("weekdays", "by_type", "types")}
+        return cls(weekdays=weekdays, by_type=by_type, types=types, **rest)
 
 
 @dataclass
@@ -413,7 +473,8 @@ def mark_days(records: dict[date, DayRecord], tz: tzinfo, fit: HabitsFit) -> flo
         if r.kwh is None and r.km is not None and kwh_per_km is not None:
             r.kwh, r.source = round(r.km * kwh_per_km, 2), "odometer"
         start = datetime.combine(r.day, time(0), tz)
-        r.excluded = _overlaps(fit.exclude, start, start + timedelta(days=1))
+        r.excluded = (_overlaps(fit.exclude, start, start + timedelta(days=1))
+                      or r.day_type in NOT_LEARNED)
         r.outlier = False
     values = [r.kwh for r in records.values() if r.kwh is not None and not r.excluded]
     if len(values) >= 7:
@@ -448,42 +509,47 @@ def fit_habits(
     weekdays: dict[int, WeekdayHabit] = {}
     for wd in WEEKDAYS:
         rows, pooled = pool(wd)
-        kwh = [r.kwh for r in rows if r.kwh is not None]
         seen = [r for r in observed if r.weekday == wd]
         if len(seen) < MIN_DAYS_PER_WEEKDAY:
             # Too few days of its own for a typical departure and arrival
             # (the plan makes a trip of them): the days of its kind.
             seen = [r for r in observed if day_kind(r.weekday) == day_kind(wd)]
-        deps = [r.departure_min for r in seen if r.departure_min is not None]
-        arrs = [r.arrival_min for r in seen if r.arrival_min is not None]
-        weekdays[wd] = WeekdayHabit(
-            weekday=wd,
-            days=len(rows),
-            pooled=pooled,
-            mean_kwh=round(statistics.fmean(kwh), 2),
-            p50_kwh=round(quantile(kwh, 50), 2),
-            p80_kwh=round(quantile(kwh, 80), 2),
-            p95_kwh=round(quantile(kwh, 95), 2),
-            # A typical departure only when it leaves on most of these days.
-            departure=_hhmm(statistics.median(deps)) if seen and len(deps) * 2 >= len(seen) else None,
-            arrival=_hhmm(statistics.median(arrs)) if seen and len(arrs) * 2 >= len(seen) else None,
-            drives_share=round(sum(
-                1 for r in seen
-                if r.departure_min is not None or (r.kwh or 0.0) >= DROVE_MIN_KWH
-            ) / len(seen), 2) if seen else None,
-            plug_in_share=round(sum(1 for r in seen if r.plugged_evening) / len(seen), 2)
-            if seen else None,
-            observed_days=len(seen),
-            plugged_days=sum(1 for r in seen if r.plugged_evening),
-        )
+        weekdays[wd] = _habit(wd, rows, seen, pooled)
 
+    # Per day type: on its weekday with enough days, and over all its days.
+    by_type: dict[str, dict[int, WeekdayHabit]] = {}
+    types: dict[str, WeekdayHabit] = {}
+    for day_type in sorted({r.day_type for r in used if r.day_type}):
+        rows_t = [r for r in used if r.day_type == day_type]
+        seen_t = [r for r in observed if r.day_type == day_type]
+        if len(rows_t) >= MIN_DAYS_PER_DAY_TYPE:
+            types[day_type] = _habit(0, rows_t, seen_t, False, day_type)
+        for wd in WEEKDAYS:
+            own = [r for r in rows_t if r.weekday == wd]
+            if len(own) < MIN_DAYS_PER_DAY_TYPE:
+                continue
+            seen = [r for r in seen_t if r.weekday == wd]
+            by_type.setdefault(day_type, {})[wd] = _habit(
+                wd, own, seen if len(seen) >= MIN_DAYS_PER_DAY_TYPE else seen_t, False, day_type)
+
+    # Leave-one-out: each day by the mean of the other days of its bucket
+    # (day type and weekday, day type, weekday, kind of day).
     errors = []
     for r in used:
-        others = [o.kwh for o in used if o is not r and o.weekday == r.weekday and o.kwh is not None]
+        if r.kwh is None:
+            continue
+        others: list[float] = []
+        if r.day_type:
+            same = [o for o in used if o is not r and o.day_type == r.day_type and o.kwh is not None]
+            others = [o.kwh for o in same if o.weekday == r.weekday]
+            if len(others) < MIN_DAYS_PER_DAY_TYPE - 1:
+                others = [o.kwh for o in same] if len(same) >= MIN_DAYS_PER_DAY_TYPE - 1 else []
+        if not others:
+            others = [o.kwh for o in used if o is not r and o.weekday == r.weekday and o.kwh is not None]
         if not others:
             others = [o.kwh for o in used if o is not r and day_kind(o.weekday) == day_kind(r.weekday)
                       and o.kwh is not None]
-        if others and r.kwh is not None:
+        if others:
             errors.append(abs(r.kwh - statistics.fmean(others)))
 
     slope, center, evenings = _fit_plug_slope(observed, weekdays)
@@ -500,6 +566,40 @@ def fit_habits(
         mae_kwh=round(statistics.fmean(errors), 2) if errors else None,
         confident=len(used) >= fit.min_days,
         odometer_days=sum(1 for r in used if r.source == "odometer"),
+        by_type=by_type,
+        types=types,
+    )
+
+
+def _habit(
+    weekday: int, rows: Sequence[DayRecord], seen: Sequence[DayRecord], pooled: bool,
+    day_type: str | None = None,
+) -> WeekdayHabit:
+    """One habit from the days of daily use (*rows*) and the days whose
+    presence was observed (*seen*)."""
+    kwh = [r.kwh for r in rows if r.kwh is not None]
+    deps = [r.departure_min for r in seen if r.departure_min is not None]
+    arrs = [r.arrival_min for r in seen if r.arrival_min is not None]
+    return WeekdayHabit(
+        weekday=weekday,
+        days=len(rows),
+        pooled=pooled,
+        mean_kwh=round(statistics.fmean(kwh), 2),
+        p50_kwh=round(quantile(kwh, 50), 2),
+        p80_kwh=round(quantile(kwh, 80), 2),
+        p95_kwh=round(quantile(kwh, 95), 2),
+        # A typical departure only when it leaves on most of these days.
+        departure=_hhmm(statistics.median(deps)) if seen and len(deps) * 2 >= len(seen) else None,
+        arrival=_hhmm(statistics.median(arrs)) if seen and len(arrs) * 2 >= len(seen) else None,
+        drives_share=round(sum(
+            1 for r in seen
+            if r.departure_min is not None or (r.kwh or 0.0) >= DROVE_MIN_KWH
+        ) / len(seen), 2) if seen else None,
+        plug_in_share=round(sum(1 for r in seen if r.plugged_evening) / len(seen), 2)
+        if seen else None,
+        observed_days=len(seen),
+        plugged_days=sum(1 for r in seen if r.plugged_evening),
+        day_type=day_type,
     )
 
 
@@ -551,10 +651,14 @@ def _fit_plug_slope(
     return round(b, 4), round(center, 1), len(rows)
 
 
-def plug_in_probability(habits: DrivingHabits, weekday: int, soc_pct: float | None) -> float:
+def plug_in_probability(
+    habits: DrivingHabits, weekday: int, soc_pct: float | None, habit: WeekdayHabit | None = None,
+) -> float:
     """Chance the car is plugged in in the evening of an ISO *weekday*,
-    coming home with *soc_pct* (None: unknown, the weekday's share)."""
-    off = _logit(weekday_plug_share(habits, weekday))
+    coming home with *soc_pct* (None: unknown, the weekday's share).
+    *habit*: the day's habit (``DrivingHabits.habit_on``) whose share to
+    start from, instead of the weekday's."""
+    off = _logit(weekday_plug_share(habit) if habit is not None else weekday_plug_share(habits, weekday))
     if soc_pct is None or habits.plug_soc_center is None:
         return round(_sigmoid(off), 3)
     return round(_sigmoid(off + habits.plug_slope * (soc_pct - habits.plug_soc_center) / 10.0), 3)
@@ -602,7 +706,7 @@ def expected_arrival(
     that has passed while the car is still away moves to *now*: it is late.
     """
     local = now.astimezone(tz)
-    habit = habits.weekdays.get(local.isoweekday())
+    habit = habits.habit_on(local.date())
     arrival = _parse_hhmm(habit.arrival if habit else None)
     if habit is None or arrival is None or local.time() >= latest:
         return None
@@ -612,7 +716,7 @@ def expected_arrival(
     soc = max(0.0, soc_pct - left / capacity_kwh * 100.0) if capacity_kwh > 0 else soc_pct
     return ExpectedArrival(
         at=at.astimezone(now.tzinfo or tz), soc_pct=round(soc, 1),
-        probability=plug_in_probability(habits, local.isoweekday(), soc),
+        probability=plug_in_probability(habits, local.isoweekday(), soc, habit),
         used_kwh=round(left, 2),
     )
 
@@ -648,7 +752,7 @@ class ArrivalWalk:
 def _arrival_on(habits: DrivingHabits, day: date, tz: tzinfo) -> datetime:
     """The learned arrival of *day*, local; the start of the evening when its
     weekday has none (it rarely drives that day)."""
-    habit = habits.weekdays.get(day.isoweekday())
+    habit = habits.habit_on(day)
     arrival = _parse_hhmm(habit.arrival if habit else None) or EVENING[0]
     return datetime.combine(day, arrival, tz)
 
@@ -685,7 +789,7 @@ def likely_arrival(
     skipped: list[Evening] = []
     day = local.date()
     while True:
-        habit = habits.weekdays.get(day.isoweekday())
+        habit = habits.habit_on(day)
         p50 = habit.p50_kwh if habit is not None else 0.0
         if day == local.date() and used_today_kwh is not None:
             p50 = max(0.0, p50 - used_today_kwh)
@@ -695,7 +799,7 @@ def likely_arrival(
         if at >= until:
             return ArrivalWalk(None, tuple(skipped))
         nxt = _arrival_on(habits, day + timedelta(days=1), tz)
-        probability = plug_in_probability(habits, day.isoweekday(), soc)
+        probability = plug_in_probability(habits, day.isoweekday(), soc, habit)
         sure = any(at < d <= nxt for d in deadlines)
         evening = Evening(at=at.astimezone(out_tz), soc_pct=round(soc, 1), probability=probability,
                           likely=probability >= threshold or sure,
@@ -711,8 +815,8 @@ def next_departure(habits: DrivingHabits, after: datetime, tz: tzinfo) -> dateti
     local = after.astimezone(tz)
     for k in range(8):
         day = local.date() + timedelta(days=k)
-        dep = _parse_hhmm(habits.weekdays.get(day.isoweekday(), None).departure
-                          if day.isoweekday() in habits.weekdays else None)
+        habit = habits.habit_on(day)
+        dep = _parse_hhmm(habit.departure if habit is not None else None)
         if dep is None:
             continue
         at = datetime.combine(day, dep, tz)

@@ -66,6 +66,7 @@ import aiosqlite
 
 from ..assets.ev import EvDayOverride, EvWeeklyTarget
 from ..core.alerts import Alert, Severity
+from ..core.day_types import DayTypeTarget
 from ..core.execution_log import ExecutionSlot
 from ..core.forecast_archive import ForecastHour
 from ..core.models import EnergyPlan, Measurement
@@ -264,6 +265,34 @@ _DELETE_EV_DAY_OVERRIDE = "DELETE FROM ev_day_overrides WHERE asset_id = ? AND d
 _PURGE_EV_DAY_OVERRIDES = "DELETE FROM ev_day_overrides WHERE asset_id = ? AND date < ?"
 
 _LOAD_ALL_EV_DAY_OVERRIDES = "SELECT asset_id, date, skip, target_soc_pct, target_by FROM ev_day_overrides"
+
+# Day types entered by hand (``core/day_types``): owner is ``person:<id>``,
+# ``household`` or ``car:<id>``.  Never purged: past entries label history.
+_CREATE_DAY_TYPE_ENTRIES_TABLE = """
+CREATE TABLE IF NOT EXISTS day_type_entries (
+    owner     TEXT NOT NULL,
+    date      TEXT NOT NULL,
+    day_type  TEXT NOT NULL,
+    PRIMARY KEY (owner, date)
+)
+"""
+
+_UPSERT_DAY_TYPE_ENTRY = """
+INSERT INTO day_type_entries (owner, date, day_type) VALUES (?, ?, ?)
+ON CONFLICT(owner, date) DO UPDATE SET day_type = excluded.day_type
+"""
+
+# A car's charge-target template per day type (``core/day_types.DayTypeTarget``).
+_CREATE_EV_DAY_TYPE_TARGETS_TABLE = """
+CREATE TABLE IF NOT EXISTS ev_day_type_targets (
+    asset_id       TEXT NOT NULL,
+    day_type       TEXT NOT NULL,
+    mode           TEXT NOT NULL,
+    target_soc_pct REAL,
+    target_by      TEXT,
+    PRIMARY KEY (asset_id, day_type)
+)
+"""
 
 _CREATE_EV_FORCE_CHARGE_TABLE = """
 CREATE TABLE IF NOT EXISTS ev_force_charge (
@@ -526,7 +555,8 @@ SELF_TESTS_KEEP = 5
 """Finished self-tests kept per device."""
 
 # Tables whose rows belong to a vehicle (keyed by its former asset id).
-_EV_ID_TABLES = ("ev_weekly_plan", "ev_day_overrides", "ev_force_charge", "ev_disabled")
+_EV_ID_TABLES = ("ev_weekly_plan", "ev_day_overrides", "ev_force_charge", "ev_disabled",
+                 "ev_day_type_targets")
 
 _UPSERT_LEDGER = """
 INSERT INTO ledger_state (device_id, cost_basis, stored_energy_kwh, updated_at)
@@ -634,6 +664,8 @@ class SqliteStorageBackend:
         await self._db.execute(_CREATE_EV_WEEKLY_PLAN_TABLE)
         await self._db.execute(_CREATE_EV_DAY_OVERRIDES_TABLE)
         await self._db.execute(_CREATE_EV_FORCE_CHARGE_TABLE)
+        await self._db.execute(_CREATE_DAY_TYPE_ENTRIES_TABLE)
+        await self._db.execute(_CREATE_EV_DAY_TYPE_TARGETS_TABLE)
         await self._db.execute(_CREATE_EV_DISABLED_TABLE)
         await self._db.execute(_CREATE_VEHICLE_SESSIONS_TABLE)
         await self._db.execute(_CREATE_CHARGER_NEXT_VEHICLE_TABLE)
@@ -1236,6 +1268,58 @@ class SqliteStorageBackend:
             )
         return result
 
+    # ------------------------------------------------------------------
+    # Day types (``core/day_types``)
+    # ------------------------------------------------------------------
+
+    async def set_day_types(self, owner: str, days: dict[date, str | None]) -> None:
+        """Set (a type) or remove (None) the day type of *owner* on each date."""
+        assert self._db is not None, "Call start() before set_day_types()"
+        for day, day_type in days.items():
+            if day_type:
+                await self._db.execute(_UPSERT_DAY_TYPE_ENTRY, (owner, day.isoformat(), day_type))
+            else:
+                await self._db.execute("DELETE FROM day_type_entries WHERE owner = ? AND date = ?",
+                                       (owner, day.isoformat()))
+        await self._db.commit()
+
+    async def load_day_types(self) -> dict[str, dict[date, str]]:
+        """Every entry: owner → date → day type."""
+        assert self._db is not None, "Call start() before load_day_types()"
+        async with self._db.execute("SELECT owner, date, day_type FROM day_type_entries") as cursor:
+            rows = await cursor.fetchall()
+        out: dict[str, dict[date, str]] = {}
+        for owner, date_str, day_type in rows:
+            out.setdefault(str(owner), {})[date.fromisoformat(date_str)] = str(day_type)
+        return out
+
+    async def set_ev_day_type_targets(self, asset_id: str, targets: list[DayTypeTarget]) -> None:
+        """Replace a car's charge-target templates per day type."""
+        assert self._db is not None, "Call start() before set_ev_day_type_targets()"
+        await self._db.execute("DELETE FROM ev_day_type_targets WHERE asset_id = ?", (asset_id,))
+        for t in targets:
+            await self._db.execute(
+                "INSERT INTO ev_day_type_targets (asset_id, day_type, mode, target_soc_pct, target_by)"
+                " VALUES (?, ?, ?, ?, ?)",
+                (asset_id, t.day_type, t.mode, t.target_soc_pct, t.target_by),
+            )
+        await self._db.commit()
+
+    async def load_all_ev_day_type_targets(self) -> dict[str, dict[str, DayTypeTarget]]:
+        assert self._db is not None, "Call start() before load_all_ev_day_type_targets()"
+        async with self._db.execute(
+            "SELECT asset_id, day_type, mode, target_soc_pct, target_by FROM ev_day_type_targets"
+        ) as cursor:
+            rows = await cursor.fetchall()
+        out: dict[str, dict[str, DayTypeTarget]] = {}
+        for asset_id, day_type, mode, soc, hhmm in rows:
+            out.setdefault(str(asset_id), {})[str(day_type)] = DayTypeTarget(
+                day_type=str(day_type), mode=str(mode),
+                target_soc_pct=float(soc) if soc is not None else None,
+                target_by=str(hhmm) if hhmm is not None else None,
+            )
+        return out
+
     async def set_ev_force_charge(self, asset_id: str, target_soc_pct: float) -> None:
         assert self._db is not None, "Call start() before set_ev_force_charge()"
         now = datetime.now(timezone.utc).isoformat()
@@ -1557,6 +1641,7 @@ class SqliteStorageBackend:
             "ledger_state": "SELECT device_id FROM ledger_state",
             "ev_weekly_plan": "SELECT DISTINCT asset_id FROM ev_weekly_plan",
             "ev_day_overrides": "SELECT DISTINCT asset_id FROM ev_day_overrides",
+            "ev_day_type_targets": "SELECT DISTINCT asset_id FROM ev_day_type_targets",
             "ev_force_charge": "SELECT asset_id FROM ev_force_charge",
             "ev_disabled": "SELECT asset_id FROM ev_disabled",
             "vehicle_sessions": "SELECT DISTINCT charger_id FROM vehicle_sessions"

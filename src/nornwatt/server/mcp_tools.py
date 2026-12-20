@@ -298,13 +298,18 @@ def build_mcp_server(api: FastAPI) -> MCPServer:
         SoC (the car's last report, or estimated from the charger's energy
         since then), the power it charges with (``power_w``: its charger's
         measured power while it has its session there, null while away),
-        charging goal and its status."""
+        charging goal and its status.  ``next_days``: the target of each
+        upcoming day with its ``day_type`` (``type``, ``label``, ``source``:
+        manual, holiday, default, household or people; ``detail``), null
+        without people or calendar entries."""
         return await get("/api/vehicles")
 
     @mcp.tool(annotations=_READ_ONLY)
     async def get_vehicle_plan(vehicle_id: str) -> dict[str, Any]:
-        """One vehicle's weekly charging plan, day overrides and the resulting
-        7-day targets."""
+        """One vehicle's weekly charging plan, day overrides, its charge target
+        per day type (``day_type_targets``: ``weekly``, ``none`` or ``target``)
+        and the resulting 7-day targets, each with its day type and where that
+        came from (``day_type``: ``type``, ``label``, ``source``, ``detail``)."""
         return await get(f"/api/vehicles/{vehicle_id}/plan")
 
     @mcp.tool(annotations=_READ_ONLY)

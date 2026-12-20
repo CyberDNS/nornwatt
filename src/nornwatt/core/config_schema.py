@@ -8,7 +8,7 @@ UI can build a form for every part of it:
 ``SECTION_SCHEMAS``   sections that are one mapping of settings
                       (``backends``, ``optimizer``, ``controller``, ``server``,
                       ``logging``, ``energy_dashboard``, ``alerts``,
-                      ``appearance``).
+                      ``appearance``, ``household``).
 ``COLLECTIONS``       sections that hold entries keyed by id, each configured
                       through a plugin ``type`` (``tariffs``, ``forecasts``).
 ``LEARNING_SCHEMAS``  the options of a device's ``learning:`` per category.
@@ -23,6 +23,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 
 from .appearance import GROUPS, PALETTE, SWATCH_NAMES
+from .day_types import holiday_choices
 from .device_model import DeviceCategory, ParamSpec, specs_to_dict
 from .power_charge import POWER_CHARGES_SPEC
 
@@ -33,6 +34,40 @@ def colour_spec(label: str, description: str, default: str | None = None) -> Par
                      choices=SWATCH_NAMES, choice_labels={s.name: s.label for s in PALETTE},
                      widget="swatch")
 
+
+def _countries() -> dict[str, list[str]]:
+    return holiday_choices()
+
+
+#: One person of ``household.people`` (``core/day_types.parse_people``).
+_PEOPLE = ParamSpec(
+    list, item_label="person", label="People",
+    description="Each person's working weekdays and the public holidays that apply to them",
+    items=ParamSpec(dict, summary="{name}", fields={
+        "id": ParamSpec(str, required=True, label="Id",
+                        description="A short id that never changes, e.g. the first name in "
+                                    "lower case. Day types entered in the calendar belong to it"),
+        "name": ParamSpec(str, label="Name", description="How the person is shown"),
+        "working_weekdays": ParamSpec(
+            list, items=ParamSpec(str), widget="workdays", label="Working weekdays",
+            description="The weekdays the person works. These are working days unless the "
+                        "calendar says otherwise. Left empty: Monday to Friday"),
+        "holiday_country": ParamSpec(
+            str, label="Public holidays of", choices=tuple(_countries()),
+            description="The country whose public holidays apply: where the person works, "
+                        "which can differ from where the house is"),
+        "holiday_region": ParamSpec(
+            str, label="Region", when={"holiday_country": "*"},
+            description="The state, canton or province of the workplace, as its code (e.g. BY "
+                        "for Bavaria, ZH for Zurich), for its regional holidays. Left empty: "
+                        "the national holidays only"),
+        "cars": ParamSpec(list, items=ParamSpec(str, ref=("vehicle",)), item_label="car",
+                          label="Cars",
+                          description="The cars the person drives. A car shared by several "
+                                      "people has a commuting day as soon as one of them has "
+                                      "a working day away from home"),
+    }),
+)
 
 @dataclass(frozen=True)
 class SectionSchema:
@@ -372,6 +407,14 @@ SECTION_SCHEMAS: dict[str, SectionSchema] = {
                     description="Devices that never raise an alert, e.g. a plug that is often "
                                 "switched off"),
             },
+        ),
+        SectionSchema(
+            "household", "People",
+            "The people of the household, so Nornwatt knows what kind of day it is for each of "
+            "them: a working day, home office, a day off, a public holiday, away or a journey. "
+            "A car then plans and learns its trips per kind of day. Without people, every car "
+            "plans by weekday.",
+            {"people": _PEOPLE},
         ),
         SectionSchema(
             "appearance", "Colours",

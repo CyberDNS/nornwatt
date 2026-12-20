@@ -11,26 +11,29 @@ export default defineComponent({
   props: {
     modelValue: { default: undefined },
     ariaLabel:  { type: String, default: null },
+    // The days an unset value stands for (default: every day).
+    unset:      { type: Array, default: null },
   },
   emits: ['update:modelValue'],
   setup(props, { emit }) {
-    const selected = computed(() => parseDays(props.modelValue))
+    const selected = computed(() => parseDays(props.modelValue, props.unset))
     const labels = DAYS.map(d => d[0].toUpperCase() + d[1])
     function toggle(i) {
       const next = new Set(selected.value ?? [])
       if (next.has(i)) next.delete(i)
       else next.add(i)
-      emit('update:modelValue', formatDays(next))
+      emit('update:modelValue', formatDays(next, props.unset))
     }
     const everyDay = computed(() => props.modelValue == null)
-    return { DAYS, labels, selected, toggle, everyDay }
+    const defaultTitle = computed(() => props.unset ? 'Default' : 'Every day (default)')
+    return { DAYS, labels, selected, toggle, everyDay, defaultTitle }
   },
 })
 </script>
 
 <template>
   <div :class="['cfg-weekdays', { 'is-every-day': everyDay }]" role="group" :aria-label="ariaLabel"
-       :title="everyDay ? 'Every day (default)' : null">
+       :title="everyDay ? defaultTitle : null">
     <button v-for="(d, i) in DAYS" :key="d" type="button" class="cfg-weekday"
             :class="{ 'is-on': selected?.has(i) }" :aria-pressed="!!selected?.has(i)" :title="d"
             @click="toggle(i)">{{ labels[i] }}</button>

@@ -179,6 +179,7 @@ class YamlConfigLoader:
         # Purchase and feed-in tariffs were one tariff before: read the old
         # form as the new one (the server rewrites the file once, server/migration).
         raw, self.migration_notes = migrate(raw)
+        habit_excludes = pop_habit_excludes(raw)
         errors = validate_sections(raw)
         devices = {}
         try:
@@ -202,6 +203,8 @@ class YamlConfigLoader:
             energy_dashboard=raw.get("energy_dashboard") or {},
             alerts=raw.get("alerts") or {},
             appearance=group_colours(raw.get("appearance")),
+            household=raw.get("household") or {},
+            habit_excludes=habit_excludes,
             default_tariff_id=resolution.site_import_tariff,
             feed_in_tariff_id=resolution.feed_in_tariff,
         )
@@ -377,6 +380,22 @@ def _normalize_forecasts(raw: Any) -> dict[str, dict[str, Any]]:
     if isinstance(raw, dict):
         return dict(raw)
     return {}
+
+
+def pop_habit_excludes(raw: dict[str, Any]) -> dict[str, list[Any]]:
+    """Take the ``params.habits_learning.exclude`` lists of older versions out
+    of *raw*'s devices (in place): device id → the list.  The server turns
+    them into "away" day types of the car (``Application._migrate_habit_excludes``)."""
+    out: dict[str, list[Any]] = {}
+    devices = raw.get("devices")
+    items = devices.items() if isinstance(devices, dict) else (
+        ((d.get("id") if isinstance(d, dict) else None), d) for d in devices or [])
+    for device_id, entry in items:
+        params = entry.get("params") if isinstance(entry, dict) else None
+        opts = params.get("habits_learning") if isinstance(params, dict) else None
+        if isinstance(opts, dict) and "exclude" in opts and device_id:
+            out[str(device_id)] = list(opts.pop("exclude") or [])
+    return out
 
 
 def _normalize_devices(raw: Any) -> dict[str, dict[str, Any]]:

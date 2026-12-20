@@ -764,6 +764,7 @@ def _car_targets(app: Any, device_id: str, ev_assets: list[Any], now: datetime) 
         getattr(app, "_ev_day_overrides", {}).get(asset.asset_id, {}),
         now,
         days=8,
+        car_days=app._car_days(asset.asset_id) if hasattr(app, "_car_days") else None,
     )
     return {
         "car_targets": [
