@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING, Any
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
+from ..core import public_holidays
 from ..core.calendar_source import (
     RULE_KIND_LABELS,
     RULE_KINDS,
@@ -360,6 +361,44 @@ def mount_calendar_api(api: FastAPI, app: Application) -> None:
             "ignored_titles": list(raw.get("ignored_titles") or []),
             "day_types": [{"type": t, "label": DAY_TYPE_LABELS[t]} for t in DAY_TYPES],
             "rule_kinds": [{"kind": k, "label": RULE_KIND_LABELS[k]} for k in RULE_KINDS],
+        }
+
+    @api.get("/api/calendar/holiday-places")
+    async def holiday_places(lang: str = public_holidays.DEFAULT_LOCALE) -> dict:
+        """The countries with public holidays and their regions, by name in
+        *lang* where the names exist (else English), for the People form."""
+        return {
+            "locale": lang,
+            "countries": [
+                {"code": code, "name": name,
+                 "regions": [{"code": r, "name": n} for r, n in public_holidays.regions(code, lang).items()]}
+                for code, name in public_holidays.countries(lang).items()
+            ],
+        }
+
+    @api.get("/api/calendar/holiday-preview")
+    async def holiday_preview(country: str | None = None, region: str | None = None,
+                              lang: str = public_holidays.DEFAULT_LOCALE, count: int = 5) -> dict:
+        """The next public holidays of *country* / *region* (as the form holds
+        them, not saved yet), at most a year ahead, and what is wrong with them."""
+        country = (country or "").strip().upper() or None
+        region = (region or "").strip() or None
+        today = datetime.now(app._house_tz()).date()
+        code = public_holidays.country_code(country)
+        region_code = public_holidays.region_code(country, region)
+        return {
+            "country": country,
+            "country_name": public_holidays.country_name(country, lang) if code else None,
+            "region": region,
+            "region_code": region_code,
+            "region_name": public_holidays.region_name(country, region, lang)
+            if country and region_code else None,
+            "problem": public_holidays.problem(country, region),
+            "holidays": [
+                {"date": d.isoformat(), "name": name}
+                for d, name in public_holidays.next_holidays(
+                    country, region, today, count=max(1, min(count, 20)), locale=lang)
+            ],
         }
 
     @api.get("/api/calendar/suggestions")

@@ -23,9 +23,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
+from . import public_holidays
 from .appearance import GROUPS, PALETTE, SWATCH_NAMES
 from .calendar_source import DEFAULT_READ_INTERVAL_MIN, RULE_KIND_LABELS, RULE_KINDS
-from .day_types import DAY_TYPE_LABELS, DAY_TYPES, holiday_choices
+from .day_types import DAY_TYPE_LABELS, DAY_TYPES
 from .device_model import DeviceCategory, ParamSpec, specs_to_dict
 from .power_charge import POWER_CHARGES_SPEC
 
@@ -35,10 +36,6 @@ def colour_spec(label: str, description: str, default: str | None = None) -> Par
     return ParamSpec(str, default=default, label=label, description=description,
                      choices=SWATCH_NAMES, choice_labels={s.name: s.label for s in PALETTE},
                      widget="swatch")
-
-
-def _countries() -> dict[str, list[str]]:
-    return holiday_choices()
 
 
 #: One person of ``household.people`` (``core/day_types.parse_people``).
@@ -55,14 +52,16 @@ _PEOPLE = ParamSpec(
             description="The weekdays the person works. These are working days unless the "
                         "calendar says otherwise. Left empty: Monday to Friday"),
         "holiday_country": ParamSpec(
-            str, label="Public holidays of", choices=tuple(_countries()),
+            str, label="Public holidays of", widget="holiday_place",
+            choices=public_holidays.accepted_codes(), choice_labels=public_holidays.countries(),
             description="The country whose public holidays apply: where the person works, "
-                        "which can differ from where the house is"),
+                        "which can differ from where the house is. Pick it by name; the next "
+                        "holidays it gives are shown beside it. Left empty: no public holidays"),
         "holiday_region": ParamSpec(
-            str, label="Region", when={"holiday_country": "*"},
-            description="The state, canton or province of the workplace, as its code (e.g. BY "
-                        "for Bavaria, ZH for Zurich), for its regional holidays. Left empty: "
-                        "the national holidays only"),
+            str, label="Region", widget="part_of:holiday_country", when={"holiday_country": "*"},
+            description="The state, canton or province of the workplace, for its regional "
+                        "holidays. Only offered for a country whose holidays differ by region. "
+                        "Left empty: the national holidays only"),
         "cars": ParamSpec(list, items=ParamSpec(str, ref=("vehicle",)), item_label="car",
                           label="Cars",
                           description="The cars the person drives. A car shared by several "

@@ -48,6 +48,7 @@ from ..core.health import (
     catalog,
     prices_missing_for,
 )
+from ..core.public_holidays import problem as holiday_problem
 from .alert_channels import AlertNotifier, NotifierSettings
 
 if TYPE_CHECKING:
@@ -212,6 +213,10 @@ class AlertService:
             calendars=tuple(
                 CalendarHealth(c.entity, c.name or c.entity, None if static else c.error)
                 for c in getattr(getattr(app, "_calendar_sync", None), "status", {}).values()
+            ),
+            holiday_problems=tuple(
+                (p.display, why) for p in getattr(getattr(app, "_day_types", None), "people", ())
+                if (why := holiday_problem(p.country, p.region))
             ),
             unbound_power_sensors=tuple(
                 (sid, app._label(sid), entity)

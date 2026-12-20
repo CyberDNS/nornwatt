@@ -19,6 +19,7 @@ export function editorFor(spec, value) {
   if (spec.widget === 'tou_periods') return 'tou_periods'
   if (spec.widget === 'notify_target') return 'notify_target'
   if (spec.widget === 'swatch') return 'swatch'
+  if (spec.widget === 'holiday_place') return 'holiday_place'
   if (spec.plugin) return 'plugin'
   if (spec.ref) return 'device'
   if (spec.tariff) return 'tariff'
@@ -38,7 +39,7 @@ export function editorFor(spec, value) {
 }
 
 // Editors that need the full width of a form.
-export const WIDE = new Set(['table', 'cards', 'tou_periods', 'list', 'map', 'object', 'json', 'profile', 'plugin', 'learning'])
+export const WIDE = new Set(['holiday_place', 'table', 'cards', 'tou_periods', 'list', 'map', 'object', 'json', 'profile', 'plugin', 'learning'])
 
 // The editor for one value, without label or hint (see SchemaField for those).
 // The editor components are registered globally (fields/index.js) because
@@ -84,6 +85,7 @@ export default defineComponent({
   <TimeInput v-else-if="editor === 'time'" :model-value="modelValue" :end="spec.widget === 'time_end'" :aria-label="ariaLabel" @update:model-value="set" />
   <MonthDayInput v-else-if="editor === 'month_day'" :model-value="modelValue" :aria-label="ariaLabel" @update:model-value="set" />
   <SwatchPicker v-else-if="editor === 'swatch'" :spec="spec" :model-value="modelValue" :self-id="selfId" :aria-label="ariaLabel" @update:model-value="set" />
+  <HolidayPlaceEditor v-else-if="editor === 'holiday_place'" :model-value="modelValue" :aria-label="ariaLabel" @update:model-value="set" />
   <NotifyTargetPicker v-else-if="editor === 'notify_target'" :model-value="modelValue" :aria-label="ariaLabel" @update:model-value="set" />
   <TouPeriodsEditor v-else-if="editor === 'tou_periods'" :spec="spec" :model-value="modelValue" :self-id="selfId" @update:model-value="set" />
   <CardListEditor v-else-if="editor === 'cards'" :spec="spec" :model-value="modelValue" :self-id="selfId" @update:model-value="set" />
