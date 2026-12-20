@@ -1514,6 +1514,7 @@ class Application:
         await self._migrate_habit_excludes(cfg)
         self._day_types = DayTypeResolver(
             parse_people(cfg.household.get("people")), await self._storage.load_day_types())
+        self._wire_day_classes()
         self._ev_day_type_targets = await self._storage.load_all_ev_day_type_targets()
         self._ev_force_charge = await self._storage.load_all_ev_force_charge()
         self._disabled_chargepoints = await self._storage.load_all_ev_disabled()
@@ -2143,6 +2144,16 @@ class Application:
             return None
         return CarDays(fn, day_type_targets(getattr(self, "_ev_day_type_targets", {}).get(asset_id)))
 
+    def _wire_day_classes(self) -> list[Any]:
+        """Give every learned consumption forecast the household's day class
+        (None without people or entries: it forecasts as before); returns
+        those forecasts."""
+        fn = self._day_types.household_class_function()
+        providers = [p for p in getattr(self, "_forecast_providers", []) if hasattr(p, "day_class_of")]
+        for provider in providers:
+            provider.day_class_of = fn
+        return providers
+
     def _all_car_days(self) -> dict[str, CarDays | None]:
         return {a.asset_id: self._car_days(a.asset_id) for a in self._ev_assets}
 
@@ -2158,6 +2169,8 @@ class Application:
         for vid, learner in getattr(self, "_habits_learners", {}).items():
             learner.day_type_of = self._day_types.car_function(vid)
             learner.invalidate()
+        for provider in self._wire_day_classes():
+            provider.invalidate()
         _log.info("Day types of %s: %d days set or removed", owner, len(days))
         asyncio.create_task(self._run_plan())
 

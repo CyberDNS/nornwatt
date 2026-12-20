@@ -5,14 +5,24 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from ...core.cycle_model import CycleModel, fit_cycles, recent_rows, short_term
-from ...core.learned_model import DaySample, LearnedModel, aggregate_days, fit
+from ...core.day_types import HOUSEHOLD_CLASS_LABELS
+from ...core.learned_model import (
+    MIN_CLASS_DAYS,
+    MIN_GAIN_KWH,
+    MIN_GAIN_SHARE,
+    REGULAR,
+    DaySample,
+    LearnedModel,
+    aggregate_days,
+    fit,
+)
 from ...core.models import ForecastPoint, ForecastQuantity
 
 _log = logging.getLogger(__name__)
@@ -329,7 +339,7 @@ class LearnedConsumptionForecast:
         self._exclude_when = list(exclude_when or [])
         self._fallback = fallback
         self._model_path = model_path
-        self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._clock = clock or (lambda: datetime.now(UTC))
         self._recent_source = recent_source
         self._cycle_correction = cycle_correction
 
@@ -347,6 +357,11 @@ class LearnedConsumptionForecast:
         # the diagnostics view.
         self._snapshot: tuple[list[DaySample], list[DaySample]] | None = None
         self._last_error: str | None = None
+        #: The household's day class of a date (``core/day_types.
+        #: DayTypeResolver.household_class``), set by the server; None when
+        #: nothing types a day: the model is fitted and forecasts as before.
+        self.day_class_of: Callable[[date], str] | None = None
+        self._refit_due = False
 
     # ------------------------------------------------------------------ API
 
@@ -370,6 +385,21 @@ class LearnedConsumptionForecast:
     def model(self) -> LearnedModel | None:
         """The current fitted model, if any (diagnostics / tests)."""
         return self._model
+
+    def invalidate(self) -> None:
+        """Refit at the next chance (the day types changed)."""
+        self._refit_due = True
+        self._next_attempt = None
+
+    def _day_class(self, day: date) -> str | None:
+        """The household's day class of *day*, None without day types."""
+        if self.day_class_of is None:
+            return None
+        try:
+            return self.day_class_of(day)
+        except Exception as exc:  # noqa: BLE001 — forecasting must never break planning
+            _log.warning("%s: no day class for %s: %s", self._id, day, exc)
+            return None
 
     async def get_forecast(self, horizon: timedelta) -> list[ForecastPoint]:
         """Return hourly ForecastPoints (kW) from now to now + horizon."""
@@ -437,11 +467,13 @@ class LearnedConsumptionForecast:
         n_hours = max(1, int(horizon.total_seconds() / 3600)) + 1
         stamps = [now + timedelta(hours=h) for h in range(n_hours)]
         temps = await self._daily_temps(model, {ts.astimezone().date() for ts in stamps})
+        classes = {d: self._day_class(d) for d in {ts.astimezone().date() for ts in stamps}}
         points = []
         for ts in stamps:
             local = ts.astimezone()
+            day = local.date()
             points.append(
-                ForecastPoint(timestamp=ts, value=model.power_kw(local, temps.get(local.date())))
+                ForecastPoint(timestamp=ts, value=model.power_kw(local, temps.get(day), classes[day]))
             )
         return await self._with_short_term(model, points, temps), temps
 
@@ -465,11 +497,12 @@ class LearnedConsumptionForecast:
             _log.debug("%s: no recent power for the short-term forecast: %s", self._id, exc)
             rows = []
         today = now.astimezone().date()
-        kwh = model.daily_kwh(today, temps.get(today))
+        kwh = model.daily_kwh(today, temps.get(today), self._day_class(today))
 
         def base_kw(ts: datetime) -> float:
             local = ts.astimezone()
-            return model.power_kw(local, temps.get(local.date()))
+            day = local.date()
+            return model.power_kw(local, temps.get(day), self._day_class(day))
 
         result = short_term(cycle, rows, now, kwh, base_kw)
         if isinstance(result, str):
@@ -508,7 +541,14 @@ class LearnedConsumptionForecast:
         """
         days, excluded_days = await self._fetch_history()
         self._snapshot = (days, excluded_days)
-        model = fit(days, min_days=self._min_days)
+        if self.day_class_of is None:
+            model = fit(days, min_days=self._min_days)
+        else:
+            # Past days are labelled now, not stored with the model: a day
+            # type entered later for a past date counts at the next refit.
+            labels = {d.day: c for d in days if (c := self._day_class(d.day)) is not None}
+            # Trying the day classes refits the model several times.
+            model = await asyncio.to_thread(fit, days, min_days=self._min_days, day_classes=labels)
         if model is None:
             previous = self._model
             if self._history_source is not None and previous is not None and previous.n_days > len(days):
@@ -549,6 +589,9 @@ class LearnedConsumptionForecast:
                 {k: round(v, 1) for k, v in model.level_kwh.items()},
                 model.mae_kwh, model.rho,
             )
+        if model.class_offset_kwh:
+            _log.info("%s: day classes used: %s kWh/day", self._id,
+                      {k: round(v, 2) for k, v in model.class_offset_kwh.items()})
         return model
 
     async def _fit_cycle(self, days: list[DaySample]) -> dict[str, Any] | None:
@@ -664,6 +707,7 @@ class LearnedConsumptionForecast:
             "last_error": self._last_error,
             "model": _model_dict(model) if model else None,
             "cycle": self._cycle_view(model),
+            "day_types": self._day_types_view(model),
         }
         if not detail:
             return summary
@@ -678,14 +722,18 @@ class LearnedConsumptionForecast:
         needs_temp = model is not None and model.mode == "temperature"
 
         def row(d: DaySample, status: str) -> dict[str, Any]:
-            return {
+            day_class = self._day_class(d.day)
+            out = {
                 "date": d.day.isoformat(),
                 "kwh": round(d.kwh, 2),
                 "temp": round(d.temp, 1) if d.temp is not None else None,
-                "model_kwh": round(model.base_kwh(d.day, d.temp), 2)
+                "model_kwh": round(model.base_kwh(d.day, d.temp, day_class), 2)
                 if model and not (needs_temp and d.temp is None) else None,
                 "status": status,
             }
+            if day_class is not None:
+                out["day_class"] = day_class
+            return out
 
         days = [
             row(
@@ -706,14 +754,36 @@ class LearnedConsumptionForecast:
             ]
             for day in sorted({p.timestamp.astimezone().date() for p in points}):
                 temp = temps.get(day)
-                forecast["days"].append({
+                day_class = self._day_class(day)
+                entry = {
                     "date": day.isoformat(),
                     "temp": round(temp, 1) if temp is not None else None,
-                    "kwh": round(model.daily_kwh(day, temp), 1),
-                })
+                    "kwh": round(model.daily_kwh(day, temp, day_class), 1),
+                }
+                if day_class is not None:
+                    # The class the forecast was made for: a class the model
+                    # does not use is forecast as a regular day.
+                    entry["day_class"] = day_class if model.uses_class(day_class) else REGULAR
+                    entry["day_class_label"] = HOUSEHOLD_CLASS_LABELS[entry["day_class"]]
+                    entry["household_class"] = day_class
+                forecast["days"].append(entry)
 
         # last_error may have changed while fetching the history.
         return {**summary, "last_error": self._last_error, "days": days, "forecast": forecast}
+
+    def _day_types_view(self, model: LearnedModel | None) -> dict[str, Any]:
+        """Whether the model uses the household's day classes, and if not,
+        why (``core/learned_model._evaluate_classes``)."""
+        view: dict[str, Any] = {"labels": dict(HOUSEHOLD_CLASS_LABELS), "min_days": MIN_CLASS_DAYS,
+                                "min_gain_share": MIN_GAIN_SHARE, "min_gain_kwh": MIN_GAIN_KWH}
+        if self.day_class_of is None:
+            return {**view, "configured": False, "evaluated": False, "used": []}
+        if model is None or model.day_classes is None:
+            return {**view, "configured": True, "evaluated": False, "used": []}
+        offsets = model.class_offset_kwh
+        return {**view, "configured": True, "evaluated": True, **model.day_classes,
+                "used": sorted(offsets),
+                "offset_kwh": {k: round(v, 2) for k, v in offsets.items()}}
 
     def _cycle_view(self, model: LearnedModel | None) -> dict[str, Any]:
         """The learned on/off cycle and whether the short-term forecast uses
@@ -722,7 +792,7 @@ class LearnedConsumptionForecast:
         view: dict[str, Any] = {"enabled": self._cycle_correction}
         if cycle is not None and model is not None:
             today = self._clock().astimezone().date()
-            view["model"] = cycle.summary(model.daily_kwh(today))
+            view["model"] = cycle.summary(model.daily_kwh(today, None, self._day_class(today)))
         else:
             view["model"] = None
         current = self._short_term
@@ -762,13 +832,14 @@ class LearnedConsumptionForecast:
             return
 
         fitted_at = datetime.fromisoformat(self._model.fitted_at) if self._model.fitted_at else None
-        stale = fitted_at is None or now - fitted_at >= self._refit_interval
+        stale = fitted_at is None or now - fitted_at >= self._refit_interval or self._refit_due
         if stale and (self._refit_task is None or self._refit_task.done()):
             self._refit_task = asyncio.create_task(
                 self._guarded_refit(), name=f"refit-{self._id}"
             )
 
     async def _guarded_refit(self) -> None:
+        self._refit_due = False
         try:
             model = await self.refit()
             self._last_error = None if model is not None else "not enough usable history"
