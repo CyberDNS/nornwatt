@@ -8,6 +8,7 @@ import { learnedStatus, onPowerText } from '../lib/learned'
 import { curveHeadline, curveSubline, curveTraces as powerCurveTraces, curveWhere } from '../lib/powerCurve'
 import { fmtDateTime, fmtTime } from '../lib/format.ts'
 import { cycleMarks, cycleTimesText } from '../lib/cycle'
+import DayClassesPanel from './DayClassesPanel.vue'
 
 // Everything learned about one device (one entry of /api/learned), ordered
 // from what is useful every day to how the model works.
@@ -76,7 +77,7 @@ function hinge(model, t) {
 
 export default defineComponent({
   name: 'LearnedModel',
-  components: { RouterLink, PlotlyChart },
+  components: { RouterLink, PlotlyChart, DayClassesPanel },
   props: {
     item: { type: Object, required: true },   // one entry of /api/learned
     // What to show: 'forecast' — what the model expects for the next days
@@ -1151,7 +1152,10 @@ export default defineComponent({
             <thead><tr><th>Day</th><th v-if="isTemp">Expected temp.</th><th>Energy</th></tr></thead>
             <tbody>
               <tr v-for="d in forecastDays" :key="d.date">
-                <td>{{ dayLabel(d.date) }}</td>
+                <td>{{ dayLabel(d.date) }}
+                  <span v-if="d.day_class_label" class="day-class-tag" data-testid="forecast-day-class"
+                        :title="d.household_class !== d.day_class ? (item.day_types?.labels?.[d.household_class] ?? d.household_class) + ': this forecast does not use it, forecast as a regular day' : 'Forecast for this day class'">{{ d.day_class_label }}</span>
+                </td>
                 <td v-if="isTemp">{{ fmt(d.temp) }} °C</td>
                 <td>{{ fmt(d.kwh) }} kWh</td>
               </tr>
@@ -1202,6 +1206,8 @@ export default defineComponent({
           </div>
         </div>
       </div>
+
+      <DayClassesPanel v-if="item.day_types" :view="item.day_types" />
 
       <div v-if="cycleModel" class="subpanel">
         <h3>On/off cycle</h3>

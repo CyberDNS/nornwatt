@@ -12,6 +12,7 @@ import { labelOf } from '../composables/useStatus.js'
 import { deviceLink, learnedDeviceId } from '../lib/deviceLinks'
 import { leadLabel, METRICS, pickLead } from '../lib/forecastAccuracy'
 import { LEARNED_KINDS, learnedHeadline, learnedStatus, learnedTitle } from '../lib/learned'
+import { usedClassLabels, usesDayTypes } from '../lib/dayClasses'
 import { PURPOSE_ORDER, PURPOSE_TITLES, purposeOf } from '../lib/purposes'
 import { vehicles } from '../stores/inventory'
 
@@ -155,6 +156,8 @@ const name = (item: any) => item.label ?? labelOf(learnedDeviceId(item))
           <RouterLink v-for="i in g.items" :key="i.id" :to="link(i)" class="link-row">
             <span class="link-row-main">{{ name(i) }} <span class="link-row-sub">· {{ learnedTitle(i) }}</span></span>
             <span class="link-row-sub hidden sm:inline">{{ learnedHeadline(i) }}</span>
+            <span v-if="usesDayTypes(i)" class="pill pill-day-types" data-testid="day-types-badge"
+                  :title="'Uses day types: ' + usedClassLabels(i.day_types).join(', ')">Day types</span>
             <span :class="['pill', learnedStatus(i).cls]">{{ learnedStatus(i).text }}</span>
             <ChevronRight class="link-row-chevron" />
           </RouterLink>
