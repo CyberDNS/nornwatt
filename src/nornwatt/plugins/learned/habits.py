@@ -21,8 +21,11 @@ has ``use_learned_habits: false``::
           lookahead_days: 7
           reserve_soc_pct: 20
           need_quantile: 80
-          exclude:
-            - { from: "2026-08-01 00:00", to: "2026-08-15 00:00" }
+
+Days away or on a journey are left out, and the habits are learned per day
+type as well (``core/day_types``): the server sets ``day_type_of``.  An
+``exclude:`` list of older versions is turned into "away" entries of the
+car once at startup (``exclude_days``) and then removed from the file.
 
 Where the history comes from:
 
@@ -44,7 +47,7 @@ import asyncio
 import json
 import logging
 import statistics
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
@@ -79,6 +82,19 @@ def _parse_local(value: Any, tz: ZoneInfo) -> datetime | None:
         return datetime.fromisoformat(str(value).strip()).replace(tzinfo=tz)
     except ValueError:
         return None
+
+
+def exclude_days(raw: Any, tz: ZoneInfo) -> list[date]:
+    """Every local date an old ``exclude:`` list's periods touch (a period
+    ``[from, to)``; a day counts when any part of it is inside)."""
+    out: set[date] = set()
+    for start, end in parse_exclude(raw, tz):
+        day = start.date()
+        last = (end - timedelta(microseconds=1)).date()
+        while day <= last:
+            out.add(day)
+            day += timedelta(days=1)
+    return sorted(out)
 
 
 def parse_exclude(raw: Any, tz: ZoneInfo) -> list[Interval]:
@@ -145,6 +161,9 @@ class HabitsLearner:
         self._last_error: str | None = None
         self._sources: dict[str, Any] = {}
         self._task: asyncio.Task | None = None
+        #: The car's day type of a date (``core/day_types.DayTypeResolver.
+        #: for_car``); None: no day types, the weekday model only.
+        self.day_type_of: Callable[[date], Any] | None = None
         self._load()
 
     @property
@@ -153,7 +172,19 @@ class HabitsLearner:
 
     @property
     def habits(self) -> DrivingHabits | None:
+        """The model, resolving day types through ``day_type_of``."""
+        if self._habits is not None:
+            self._habits.day_type_of = self.day_type_of
         return self._habits
+
+    def invalidate(self) -> None:
+        """Refit at the next chance (day types changed)."""
+        self._last_attempt = None
+
+    def _label_days(self) -> None:
+        for day, rec in self._records.items():
+            found = self.day_type_of(day) if self.day_type_of is not None else None
+            rec.day_type = found.type if found is not None else None
 
     @property
     def confident(self) -> bool:
@@ -224,6 +255,7 @@ class HabitsLearner:
                     rec.plugged_evening, rec.presence = old.plugged_evening, old.presence
             merged[day] = rec
         self._records = dict(sorted(merged.items()))
+        self._label_days()
         habits = fit_habits(self._records, self.tz, now, self._fit)
         if habits is not None:
             self._habits = habits
@@ -483,7 +515,6 @@ def build_habits_learners(
             need_quantile=int(opts.get("need_quantile", 80)),
             plug_in_threshold_pct=float(opts.get("plug_in_threshold_pct", 70)),
             refit_interval_h=float(opts.get("refit_interval_h", 6)),
-            exclude=parse_exclude(opts.get("exclude"), ZoneInfo(tz)),
             model_path=(data_dir / "learned_models" / f"habits_{spec.id}.json") if data_dir else None,
         )
     return out

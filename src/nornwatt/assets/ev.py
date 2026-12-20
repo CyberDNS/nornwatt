@@ -170,6 +170,9 @@ class EvTrip:
     # False: not expected to be plugged in when it is back, so it cannot
     # charge until the trip after it.
     plugged: bool = True
+    # The day type of the trip's day and where it came from
+    # (``core/day_types.DayType.describe``); None without day types.
+    day_type: str | None = None
 
 
 @dataclass(frozen=True)
@@ -307,6 +310,9 @@ class EvChargingGoal:
     # The trips and targets after this one (a car that plans with its
     # learned driving habits), or None: the plan ends with this target.
     journey: EvJourney | None = None
+    # The day type of the target's day and where it came from
+    # (``core/day_types.DayType.describe``); None without day types.
+    target_day_type: str | None = None
 
     @property
     def phase2_power_kw(self) -> float:

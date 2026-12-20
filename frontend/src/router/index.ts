@@ -24,6 +24,7 @@ const routes: RouteRecordRaw[] = [
   { path: '/heating', component: () => import('../views/HeatingView.vue'), meta: { profile: true, title: 'Heating & cooling', nav: 'heating' } },
   { path: '/appliances', component: () => import('../views/AppliancesView.vue'), meta: { profile: true, title: 'Appliances', nav: 'appliances' } },
   { path: '/savings', component: () => import('../views/SavingsView.vue'), meta: { profile: true, title: 'Savings', nav: 'savings' } },
+  { path: '/calendar', component: () => import('../views/CalendarView.vue'), meta: { title: 'Calendar', nav: 'calendar' } },
   { path: '/learning', component: () => import('../views/LearningView.vue'), meta: { title: 'Learning', nav: 'learning' } },
   { path: '/learning/prices/:id', component: () => import('../views/PriceLearningView.vue'), meta: { title: 'Electricity prices', nav: 'learning' } },
   { path: '/alerts', component: () => import('../views/AlertsView.vue'), meta: { title: 'Alerts', nav: 'alerts' } },

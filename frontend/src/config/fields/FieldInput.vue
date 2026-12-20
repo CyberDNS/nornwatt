@@ -13,6 +13,7 @@ export function editorFor(spec, value) {
   if (spec.widget === 'load_profile') return 'profile'
   if (spec.widget?.startsWith('learning')) return 'learning'
   if (spec.widget === 'weekdays') return 'weekdays'
+  if (spec.widget === 'workdays') return 'workdays'
   if (spec.widget === 'time' || spec.widget === 'time_end') return 'time'
   if (spec.widget === 'month_day') return 'month_day'
   if (spec.widget === 'tou_periods') return 'tou_periods'
@@ -79,6 +80,7 @@ export default defineComponent({
   <LoadProfileEditor v-else-if="editor === 'profile'" :model-value="modelValue" @update:model-value="set" />
   <LearningEditor v-else-if="editor === 'learning'" :model-value="modelValue" :kind="spec.widget.split(':')[1]" @update:model-value="set" />
   <WeekdaysEditor v-else-if="editor === 'weekdays'" :model-value="modelValue" :aria-label="ariaLabel" @update:model-value="set" />
+  <WeekdaysEditor v-else-if="editor === 'workdays'" :model-value="modelValue" :aria-label="ariaLabel" :unset="[0, 1, 2, 3, 4]" @update:model-value="set" />
   <TimeInput v-else-if="editor === 'time'" :model-value="modelValue" :end="spec.widget === 'time_end'" :aria-label="ariaLabel" @update:model-value="set" />
   <MonthDayInput v-else-if="editor === 'month_day'" :model-value="modelValue" :aria-label="ariaLabel" @update:model-value="set" />
   <SwatchPicker v-else-if="editor === 'swatch'" :spec="spec" :model-value="modelValue" :self-id="selfId" :aria-label="ariaLabel" @update:model-value="set" />

@@ -10,12 +10,12 @@ const ids = (ctx: { categories?: string[], purposes?: string[], vehicleCount?: n
 describe('navigation', () => {
   it('lists the house first, from now over the future to the past, then the devices', () => {
     expect(NAV_GROUPS.map(g => g.id)).toEqual(['overview', 'devices', 'system'])
-    expect(NAV_GROUPS[0].items.map(i => i.id)).toEqual(['home', 'plan', 'savings', 'learning'])
+    expect(NAV_GROUPS[0].items.map(i => i.id)).toEqual(['home', 'plan', 'calendar', 'savings', 'learning'])
   })
 
   it('hides the device pages a house has nothing for, except the list of all devices', () => {
     expect(ids({ categories: ['meter', 'pv'], purposes: ['metering', 'generation'] }))
-      .toEqual(['home', 'plan', 'savings', 'learning', 'devices', 'alerts', 'settings', 'support'])
+      .toEqual(['home', 'plan', 'calendar', 'savings', 'learning', 'devices', 'alerts', 'settings', 'support'])
   })
 
   it('shows a device page as soon as such a device exists', () => {

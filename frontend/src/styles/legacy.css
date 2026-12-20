@@ -147,6 +147,9 @@ input[type="checkbox"], input[type="radio"] { accent-color:var(--primary); }
 }
 .ev-day-soc  { font-size: .74rem; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .ev-day-time { font-size: .66rem; color: var(--muted-foreground); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ev-day-type { font-size: .6rem; line-height: 1.1; color: var(--muted-foreground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.ev-day-type.dt-home_office, .ev-day-type.dt-public_holiday, .ev-day-type.dt-day_off { color: var(--primary); }
+.ev-day-type.dt-away, .ev-day-type.dt-journey { color: #b45309; }
 .ev-day-none { color: var(--muted-foreground); font-weight: 400; }
 .ev-day-skip { color: var(--warning); text-decoration: line-through; }
 .ev-day-chip.is-today .ev-day-name { color: var(--primary); }

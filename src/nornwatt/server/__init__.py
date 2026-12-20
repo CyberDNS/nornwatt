@@ -77,6 +77,7 @@ from ..assets.ev import (
 )
 from ..assets.fleet import VehicleFleet
 from ..assets.loader import (
+    CarDays,
     asset_zoneinfo,
     at_charger,
     build_journey,
@@ -84,10 +85,11 @@ from ..assets.loader import (
     journey_soc_pct,
     resolve_active_goals,
     upcoming_days,
+    with_day_type,
 )
 from ..assets.threshold import ThresholdControlContributor
 from ..config.migrate import migrate_document
-from ..config.store import BACKUP_DIR, DeviceConfigStore, revision_of
+from ..config.store import BACKUP_DIR, ConfigDocument, DeviceConfigStore, revision_of
 from ..config.yaml import YamlConfigLoader, fallback_config
 from ..core import restart_hold
 from ..core.appearance import appearance_state, palette_payload
@@ -101,6 +103,20 @@ from ..core.control import (
     LiveSituation,
     StorageControlContributor,
     surplus_opportunity_price,
+)
+from ..core.day_types import (
+    AWAY,
+    DAY_TYPE_LABELS,
+    DAY_TYPES,
+    TEMPLATE_MODES,
+    DayTypeResolver,
+    DayTypeTarget,
+    car_owner,
+    day_type_targets,
+    expand_range,
+    household_owner,
+    parse_people,
+    person_owner,
 )
 from ..core.device_model import (
     ACTIVE,
@@ -993,6 +1009,24 @@ class DayOverrideBody(BaseModel):
     target_by: str | None = None   # "HH:MM" asset-local
 
 
+class DayTypeBody(BaseModel):
+    owner: str                     # person:<id>, household or car:<id>
+    start: str                     # YYYY-MM-DD
+    end: str | None = None         # YYYY-MM-DD, both included; default: start
+    day_type: str | None = None    # None removes the entries
+
+
+class DayTypeTargetRow(BaseModel):
+    day_type: str
+    mode: str = "weekly"           # weekly | none | target
+    target_soc_pct: float | None = None
+    target_by: str | None = None
+
+
+class DayTypeTargetsBody(BaseModel):
+    targets: list[DayTypeTargetRow]
+
+
 class Application:
     """Main orchestrator — wires and runs all platform loops.
 
@@ -1104,6 +1138,10 @@ class Application:
         self._threshold_contributors: list[ThresholdControlContributor] = []
         self._ev_weekly_plans: dict[str, dict[int, EvWeeklyTarget]] = {}
         self._ev_day_overrides: dict[str, dict[date, EvDayOverride]] = {}
+        # Day types (core/day_types): people of the config, entries by hand,
+        # and each car's charge-target template per day type.
+        self._day_types = DayTypeResolver()
+        self._ev_day_type_targets: dict[str, dict[str, DayTypeTarget]] = {}
         self._ev_force_charge: dict[str, float] = {}
         # When each car was plugged in (None = unplugged or not yet seen).
         # A missed deadline is only caught up at full power if the car was
@@ -1473,6 +1511,10 @@ class Application:
         # Load persisted charge plans, overrides, force-charge and disabled state
         self._ev_weekly_plans = await self._storage.load_all_ev_weekly_plans()
         self._ev_day_overrides = await self._storage.load_all_ev_day_overrides()
+        await self._migrate_habit_excludes(cfg)
+        self._day_types = DayTypeResolver(
+            parse_people(cfg.household.get("people")), await self._storage.load_day_types())
+        self._ev_day_type_targets = await self._storage.load_all_ev_day_type_targets()
         self._ev_force_charge = await self._storage.load_all_ev_force_charge()
         self._disabled_chargepoints = await self._storage.load_all_ev_disabled()
         self._apply_sessions()
@@ -1547,6 +1589,8 @@ class Application:
             self._cfg.devices, self._build_ctx.ha_client, self._storage,
             self._build_ctx.data_dir,
         )
+        for vid, learner in self._habits_learners.items():
+            learner.day_type_of = self._day_types.car_function(vid)
         # What each battery leaves at the meter while regulating
         # (plugins/learned/regulation), for the uncontrolled house.
         from ..plugins.learned.regulation import build_regulation_learners
@@ -2087,6 +2131,79 @@ class Application:
     async def _clear_ev_day_override(self, asset_id: str, day: date) -> None:
         await self._storage.clear_ev_day_override(asset_id, day)
         self._ev_day_overrides.get(asset_id, {}).pop(day, None)
+
+    # -- day types (core/day_types) -------------------------------------
+
+    def _car_days(self, asset_id: str) -> CarDays | None:
+        """The car's day types and their target templates; None when nothing
+        types its days (no people, no entries): it plans as before."""
+        resolver = getattr(self, "_day_types", None)
+        fn = resolver.car_function(asset_id) if resolver is not None else None
+        if fn is None:
+            return None
+        return CarDays(fn, day_type_targets(getattr(self, "_ev_day_type_targets", {}).get(asset_id)))
+
+    def _all_car_days(self) -> dict[str, CarDays | None]:
+        return {a.asset_id: self._car_days(a.asset_id) for a in self._ev_assets}
+
+    async def _set_day_types(self, owner: str, days: dict[date, str | None]) -> None:
+        """Set or remove day types of *owner*, refit the habits and re-plan."""
+        await self._storage.set_day_types(owner, days)
+        entries = self._day_types.entries.setdefault(owner, {})
+        for day, day_type in days.items():
+            if day_type:
+                entries[day] = day_type
+            else:
+                entries.pop(day, None)
+        for vid, learner in getattr(self, "_habits_learners", {}).items():
+            learner.day_type_of = self._day_types.car_function(vid)
+            learner.invalidate()
+        _log.info("Day types of %s: %d days set or removed", owner, len(days))
+        asyncio.create_task(self._run_plan())
+
+    async def _save_ev_day_type_targets(self, asset_id: str, targets: list[DayTypeTarget]) -> None:
+        await self._storage.set_ev_day_type_targets(asset_id, targets)
+        self._ev_day_type_targets[asset_id] = {t.day_type: t for t in targets}
+        asyncio.create_task(self._run_plan())
+
+    async def _migrate_habit_excludes(self, cfg: AppConfig) -> None:
+        """Turn the ``habits_learning.exclude`` lists of older versions into
+        "away" day types of their car (every day a period touches; a day
+        that already has an entry keeps it) and remove them from the file.
+        A file that cannot be rewritten keeps the list, which is ignored."""
+        from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+        from ..plugins.learned.habits import exclude_days
+
+        if not cfg.habit_excludes:
+            return
+        existing = await self._storage.load_day_types()
+        store = DeviceConfigStore(self._config_path)
+        for car_id, raw in cfg.habit_excludes.items():
+            spec = cfg.devices.get(car_id)
+            try:
+                tz = ZoneInfo(str((spec.params if spec else {}).get("timezone") or "Europe/Berlin"))
+            except (ZoneInfoNotFoundError, ValueError):
+                tz = ZoneInfo("UTC")
+            owner = car_owner(car_id)
+            days = [d for d in exclude_days(raw, tz) if d not in existing.get(owner, {})]
+            if days:
+                await self._storage.set_day_types(owner, dict.fromkeys(days, AWAY))
+            try:
+                text = store.text()
+                doc = ConfigDocument(text)
+                entry = doc.entry("devices", car_id)
+                opts = ((entry or {}).get("params") or {}).get("habits_learning")
+                if isinstance(opts, dict) and "exclude" in opts:
+                    opts.pop("exclude")
+                    store.write(doc.with_entry("devices", car_id, entry),
+                                expected_revision=revision_of(text))
+                note = "removed from config.yaml"
+            except Exception as exc:  # noqa: BLE001 — the list is ignored then
+                note = f"config.yaml could not be rewritten ({exc}); the list is ignored"
+            _log.warning(
+                "Car %r: its excluded periods of the habits learning are now %d days typed "
+                "'away' in the calendar; %s", car_id, len(days), note)
 
     async def _purge_expired_ev_overrides(self) -> None:
         """Drop overrides whose local calendar day has passed (asset timezone)."""
@@ -2741,6 +2858,7 @@ class Application:
             plugged_since=self._ev_plugged_since,
             feasibility_margin=self._ev_feasibility_margin,
             keep_met={vid for vid, lr in habits.items() if lr.in_use},
+            car_days=self._all_car_days(),
         )
         horizon_end = datetime.now(UTC) + effective_horizon
         # Cars that are away (not plugged in) with something to charge
@@ -4405,12 +4523,13 @@ class Application:
             return None
         tz = zone(str(spec.params.get("timezone", "Europe/Berlin")))
         local = plugged.astimezone(tz)
+        days = self._car_days(vehicle_id or "")
         for offset in range(8):
             day = (local + timedelta(days=offset)).date()
-            target = plan.get(day.isoweekday())
-            if target is None or not target.enabled:
+            found = effective_day_target(plan, {}, day, days)
+            if found is None:
                 continue
-            hour, _, minute = target.target_by.partition(":")
+            hour, _, minute = found[1].partition(":")
             due = datetime(day.year, day.month, day.day, int(hour), int(minute or 0), tzinfo=tz)
             if due <= plugged:
                 continue
@@ -4637,6 +4756,7 @@ class Application:
                 current_soc_pct=soc, connected=True, now=start,
                 feasibility_margin=self._ev_feasibility_margin, power_curve=asset.power_curve,
             )
+            goal = with_day_type(goal, self._car_days(vid), asset_zoneinfo(asset))
             candidates.append(dataclasses.replace(
                 goal, available_from=start, predicted=True, plug_in_probability=probability,
                 expected_basis=basis, expected_target_source=source, expected_skipped=skipped,
@@ -4669,9 +4789,10 @@ class Application:
         """The deadlines of the car's day overrides between *now* and *until*."""
         tz = asset_zoneinfo(asset)
         weekly = self._ev_weekly_plans.get(asset.asset_id, {})
+        days = self._car_days(asset.asset_id)
         out = []
         for day in self._ev_day_overrides.get(asset.asset_id, {}):
-            found = effective_day_target(weekly, self._ev_day_overrides[asset.asset_id], day)
+            found = effective_day_target(weekly, self._ev_day_overrides[asset.asset_id], day, days)
             if found is None or found[2] != "override":
                 continue
             by = _local_at(day, found[1], tz)
@@ -4692,12 +4813,13 @@ class Application:
         tz = asset_zoneinfo(asset)
         weekly = self._ev_weekly_plans.get(asset.asset_id, {})
         overrides = self._ev_day_overrides.get(asset.asset_id, {})
+        days = self._car_days(asset.asset_id)
         day = start.astimezone(tz).date()
         last = day + timedelta(days=2)
         if until is not None:
             last = max(last, until.astimezone(tz).date())
         while day <= last:
-            found = effective_day_target(weekly, overrides, day)
+            found = effective_day_target(weekly, overrides, day, days)
             day += timedelta(days=1)
             if found is None:
                 continue
@@ -4757,7 +4879,7 @@ class Application:
                 habits, learner.tz,
                 start=goal.available_from or now, after=goal.target_by, end=end,
                 charge_limit_soc_pct=limit, reserve_soc_pct=learner.reserve_soc_pct,
-                quantile=learner.need_quantile,
+                quantile=learner.need_quantile, days=self._car_days(goal.asset_id),
             )
             if not journey.trips and not journey.targets:
                 out.append(goal)
@@ -6897,6 +7019,7 @@ class Application:
                         asset,
                         self._ev_weekly_plans.get(asset.asset_id, {}),
                         self._ev_day_overrides.get(asset.asset_id, {}),
+                        car_days=self._car_days(asset.asset_id),
                     ),
                     "disabled": asset.asset_id in self._disabled_chargepoints,
                 })
@@ -7137,7 +7260,12 @@ class Application:
                     }
                     for d, ov in sorted(overrides.items())
                 ],
-                "days": upcoming_days(asset, weekly, overrides),
+                "days": upcoming_days(asset, weekly, overrides,
+                                      car_days=self._car_days(vehicle_id)),
+                "day_type_targets": [
+                    t.to_dict() for t in day_type_targets(
+                        self._ev_day_type_targets.get(vehicle_id)).values()
+                ],
             }
 
         @api.put("/api/vehicles/{vehicle_id}/plan")
@@ -7196,6 +7324,100 @@ class Application:
             _log.info("EV day override cleared: %r %s", vehicle_id, day)
             asyncio.create_task(self._run_plan())
             return {"status": "ok", "vehicle_id": vehicle_id, "date": day}
+
+        # ── Day types (core/day_types): the calendar ──
+
+        def _calendar_owners() -> list[dict[str, Any]]:
+            out: list[dict[str, Any]] = [
+                {"owner": person_owner(p.id), "kind": "person", "id": p.id, "label": p.display,
+                 "working_weekdays": sorted(p.working_weekdays), "holiday_country": p.country,
+                 "holiday_region": p.region, "cars": list(p.cars)}
+                for p in self._day_types.people
+            ]
+            out.append({"owner": household_owner(), "kind": "household", "id": "household",
+                        "label": "Household"})
+            for a in self._ev_assets:
+                if a.asset_id.startswith("guest@"):
+                    continue
+                out.append({"owner": car_owner(a.asset_id), "kind": "car", "id": a.asset_id,
+                            "label": a.label,
+                            "people": [p.display for p in self._day_types.people_of(a.asset_id)]})
+            return out
+
+        def _calendar_day(owner: dict[str, Any], day: date) -> dict[str, Any]:
+            kind = owner["kind"]
+            holiday: str | None = None
+            if kind == "person":
+                person = self._day_types.person(owner["id"])
+                found = self._day_types.for_person(person, day) if person else None
+                holiday = self._day_types.holiday_of(person, day) if person else None
+            elif kind == "household":
+                found = self._day_types.for_household(day)
+            else:
+                found = self._day_types.for_car(owner["id"], day)
+            return {"date": day.isoformat(),
+                    **(found.to_dict() if found else {"type": None, "label": None, "source": None,
+                                                      "detail": None}),
+                    "manual": self._day_types.manual(owner["owner"], day),
+                    "holiday": holiday}
+
+        @api.get("/api/calendar")
+        async def get_calendar(start: str | None = None, end: str | None = None) -> dict:
+            """Day types of every person, the household and every car from
+            *start* to *end* (dates, both included; default: two weeks back,
+            five weeks ahead), with where each came from."""
+            cars = [a for a in self._ev_assets if not a.asset_id.startswith("guest@")]
+            today = datetime.now(asset_zoneinfo(cars[0])).date() if cars else date.today()
+            first = _parse_date(start) if start else today - timedelta(days=14)
+            last = _parse_date(end) if end else today + timedelta(days=34)
+            if last < first or (last - first).days > 400:
+                raise HTTPException(400, "end must be after start, at most 400 days")
+            owners = _calendar_owners()
+            dates = list(expand_range(first, last))
+            return {
+                "today": today.isoformat(),
+                "start": first.isoformat(),
+                "end": last.isoformat(),
+                "day_types": [{"type": t, "label": DAY_TYPE_LABELS[t]} for t in DAY_TYPES],
+                "owners": [{**o, "days": [_calendar_day(o, d) for d in dates]} for o in owners],
+            }
+
+        @api.put("/api/calendar")
+        async def put_calendar(body: DayTypeBody) -> dict:
+            """Set (``day_type``) or remove (null) the day type of one owner
+            from *start* to *end* (both included), also in the past."""
+            owners = {o["owner"] for o in _calendar_owners()}
+            if body.owner not in owners:
+                raise HTTPException(404, f"Unknown owner {body.owner!r}")
+            if body.day_type is not None and body.day_type not in DAY_TYPES:
+                raise HTTPException(400, f"Unknown day type {body.day_type!r}")
+            first = _parse_date(body.start)
+            last = _parse_date(body.end or body.start)
+            if last < first or (last - first).days > 400:
+                raise HTTPException(400, "end must be after start, at most 400 days")
+            await self._set_day_types(
+                body.owner, dict.fromkeys(expand_range(first, last), body.day_type))
+            return {"status": "ok", "owner": body.owner, "start": first.isoformat(),
+                    "end": last.isoformat(), "day_type": body.day_type}
+
+        @api.put("/api/vehicles/{vehicle_id}/day_type_targets")
+        async def put_ev_day_type_targets(vehicle_id: str, body: DayTypeTargetsBody) -> dict:
+            """Replace the car's charge-target template per day type."""
+            _parse_ev_asset(vehicle_id)
+            targets: list[DayTypeTarget] = []
+            for row in body.targets:
+                if row.day_type not in DAY_TYPES or row.mode not in TEMPLATE_MODES:
+                    raise HTTPException(400, f"Invalid day type or mode: {row.day_type!r} {row.mode!r}")
+                if row.mode == "target":
+                    if row.target_soc_pct is None or row.target_by is None:
+                        raise HTTPException(400, "A target needs target_soc_pct and target_by")
+                    _validate_soc(row.target_soc_pct)
+                    targets.append(DayTypeTarget(row.day_type, "target", row.target_soc_pct,
+                                                 _validate_hhmm(row.target_by)))
+                else:
+                    targets.append(DayTypeTarget(row.day_type, row.mode))
+            await self._save_ev_day_type_targets(vehicle_id, targets)
+            return {"status": "ok", "vehicle_id": vehicle_id}
 
         @api.post("/api/vehicles/{vehicle_id}/force_charge")
         async def force_charge(vehicle_id: str, target_soc_pct: float) -> dict:

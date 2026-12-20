@@ -1,0 +1,436 @@
+"""Day types (core/day_types): people, public holidays, cars, habits and targets per day type.
+
+A neutral example household: Alex works Monday to Friday with the holidays of
+Bavaria (DE-BY), Robin works Tuesday to Saturday with those of Zurich (CH-ZH),
+and both share the car ``ev1``.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, date, datetime, timedelta
+from zoneinfo import ZoneInfo
+
+import httpx
+from helpers.fleet_app import fleet_app
+
+from nornwatt.assets.ev import EvChargingAsset, EvDayOverride, EvWeeklyTarget
+from nornwatt.assets.loader import (
+    CarDays,
+    build_journey,
+    effective_day_target,
+    upcoming_days,
+)
+from nornwatt.core.day_types import (
+    AWAY,
+    DAY_OFF,
+    HOME_OFFICE,
+    HOUSEHOLD,
+    JOURNEY,
+    PUBLIC_HOLIDAY,
+    WORKING_AWAY,
+    DayType,
+    DayTypeResolver,
+    DayTypeTarget,
+    car_owner,
+    day_type_targets,
+    parse_people,
+    parse_weekdays,
+    person_owner,
+)
+from nornwatt.core.driving_habits import DayRecord, DrivingHabits, fit_habits
+
+TZ = ZoneInfo("Europe/Berlin")
+NOW = datetime(2026, 12, 20, 12, tzinfo=UTC)
+
+PEOPLE = [
+    {"id": "alex", "name": "Alex", "holiday_country": "DE", "holiday_region": "BY", "cars": ["ev1"]},
+    {"id": "robin", "name": "Robin", "working_weekdays": ["tue-sat"], "holiday_country": "CH",
+     "holiday_region": "ZH", "cars": ["ev1"]},
+]
+
+
+def _resolver(entries=None, people=PEOPLE) -> DayTypeResolver:
+    return DayTypeResolver(parse_people(people), entries if entries is not None else {})
+
+
+# ---------------------------------------------------------------------------
+# People and the resolver
+# ---------------------------------------------------------------------------
+
+
+def test_working_weekdays_parse_names_ranges_and_default() -> None:
+    assert parse_weekdays(None) == {1, 2, 3, 4, 5}
+    assert parse_weekdays([]) == {1, 2, 3, 4, 5}
+    assert parse_weekdays(["tue-sat"]) == {2, 3, 4, 5, 6}
+    assert parse_weekdays(["fri-mon", "wed"]) == {5, 6, 7, 1, 3}
+    assert parse_weekdays(["mon-sun"]) == set(range(1, 8))
+
+
+def test_two_people_get_the_holidays_of_their_own_region() -> None:
+    r = _resolver()
+    epiphany = date(2027, 1, 6)       # Wednesday: Bavaria, not Zurich
+    labour_day = date(2027, 5, 1)     # Saturday: Zurich, and Robin works Saturdays
+    assert r.for_person("alex", epiphany).type == PUBLIC_HOLIDAY
+    assert r.for_person("alex", epiphany).source == "holiday"
+    assert r.for_person("robin", epiphany) == DayType(WORKING_AWAY, "default")
+    assert r.for_person("robin", labour_day).type == PUBLIC_HOLIDAY
+    assert r.for_person("alex", labour_day) is None            # not a working day for Alex
+
+
+def test_a_person_with_other_working_weekdays() -> None:
+    r = _resolver()
+    saturday, monday = date(2026, 12, 12), date(2026, 12, 14)
+    assert r.for_person("robin", saturday).type == WORKING_AWAY
+    assert r.for_person("robin", monday) is None
+    assert r.for_person("alex", saturday) is None
+    assert r.for_person("alex", monday).type == WORKING_AWAY
+
+
+def test_a_holiday_on_a_day_off_changes_nothing_and_past_years_have_holidays() -> None:
+    r = _resolver()
+    assert r.for_person("alex", date(2029, 1, 6)) is None     # Epiphany on a Saturday
+    assert r.for_person("alex", date(2021, 1, 6)).type == PUBLIC_HOLIDAY
+
+
+def test_a_manual_entry_comes_before_holiday_and_default() -> None:
+    day, holiday = date(2026, 12, 15), date(2027, 1, 6)
+    r = _resolver({person_owner("alex"): {day: HOME_OFFICE, holiday: WORKING_AWAY}})
+    assert r.for_person("alex", day) == DayType(HOME_OFFICE, "manual")
+    assert r.for_person("alex", holiday) == DayType(WORKING_AWAY, "manual")
+
+
+def test_a_shared_car_commutes_as_soon_as_one_of_its_people_works_away() -> None:
+    tuesday = date(2026, 12, 15)
+    r = _resolver({person_owner("alex"): {tuesday: HOME_OFFICE}})
+    assert r.for_car("ev1", tuesday) == DayType(WORKING_AWAY, "people", "Robin")
+    r = _resolver({person_owner("alex"): {tuesday: HOME_OFFICE},
+                   person_owner("robin"): {tuesday: DAY_OFF}})
+    assert r.for_car("ev1", tuesday) == DayType(HOME_OFFICE, "people", "Alex")
+
+
+def test_a_car_takes_its_peoples_type_in_the_fixed_order() -> None:
+    tuesday = date(2026, 12, 15)
+    r = _resolver({person_owner("alex"): {tuesday: DAY_OFF},
+                   person_owner("robin"): {tuesday: PUBLIC_HOLIDAY}})
+    assert r.for_car("ev1", tuesday).type == PUBLIC_HOLIDAY
+    r = _resolver({person_owner("alex"): {tuesday: HOME_OFFICE},
+                   person_owner("robin"): {tuesday: JOURNEY}})
+    assert r.for_car("ev1", tuesday).type == JOURNEY
+
+
+def test_the_cars_own_entry_and_the_household_away_come_first() -> None:
+    tuesday, wednesday = date(2026, 12, 15), date(2026, 12, 16)
+    r = _resolver({HOUSEHOLD: {tuesday: AWAY, wednesday: AWAY},
+                   car_owner("ev1"): {wednesday: HOME_OFFICE}})
+    assert r.for_car("ev1", tuesday) == DayType(AWAY, "household")
+    assert r.for_car("ev1", wednesday) == DayType(HOME_OFFICE, "manual")
+    assert r.for_car("ev2", tuesday) == DayType(AWAY, "household")   # a car without people
+
+
+def test_no_people_and_no_entries_type_nothing() -> None:
+    r = DayTypeResolver([], {})
+    assert r.car_function("ev1") is None
+    assert r.for_car("ev1", date(2026, 12, 15)) is None
+
+
+# ---------------------------------------------------------------------------
+# Habits per day type
+# ---------------------------------------------------------------------------
+
+def _week_records(weeks: int, typed: dict[date, str], first: date = date(2026, 9, 7)) -> dict[date, DayRecord]:
+    """Weekdays: 14 kWh, out 07:00 to 17:30 (working away); home office days
+    4 kWh, out 12:30 to 13:30; weekends 5 kWh at 10:00."""
+    out = {}
+    for k in range(weeks * 7):
+        day = first + timedelta(days=k)
+        t = typed.get(day, WORKING_AWAY if day.isoweekday() <= 5 else None)
+        if t == HOME_OFFICE:
+            kwh, dep, arr = 4.0, 12 * 60 + 30, 13 * 60 + 30
+        elif t == WORKING_AWAY:
+            kwh, dep, arr = 14.0, 7 * 60, 17 * 60 + 30
+        else:
+            kwh, dep, arr = 5.0, 10 * 60, 12 * 60
+        out[day] = DayRecord(day=day, kwh=kwh, source="soc", departure_min=dep, arrival_min=arr,
+                             plugged_evening=True, day_type=t)
+    return out
+
+
+def test_home_office_days_are_learned_apart_from_the_commuting_days() -> None:
+    tuesdays = [date(2026, 9, 8) + timedelta(weeks=k) for k in range(8)]
+    typed = {d: HOME_OFFICE for d in tuesdays[:4]}
+    habits = fit_habits(_week_records(8, typed), TZ, NOW)
+    commute = habits.by_type[WORKING_AWAY][2]
+    office = habits.by_type[HOME_OFFICE][2]
+    assert (commute.p50_kwh, commute.departure, commute.days) == (14.0, "07:00", 4)
+    assert (office.p50_kwh, office.departure, office.days) == (4.0, "12:30", 4)
+    # The weekday model still holds both (as before day types).
+    assert habits.weekdays[2].days == 8
+    assert habits.habit_on(tuesdays[0], HOME_OFFICE) is office
+    assert habits.habit_on(tuesdays[0], WORKING_AWAY) is commute
+    assert habits.habit_on(tuesdays[0]) is habits.weekdays[2]
+
+
+def test_too_few_days_fall_back_to_the_day_type_then_the_weekday() -> None:
+    # Home office: two Tuesdays and one Thursday: none has 3 of its own weekday.
+    typed = {date(2026, 9, 8): HOME_OFFICE, date(2026, 9, 15): HOME_OFFICE,
+             date(2026, 9, 10): HOME_OFFICE}
+    habits = fit_habits(_week_records(6, typed), TZ, NOW)
+    assert HOME_OFFICE not in habits.by_type
+    assert habits.resolve(date(2026, 12, 15), HOME_OFFICE) == (habits.types[HOME_OFFICE], "type")
+    # Only two home office days: the weekday model.
+    typed = {date(2026, 9, 8): HOME_OFFICE, date(2026, 9, 15): HOME_OFFICE}
+    habits = fit_habits(_week_records(6, typed), TZ, NOW)
+    assert habits.resolve(date(2026, 12, 15), HOME_OFFICE) == (habits.weekdays[2], "weekday")
+    # A public holiday or day off without learned days: no trip.
+    assert habits.resolve(date(2026, 12, 15), PUBLIC_HOLIDAY) == (None, "none")
+    assert habits.resolve(date(2026, 12, 15), DAY_OFF) == (None, "none")
+
+
+def test_days_away_are_not_learned() -> None:
+    away = date(2026, 9, 8)
+    records = _week_records(4, {away: AWAY})
+    records[away].kwh = 80.0
+    habits = fit_habits(records, TZ, NOW)
+    assert records[away].excluded
+    assert habits.weekdays[2].p95_kwh == 14.0
+
+
+def test_habits_without_day_types_are_the_same_and_old_models_load() -> None:
+    plain = _week_records(4, {})
+    for r in plain.values():
+        r.day_type = None
+    habits = fit_habits(plain, TZ, NOW)
+    assert habits.by_type == {} and habits.types == {}
+    old = habits.to_dict()
+    del old["by_type"], old["types"]
+    for v in old["weekdays"].values():
+        del v["day_type"]
+    loaded = DrivingHabits.from_dict(old)
+    assert loaded.weekdays == habits.weekdays
+    assert DrivingHabits.from_dict(habits.to_dict()) == habits
+
+
+# ---------------------------------------------------------------------------
+# Targets and journeys
+# ---------------------------------------------------------------------------
+
+WEEKLY = {wd: EvWeeklyTarget(weekday=wd, enabled=True, target_soc_pct=80.0, target_by="07:00")
+          for wd in range(1, 8)}
+
+
+def _days(types: dict[date, DayType], templates=None) -> CarDays:
+    return CarDays(types.get, day_type_targets(templates))
+
+
+def test_precedence_override_then_day_type_then_weekly() -> None:
+    tue, wed, thu = date(2026, 12, 15), date(2026, 12, 16), date(2026, 12, 17)
+    days = _days({tue: DayType(HOME_OFFICE, "manual"), wed: DayType(HOME_OFFICE, "manual"),
+                  thu: DayType(WORKING_AWAY, "default")})
+    overrides = {wed: EvDayOverride(date=wed, skip=False, target_soc_pct=60.0, target_by="09:00")}
+    assert effective_day_target(WEEKLY, overrides, tue, days) is None          # home office: none
+    assert effective_day_target(WEEKLY, overrides, wed, days) == (60.0, "09:00", "override")
+    assert effective_day_target(WEEKLY, overrides, thu, days) == (80.0, "07:00", "weekly")
+    custom = _days({tue: DayType(HOME_OFFICE, "manual")},
+                   {HOME_OFFICE: DayTypeTarget(HOME_OFFICE, "target", 50.0, "12:00")})
+    assert effective_day_target(WEEKLY, {}, tue, custom) == (50.0, "12:00", "day_type")
+    assert effective_day_target(WEEKLY, {}, tue, None) == (80.0, "07:00", "weekly")
+
+
+def _habits_with_types() -> DrivingHabits:
+    tuesdays = [date(2026, 9, 8) + timedelta(weeks=k) for k in range(8)]
+    return fit_habits(_week_records(8, {d: HOME_OFFICE for d in tuesdays[:4]}), TZ, NOW)
+
+
+def test_a_public_holiday_on_a_working_day_has_no_commute_and_no_target() -> None:
+    habits = _habits_with_types()
+    r = _resolver()
+    days = CarDays(lambda d: r.for_car("ev1", d), day_type_targets(None))
+    start = datetime(2027, 5, 5, 20, tzinfo=TZ)         # Wednesday evening
+    journey = build_journey(WEEKLY, {}, habits, TZ, start=start, after=start,
+                            end=start + timedelta(days=2), charge_limit_soc_pct=100.0, days=days)
+    # Thursday 6 May 2027, Ascension: a holiday on a working day for both people.
+    assert r.for_car("ev1", date(2027, 5, 6)).type == PUBLIC_HOLIDAY
+    # No trip and no target on the holiday; the working day after it has both.
+    assert [t.depart.astimezone(TZ).date() for t in journey.trips] == [date(2027, 5, 7)]
+    assert [t.by.astimezone(TZ).date() for t in journey.targets] == [date(2027, 5, 7)]
+
+
+def test_a_home_office_day_has_its_learned_trip_and_the_explanation_names_it() -> None:
+    habits = _habits_with_types()
+    tue = date(2026, 12, 15)
+    r = _resolver({person_owner("alex"): {tue: HOME_OFFICE}, person_owner("robin"): {tue: DAY_OFF}})
+    days = CarDays(lambda d: r.for_car("ev1", d), day_type_targets(None))
+    start = datetime(2026, 12, 14, 20, tzinfo=TZ)
+    journey = build_journey(WEEKLY, {}, habits, TZ, start=start, after=start,
+                            end=start + timedelta(days=1), charge_limit_soc_pct=100.0,
+                            quantile=50, days=days)
+    (trip,) = journey.trips
+    assert trip.depart.astimezone(TZ).strftime("%H:%M") == "12:30"
+    assert trip.use_kwh == 4.0
+    assert trip.day_type == "Home office, from its people: Alex"
+    assert journey.targets == ()
+
+
+def test_upcoming_days_show_the_day_type_and_stay_the_same_without() -> None:
+    asset = EvChargingAsset(asset_id="ev1", device_id="", label="Car", capacity_kwh=60.0,
+                            max_charge_kw=11.0, min_charge_kw=1.4, timezone="Europe/Berlin")
+    now = datetime(2026, 12, 21, 5, tzinfo=UTC)       # Monday
+    plain = upcoming_days(asset, WEEKLY, {}, now, days=3)
+    assert [d["day_type"] for d in plain] == [None, None, None]
+    r = _resolver({person_owner("alex"): {date(2026, 12, 22): HOME_OFFICE},
+                   person_owner("robin"): {date(2026, 12, 22): HOME_OFFICE}})
+    typed = upcoming_days(asset, WEEKLY, {}, now, days=3,
+                          car_days=CarDays(lambda d: r.for_car("ev1", d), day_type_targets(None)))
+    assert [d["day_type"]["type"] for d in typed] == [WORKING_AWAY, HOME_OFFICE, WORKING_AWAY]
+    assert [d["source"] for d in typed] == ["weekly", "none", "weekly"]
+    assert {k: v for k, v in plain[0].items() if k != "day_type"} == \
+        {k: v for k, v in typed[0].items() if k != "day_type"}
+
+
+# ---------------------------------------------------------------------------
+# Migration of the old exclude list
+# ---------------------------------------------------------------------------
+
+CONFIG = """\
+devices:
+  - id: ev1
+    category: vehicle
+    type: homeassistant_vehicle
+    capabilities:
+      soc_pct: { entity: sensor.car_soc }
+    params:
+      capacity_kwh: 60
+      habits_learning:
+        min_days: 10
+        exclude:
+          - { from: "2026-08-01 00:00", to: "2026-08-03 12:00" }
+"""
+
+
+def test_the_exclude_list_is_taken_out_before_validation() -> None:
+    from nornwatt.config.yaml import YamlConfigLoader
+
+    cfg = YamlConfigLoader("config.yaml").load_text(CONFIG)
+    assert cfg.habit_excludes == {"ev1": [{"from": "2026-08-01 00:00", "to": "2026-08-03 12:00"}]}
+    assert "exclude" not in cfg.devices["ev1"].params["habits_learning"]
+
+
+async def test_the_exclude_list_becomes_away_days_of_the_car(tmp_path) -> None:
+    from nornwatt.config.yaml import YamlConfigLoader
+    from nornwatt.server import Application
+    from nornwatt.storage.sqlite import SqliteStorageBackend
+
+    path = tmp_path / "config.yaml"
+    path.write_text(CONFIG)
+    cfg = YamlConfigLoader(path).load_text(CONFIG)
+    db = SqliteStorageBackend(tmp_path / "h.db")
+    await db.start()
+    try:
+        await db.set_day_types(car_owner("ev1"), {date(2026, 8, 2): HOME_OFFICE})
+        app = Application.__new__(Application)
+        app._storage, app._config_path = db, path
+        await app._migrate_habit_excludes(cfg)
+        entries = (await db.load_day_types())[car_owner("ev1")]
+    finally:
+        await db.stop()
+    # Every day the period touches; a day with an entry keeps it.
+    assert entries == {date(2026, 8, 1): AWAY, date(2026, 8, 2): HOME_OFFICE, date(2026, 8, 3): AWAY}
+    text = path.read_text()
+    assert "exclude" not in text and "min_days: 10" in text
+
+
+# ---------------------------------------------------------------------------
+# API
+# ---------------------------------------------------------------------------
+
+def _client(app) -> httpx.AsyncClient:
+    transport = httpx.ASGITransport(app=app._build_api(), client=("127.0.0.1", 1))
+    return httpx.AsyncClient(transport=transport, base_url="http://ea")
+
+
+class _Store:
+    def __init__(self) -> None:
+        self.day_types: list = []
+        self.targets: dict = {}
+
+    async def set_day_types(self, owner, days) -> None:
+        self.day_types.append((owner, dict(days)))
+
+    async def set_ev_day_type_targets(self, asset_id, targets) -> None:
+        self.targets[asset_id] = targets
+
+
+def _app(people=PEOPLE):
+    from nornwatt.core.config import AppConfig
+
+    app = fleet_app()
+    app._cfg = AppConfig()
+    app._ev_weekly_plans = {"ev1": WEEKLY}
+    app._ev_day_overrides = {}
+    app._last_ev_goals = []
+    app._ev_feasibility_margin = 1.2
+    app._day_types = _resolver(people=people)
+    app._ev_day_type_targets = {}
+    app._storage = _Store()
+    app._run_plan = _noop
+    return app
+
+
+async def _noop() -> None:
+    return None
+
+
+async def test_the_calendar_sets_and_removes_day_types_also_in_the_past() -> None:
+    app = _app()
+    async with _client(app) as c:
+        r = await c.get("/api/calendar", params={"start": "2026-12-14", "end": "2026-12-27"})
+        assert r.status_code == 200, r.text
+        body = r.json()
+        owners = {o["owner"]: o for o in body["owners"]}
+        assert list(owners) == ["person:alex", "person:robin", "household", "car:ev1"]
+        alex = {d["date"]: d for d in owners["person:alex"]["days"]}
+        assert (alex["2026-12-14"]["type"], alex["2026-12-14"]["source"]) == (WORKING_AWAY, "default")
+        assert alex["2026-12-26"]["holiday"] and alex["2026-12-26"]["type"] is None   # Saturday
+        assert body["day_types"][0]["label"] == "Working day"
+
+        r = await c.put("/api/calendar", json={"owner": "person:alex", "start": "2026-11-02",
+                                               "end": "2026-11-04", "day_type": HOME_OFFICE})
+        assert r.status_code == 200, r.text
+        assert app._day_types.for_person("alex", date(2026, 11, 3)) == DayType(HOME_OFFICE, "manual")
+        r = await c.put("/api/calendar", json={"owner": "person:alex", "start": "2026-11-03",
+                                               "day_type": None})
+        assert r.status_code == 200, r.text
+        assert app._day_types.for_person("alex", date(2026, 11, 3)).source == "default"
+        assert app._storage.day_types[-1] == ("person:alex", {date(2026, 11, 3): None})
+
+        assert (await c.put("/api/calendar", json={"owner": "person:nobody", "start": "2026-11-03",
+                                                   "day_type": AWAY})).status_code == 404
+        assert (await c.put("/api/calendar", json={"owner": "household", "start": "2026-11-03",
+                                                   "day_type": "office"})).status_code == 400
+
+
+async def test_the_vehicle_plan_shows_day_types_and_takes_templates() -> None:
+    app = _app()
+    async with _client(app) as c:
+        r = await c.get("/api/vehicles/ev1/plan")
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert all(d["day_type"] is not None for d in body["days"] if d["weekday"] in (2, 3, 4, 5))
+        templates = {t["day_type"]: t["mode"] for t in body["day_type_targets"]}
+        assert templates[HOME_OFFICE] == "none" and templates[WORKING_AWAY] == "weekly"
+
+        r = await c.put("/api/vehicles/ev1/day_type_targets", json={"targets": [
+            {"day_type": HOME_OFFICE, "mode": "target", "target_soc_pct": 50, "target_by": "12:00"}]})
+        assert r.status_code == 200, r.text
+        assert app._ev_day_type_targets["ev1"][HOME_OFFICE].target_soc_pct == 50
+        r = await c.put("/api/vehicles/ev1/day_type_targets", json={"targets": [
+            {"day_type": HOME_OFFICE, "mode": "target"}]})
+        assert r.status_code == 400
+
+
+async def test_without_people_the_vehicle_plan_has_no_day_types() -> None:
+    app = _app(people=[])
+    async with _client(app) as c:
+        body = (await c.get("/api/vehicles/ev1/plan")).json()
+        assert all(d["day_type"] is None for d in body["days"])
+        assert {d["source"] for d in body["days"]} == {"weekly"}

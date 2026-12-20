@@ -762,17 +762,6 @@ _VEHICLE_PARAMS = {
             "refit_interval_h": ParamSpec(float, minimum=0, exclusive_minimum=True, default=6,
                                           description="Hours between two refits, when the habits "
                                                       "are learned again from the history"),
-            "exclude": ParamSpec(list, label="Excluded periods", item_label="period",
-                                 description="Periods that are not learned from, e.g. a "
-                                             "holiday or a long trip. In local time",
-                                 items=ParamSpec(dict, fields={
-                                     "from": ParamSpec(str, required=True,
-                                                       label="From (YYYY-MM-DD HH:MM)",
-                                                       description="Start of the period"),
-                                     "to": ParamSpec(str, required=True,
-                                                     label="To (YYYY-MM-DD HH:MM)",
-                                                     description="End of the period"),
-                                 })),
         }),
     "refresh_after_min": ParamSpec(
         float, label="Refresh when SoC is older than (min)", minimum=1,

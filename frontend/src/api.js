@@ -93,6 +93,14 @@ export const setEvDayOverride = (id, date, override) =>
   call(`/api/vehicles/${encodeURIComponent(id)}/plan/${date}`, _json('PUT', override))
 export const clearEvDayOverride = (id, date) =>
   call(`/api/vehicles/${encodeURIComponent(id)}/plan/${date}`, { method: 'DELETE' })
+export const saveEvDayTypeTargets = (id, targets) =>
+  call(`/api/vehicles/${encodeURIComponent(id)}/day_type_targets`, _json('PUT', { targets }))
+// Day types (core/day_types): every person, the household and every car, by date.
+export const fetchCalendar = (start, end) =>
+  call(`/api/calendar?start=${start}&end=${end}`)
+// Set a day type from start to end (both included); dayType null removes it.
+export const setDayType = (owner, start, end, dayType) =>
+  call('/api/calendar', _json('PUT', { owner, start, end, day_type: dayType }))
 export const startForceCharge = (id, socPct) =>
   call(`/api/vehicles/${encodeURIComponent(id)}/force_charge?target_soc_pct=${socPct}`, { method: 'POST' })
 export const stopForceCharge = (id) =>

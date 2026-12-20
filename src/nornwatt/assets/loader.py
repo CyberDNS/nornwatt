@@ -8,12 +8,13 @@ overrides/skips set in the UI.
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
-from dataclasses import replace
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from ..core.day_types import DayType, DayTypeTarget, day_type_targets
 from ..core.device_model import DeviceCategory, DeviceSpec
 from ..core.driving_habits import DrivingHabits, weekday_plug_share
 from ..core.models import DeviceState
@@ -42,6 +43,20 @@ _ALWAYS = object()
 #: A car plugged in on fewer of a weekday's evenings than this share (the
 #: smoothed ``weekday_plug_share``) is not expected to charge after a trip.
 RARELY_PLUGGED_BELOW = 0.3
+
+
+@dataclass
+class CarDays:
+    """What a car's day types add to its targets: the day type of each date
+    (``core/day_types.DayTypeResolver.for_car``) and the charge-target
+    template of each day type.  Without it (None) a car's targets are its
+    weekly plan and day overrides, as before day types existed."""
+
+    day_type_of: Callable[[date], DayType | None]
+    templates: dict[str, DayTypeTarget] = field(default_factory=lambda: day_type_targets(None))
+
+    def day_type(self, day: date) -> DayType | None:
+        return self.day_type_of(day)
 
 
 def vehicle_assets(devices: Mapping[str, DeviceSpec]) -> dict[str, EvChargingAsset]:
@@ -114,6 +129,7 @@ def resolve_active_goals(
     feasibility_margin: float = _FEASIBILITY_MARGIN,
     plugged_since: dict[str, datetime | None] | None = None,
     keep_met: set[str] | frozenset[str] = frozenset(),
+    car_days: Mapping[str, CarDays | None] | None = None,
 ) -> list[EvChargingGoal]:
     """Compute an ``EvChargingGoal`` for every asset that has an active target.
 
@@ -151,6 +167,9 @@ def resolve_active_goals(
         at or above the target already, while plugged in: cars that plan
         with their learned driving habits may still charge ahead for the
         next days before the deadline.
+    car_days:
+        asset_id → the car's day types and their target templates
+        (``CarDays``); a car without one follows its weekly plan.
     """
     if now is None:
         now = datetime.now(timezone.utc)
@@ -183,8 +202,10 @@ def resolve_active_goals(
         # a forced full-power charge toward a deadline that was already met.
         tz = asset_zoneinfo(asset)
         today_local = now.astimezone(tz).date()
+        days = (car_days or {}).get(asset.asset_id)
         today_target = effective_day_target(
             weekly_plans.get(asset.asset_id, {}), day_overrides.get(asset.asset_id, {}), today_local,
+            days,
         )
         if today_target is not None:
             today_soc, _today_hhmm, _today_source = today_target
@@ -201,6 +222,7 @@ def resolve_active_goals(
             catch_up_if_plugged_since=(
                 _ALWAYS if plugged_since is None else plugged_since.get(asset.asset_id)
             ),
+            days=days,
         )
         if target_info is None:
             # No schedule: include connected EV as PV-only absorber so the plan
@@ -260,9 +282,17 @@ def resolve_active_goals(
                 "max power from %.0f%% — forcing full power now",
                 asset.asset_id, target_soc, target_by.isoformat(), current_soc,
             )
-        goals.append(goal)
+        goals.append(with_day_type(goal, days, tz))
 
     return goals
+
+
+def with_day_type(goal: EvChargingGoal, days: CarDays | None, tz: ZoneInfo) -> EvChargingGoal:
+    """*goal* with the day type of its target's day (for the explanation)."""
+    if days is None:
+        return goal
+    found = days.day_type(goal.target_by.astimezone(tz).date())
+    return replace(goal, target_day_type=found.describe()) if found is not None else goal
 
 
 def asset_zoneinfo(asset: EvChargingAsset) -> ZoneInfo:
@@ -278,33 +308,49 @@ def effective_day_target(
     weekly: dict[int, EvWeeklyTarget],
     overrides: dict[date, EvDayOverride],
     day: date,
+    days: CarDays | None = None,
 ) -> tuple[float, str, str] | None:
     """Effective target for one local calendar date.
 
     Returns ``(target_soc_pct, target_by "HH:MM", source)`` where source is
-    ``"override"`` or ``"weekly"``, or ``None`` when the day has no target
-    (skipped, weekday disabled, or nothing planned).
+    ``"override"``, ``"day_type"`` or ``"weekly"``, or ``None`` when the day
+    has no target (skipped, weekday disabled, nothing planned, or its day
+    type's template says no deadline).
+
+    Precedence: the day override, then the template of the day's type
+    (*days*; ``weekly`` defers to the weekly plan), then the weekly plan.
     """
     ov = overrides.get(day)
     if ov is not None and ov.skip:
         return None
 
     wt = weekly.get(day.isoweekday())
+    base: tuple[float, str, str] | None = (
+        (wt.target_soc_pct, wt.target_by, "weekly") if wt is not None and wt.enabled else None
+    )
+    day_type = days.day_type(day) if days is not None else None
+    template = days.templates.get(day_type.type) if days is not None and day_type is not None else None
+    if template is not None and template.mode == "none":
+        base = None
+    elif (template is not None and template.mode == "target"
+          and template.target_soc_pct is not None and template.target_by):
+        base = (template.target_soc_pct, template.target_by, "day_type")
+
     if ov is not None:
         soc = ov.target_soc_pct
         hhmm = ov.target_by
-        # Fall back to the weekly row for whichever half is unset
-        if soc is None and wt is not None and wt.enabled:
-            soc = wt.target_soc_pct
-        if hhmm is None and wt is not None and wt.enabled:
-            hhmm = wt.target_by
+        # Fall back to the day type's or the weekly row for whichever half is unset
+        fallback = base or ((wt.target_soc_pct, wt.target_by, "weekly")
+                            if wt is not None and wt.enabled else None)
+        if soc is None and fallback is not None:
+            soc = fallback[0]
+        if hhmm is None and fallback is not None:
+            hhmm = fallback[1]
         if soc is not None and hhmm is not None:
             return soc, hhmm, "override"
         return None
 
-    if wt is not None and wt.enabled:
-        return wt.target_soc_pct, wt.target_by, "weekly"
-    return None
+    return base
 
 
 def _resolve_target(
@@ -315,6 +361,7 @@ def _resolve_target(
     current_soc: float,
     dismissed_day: date | None = None,
     catch_up_if_plugged_since: datetime | None | object = None,
+    days: CarDays | None = None,
 ) -> tuple[float, datetime, bool] | None:
     """Return the next (target_soc_pct, target_by UTC, overdue) deadline, or None.
 
@@ -340,7 +387,7 @@ def _resolve_target(
 
     for days_ahead in range(8):
         day = (now_local + timedelta(days=days_ahead)).date()
-        target = effective_day_target(weekly, overrides, day)
+        target = effective_day_target(weekly, overrides, day, days)
         if target is None:
             continue
 
@@ -376,6 +423,7 @@ def build_journey(
     reserve_soc_pct: float = 20.0,
     quantile: int = 80,
     rarely_plugged_below: float = RARELY_PLUGGED_BELOW,
+    days: CarDays | None = None,
 ) -> EvJourney:
     """What a car is expected to do between *start* and *end*: its trips,
     from its learned driving habits, and its targets after *after* (the
@@ -394,13 +442,17 @@ def build_journey(
     above the limit as a top-off just before it is due
     (``assets/ev.later_topoffs``), and nothing above the limit earlier
     (``journey_soc_pct``).
+
+    With day types (*days*) each date's trip is that of its day type
+    (``DrivingHabits.habit_on``): no trip on a public holiday or a day off
+    without learned driving, and targets follow the day type's template.
     """
     first_day = start.astimezone(tz).date()
     last_day = end.astimezone(tz).date()
     deadlines: dict[date, tuple[datetime, float]] = {}
     day = first_day
     while day <= last_day:
-        found = effective_day_target(weekly, overrides, day)
+        found = effective_day_target(weekly, overrides, day, days)
         if found is not None:
             soc, hhmm, _source = found
             h, m = _parse_hhmm(hhmm)
@@ -408,10 +460,11 @@ def build_journey(
             deadlines[day] = (by, soc)
         day += timedelta(days=1)
 
-    raw: list[tuple[datetime, datetime, float, float]] = []
+    raw: list[tuple[datetime, datetime, float, float, str | None]] = []
     day = first_day
     while day <= last_day:
-        habit = habits.weekdays.get(day.isoweekday())
+        day_type = days.day_type(day) if days is not None else None
+        habit = habits.habit_on(day, day_type.type if day_type is not None else None)
         day += timedelta(days=1)
         if habit is None or not habit.departure or not habit.arrival:
             continue
@@ -424,19 +477,20 @@ def build_journey(
             depart = max(depart, deadlines[this][0])
         if depart <= start or arrive <= depart or depart >= end:
             continue
-        raw.append((depart, arrive, max(0.0, habit.need_kwh(quantile)), weekday_plug_share(habit)))
+        raw.append((depart, arrive, max(0.0, habit.need_kwh(quantile)), weekday_plug_share(habit),
+                    day_type.describe() if day_type is not None else None))
 
     targets = tuple(
         EvLaterTarget(by=by, soc_pct=soc)
         for by, soc in sorted(deadlines.values()) if after < by <= end
     )
     trips: list[EvTrip] = []
-    for k, (depart, arrive, use, share) in enumerate(raw):
+    for k, (depart, arrive, use, share, described) in enumerate(raw):
         leaves_again = raw[k + 1][0] if k + 1 < len(raw) else end
         wanted = any(arrive < t.by <= leaves_again for t in targets) or arrive < after <= leaves_again
         trips.append(EvTrip(
             depart=depart, arrive=arrive, use_kwh=round(use, 3),
-            plugged=wanted or share >= rarely_plugged_below,
+            plugged=wanted or share >= rarely_plugged_below, day_type=described,
         ))
     return EvJourney(trips=tuple(trips), targets=targets, reserve_soc_pct=reserve_soc_pct,
                      charge_limit_soc_pct=charge_limit_soc_pct)
@@ -474,13 +528,15 @@ def upcoming_days(
     overrides: dict[date, EvDayOverride],
     now: datetime | None = None,
     days: int = 7,
+    car_days: CarDays | None = None,
 ) -> list[dict[str, Any]]:
     """Effective plan for the next *days* local calendar days (UI strip).
 
     Each entry: ``{date, weekday, source, target_soc_pct, target_by,
-    deadline_utc, passed}`` — source is "weekly" | "override" | "skip" |
-    "none"; passed marks deadlines already behind us (today, after the
-    deadline).
+    deadline_utc, passed, day_type}`` — source is "weekly" | "day_type" |
+    "override" | "skip" | "none"; passed marks deadlines already behind us
+    (today, after the deadline); day_type is the day's type and where it
+    came from (``DayType.to_dict``), None without one.
     """
     if now is None:
         now = datetime.now(timezone.utc)
@@ -491,7 +547,8 @@ def upcoming_days(
     for days_ahead in range(days):
         day = (now_local + timedelta(days=days_ahead)).date()
         ov = overrides.get(day)
-        target = effective_day_target(weekly, overrides, day)
+        target = effective_day_target(weekly, overrides, day, car_days)
+        day_type = car_days.day_type(day) if car_days is not None else None
 
         entry: dict[str, Any] = {
             "date": day.isoformat(),
@@ -501,6 +558,7 @@ def upcoming_days(
             "target_by": None,
             "deadline_utc": None,
             "passed": False,
+            "day_type": day_type.to_dict() if day_type is not None else None,
         }
         if ov is not None and ov.skip:
             entry["source"] = "skip"

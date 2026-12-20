@@ -6,7 +6,7 @@
 // an item while the house has nothing to show there.
 import type { Component } from 'vue'
 import {
-  BatteryMedium, Bell, BrainCircuit, CalendarClock, Car, Heater, House, LayoutGrid, LifeBuoy, PiggyBank, Plug, Settings,
+  BatteryMedium, Bell, BrainCircuit, CalendarClock, CalendarDays, Car, Heater, House, LayoutGrid, LifeBuoy, PiggyBank, Plug, Settings,
 } from '@lucide/vue'
 
 export interface NavContext {
@@ -38,6 +38,7 @@ export const NAV_GROUPS: NavGroup[] = [
     items: [
       { id: 'home', title: 'Home', to: '/', icon: House },
       { id: 'plan', title: 'Plan', to: '/plan', icon: CalendarClock },
+      { id: 'calendar', title: 'Calendar', to: '/calendar', icon: CalendarDays },
       { id: 'savings', title: 'Savings', to: '/savings', icon: PiggyBank },
       { id: 'learning', title: 'Learning', to: '/learning', icon: BrainCircuit },
     ],

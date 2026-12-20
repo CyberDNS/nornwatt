@@ -6,6 +6,7 @@ import ControllableDeviceCard from '../components/ControllableDeviceCard.vue'
 import DeviceControls from '../components/DeviceControls.vue'
 import DeviceSavings from '../components/DeviceSavings.vue'
 import DeviceTimeline from '../components/DeviceTimeline.vue'
+import DayTypeTargets from '../components/DayTypeTargets.vue'
 import EvCard from '../components/EvCard.vue'
 import LearnedModel from '../components/LearnedModel.vue'
 import TimeSection from '../components/TimeSection.vue'
@@ -109,6 +110,11 @@ usePageTitle(() => car.value?.label ?? (loaded.value ? 'Unknown car' : ''), [{ t
           </div>
         </div>
         <p v-else class="section-note">No charging plan yet.</p>
+        <div v-if="(car.next_days ?? []).some((d: any) => d.day_type)"
+             class="full panel" data-testid="day-type-targets-card">
+          <h3>Charge target by day type</h3>
+          <DayTypeTargets :vehicle-id="car.vehicle_id" @saved="refresh" />
+        </div>
       </TimeSection>
 
       <TimeSection when="past" hint="what happened and what was learned from it">
