@@ -637,3 +637,7 @@ th.num, td.num { text-align:right; font-variant-numeric:tabular-nums; }
 
 .link-row-action { display:inline-flex; align-items:center; gap:4px; white-space:nowrap; color:var(--muted-foreground); font-size:.8rem; }
 .link-row:hover .link-row-action { color:var(--foreground); }
+
+/* The household's day class a learned forecast was made for (LearnedModel, LearningView). */
+.day-class-tag { display:inline-block; margin-left:6px; padding:0 6px; border-radius:10px; font-size:.72rem; background:var(--muted); color:var(--muted-foreground); white-space:nowrap; }
+.pill-day-types { background:var(--muted); color:var(--muted-foreground); font-weight:500; }

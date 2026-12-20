@@ -67,6 +67,20 @@ NOT_LEARNED: frozenset[str] = frozenset({AWAY, JOURNEY})
 HOUSEHOLD_FOR_CARS: frozenset[str] = frozenset({AWAY, JOURNEY})
 
 HOUSEHOLD = "household"
+
+#: The household's day class for the consumption learners
+#: (``DayTypeResolver.household_class``).
+CLASS_REGULAR = "regular"
+CLASS_HOME = "home"
+CLASS_AWAY = "away"
+HOUSEHOLD_CLASSES: tuple[str, ...] = (CLASS_REGULAR, CLASS_HOME, CLASS_AWAY)
+HOUSEHOLD_CLASS_LABELS: dict[str, str] = {
+    CLASS_REGULAR: "Regular day",
+    CLASS_HOME: "Someone home all day",
+    CLASS_AWAY: "Away",
+}
+#: A person's day types that make the household "someone home all day".
+HOME_ALL_DAY: frozenset[str] = frozenset({HOME_OFFICE, DAY_OFF, PUBLIC_HOLIDAY})
 DEFAULT_WORKING_WEEKDAYS: tuple[int, ...] = (1, 2, 3, 4, 5)
 
 SOURCE_LABELS: dict[str, str] = {
@@ -393,6 +407,47 @@ class DayTypeResolver:
 
     def holiday_of(self, person: Person, day: date) -> str | None:
         return public_holiday(person.country, person.region, day)
+
+    def household_class(self, day: date) -> str:
+        """The household's day class on *day* for the consumption learners
+        (``HOUSEHOLD_CLASSES``):
+
+        * ``away``: a household entry for away or a journey, or every person
+          away or on a journey;
+        * ``home``: someone is home all day: a household entry for a home
+          office day, a day off or a public holiday; else at least one person
+          with one of these (a public holiday of one person is enough), or a
+          person on a weekday they do not work while someone else works away
+          from home that day;
+        * ``regular``: every other day.  A day nobody would work away from
+          home (the weekend for everyone) stays regular: the weekday/weekend
+          split of the learners covers it.
+        """
+        household = self.manual(HOUSEHOLD, day)
+        if household in (AWAY, JOURNEY):
+            return CLASS_AWAY
+        if household in HOME_ALL_DAY:
+            return CLASS_HOME
+        if household is not None:
+            return CLASS_REGULAR
+        if not self.people:
+            return CLASS_REGULAR
+        typed = [self.for_person(p, day) for p in self.people]
+        types = [t.type if t is not None else None for t in typed]
+        if all(t in (AWAY, JOURNEY) for t in types):
+            return CLASS_AWAY
+        if any(t in HOME_ALL_DAY for t in types):
+            return CLASS_HOME
+        if None in types and WORKING_AWAY in types:
+            return CLASS_HOME
+        return CLASS_REGULAR
+
+    def household_class_function(self) -> Callable[[date], str] | None:
+        """``household_class``; None when nothing can type a day (no people
+        and no entries), so the learners forecast as before."""
+        if not self.active:
+            return None
+        return self.household_class
 
 
 def expand_range(start: date, end: date) -> Iterable[date]:
