@@ -66,6 +66,21 @@
   --series-saving: #008300;
   --series-neutral: #8b93a7;
 
+  /* Colours of a meaning, not of a group or device (those are configurable:
+     lib/colors.ts), chosen apart from the palette's swatches: a charge level,
+     the intents of a controllable device, the fit of a learned model. */
+  --series-soc: #3d4a63;
+  --intent-run: #2e8b57;
+  --intent-solar: #a86b12;
+  --intent-grid: #00838f;
+  --intent-boost: #c2410c;
+  --intent-feed-in: #3b6fb6;
+  --fit-actual: #3b6fb6;
+  --fit-model: #c2185b;
+  --fit-outlier: #0f766e;
+  --fit-active: #7c3aed;
+  --fit-limit: #b8574a;
+
   --plot-text: #5a6378;
   --plot-grid: #e3e6ee;
   --plot-zero: #c3c8d6;
@@ -123,6 +138,18 @@
   --series-import-alt: #f2a3a2;
   --series-saving: #0ca30c;
   --series-neutral: #737d96;
+
+  --series-soc: #c3cad8;
+  --intent-run: #4caf7d;
+  --intent-solar: #d9a441;
+  --intent-grid: #26b5c4;
+  --intent-boost: #f08a4b;
+  --intent-feed-in: #6a9ce0;
+  --fit-actual: #6a9ce0;
+  --fit-model: #f06292;
+  --fit-outlier: #2dbfa8;
+  --fit-active: #a78bfa;
+  --fit-limit: #e08a7d;
 
   --plot-text: #a3acc2;
   --plot-grid: #283350;

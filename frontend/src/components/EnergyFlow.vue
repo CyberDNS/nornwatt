@@ -6,6 +6,7 @@ import { useMediaQuery } from '@vueuse/core'
 import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
 import { IDLE_W } from '../composables/usePowerFlow'
+import { groupVariables } from '../lib/colors'
 import { fmt, fmtPower } from '../lib/format'
 
 // The house's power flow as a picture: every source and sink around a hub,
@@ -57,6 +58,9 @@ const drawing = computed<Drawing>(() => {
 })
 const R = 34
 
+// The groups' colours (lib/colors), as --group-* for the styles below.
+const groupStyle = computed(() => groupVariables())
+
 const nodes = computed(() => props.tiles.map((t) => {
   const [x, y] = drawing.value.at[t.id]
   const [hx, hy] = drawing.value.hub
@@ -80,7 +84,7 @@ const nodes = computed(() => props.tiles.map((t) => {
 </script>
 
 <template>
-  <div class="flow" data-testid="energy-flow">
+  <div class="flow" data-testid="energy-flow" :style="groupStyle">
     <svg :viewBox="`0 0 ${drawing.w} ${drawing.h}`" role="img" aria-label="Power flow of the house">
       <g fill="none" stroke-linecap="round">
         <template v-for="n in nodes" :key="n.id">
@@ -113,7 +117,7 @@ const nodes = computed(() => props.tiles.map((t) => {
 </template>
 
 <style scoped>
-.flow { --flow-solar: var(--brand-bolt); --flow-grid: var(--series-import); --flow-home: var(--series-home); --flow-battery: var(--series-battery); --flow-car: var(--series-car); --flow-heating: var(--series-heating); }
+.flow { --flow-solar: var(--group-solar); --flow-grid: var(--group-grid-import); --flow-home: var(--group-home); --flow-battery: var(--group-battery); --flow-car: var(--group-car); --flow-heating: var(--group-heating); }
 .flow svg { display: block; width: 100%; max-width: 640px; height: auto; margin: 0 auto; }
 .flow-track { stroke: var(--border); stroke-width: 3; }
 .flow-dash { stroke-width: 3.5; stroke-dasharray: 2 11; animation: flow-in linear infinite; }

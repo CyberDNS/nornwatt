@@ -90,6 +90,7 @@ from ..config.migrate import migrate_document
 from ..config.store import BACKUP_DIR, DeviceConfigStore, revision_of
 from ..config.yaml import YamlConfigLoader, fallback_config
 from ..core import restart_hold
+from ..core.appearance import appearance_state, palette_payload
 from ..core.baseline import BaselineInputs, is_baseline, taken_off
 from ..core.change_gate import ChangeGate
 from ..core.composition import compose, threshold_constraints
@@ -1188,6 +1189,14 @@ class Application:
         ]
         self._start_loops()
         _log.info("All loops started")
+
+    def appearance_state(self) -> dict[str, Any]:
+        """The configured colours of the groups and devices (``core/appearance``)."""
+        specs = self._cfg.devices
+        return appearance_state(
+            self._cfg.appearance,
+            [(spec.id, device_purpose(spec, specs).value, spec.category.value, spec.color)
+             for spec in specs.values()])
 
     def _load_config(self) -> AppConfig:
         """Read and parse the config file; remembers its text (``_config_text``).
@@ -5717,6 +5726,14 @@ class Application:
             """Version of the running build (shown in the UI, asked for in problem reports)."""
             return version_info()
 
+        @api.get("/api/appearance")
+        async def get_appearance() -> dict:
+            """The colour palette and groups, and the colours configured for
+            the groups and devices (``core/appearance``; the UI resolves what
+            is drawn).  ``/api/status`` repeats the configured part, so a
+            change shows on every open display."""
+            return {**palette_payload(), "configured": self.appearance_state()}
+
         async def _status_payload() -> dict:
             """Live snapshot: grid power, price, device states, setpoints, ledger.
 
@@ -5833,6 +5850,7 @@ class Application:
 
             return {
                 "configuration": self.configuration_state(),
+                "appearance": self.appearance_state(),
                 "timestamp": now.isoformat(),
                 "planning": self._plan_active_count > 0,
                 "grid_power_w": grid_power_w,

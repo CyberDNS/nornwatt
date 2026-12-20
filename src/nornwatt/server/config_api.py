@@ -63,7 +63,14 @@ from ..config.store import (
     revision_of,
     unmask_secrets,
 )
-from ..core.config_schema import COLLECTIONS, LEARNING_KINDS, SECTION_SCHEMAS
+from ..config.yaml import colour_problems
+from ..core.appearance import palette_payload
+from ..core.config_schema import (
+    COLLECTIONS,
+    LEARNING_KINDS,
+    SECTION_SCHEMAS,
+    colour_spec,
+)
 from ..core.device_model import (
     CAPABILITY_TITLES,
     CATEGORY_SCHEMAS,
@@ -197,6 +204,12 @@ def config_schema() -> dict[str, Any]:
         # Categories with control: observe | active (issue #134).
         "controlled_categories": sorted(_CONTROLLED),
         "presets": presets_json(),
+        # The colour palette and the groups (core/appearance), and the spec of
+        # a device's own colour (a common key like its name).
+        "appearance": palette_payload(),
+        "device_color": colour_spec(
+            "Colour", "The device's colour in the charts and tiles. Automatic: its group's colour when "
+            "it is the only one of its group, else a colour of its own that stays the same.").to_dict(),
     }
 
 
@@ -247,13 +260,20 @@ def mount_config_api(api: FastAPI, app: Application) -> None:
                  **prune_empty(unmask_secrets(settings, existing or {}))}
         return doc.with_entry(kind, item_id, prune_empty(entry))
 
-    async def _problems(text: str) -> list[str]:
-        """Every problem of *text* as config file content (empty: valid)."""
+    async def _problems(text: str, before: str | None = None) -> list[str]:
+        """Every problem of *text* as config file content (empty: valid).
+
+        Unknown colour names count only when the text adds them to *before*
+        (the file as it was), so an old one does not block other changes."""
+        colours = colour_problems(text)
+        if before is not None and colours:
+            old = set(colour_problems(before))
+            colours = [p for p in colours if p not in old]
         try:
             await app.check_config_text(text)
         except Exception as exc:  # noqa: BLE001
-            return _errors_of(exc)
-        return []
+            return _errors_of(exc) + colours
+        return colours
 
     async def _apply(new_text: str, doc: ConfigDocument | None, revision: str | None,
                      *, allow_problems: bool = False) -> dict[str, Any]:
@@ -262,7 +282,7 @@ def mount_config_api(api: FastAPI, app: Application) -> None:
         While the app waits for a configuration, *new_text* is saved even
         with problems — if they were all there before (or *allow_problems*,
         for the text editor) — and the result lists them."""
-        problems = await _problems(new_text)
+        problems = await _problems(new_text, doc.text if doc is not None else _store().text())
         if problems:
             if not app.config_problems:
                 raise HTTPException(422, {"errors": problems})
@@ -447,7 +467,7 @@ def mount_config_api(api: FastAPI, app: Application) -> None:
             text = _edited_text(doc, body.kind or "", body.id or "", body.value, body.create)
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "errors": _errors_of(exc), "other_problems": []}
-        problems = await _problems(text)
+        problems = await _problems(text, doc.text)
         if problems and app.config_problems:
             before = await _problems(doc.text)
             new = [p for p in problems if p not in before]
@@ -498,7 +518,7 @@ def mount_config_api(api: FastAPI, app: Application) -> None:
                 # Not running as in the file: save and apply it as a whole.
                 result = await _apply(new_text, doc, doc.revision)
             else:
-                problems = await _problems(new_text)
+                problems = await _problems(new_text, doc.text)
                 if problems:
                     raise HTTPException(422, {"errors": problems})
                 try:

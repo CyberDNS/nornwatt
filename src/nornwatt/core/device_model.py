@@ -51,6 +51,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 
+from .appearance import known_colour
+
 
 class DeviceConfigError(ValueError):
     """The ``devices:`` section is invalid.  ``errors`` lists every problem."""
@@ -1085,7 +1087,7 @@ def history_source_problem(field_name: str, source: Any) -> str | None:
 
 #: Keys of a device entry that belong to the model; all others are plugin settings.
 MODEL_KEYS = frozenset({
-    "id", "label", "category", "type", "import_tariff", "export_tariff", "default",
+    "id", "label", "color", "category", "type", "import_tariff", "export_tariff", "default",
     "forecast", "learning", "history",
     "capabilities", "params", "ha_discovery", "energy_dashboard", "control",
     *(c.value for c in ConnectionType),
@@ -1101,6 +1103,9 @@ class DeviceSpec:
     type: str
     """Plugin type name: how to talk to the device."""
     label: str | None = None
+    color: str | None = None
+    """The device's colour in the UI: a swatch of ``core/appearance`` (None:
+    automatic).  An unknown name is dropped while loading."""
     import_tariff: str | None = None
     """Purchase tariff: on a meter, that of the devices behind it; on any
     other device an override (``core/tariff_resolution``)."""
@@ -1182,6 +1187,8 @@ class DeviceSpec:
         out: dict[str, Any] = {"id": self.id, "category": self.category.value, "type": self.type}
         if self.label:
             out["label"] = self.label
+        if self.color:
+            out["color"] = self.color
         if self.import_tariff:
             out["import_tariff"] = self.import_tariff
         if self.export_tariff:
@@ -1368,6 +1375,7 @@ def parse_device(device_id: str, raw: Mapping[str, Any], errors: list[str]) -> D
         category=category,
         type=str(type_name),
         label=str(label) if label else None,
+        color=known_colour(raw.get("color")),
         import_tariff=tariffs["import_tariff"],
         export_tariff=tariffs["export_tariff"],
         default=default is True,

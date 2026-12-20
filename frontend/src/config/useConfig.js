@@ -1,4 +1,5 @@
 import { ref, computed, provide, inject, watch, onUnmounted } from 'vue'
+import { loadAppearance } from '../lib/colors'
 import {
   fetchConfigSchema, fetchConfigFile, fetchConfigEntities,
   validateConfigChange, saveConfigChange, deleteConfigEntry,
@@ -135,6 +136,7 @@ export function useConfigForm({ kind, id, value, create = false, ready = () => t
     busy.value = false
     if (!res.ok) { errors.value = res.errors; checked.value = true; return null }
     await cfg.load()
+    loadAppearance(true)   // a changed colour shows in every chart at once
     return res
   }
   async function save() {

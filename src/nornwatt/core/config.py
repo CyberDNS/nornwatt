@@ -123,6 +123,9 @@ class AppConfig:
     alerts: dict[str, Any] = field(default_factory=dict)
     """Where alerts go and when they are raised (``core/health.py``,
     ``server/alert_channels.py``)."""
+    appearance: dict[str, str] = field(default_factory=dict)
+    """The configured colour of each group (swatch names, ``core/appearance``);
+    unknown names are left out."""
     """Import of the Home Assistant Energy dashboard's consumers
     (``loader/energy_dashboard.py``)."""
     default_tariff_id: str | None = None

@@ -6,6 +6,7 @@
 //   EntityPicker       Home Assistant entity, searchable by name, id and area
 //   EntityValueInput   an option or attribute of an entity chosen elsewhere
 //   NotifyTargetPicker a notification service of Home Assistant (push target)
+//   SwatchPicker       a colour of the palette (a group's or a device's)
 //   SecretPicker       reference to (and creation of) a secret in secrets.yaml
 //   ListEditor         ordered list of simple values
 //   TableEditor        list of records, one column per field
@@ -31,6 +32,7 @@ import Combobox from './Combobox.vue'
 import EntityPicker from './EntityPicker.vue'
 import EntityValueInput from './EntityValueInput.vue'
 import NotifyTargetPicker from './NotifyTargetPicker.vue'
+import SwatchPicker from './SwatchPicker.vue'
 import SecretPicker from './SecretPicker.vue'
 import ListEditor from './ListEditor.vue'
 import TableEditor from './TableEditor.vue'
@@ -49,7 +51,7 @@ import SchemaField from './SchemaField.vue'
 import SchemaForm from './SchemaForm.vue'
 
 const COMPONENTS = {
-  ScalarInput, OptionSelect, Combobox, EntityPicker, EntityValueInput, NotifyTargetPicker, SecretPicker, ListEditor, TableEditor, MapEditor,
+  ScalarInput, OptionSelect, Combobox, EntityPicker, EntityValueInput, NotifyTargetPicker, SwatchPicker, SecretPicker, ListEditor, TableEditor, MapEditor,
   JsonEditor, LoadProfileEditor, PluginEditor, LearningEditor, WeekdaysEditor, TimeInput, MonthDayInput, CardListEditor,
   TouPeriodsEditor, FieldInput, SchemaField, SchemaForm,
 }

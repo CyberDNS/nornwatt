@@ -10,7 +10,10 @@ function token(name: string, fallback: string): string {
   return value || fallback
 }
 
-/** One colour per thing shown (the --series-* tokens), the same in every chart. */
+/** The --series-* tokens.  The colours of a group or a device come from
+ *  lib/colors (configurable); use these for what they mean: `saving` and
+ *  `import` as gain and loss, `importAlt` (a second tariff), `neutral`, `soc`
+ *  (a charge level), and the groups' defaults before the palette is loaded. */
 export function series() {
   return {
     solar: token('--series-solar', '#b86e00'),
@@ -24,6 +27,26 @@ export function series() {
     importAlt: token('--series-import-alt', '#a3302f'),
     saving: token('--series-saving', '#008300'),
     neutral: token('--series-neutral', '#8b93a7'),
+    /** A charge level (state of charge), whatever the device's colour. */
+    soc: token('--series-soc', '#3d4a63'),
+  }
+}
+
+/** Colours of a meaning that are not a group's or a device's: the intents
+ *  of a controllable device and the fit of a learned model.  Not configurable
+ *  and apart from the palette's swatches. */
+export function meaning() {
+  return {
+    run: token('--intent-run', '#2e8b57'),
+    solar: token('--intent-solar', '#a86b12'),
+    grid: token('--intent-grid', '#00838f'),
+    boost: token('--intent-boost', '#c2410c'),
+    feedIn: token('--intent-feed-in', '#3b6fb6'),
+    actual: token('--fit-actual', '#3b6fb6'),
+    model: token('--fit-model', '#c2185b'),
+    outlier: token('--fit-outlier', '#0f766e'),
+    active: token('--fit-active', '#7c3aed'),
+    limit: token('--fit-limit', '#b8574a'),
   }
 }
 
@@ -60,16 +83,10 @@ export function themedAxis(axis: Axis): Record<string, unknown> {
   }
 }
 
-// Colours of series that are not one of the things in series() (several
-// batteries, several cars …), in fixed order; validated for colour-vision
-// deficiency on the light and on the dark surface.
-const COLORWAY_LIGHT = ['#2a78d6', '#eb6834', '#1baf7a', '#eda100', '#e87ba4', '#008300', '#6250d6', '#e34948']
-const COLORWAY_DARK = ['#3987e5', '#d95926', '#199e70', '#c98500', '#d55181', '#0ca30c', '#9085e9', '#e66767']
-
-/** The colours of such series, in order, for the current theme. */
-export function colorway(): string[] {
-  return isDark.value ? COLORWAY_DARK : COLORWAY_LIGHT
-}
+// Plotly's own colours for a trace that sets none (every group and device
+// colour is set from lib/colors): the palette's first swatches.
+const COLORWAY_LIGHT = ['#2a78d6', '#eb6834', '#1baf7a', '#6250d6', '#b86e00', '#0b97b0']
+const COLORWAY_DARK = ['#3987e5', '#d95926', '#199e70', '#9085e9', '#c98500', '#1fb0c8']
 
 /** Layout defaults shared by every chart. */
 export function baseLayout(fontSize = 11): Record<string, unknown> {

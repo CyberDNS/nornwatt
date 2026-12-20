@@ -29,7 +29,7 @@ export default defineComponent({
     const isNew = props.device == null
     const readOnly = !!props.device?.imported
     const form = reactive(clone(props.device) ?? {
-      id: '', category: props.category ?? '', type: '', label: '',
+      id: '', category: props.category ?? '', type: '', label: '', color: null,
       import_tariff: null, export_tariff: null, default: false,
       settings: {}, capabilities: {}, params: {},
       metered_by: null, controlled_by: null, included_in: null,
@@ -98,6 +98,8 @@ export default defineComponent({
     // Basics as specs, so they render like every other field.
     const basics = computed(() => ({
       label:  { kind: 'str', label: 'Name', description: 'Shown in the UI and in Home Assistant' },
+      // The device's colour (core/appearance): "Automatic" or a swatch.
+      color:  { ...(schema.value.device_color ?? { kind: 'str', label: 'Colour', widget: 'swatch' }), automatic: true },
     }))
 
     // Tariffs (core/tariff_resolution.py): a meter names the tariffs of the
@@ -366,6 +368,7 @@ export default defineComponent({
           <div class="cfg-hint">{{ plugin?.description || 'How Nornwatt talks to the device.' }} · <code class="cfg-key">type{{ form.type ? ': ' + form.type : '' }}</code></div>
         </div>
         <SchemaField name="label" :spec="basics.label" :model-value="form.label || undefined" @update:model-value="form.label = $event ?? ''" />
+        <SchemaField name="color" :spec="basics.color" :self-id="form.id" :model-value="form.color || undefined" @update:model-value="form.color = $event ?? null" />
         <SchemaField v-if="controlled" name="control" :spec="controlSpec" :model-value="form.control || undefined" @update:model-value="form.control = $event ?? null" />
       </div>
     </section>

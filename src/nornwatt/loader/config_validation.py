@@ -15,6 +15,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from ..core.appearance import lenient_section
 from ..core.config_schema import (
     COLLECTIONS,
     LEARNING_KINDS,
@@ -136,6 +137,10 @@ def validate_sections(raw: Mapping[str, Any]) -> list[str]:
             continue
         # backends.iobroker is ignored with a warning by the loader.
         values = {k: v for k, v in section.items() if not (name == "backends" and k == "iobroker")}
+        if name == "appearance":
+            # An unknown colour falls back to its default here; only saving
+            # and validating report it (core/appearance.colour_errors).
+            values = lenient_section(values)
         errors.extend(f"{name}: {p}" for p in check_fields(values, schema.fields, what="setting"))
         learning = values.get("learning") if name == "energy_dashboard" else None
         if isinstance(learning, Mapping):

@@ -196,7 +196,7 @@ export function buildLanes(
         for (const y of [lane.data.band.bottom, lane.data.band.top]) {
           if (y == null) continue
           shapes.push({ type: 'line', xref: 'paper', x0: 0, x1: 1, yref: ref(ids.second), y0: y, y1: y,
-            line: { color: colors.home, width: 1, dash: 'dot' } })
+            line: { color: colors.soc, width: 1, dash: 'dot' } })
         }
       }
     }
@@ -256,17 +256,17 @@ export function buildLanes(
   if (!long) {
     // A car that is not plugged in: a dashed line at its expected arrival,
     // in its own lane (the house: over the whole chart, named).
-    const mark = (from: string, y0: number, y1: number, text: string) => {
+    const mark = (from: string, y0: number, y1: number, text: string, color = colors.car) => {
       const x = plotTime(from)
       if (x < plotTime(data.start) || x > plotTime(data.end)) return
       shapes.push({ type: 'line', xref: 'x', yref: 'paper', x0: x, x1: x, y0, y1,
-        line: { color: colors.car, width: 1.2, dash: 'dash' } })
+        line: { color, width: 1.2, dash: 'dash' } })
       annotations.push({ x, xref: 'x', y: y1, yref: 'paper', yanchor: 'top', xanchor: 'left', xshift: 3,
-        text, showarrow: false, font: { size: 10, color: colors.car } })
+        text, showarrow: false, font: { size: 10, color } })
     }
     lanes.forEach((lane, i) => {
       const from = lane.data.expected?.from
-      if (from) mark(from, frame.lanes[i][0], frame.lanes[i][1], 'expected')
+      if (from) mark(from, frame.lanes[i][0], frame.lanes[i][1], 'expected', lane.ctx.color ?? colors.car)
     })
     for (const car of data.expected_cars ?? []) {
       if (car.expected?.from) mark(car.expected.from, 0, 1, `${car.label} expected`)

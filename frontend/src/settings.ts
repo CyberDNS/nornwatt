@@ -1,7 +1,7 @@
 // The categories of the Settings area.  `sections` are config.yaml sections
 // shown as forms; `panel` picks a dedicated editor.
 import type { Component } from 'vue'
-import { ArchiveRestore, BellRing, Cable, CloudSun, Cpu, FileCode, KeyRound, Palette, PiggyBank, PlugZap, ReceiptEuro } from '@lucide/vue'
+import { ArchiveRestore, BellRing, Cable, CloudSun, Cpu, FileCode, KeyRound, Palette, PiggyBank, PlugZap, ReceiptEuro, SwatchBook } from '@lucide/vue'
 
 export interface SettingsPage {
   id: string
@@ -38,6 +38,9 @@ export const SETTINGS_PAGES: SettingsPage[] = [
     description: 'Passwords and tokens kept in secrets.yaml' },
   { id: 'file', title: 'config.yaml', icon: FileCode, tone: 'bg-zinc-600', panel: 'text',
     description: 'The whole configuration as text, for what the other pages do not cover' },
+  { id: 'colours', title: 'Colours', icon: SwatchBook, tone: 'bg-fuchsia-600', panel: 'sections',
+    sections: ['appearance'],
+    description: 'The colour of Solar, Batteries, Cars and the other groups, the same on every display' },
   { id: 'interface', title: 'User interface', icon: Palette, tone: 'bg-orange-500', panel: 'interface',
     local: true,
     description: 'Theme and how the app behaves inside Home Assistant, for this device' },

@@ -543,3 +543,50 @@ async def test_stop_ends_mcp_listen_streams_at_once(tmp_path: Path, monkeypatch,
 
     assert elapsed < 1.5, elapsed  # not the 2 s grace period
     assert [r.getMessage() for r in caplog.records if r.levelname in ("WARNING", "ERROR")] == []
+
+
+async def test_colours_are_checked_when_saved_and_validated(running) -> None:
+    _app, client, _config = running
+
+    # A swatch of the palette is accepted, for a group and for a device.
+    resp = await client.put("/api/config/sections/appearance", json={"value": {"battery": "teal"}})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["restart_required"] == []
+    form = _device((await client.get("/api/config/file")).json(), "baseline")
+    resp = await client.put("/api/config/devices/baseline", json={"value": {**form, "color": "magenta"}})
+    assert resp.status_code == 200, resp.text
+    state = (await client.get("/api/appearance")).json()
+    assert state["configured"]["groups"] == {"battery": "teal"}
+    assert {d["id"]: d["color"] for d in state["configured"]["devices"]}["baseline"] == "magenta"
+    assert [s["name"] for s in state["palette"]][:2] == ["blue", "orange"]
+
+    # An unknown name is rejected, naming the setting and the allowed names.
+    bad = await client.put("/api/config/sections/appearance", json={"value": {"solar": "sunny"}})
+    assert bad.status_code == 422
+    (error,) = bad.json()["detail"]["errors"]
+    assert error.startswith("appearance: solar (Solar): 'sunny' is not a colour of the palette (allowed: blue, ")
+    bad = await client.put("/api/config/devices/baseline", json={"value": {**form, "color": "beige"}})
+    assert bad.status_code == 422
+    assert bad.json()["detail"]["errors"][0].startswith("device 'baseline': color: 'beige' is not a colour")
+    check = (await client.post("/api/config/validate", json={
+        "kind": "section", "id": "appearance", "value": {"home": "nope"}})).json()
+    assert check["ok"] is False and "appearance: home (Home): 'nope'" in check["errors"][0]
+
+
+
+async def test_an_unknown_colour_in_the_file_falls_back_and_blocks_nothing(running) -> None:
+    app, client, config = running
+    # A file with an unknown name still loads; that colour takes its default.
+    config.write_text(CONFIG.replace("    label: Baseline ", "    color: beige\n    label: Baseline ")
+                      + "appearance:\n  battery: retired\n")
+    resp = await client.post("/api/config/reload")
+    assert resp.status_code == 200, resp.text
+    assert app.config_problems == []
+    assert app.appearance_state()["groups"] == {}
+    assert {d["id"]: d["color"] for d in app.appearance_state()["devices"]}["baseline"] is None
+    # ... and the stale names do not block another change.
+    resp = await client.put("/api/config/sections/optimizer", json={"value": {"horizon_hours": 5}})
+    assert resp.status_code == 200, resp.text
+    # Validating the file names them.
+    errors = (await client.get("/api/config/validate")).json()["errors"]
+    assert len(errors) == 2 and all("is not a colour of the palette" in e for e in errors)

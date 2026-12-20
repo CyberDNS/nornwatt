@@ -1,5 +1,6 @@
 import { ref, onMounted, onUnmounted } from 'vue'
 import { fetchStatus, streamUrl } from '../api.js'
+import { setConfigured } from '../lib/colors'
 
 // Bumped whenever the server publishes a new plan (SSE 'plan' event).
 // Module-level so every component sees the same signal — watch it to
@@ -34,6 +35,7 @@ export function useStatus() {
     planning.value = !!s.planning
     deviceLabels.value = Object.fromEntries(
       (s.devices ?? []).map(d => [d.device_id, d.label ?? d.device_id]))
+    setConfigured(s.appearance)
   }
 
   async function refresh() {

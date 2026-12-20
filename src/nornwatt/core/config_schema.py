@@ -7,7 +7,8 @@ UI can build a form for every part of it:
 
 ``SECTION_SCHEMAS``   sections that are one mapping of settings
                       (``backends``, ``optimizer``, ``controller``, ``server``,
-                      ``logging``, ``energy_dashboard``, ``alerts``).
+                      ``logging``, ``energy_dashboard``, ``alerts``,
+                      ``appearance``).
 ``COLLECTIONS``       sections that hold entries keyed by id, each configured
                       through a plugin ``type`` (``tariffs``, ``forecasts``).
 ``LEARNING_SCHEMAS``  the options of a device's ``learning:`` per category.
@@ -21,8 +22,16 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 
+from .appearance import GROUPS, PALETTE, SWATCH_NAMES
 from .device_model import DeviceCategory, ParamSpec, specs_to_dict
 from .power_charge import POWER_CHARGES_SPEC
+
+
+def colour_spec(label: str, description: str, default: str | None = None) -> ParamSpec:
+    """A colour from the palette (``core/appearance``), picked from its swatches."""
+    return ParamSpec(str, default=default, label=label, description=description,
+                     choices=SWATCH_NAMES, choice_labels={s.name: s.label for s in PALETTE},
+                     widget="swatch")
 
 
 @dataclass(frozen=True)
@@ -363,6 +372,13 @@ SECTION_SCHEMAS: dict[str, SectionSchema] = {
                     description="Devices that never raise an alert, e.g. a plug that is often "
                                 "switched off"),
             },
+        ),
+        SectionSchema(
+            "appearance", "Colours",
+            "The colour of each group in the charts, tiles and the energy flow, the same on "
+            "every display. A device without a colour of its own takes its group's colour when "
+            "it is the only one, else a colour of its own that does not change.",
+            {g.key: colour_spec(g.label, g.description, default=g.default) for g in GROUPS},
         ),
     )
 }

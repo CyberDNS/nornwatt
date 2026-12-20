@@ -89,12 +89,6 @@ export function laneTitle(kind: LaneKind): string {
   return LANES[kind].title
 }
 
-/** The colour of the *index*-th series of a lane: the kind's own for the
- *  first, the next of *palette* for each further car. */
-export function laneColour(kind: LaneKind, index: number, own: string, palette: string[]): string {
-  return kind === 'car' && index > 0 ? palette[(index + 2) % palette.length] : own
-}
-
 /** The tick format of the € axis: whole euros once it spans 2 € or more. */
 export function eurTickFormat(values: (number | null | undefined)[]): string {
   const known = values.filter((v): v is number => v != null && Number.isFinite(v))
