@@ -240,6 +240,10 @@ def _levels(days: int, n_slots: int) -> dict:
     return {**out, "now": now.isoformat(), "days": days}
 
 
+STATUS_BATTERY = {"device_id": "bat", "label": "Home battery", "category": "battery", "purpose": "storage",
+                  "power_w": 0.0, "soc_pct": 50.0, "available": True, "controls": []}
+
+
 @pytest.fixture
 def server(request):
     if not (FRONTEND / "index.html").exists():
@@ -267,6 +271,10 @@ def server(request):
                     days = int(parse_qs(url.query).get("days", ["7"])[0])
                     asked.append(f"levels:{days}")
                     body = json.dumps(_levels(days, n_slots)).encode()
+                elif url.path == "/api/status":
+                    # The battery of the savings groups: the Batteries page
+                    # shows its savings only for batteries it knows.
+                    body = json.dumps({"devices": [STATUS_BATTERY], "setpoints": []}).encode()
                 elif url.path == "/api/savings/profiles":
                     body = json.dumps(_profiles()).encode()
                 elif url.path == "/api/appearance":
@@ -676,7 +684,7 @@ def test_what_each_level_brought(server, page) -> None:
     table = panel.get_by_test_id("savings-levels-table")
     for sid in ("pv", "battery", "night_timer", "smart_wallbox", "nornwatt"):
         assert table.get_by_test_id(f"savings-level-{sid}").count() == 1
-    assert 'against "No PV/battery"' in table.get_by_test_id("savings-level-total").inner_text()
+    assert 'against "No PV/battery, cars charge at plug-in"' in table.get_by_test_id("savings-level-total").inner_text()
     # The data starts after the 7-day window does: the panel says so.
     assert "the figures start there" in panel.get_by_test_id("savings-levels-note").inner_text()
     panel.get_by_role("button", name="3 d").click()

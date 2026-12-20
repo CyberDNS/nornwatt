@@ -92,7 +92,7 @@ const dateTime = iso => new Date(iso).toLocaleString(undefined, { day: 'numeric'
     <div v-if="byGroup.length" class="panel area-table" data-testid="savings-breakdown">
       <h2>Where it comes from <InfoHint>
         <p>Per group of devices, for the range picked above ({{ windowText }}).</p>
-        <p>Saved: what was settled {{ windowText }}. Held for later: the amount open now, whatever the range; money paid before the house without Nornwatt for energy the group still holds (below zero: the house without Nornwatt paid first), not counted yet, with its kWh and since when.</p>
+        <p>Saved: what was settled {{ windowText }}. Held for later: the amount open now, whatever the range: money paid first for energy the group still holds (below zero: the house without Nornwatt paid first), not counted yet, with its kWh and since when.</p>
       </InfoHint></h2>
       <div class="link-list">
         <div class="link-row savings-cols">

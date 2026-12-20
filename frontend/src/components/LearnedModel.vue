@@ -9,6 +9,7 @@ import { curveHeadline, curveSubline, curveTraces as powerCurveTraces, curveWher
 import { fmtDateTime, fmtTime } from '../lib/format.ts'
 import { cycleMarks, cycleTimesText } from '../lib/cycle'
 import DayClassesPanel from './DayClassesPanel.vue'
+import BorrowedValue from './BorrowedValue.vue'
 
 // Everything learned about one device (one entry of /api/learned), ordered
 // from what is useful every day to how the model works.
@@ -77,7 +78,7 @@ function hinge(model, t) {
 
 export default defineComponent({
   name: 'LearnedModel',
-  components: { RouterLink, PlotlyChart, DayClassesPanel },
+  components: { RouterLink, PlotlyChart, DayClassesPanel, BorrowedValue },
   props: {
     item: { type: Object, required: true },   // one entry of /api/learned
     // What to show: 'forecast' — what the model expects for the next days
@@ -440,9 +441,14 @@ export default defineComponent({
     // ── car: driving habits ─────────────────────────────────────────────
     const habitRows = computed(() => {
       const w = model.value?.weekdays ?? {}
-      return [1, 2, 3, 4, 5, 6, 7].map(d => ({ name: WEEKDAY_NAMES[d - 1], ...(w[d] ?? w[String(d)] ?? {}) }))
+      return [1, 2, 3, 4, 5, 6, 7].map(d => ({ name: WEEKDAY_NAMES[d - 1], ...(w[d] ?? w[String(d)] ?? {}), wd: d }))
     })
     const share = v => (v == null ? '—' : `${Math.round(v * 100)} %`)
+    // Where a habit's value came from when it had none of its own.
+    const from = (r, name) => r.origin?.[name] ?? null
+    const anyBorrowed = rows => rows.some(r => r.origin && Object.keys(r.origin).length)
+    const weekdayBorrowed = computed(() => anyBorrowed(habitRows.value))
+    const typeBorrowed = computed(() => anyBorrowed(dayTypeRows.value))
     // Per day type: all its days, then each weekday with enough days of it;
     // a type with too few days says what the plan uses instead.
     const dayTypeRows = computed(() => {
@@ -463,10 +469,10 @@ export default defineComponent({
             note: NO_TRIP_WITHOUT_DAYS.has(type) ? 'too few days: no trip expected' : 'too few days: the weekday model' })
           continue
         }
-        out.push({ ...alone, key: type, type: name, weekday: 'All days' })
+        out.push({ ...alone, key: type, type: name, weekday: 'All days', wd: 0 })
         for (const wd of [1, 2, 3, 4, 5, 6, 7]) {
           const h = byWd[wd] ?? byWd[String(wd)]
-          if (h) out.push({ ...h, key: `${type}-${wd}`, type: '', weekday: WEEKDAY_NAMES[wd - 1] })
+          if (h) out.push({ ...h, key: `${type}-${wd}`, type: '', weekday: WEEKDAY_NAMES[wd - 1], wd })
         }
       }
       return out
@@ -546,7 +552,7 @@ export default defineComponent({
     return {
       item, model, cycle, cycleModel, cycleSince, cycleTimes, forecastLayout, isTemp, isThermal, isEfficiency, isPv, isHabits, isPowerCurve, isOnPower, onPower, onPowerTraces, onPowerLayout, showForecast, showLearned, error, busy, refit,
       curveDirections, curveName, curveTraces, curveLayout, curveValue, curveSub, curveWhere,
-      habitRows, dayTypeRows, habitTraces, habitLayout, share, quantileText,
+      habitRows, dayTypeRows, habitTraces, habitLayout, share, quantileText, from, weekdayBorrowed, typeBorrowed,
       pvForecastTraces, azimuthText, shadedBins,
       pct, bal, measured, lossText, windowsNewestFirst, socTraces, socLayout,
       tUnit, rate, thermalModes, modeName, thermalForm, relax, thermalTraces, thermalLayout,
@@ -868,16 +874,21 @@ export default defineComponent({
               <td>{{ fmt(r.p50_kwh) }} kWh</td>
               <td>{{ fmt(r.p80_kwh) }} kWh</td>
               <td>{{ fmt(r.p95_kwh) }} kWh</td>
-              <td>{{ r.departure ?? '—' }}</td>
-              <td>{{ r.arrival ?? '—' }}</td>
-              <td>{{ share(r.plug_in_share) }}</td>
+              <td><BorrowedValue :text="r.departure ?? '—'" :from="from(r, 'departure')" :weekday="r.wd" /></td>
+              <td><BorrowedValue :text="r.arrival ?? '—'" :from="from(r, 'arrival')" :weekday="r.wd" /></td>
+              <td><BorrowedValue :text="share(r.plug_in_share)" :from="from(r, 'plug_in_share')" :weekday="r.wd" /></td>
             </tr>
           </tbody>
         </table></div>
         <div class="footnote">
           Energy the car's battery used per day. * Too few days of its own yet: learned from all
           weekdays (Monday to Friday) or the weekend. Leaves and back are the typical (median) times, shown
-          when the car leaves on most of those days.
+          when the car was seen leaving on at least half of those days, or on three of them while it drives on most.
+          <template v-if="weekdayBorrowed">
+            Times and shares marked ↑
+            are borrowed: too few of these days showed them while the car drives on most of them, so they
+            come from all days Monday to Friday, or the weekend (hover for where from).
+          </template>
         </div>
       </div>
 
@@ -886,19 +897,21 @@ export default defineComponent({
         <div class="table-scroll"><table data-testid="habits-day-types">
           <thead><tr>
             <th>Day type</th><th>Weekday</th><th>Days</th><th>Typical</th><th>Busier (P80)</th>
-            <th>Leaves</th><th>Back</th>
+            <th>Leaves</th><th>Back</th><th>Plugged in at night</th>
           </tr></thead>
           <tbody>
             <tr v-for="r in dayTypeRows" :key="r.key">
               <td>{{ r.type }}</td>
               <td>{{ r.weekday }}</td>
-              <td>{{ r.days ?? '—' }}</td>
-              <template v-if="r.note"><td colspan="4" style="color:var(--muted-foreground)">{{ r.note }}</td></template>
+              <td>{{ r.days ?? '—' }}<span v-if="r.few_days" style="color:var(--muted-foreground);cursor:help"
+                  title="Few days of this type: learned from them with a wide energy spread"> few</span></td>
+              <template v-if="r.note"><td colspan="5" style="color:var(--muted-foreground)">{{ r.note }}</td></template>
               <template v-else>
                 <td>{{ fmt(r.p50_kwh) }} kWh</td>
                 <td>{{ fmt(r.p80_kwh) }} kWh</td>
-                <td>{{ r.departure ?? '—' }}</td>
-                <td>{{ r.arrival ?? '—' }}</td>
+                <td><BorrowedValue :text="r.departure ?? '—'" :from="from(r, 'departure')" :weekday="r.wd" /></td>
+                <td><BorrowedValue :text="r.arrival ?? '—'" :from="from(r, 'arrival')" :weekday="r.wd" /></td>
+                <td><BorrowedValue :text="share(r.plug_in_share)" :from="from(r, 'plug_in_share')" :weekday="r.wd" /></td>
               </template>
             </tr>
           </tbody>
@@ -906,8 +919,15 @@ export default defineComponent({
         <div class="footnote">
           Learned from the days of each type (Calendar). A day uses its type on its weekday when that
           has at least three days, else its type over all weekdays, else the weekday model above;
-          a public holiday or day off without learned days has no trip. Days away or on a journey are
-          not learned from.
+          a public holiday or day off without learned days has no trip. A type with only two days
+          ("few") is learned from them with a wide spread: its busiest day as P80. Days away or on a
+          journey are not learned from.
+          <template v-if="typeBorrowed">
+            Times and shares marked ↑
+            are borrowed: the car drives on most of these days but too few of them showed the time, so
+            it comes from the next wider level (the type over all weekdays, the weekday, all days of its
+            kind; hover for which).
+          </template>
         </div>
       </div>
 
