@@ -8,7 +8,7 @@ import { RouterLink } from 'vue-router'
 import CalendarPicker from '../components/calendars/CalendarPicker.vue'
 import RuleList from '../components/calendars/RuleList.vue'
 import TitleSuggestions from '../components/calendars/TitleSuggestions.vue'
-import { useCalendarSetup } from '../components/calendars/useCalendarSetup'
+import { useCalendarSetup } from '../composables/useCalendarSetup'
 
 const emit = defineEmits<{ notice: [string | null] }>()
 const s = useCalendarSetup()

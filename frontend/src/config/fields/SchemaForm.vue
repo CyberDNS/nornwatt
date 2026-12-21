@@ -1,10 +1,9 @@
-<script>
-import { defineComponent, computed, inject, provide, reactive } from 'vue'
-import { isEmpty } from '../useConfig.js'
-import { FORM_SCOPE } from './scope.js'
-import { applies, selected, holds } from './when.js'
-
-export { applies, selected }
+<script setup lang="ts">
+import type { ParamSpec, Specs } from '../../api'
+import { computed, inject, provide, reactive } from 'vue'
+import { isEmpty } from '../useConfig'
+import { FORM_SCOPE } from './scope'
+import { applies, selected, holds } from './when'
 
 // A grid of fields for a mapping described by `specs` ({ key: spec }).
 // v-model is the mapping itself; empty values are dropped, and an entirely
@@ -25,72 +24,68 @@ export { applies, selected }
 //                  else its default
 // A field that holds a value is always shown, so it can be seen and cleared;
 // changing a choice drops the values of the fields that no longer apply.
+type Values = Record<string, unknown>
 
-export default defineComponent({
-  name: 'SchemaForm',
-  props: {
-    specs:      { type: Object, required: true },
-    modelValue: { default: undefined },
-    selfId:     { type: String, default: '' },
-    extras:     { type: Boolean, default: false },
-    extrasLabel:{ type: String, default: 'other settings' },
-    keyPrefix:  { type: String, default: '' },
-    context:    { type: Object, default: () => ({}) },
-    showKeys:   { type: Boolean, default: true },
-  },
-  emits: ['update:modelValue'],
-  setup(props, { emit }) {
-    const values = computed(() => (props.modelValue && typeof props.modelValue === 'object' ? props.modelValue : {}))
-    // Fields inside can look up values of this form and the forms around it.
-    const parentScope = inject(FORM_SCOPE, null)
-    provide(FORM_SCOPE, {
-      lookup: (key, accept = () => true) => (key in values.value && accept(values.value[key]) ? values.value[key]
-        : key in props.context && accept(props.context[key]) ? props.context[key] : parentScope?.lookup(key, accept)),
-      // Several fields of this mapping at once (undefined removes one).
-      update: (patch) => emitValues({ ...values.value, ...patch }),
-    })
-    const extra = computed(() => Object.fromEntries(
-      Object.entries(values.value).filter(([k]) => !(k in props.specs))))
-    // Choices of the selectors made here while none of their fields is set.
-    const picked = reactive({})
-    const selectorNames = computed(() => Object.keys(props.specs).filter(k => props.specs[k].selector))
-    function withSelectors(vals) {
-      const out = { ...props.context, ...vals }
-      for (const k of selectorNames.value) out[k] = selected(k, vals, props.specs, picked[k])
-      return out
-    }
-    const shown = computed(() => withSelectors(values.value))
-    function emitValues(next) {
-      const cleaned = Object.fromEntries(Object.entries(next).filter(([, v]) => !isEmpty(v) || v === false || v === 0))
-      emit('update:modelValue', Object.keys(cleaned).length ? cleaned : undefined)
-    }
-    function set(key, v) {
-      const selector = props.specs[key]?.selector
-      const next = { ...values.value }
-      if (selector) picked[key] = v ?? props.specs[key].default
-      else next[key] = v
-      // Settings that only applied to the previous choice go with it.
-      const now = selector ? { ...withSelectors(next), [key]: picked[key] } : withSelectors(next)
-      for (const [name, spec] of Object.entries(props.specs)) {
-        if (spec.when && key in spec.when && !applies(spec, now, props.specs)) delete next[name]
-      }
-      emitValues(next)
-    }
-    function setExtra(obj) {
-      const known = Object.fromEntries(Object.entries(values.value).filter(([k]) => k in props.specs))
-      emitValues({ ...known, ...(obj ?? {}) })
-    }
-    const isSet = (name) => !props.specs[name]?.selector && holds(values.value[name])
-    const visible = computed(() => Object.entries(props.specs).filter(([name, spec]) =>
-      !spec.hidden && !spec.widget?.startsWith('part_of:') && (isSet(name) || (!spec.legacy && applies(spec, shown.value, props.specs)))))
-    // A selector shows its derived value; everything else the file's.
-    const valueOf = (name) => (props.specs[name]?.selector ? shown.value[name] : values.value[name])
-    const main = computed(() => visible.value.filter(([, spec]) => !spec.advanced))
-    const advanced = computed(() => visible.value.filter(([, spec]) => spec.advanced))
-    const advancedSet = computed(() => advanced.value.filter(([name]) => isSet(name)).length)
-    return { values, extra, set, setExtra, main, advanced, advancedSet, valueOf }
-  },
+const props = withDefaults(defineProps<{
+  specs: Specs
+  modelValue?: unknown
+  selfId?: string
+  extras?: boolean
+  extrasLabel?: string
+  keyPrefix?: string
+  context?: Values
+  showKeys?: boolean
+}>(), { modelValue: undefined, selfId: '', extras: false, extrasLabel: 'other settings', keyPrefix: '', context: () => ({}), showKeys: true })
+const emit = defineEmits<{ 'update:modelValue': [value: Values | undefined] }>()
+
+const values = computed<Values>(() => (props.modelValue && typeof props.modelValue === 'object' ? props.modelValue as Values : {}))
+// Fields inside can look up values of this form and the forms around it.
+const parentScope = inject(FORM_SCOPE, null)
+provide(FORM_SCOPE, {
+  lookup: (key, accept = () => true) => (key in values.value && accept(values.value[key]) ? values.value[key]
+    : key in props.context && accept(props.context[key]) ? props.context[key] : parentScope?.lookup(key, accept)),
+  // Several fields of this mapping at once (undefined removes one).
+  update: patch => emitValues({ ...values.value, ...patch }),
 })
+const extra = computed(() => Object.fromEntries(
+  Object.entries(values.value).filter(([k]) => !(k in props.specs))))
+// Choices of the selectors made here while none of their fields is set.
+const picked = reactive<Values>({})
+const selectorNames = computed(() => Object.keys(props.specs).filter(k => props.specs[k].selector))
+function withSelectors(vals: Values): Values {
+  const out = { ...props.context, ...vals }
+  for (const k of selectorNames.value) out[k] = selected(k, vals, props.specs, picked[k])
+  return out
+}
+const shown = computed(() => withSelectors(values.value))
+function emitValues(next: Values) {
+  const cleaned = Object.fromEntries(Object.entries(next).filter(([, v]) => !isEmpty(v) || v === false || v === 0))
+  emit('update:modelValue', Object.keys(cleaned).length ? cleaned : undefined)
+}
+function set(key: string, v: unknown) {
+  const selector = props.specs[key]?.selector
+  const next = { ...values.value }
+  if (selector) picked[key] = v ?? props.specs[key].default
+  else next[key] = v
+  // Settings that only applied to the previous choice go with it.
+  const now = selector ? { ...withSelectors(next), [key]: picked[key] } : withSelectors(next)
+  for (const [name, spec] of Object.entries(props.specs)) {
+    if (spec.when && key in spec.when && !applies(spec, now, props.specs)) delete next[name]
+  }
+  emitValues(next)
+}
+function setExtra(obj: unknown) {
+  const known = Object.fromEntries(Object.entries(values.value).filter(([k]) => k in props.specs))
+  emitValues({ ...known, ...((obj ?? {}) as Values) })
+}
+const isSet = (name: string) => !props.specs[name]?.selector && holds(values.value[name])
+const visible = computed<[string, ParamSpec][]>(() => Object.entries(props.specs).filter(([name, spec]) =>
+  !spec.hidden && !spec.widget?.startsWith('part_of:') && (isSet(name) || (!spec.legacy && applies(spec, shown.value, props.specs)))))
+// A selector shows its derived value; everything else the file's.
+const valueOf = (name: string) => (props.specs[name]?.selector ? shown.value[name] : values.value[name])
+const main = computed(() => visible.value.filter(([, spec]) => !spec.advanced))
+const advanced = computed(() => visible.value.filter(([, spec]) => spec.advanced))
+const advancedSet = computed(() => advanced.value.filter(([name]) => isSet(name)).length)
 </script>
 
 <template>

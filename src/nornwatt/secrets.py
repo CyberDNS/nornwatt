@@ -78,7 +78,3 @@ class SecretsManager:
     def names(self) -> list[str]:
         """Names of the secrets defined in secrets.yaml (never their values)."""
         return sorted(self._load_file())
-
-    def reload(self) -> None:
-        """Invalidate the cached secrets file, forcing a fresh load."""
-        self._cache = None

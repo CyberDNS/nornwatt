@@ -37,7 +37,8 @@ from typing import TYPE_CHECKING
 from ..core.models import ThresholdConstraints
 
 if TYPE_CHECKING:
-    from ..core.control import ControlIntent, LiveSituation
+    from ..core.control.types import LiveSituation
+    from ..core.models import ControlIntent
 
 
 class ThresholdControlContributor:
@@ -51,6 +52,8 @@ class ThresholdControlContributor:
     constraints:
         Physical limits and rated power of the device.
     """
+
+    kind = "threshold"
 
     def __init__(self, constraints: ThresholdConstraints) -> None:
         self._constraints = constraints

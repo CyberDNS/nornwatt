@@ -35,10 +35,10 @@ from dataclasses import dataclass
 from typing import Any
 
 from ...core.device_model import DeviceConfigError, ParamSpec
+from . import GONE_STATES
 
 _log = logging.getLogger(__name__)
 
-_GONE = frozenset({"unavailable", "unknown", "none", ""})
 
 SWITCH_DOMAINS = ("switch", "input_boolean", "light", "fan")
 NUMBER_DOMAINS = ("number", "input_number")
@@ -173,7 +173,7 @@ class SwitchActuator(Actuator):
 
     def _current(self, state: Any) -> bool | None:
         raw = (state.state or "").lower()
-        if raw in _GONE:
+        if raw in GONE_STATES:
             return None
         return raw == "on"
 
@@ -262,7 +262,7 @@ class SelectActuator(Actuator):
 
     def _current(self, state: Any) -> str | None:
         raw = state.state
-        return None if raw is None or raw.lower() in _GONE else str(raw)
+        return None if raw is None or raw.lower() in GONE_STATES else str(raw)
 
     async def _write(self, value: str) -> None:
         await self._client.call_service(self.domain, "select_option",
@@ -307,7 +307,7 @@ class ServiceActuator(Actuator):
 
     def _current(self, state: Any) -> Any:
         raw = state.attributes.get(self.read_attribute) if self.read_attribute else state.state
-        if raw is None or (isinstance(raw, str) and raw.lower() in _GONE):
+        if raw is None or (isinstance(raw, str) and raw.lower() in GONE_STATES):
             return None
         if self.numeric:
             try:

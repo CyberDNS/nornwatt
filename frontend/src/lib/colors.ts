@@ -4,7 +4,7 @@
 // no view picks a group or device colour on its own (by list position, a
 // palette offset or the device kind).  The palette and the configured
 // colours come from the server (core/appearance: GET /api/appearance, and
-// `appearance` of every status); config.yaml stores only swatch names
+// `appearance` of every status; held in stores/appearance); config.yaml stores only swatch names
 // (Settings → Colours, and a device's own colour in its form).
 //
 // A device without a colour of its own: the only device of its group (cars
@@ -16,9 +16,6 @@
 // Colours that mean something else (saving, loss, alerts, prices, plan and
 // measured tints, intents, the fit of learned models) are not here: see
 // series() and meaning() in lib/chartTheme.
-import { computed, ref } from 'vue'
-import { fetchAppearance } from '../api.js'
-import { isDark } from '../composables/useTheme'
 import { series } from './chartTheme'
 
 export type GroupKey = 'solar' | 'battery' | 'car' | 'heating' | 'appliance' | 'home' | 'grid_import' | 'grid_export'
@@ -31,7 +28,7 @@ export interface Appearance { palette: Swatch[], groups: ColourGroup[], configur
 
 /** The groups' colours before the palette is loaded: the --series-* tokens
  *  of styles/main.css (the same as the groups' default swatches). */
-const TOKEN: Record<GroupKey, [string, string]> = {
+export const TOKEN: Record<GroupKey, [string, string]> = {
   solar: ['--series-solar', '#b86e00'],
   battery: ['--series-battery', '#2a78d6'],
   car: ['--series-car', '#1baf7a'],
@@ -78,7 +75,7 @@ export interface Resolver {
 }
 
 /** Resolves the colours of *appearance* for the light or *dark* theme
- *  (pure: the unit tests call it; colours() is the reactive one). */
+ *  (pure; colours() of stores/appearance is the reactive one). */
 export function resolve(appearance: Appearance | null, dark: boolean,
   fallback: (key: GroupKey) => string = key => TOKEN[key][1]): Resolver {
   const palette = appearance?.palette ?? []
@@ -146,52 +143,9 @@ export function resolve(appearance: Appearance | null, dark: boolean,
   }
 }
 
-// ── The shared, reactive state ────────────────────────────────────────────
-
-/** The palette and the configured colours, as the server last sent them. */
-export const appearance = ref<Appearance | null>(null)
-
-function token(name: string, fallback: string): string {
-  if (typeof document === 'undefined') return fallback
-  return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback
-}
-
-const current = computed(() => resolve(appearance.value, isDark.value, (key) => {
-  void isDark.value
-  return token(...TOKEN[key])
-}))
-
-/** The colours of the groups and devices now.  A computed that draws with
- *  them re-runs when the theme or a configured colour changes. */
-export function colours(): Resolver {
-  return current.value
-}
-
-let loading: Promise<void> | null = null
-/** Loads the palette and the configured colours (once; again with *force*). */
-export function loadAppearance(force = false): Promise<void> {
-  if (loading && !force) return loading
-  loading = (async () => {
-    try {
-      appearance.value = await fetchAppearance() as Appearance
-    } catch {
-      loading = null   // try again on the next call
-    }
-  })()
-  return loading
-}
-
-/** The configured colours of a status (`appearance`): a change made on
- *  another display shows here without a reload. */
-export function setConfigured(configured: Configured | null | undefined): void {
-  if (!configured || !appearance.value) return
-  if (JSON.stringify(configured) === JSON.stringify(appearance.value.configured)) return
-  appearance.value = { ...appearance.value, configured }
-}
-
 /** The group colours as CSS variables (--group-solar …) for styles that
- *  draw a group (the energy flow); kept up to date with the theme. */
-export function groupVariables(r: Resolver = colours()): Record<string, string> {
+ *  draw a group (the energy flow). */
+export function groupVariables(r: Resolver): Record<string, string> {
   return Object.fromEntries(GROUP_KEYS.map(k => [`--group-${k.replace('_', '-')}`, r.group(k)]))
 }
 
@@ -199,7 +153,7 @@ export function groupVariables(r: Resolver = colours()): Record<string, string> 
  *  `saving` as loss and gain and the price, `importAlt`, `neutral`, `soc`)
  *  and every group's colour (`solar`, `battery`, `car`, `heating`, `home`,
  *  `appliance`, `gridImport`, `gridExport`). */
-export function chartColors(r: Resolver = colours()): Record<string, string> {
+export function chartColors(r: Resolver): Record<string, string> {
   return {
     ...series(),
     solar: r.group('solar'),

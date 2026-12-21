@@ -18,7 +18,8 @@ from nornwatt.assets.ev import (
     later_topoffs,
 )
 from nornwatt.assets.loader import build_journey, journey_soc_pct
-from nornwatt.core.driving_habits import DrivingHabits, WeekdayHabit
+from nornwatt.core.ev.driving_habits import DrivingHabits, WeekdayHabit
+from nornwatt.core.learning.power_curve import PowerCurve
 from nornwatt.core.models import (
     DeviceState,
     ForecastPoint,
@@ -26,7 +27,6 @@ from nornwatt.core.models import (
     StorageConstraints,
 )
 from nornwatt.core.optimizer import OptimizationContext
-from nornwatt.core.power_curve import PowerCurve
 from nornwatt.plugins.milp_highs import MilpHigsOptimizer
 from nornwatt.replay.inputs import dump_inputs, load_inputs
 
@@ -515,14 +515,16 @@ SERVER_NOW = datetime(2026, 12, 9, 19, 0, tzinfo=UTC)
 
 @pytest.fixture(autouse=True)
 def _server_clock(monkeypatch):
-    from nornwatt import server
+    from nornwatt.server import application
+    from nornwatt.server.app import ev_plans, ev_sessions, planning
 
     class _Clock(datetime):
         @classmethod
         def now(cls, tz=None):
             return SERVER_NOW if tz is None else SERVER_NOW.astimezone(tz)
 
-    monkeypatch.setattr(server, "datetime", _Clock)
+    for module in (application, ev_plans, ev_sessions, planning):
+        monkeypatch.setattr(module, "datetime", _Clock)
 
 
 async def _applied(app, goal, hours: float = 120.0):

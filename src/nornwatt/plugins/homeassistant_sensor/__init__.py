@@ -31,16 +31,14 @@ A consumer without a power sensor is ``type: generic_consumer``.
 
 from __future__ import annotations
 
-import logging
 from typing import Any
 
 from ...core.device_model import Capability as Cap
 from ...core.device_model import DeviceCategory, DeviceConfigError
 from ...core.device_model import DeviceCategory as C
 from ...core.plugin_registry import BuildContext, PluginRegistry
+from .._homeassistant import config_check, require_ha
 from .._homeassistant.bindings import bindings_for, parse_bindings
-
-_log = logging.getLogger(__name__)
 
 TYPE = "homeassistant_sensor"
 LEGACY_TYPE = "generic_homeassistant"
@@ -63,6 +61,8 @@ def register(registry: PluginRegistry) -> None:
     }
     registry.register_device(
         TYPE, _build,
+        check=config_check(_build),
+        source="homeassistant",
         title="Home Assistant sensors",
         description="Power, energy, per-phase power or temperature from Home Assistant "
                     "entities (read only).",
@@ -70,6 +70,7 @@ def register(registry: PluginRegistry) -> None:
     )
     registry.register_device(
         LEGACY_TYPE, _build,
+        source="homeassistant",
         title="Home Assistant sensors (old name)",
         legacy=True,
         **common,
@@ -96,8 +97,4 @@ def _build(device_id: str, cfg: dict[str, Any], ctx: BuildContext) -> object | N
             f"device {device_id!r} ({type_name}) needs at least one capability bound, "
             f"e.g. 'capabilities: {{power_w: {{entity: …}}}}'{hint}"
         )])
-    if ctx.ha_client is None:
-        _log.warning("Device %r (%s) requires Home Assistant backend — skipping",
-                     device_id, type_name)
-        return None
-    return HASensorDevice(device_id, category, ctx.ha_client, bindings)
+    return HASensorDevice(device_id, category, require_ha(ctx, device_id, type_name), bindings)

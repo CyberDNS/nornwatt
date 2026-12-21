@@ -1,6 +1,6 @@
 """What each built-in level brought: the steps between neighbouring levels,
 their cumulative settled saving and the money open per step
-(core/savings_profiles.level_figures, /api/savings/levels, MCP)."""
+(core/savings/profiles.level_figures, /api/savings/levels, MCP)."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from nornwatt.core.savings_profiles import Site, level_figures, level_steps
+from nornwatt.core.savings.profiles import Site, level_figures, level_steps
 
 T0 = datetime(2026, 11, 16, 0, 0, tzinfo=UTC)
 STEP = timedelta(minutes=15)

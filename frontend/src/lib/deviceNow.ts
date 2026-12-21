@@ -3,6 +3,7 @@
 // (a charge level, a temperature) and what the plan changes next.  The same
 // row for a battery, a car, a heating or cooling load and an appliance, so
 // every card of devices reads alike.
+import type { Charger, ControllableDevice, DevicePlan, StatusDevice, Vehicle, VehicleGoal } from '../api'
 import { fmt, fmtWhen } from './format'
 
 /** What the plan calls a mode, as the device does it. */
@@ -55,8 +56,6 @@ export interface DeviceNowRow {
   warning: string | null
 }
 
-/* eslint-disable @typescript-eslint/no-explicit-any */
-
 /** "in 25 min", "in 2 h", "in 3.5 h". */
 export function inText(minutes: number): string {
   if (minutes < 60) return `in ${Math.max(1, Math.round(minutes))} min`
@@ -91,18 +90,29 @@ export function changeText(mode: string | null | undefined, before: string | nul
 /** The plan's next change of a controllable entry: "starts charging from
  *  the grid 23:29 · in 6 h", "stops charging 20:29 · in 3 h", "goes idle
  *  20:29 · in 3 h" (a device that was not charging or discharging). */
-export function nextChange(entry: any, now: Date = new Date()): string | null {
+export function nextChange(entry: Entry, now: Date = new Date()): string | null {
   const n = entry?.plan?.next_change
   if (!n || n.in_minutes == null) return null
   const at = fmtWhen(new Date(now.getTime() + n.in_minutes * 60_000), now)
   return `${changeText(n.mode, entry?.plan?.current_mode)} ${at} · ${inText(n.in_minutes)}`
 }
 
+/** What a row reads of a device's entry of /api/controllable (where it has one). */
+type Entry = (Pick<ControllableDevice, 'max_charge_kw' | 'max_discharge_kw' | 'soc_pct' | 'direction' | 'rated_power_kw'
+  | 'current_value' | 'unit'> & { plan?: Partial<DevicePlan> | null }) | null | undefined
+/** What a row reads of a car (/api/vehicles). */
+type Car = Pick<Vehicle, 'vehicle_id' | 'connected' | 'power_w' | 'charger_label' | 'force_charge' | 'charge_limit_soc_pct'
+  | 'max_charge_kw' | 'soc_pct'> & { label?: string, goal?: Partial<VehicleGoal> | null }
+/** What the fact badges read of a device. */
+type Facts = Pick<StatusDevice, 'available' | 'control' | 'controlled_by' | 'is_virtual'> & { calculated_from?: object | null }
+/** What a row reads of a charger (/api/chargers). */
+type Box = Pick<Charger, 'plugged'> & { session?: { guest?: boolean } | null }
+
 const W = 10
 const kw = (v: unknown) => (typeof v === 'number' && v > 0 ? v * 1000 : null)
 const idle: Badge = { text: 'Idle', tone: 'off', icon: 'idle' }
 
-function row(d: any, kind: NowKind, extra: Partial<DeviceNowRow>): DeviceNowRow {
+function row(d: StatusDevice, kind: NowKind, extra: Partial<DeviceNowRow>): DeviceNowRow {
   return {
     id: d.device_id, label: d.label ?? d.device_id, kind, badges: [], active: false,
     powerW: d.power_w ?? 0, estimated: false, maxW: null, maxOutW: null,
@@ -111,7 +121,7 @@ function row(d: any, kind: NowKind, extra: Partial<DeviceNowRow>): DeviceNowRow 
 }
 
 /** A battery: charging or discharging, else idle; its charge level. */
-export function batteryNow(d: any, entry?: any, now?: Date): DeviceNowRow {
+export function batteryNow(d: StatusDevice, entry?: Entry, now?: Date): DeviceNowRow {
   const w = d.power_w ?? 0
   const badge: Badge = w > W
     ? { text: 'Charging', tone: 'on', icon: 'charge' }
@@ -125,7 +135,7 @@ export function batteryNow(d: any, entry?: any, now?: Date): DeviceNowRow {
 
 /** A heating or cooling load: heating, cooling or running, else idle; its
  *  temperature where it has one. */
-export function heatingNow(d: any, entry?: any, now?: Date): DeviceNowRow {
+export function heatingNow(d: StatusDevice, entry?: Entry, now?: Date): DeviceNowRow {
   const estimated = !!d.is_virtual && d.forecast_power_w != null
   const w = (estimated ? d.forecast_power_w : d.power_w) ?? 0
   const on = w > W
@@ -143,7 +153,7 @@ export function heatingNow(d: any, entry?: any, now?: Date): DeviceNowRow {
 
 /** An appliance: running, else idle; a consumer without a meter with what
  *  its forecast expects. */
-export function applianceNow(d: any, entry?: any, now?: Date): DeviceNowRow {
+export function applianceNow(d: StatusDevice, entry?: Entry, now?: Date): DeviceNowRow {
   const estimated = !!d.is_virtual && d.forecast_power_w != null
   const w = (estimated ? d.forecast_power_w : d.power_w) ?? 0
   const on = w > 5
@@ -155,7 +165,7 @@ export function applianceNow(d: any, entry?: any, now?: Date): DeviceNowRow {
 
 /** A car (/api/vehicles): charging, plugged in (where) or not; its charge
  *  level and target; its goal and, plugged in, the plan's next change. */
-export function carNow(ev: any, entry?: any, now: Date = new Date()): DeviceNowRow {
+export function carNow(ev: Car, entry?: Entry, now: Date = new Date()): DeviceNowRow {
   const w = ev.power_w ?? 0
   const charging = w > 50
   const badges: Badge[] = []
@@ -173,7 +183,7 @@ export function carNow(ev: any, entry?: any, now: Date = new Date()): DeviceNowR
   const expected = ev.goal?.expected_soc_pct
   const short = ev.goal?.target_soc_pct != null && typeof expected === 'number' ? ev.goal.target_soc_pct - expected : 0
   const warning = ev.connected && !ev.force_charge && short >= 1
-    ? `will miss its goal: ${fmt(expected, 0)} % at ${fmtWhen(ev.goal.target_by, now)} (${fmt(short, 0)} % short)`
+    ? `will miss its goal: ${fmt(expected, 0)} % at ${fmtWhen(ev.goal?.target_by ?? now, now)} (${fmt(short, 0)} % short)`
     : null
   return {
     id: ev.vehicle_id, label: ev.label ?? ev.vehicle_id, kind: 'car', badges, active: charging,
@@ -184,7 +194,7 @@ export function carNow(ev: any, entry?: any, now: Date = new Date()): DeviceNowR
 }
 
 /** A solar system: producing, else idle; its power as produced power. */
-export function solarNow(d: any): DeviceNowRow {
+export function solarNow(d: StatusDevice): DeviceNowRow {
   const w = Math.abs(d.power_w ?? 0)
   const on = w > W
   return row(d, 'solar', {
@@ -195,7 +205,7 @@ export function solarNow(d: any): DeviceNowRow {
 /** A charger no car of the house is plugged in at (/api/chargers: *box*):
  *  charging, else idle, and who is plugged in.  A free charger answers
  *  nothing: that is not a fault (see factBadges). */
-export function chargerNow(d: any, box?: any): DeviceNowRow {
+export function chargerNow(d: StatusDevice, box?: Box | null): DeviceNowRow {
   const w = d.power_w ?? 0
   const charging = w > 50
   const badges: Badge[] = [charging ? { text: 'Charging', tone: 'on', icon: 'charge' } : idle]
@@ -210,7 +220,7 @@ export function chargerNow(d: any, box?: any): DeviceNowRow {
 }
 
 /** A meter (+ = imports, − = exports) or a sensor: what it measures. */
-export function meterNow(d: any): DeviceNowRow {
+export function meterNow(d: StatusDevice): DeviceNowRow {
   const w = d.power_w ?? 0
   const badges: Badge[] = d.category !== 'meter' || d.power_w == null
     ? []
@@ -222,7 +232,7 @@ export function meterNow(d: any): DeviceNowRow {
 
 /** A device of the live status as its row, by what it is for (a car comes
  *  from /api/vehicles: carNow).  *entry*: its /api/controllable entry. */
-export function nowRow(d: any, purpose: string, entry?: any, now?: Date): DeviceNowRow {
+export function nowRow(d: StatusDevice, purpose: string, entry?: Entry, now?: Date): DeviceNowRow {
   switch (purpose) {
     case 'generation': return solarNow(d)
     case 'storage': return batteryNow(d, entry, now)
@@ -237,7 +247,7 @@ export function nowRow(d: any, purpose: string, entry?: any, now?: Date): Device
  *  it does not answer (not when it rests: a charger without a car), Nornwatt
  *  only observes it, it is switched through another device, it is
  *  calculated, it has no meter of its own.  *labelOf*: a device's name. */
-export function factBadges(d: any, opts: { resting?: boolean, labelOf?: (id: string) => string } = {}): Badge[] {
+export function factBadges(d: Facts, opts: { resting?: boolean, labelOf?: (id: string) => string } = {}): Badge[] {
   const facts: Badge[] = []
   if (d.available === false && !opts.resting) facts.push({ text: 'Not responding', tone: 'warn', icon: 'alert' })
   if (d.control === 'observe') facts.push({ text: 'Observing', tone: 'muted', icon: 'observe' })
@@ -256,7 +266,7 @@ export const withFacts = (r: DeviceNowRow, facts: Badge[]): DeviceNowRow =>
 /** The guest car: where it is (plugged in at a charger, expected at one at
  *  the next plug-in, or not here) and its power while it is plugged in.
  *  *powerW*: the live power of a charger, if the status has it. */
-export function guestNow(chargers: any[], powerW?: (chargerId: string) => number | undefined): DeviceNowRow {
+export function guestNow(chargers: Charger[], powerW?: (chargerId: string) => number | undefined): DeviceNowRow {
   const at = chargers.find(c => c.session?.guest)
   const expected = at ? null : chargers.find(c => !c.session && c.next_vehicle === 'guest')
   const w = at ? powerW?.(at.charger_id) ?? at.power_w ?? 0 : 0

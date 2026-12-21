@@ -26,7 +26,7 @@ Registers the ``learned`` forecast type.  Devices declare it in their
 
 Without ``temperature_entity`` the model learns a plain daily level and
 hourly shape per day type, which suits habitual loads such as a household
-baseline.  See ``core/learned_model.py`` for the model itself.
+baseline.  See ``core/learning/learned_model.py`` for the model itself.
 
 Residual baseline
 -----------------
@@ -54,6 +54,7 @@ import logging
 from typing import Any
 
 from ...core.device_model import ParamSpec
+from ...core.param_spec import spec_value
 from ...core.plugin_registry import BuildContext, PluginRegistry
 
 _log = logging.getLogger(__name__)
@@ -138,6 +139,15 @@ LEARNING_OPTIONS = {
 }
 
 
+SETTINGS = {
+    "history_entity": ParamSpec(str, required=True, entity=True, label="Sensor to learn from",
+                                description="Power or energy sensor of the consumer. "
+                                            "Its history in Home Assistant is what the "
+                                            "forecast is learned from"),
+    **LEARNING_OPTIONS,
+}
+
+
 def register(registry: PluginRegistry) -> None:
     """Register the learned forecast factory."""
     registry.register_forecast(
@@ -146,13 +156,7 @@ def register(registry: PluginRegistry) -> None:
         description="Consumption forecast learned from the history Home Assistant keeps of "
                     "a sensor.",
         scopes=("device",),
-        settings={
-            "history_entity": ParamSpec(str, required=True, entity=True, label="Sensor to learn from",
-                                        description="Power or energy sensor of the consumer. "
-                                                    "Its history in Home Assistant is what the "
-                                                    "forecast is learned from"),
-            **LEARNING_OPTIONS,
-        },
+        settings=SETTINGS,
     )
 
 
@@ -193,7 +197,9 @@ def device_recent_source(storage: Any, device_id: str) -> Any:
 
 def _build(forecast_id: str, cfg: dict[str, Any], ctx: BuildContext) -> object:
     from .. import registry as plugin_registry
-    from .forecast import LearnedConsumptionForecast, parse_exclude, parse_exclude_when
+    from .exclude import parse_exclude, parse_exclude_when
+    from .forecast import LearnedConsumptionForecast
+    from .store import path_for
 
     fallback = None
     fallback_cfg = cfg.get("fallback")
@@ -216,9 +222,7 @@ def _build(forecast_id: str, cfg: dict[str, Any], ctx: BuildContext) -> object:
         )
         return fallback
 
-    model_path = None
-    if ctx.data_dir is not None:
-        model_path = ctx.data_dir / "learned_models" / f"{forecast_id}.json"
+    model_path = path_for(ctx.data_dir, "", forecast_id)
 
     # Device forecasts are built as "<device id>_forecast" (loader/device_loader).
     device_id = str(history_device or forecast_id.removesuffix("_forecast"))
@@ -233,13 +237,13 @@ def _build(forecast_id: str, cfg: dict[str, Any], ctx: BuildContext) -> object:
         subtract=[str(e) for e in cfg.get("subtract") or [] if e != "auto"],
         temperature_entity=cfg.get("temperature_entity"),
         weather_entity=cfg.get("weather_entity"),
-        history_days=int(cfg.get("history_days", 730)),
-        refit_interval_h=float(cfg.get("refit_interval_h", 6)),
-        min_days=int(cfg.get("min_days", 14)),
+        history_days=int(spec_value(SETTINGS, cfg, "history_days")),
+        refit_interval_h=float(spec_value(SETTINGS, cfg, "refit_interval_h")),
+        min_days=int(spec_value(SETTINGS, cfg, "min_days")),
         exclude=parse_exclude(cfg.get("exclude")),
         exclude_when=parse_exclude_when(cfg.get("exclude_when")),
         fallback=fallback,
         model_path=model_path,
         recent_source=recent_source,
-        cycle_correction=bool(cfg.get("cycle_correction", True)),
+        cycle_correction=bool(spec_value(SETTINGS, cfg, "cycle_correction")),
     )

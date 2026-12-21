@@ -21,7 +21,7 @@ from pathlib import Path
 
 import numpy as np
 
-from ...core.price_model import SLOTS
+from ...core.learning.price_model import SLOTS
 from ..entsoe.history import MarketSeries
 
 _log = logging.getLogger(__name__)
@@ -128,6 +128,11 @@ class ZoneHistory:
 
     # ----------------------------------------------------------- persistence
 
+    def set_series(self, arrays: dict[str, np.ndarray]) -> None:
+        """Replace the market series (quarter-hour arrays by name) as read
+        from a saved file."""
+        self._series.arrays = arrays
+
     def save(self, path: Path) -> None:
         """Save the weather, the current forecast too (the series are the shared
         market history's)."""
@@ -165,9 +170,9 @@ class ZoneHistory:
                 hist = cls(datetime.fromisoformat(meta["start"]), n_features, leads)
                 hist.weather = {n: data[f"weather_{n}"].astype(float) for n in leads}
                 hours = len(hist.weather[leads[0]]) if leads else 0
-                hist._series.arrays = {
+                hist.set_series({
                     name: data[name].astype(float) if name in data.files
-                    else np.full(hours * 4, np.nan) for name in SERIES}
+                    else np.full(hours * 4, np.nan) for name in SERIES})
                 hist.live = np.full((hours, n_features), np.nan)
                 # Files from before the current forecast was saved have none.
                 if "live" in data.files and "live_at" in data.files:

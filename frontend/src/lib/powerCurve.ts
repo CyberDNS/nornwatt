@@ -1,5 +1,7 @@
 // The "Power by SoC" card of the Learning tab (a power_curve entry of
 // /api/learned): what it says and draws per direction.
+import type { PlotTrace } from './plotly'
+import { fmtKw } from './format'
 
 export interface PowerCurveBin {
   soc_pct: number
@@ -28,7 +30,7 @@ export interface PowerCurveColors {
   limited: string
 }
 
-const kw = (v: number) => `${v.toFixed(1)} kW`
+const kw = (v: number) => fmtKw(v)
 
 /** Learned limits closer together than this are one flat limit. */
 const FLAT_KW = 0.2
@@ -88,9 +90,9 @@ export function curveWhere(d: PowerCurveDirection): string {
 
 /** Plotly traces: minutes limited (bars), the reference line, and the
  * learned limits (only where learned: the line breaks elsewhere). */
-export function curveTraces(d: PowerCurveDirection, deviceKind: string, C: PowerCurveColors): any[] {
+export function curveTraces(d: PowerCurveDirection, deviceKind: string, C: PowerCurveColors): PlotTrace[] {
   const ref = referenceKw(d)
-  const traces: any[] = [
+  const traces: PlotTrace[] = [
     { type: 'bar', name: 'Minutes giving less than asked', x: d.bins.map(b => b.soc_pct),
       y: d.bins.map(b => b.limited_minutes), yaxis: 'y2', marker: { color: C.limited },
       hovertemplate: '%{y} min at %{x} %<extra></extra>' },

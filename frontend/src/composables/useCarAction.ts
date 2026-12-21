@@ -3,7 +3,8 @@
 // page refreshed twice: at once, and shortly after for what the server
 // derives on its own (fresh goals and the like).
 import { ref } from 'vue'
-import { markPlanning } from './useStatus.js'
+import { readableError } from '../api'
+import { markPlanning } from '../stores/status'
 
 export function useCarAction(refresh: () => void) {
   const busy = ref(false)
@@ -21,7 +22,7 @@ export function useCarAction(refresh: () => void) {
       setTimeout(refresh, 2000)
       return true
     } catch (e) {
-      errMsg.value = e instanceof Error ? e.message : String(e)
+      errMsg.value = readableError(e)
       return false
     } finally {
       busy.value = false

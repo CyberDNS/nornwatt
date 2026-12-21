@@ -97,7 +97,7 @@ state:
   soc_pct: soc
   # SMA sign of the current: positive = discharging, so it is negated like
   # the AC power.  With the AC power it gives the inverter's efficiency and
-  # fixed loss (core/battery_conversion).
+  # fixed loss (core/learning/battery_conversion).
   battery_power_w: {register: battery_current, times: battery_voltage, scale: -1}
   extra:
     max_cha_w: max_charge

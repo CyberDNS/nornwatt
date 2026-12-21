@@ -1,35 +1,35 @@
 <script setup lang="ts">
-import type { Ref } from 'vue'
-import type { Status } from '../composables/usePowerFlow'
-import { computed, inject, ref, watch } from 'vue'
+import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
-import CarRow from '../components/CarRow.vue'
-import ComingNextList from '../components/ComingNextList.vue'
-import DeviceSavings from '../components/DeviceSavings.vue'
-import DeviceTimeline from '../components/DeviceTimeline.vue'
-import GuestCard from '../components/GuestCard.vue'
+import CarRow from '../components/cars/CarRow.vue'
+import ComingNextList from '../components/devices/ComingNextList.vue'
+import DeviceSavings from '../components/savings/DeviceSavings.vue'
+import DeviceTimeline from '../components/devices/DeviceTimeline.vue'
+import GuestCard from '../components/cars/GuestCard.vue'
 import { carLink, useCarRows } from '../composables/useCarRows'
 import { useCars } from '../composables/useCars'
+import { useControllable } from '../composables/useControllable'
 import { carsComingNext, COMING_HOURS } from '../lib/comingNext'
+import { injectStatus } from '../composables/useStatus'
 
 // The cars at a glance, like Home: each car as one row as on Home with its
 // charger and "charge now", the guest car, and next to them what the cars do
 // next; below, their timeline (a lane per car, the price below) and what
 // charging at the right time saved.  Targets, the weekly plan and the charging plan are on each car's
 // own page.
-/* eslint-disable @typescript-eslint/no-explicit-any */
-const status = inject('status') as Ref<Status | null>
+const status = injectStatus()
 const { cars, chargers, controllable, loaded, refresh } = useCars()
 const { carRows, guest } = useCarRows(status, cars, chargers, controllable)
 
-const now = ref(new Date())
-watch(controllable, () => { now.value = new Date() })
+const { now } = useControllable()
 const coming = computed(() => carsComingNext(controllable.value, now.value))
 
 // Savings are kept per charger, under its default car.
 const saved = computed(() => cars.value
-  .map(c => ({ car: c, group: chargers.value.find((ch: any) => ch.default_vehicle === c.vehicle_id)?.charger_id ?? null }))
-  .filter(s => s.group))
+  .flatMap((c) => {
+    const group = chargers.value.find(ch => ch.default_vehicle === c.vehicle_id)?.charger_id
+    return group ? [{ car: c, group }] : []
+  }))
 const savedMembers = computed(() => saved.value.map(s => ({
   id: s.group, label: s.car.label ?? s.car.vehicle_id, to: carLink(s.car.vehicle_id) + '#saved', anchor: 'saved-' + s.car.vehicle_id,
 })))

@@ -1,6 +1,6 @@
 """Backtest the short-term cycle forecast of an on/off consumer.
 
-Learns the cycle model (``core/cycle_model.py``) on the first days of a
+Learns the cycle model (``core/learning/cycle_model.py``) on the first days of a
 device's 5-minute history and replays every 15-minute plan of the remaining
 days: the forecast of today (the daily energy spread over the learned hourly
 shape) against the same forecast with the short-term correction from the
@@ -26,14 +26,14 @@ import statistics
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from nornwatt.core.cycle_model import (
+from nornwatt.core.learning.cycle_model import (
     SLOT,
     STEP_MIN,
     fit_cycles,
     recent_rows,
     short_term,
 )
-from nornwatt.core.learned_model import LearnedModel
+from nornwatt.core.learning.learned_model import LearnedModel
 
 _STEP = timedelta(minutes=STEP_MIN)
 

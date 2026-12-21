@@ -6,7 +6,7 @@ import { computed, ref } from 'vue'
 import type { CalendarRule } from '../../lib/calendarRules'
 import { moved, ruleCondition } from '../../lib/calendarRules'
 import RuleEditor from './RuleEditor.vue'
-import type { CalendarSetup } from './useCalendarSetup'
+import type { CalendarSetup } from '../../composables/useCalendarSetup'
 
 const props = defineProps<{ setup: CalendarSetup }>()
 const s = props.setup

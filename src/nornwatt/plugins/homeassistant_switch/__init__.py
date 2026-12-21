@@ -38,25 +38,34 @@ A switch executes the plan of the device that is ``controlled_by`` it (a
 
 from __future__ import annotations
 
-import logging
 from typing import Any
 
 from ...core.device_model import Capability as Cap
 from ...core.device_model import DeviceCategory as C
 from ...core.device_model import DeviceConfigError, ParamSpec
 from ...core.plugin_registry import BuildContext, PluginRegistry
+from .._homeassistant import config_check, require_ha
 from .._homeassistant.actuators import SWITCH_BINDING, parse_switch
 from .._homeassistant.bindings import binding_specs, parse_bindings
-
-_log = logging.getLogger(__name__)
 
 _READINGS = frozenset({Cap.POWER_W, Cap.ENERGY_IN_KWH})
 RELEASE_STATES = ("on", "off", "leave")
 
 
+SETTINGS = {
+    "release_state": ParamSpec(
+        str, choices=RELEASE_STATES, default="on", label="When released",
+        choice_labels={"on": "Switch on", "off": "Switch off", "leave": "Leave as is"},
+        description="What the switch is set to when Nornwatt stops or lets go of "
+                    "it. Switched on, the load's own thermostat or timer takes over"),
+}
+
+
 def register(registry: PluginRegistry) -> None:
     registry.register_device(
         "homeassistant_switch", _build,
+        check=config_check(_build),
+        source="homeassistant",
         title="Home Assistant switch",
         description="A plug or relay in Home Assistant that Nornwatt switches on and off for "
                     "another device.",
@@ -66,13 +75,7 @@ def register(registry: PluginRegistry) -> None:
             Cap.SWITCH: SWITCH_BINDING,
             **{cap: binding_specs(cap) for cap in _READINGS},
         },
-        settings={
-            "release_state": ParamSpec(
-                str, choices=RELEASE_STATES, default="on", label="When released",
-                choice_labels={"on": "Switch on", "off": "Switch off", "leave": "Leave as is"},
-                description="What the switch is set to when Nornwatt stops or lets go of "
-                            "it. Switched on, the load's own thermostat or timer takes over"),
-        },
+        settings=SETTINGS,
     )
 
 
@@ -86,17 +89,12 @@ def _build(device_id: str, cfg: dict[str, Any], ctx: BuildContext) -> object | N
             "'capabilities: {switch: {entity: …}}'"
         )])
     readings = parse_bindings(device_id, "homeassistant_switch", cfg, _READINGS)
-    if ctx.ha_client is None:
-        _log.warning(
-            "Device %r (homeassistant_switch) requires Home Assistant backend — skipping",
-            device_id,
-        )
-        return None
-    switch = parse_switch(f"device {device_id!r}", ctx.ha_client, switch_binding)
+    ha = require_ha(ctx, device_id, "homeassistant_switch")
+    switch = parse_switch(f"device {device_id!r}", ha, switch_binding)
     rated = cfg.get("rated_power_w")
     return HASwitchDevice(
         device_id=device_id,
-        client=ctx.ha_client,
+        client=ha,
         switch=switch,
         power=readings.get(Cap.POWER_W),
         energy=readings.get(Cap.ENERGY_IN_KWH),

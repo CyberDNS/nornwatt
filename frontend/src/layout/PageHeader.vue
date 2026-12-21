@@ -4,7 +4,7 @@ import { computed } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { SidebarTrigger } from '@/components/ui/sidebar'
 import { pageCrumbs, pageTitle } from '@/composables/usePageTitle'
-import { planning } from '@/composables/useStatus.js'
+import { planning } from '@/stores/status'
 import ProfileSelector from '@/components/profiles/ProfileSelector.vue'
 
 const route = useRoute()

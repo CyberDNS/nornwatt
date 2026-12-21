@@ -1,4 +1,4 @@
-"""Day types from Home Assistant calendars (core/calendar_source, server/calendars).
+"""Day types from Home Assistant calendars (core/ev/calendar_source, server/calendars).
 
 Neutral example data: Alex works Monday to Friday with the holidays of
 Bavaria (DE-BY) and drives ``ev1``; ``calendar.alex_work`` is Alex's,
@@ -16,7 +16,7 @@ import pytest
 
 from nornwatt.assets.ev import EvWeeklyTarget
 from nornwatt.assets.loader import CarDays, effective_day_target
-from nornwatt.core.calendar_source import (
+from nornwatt.core.ev.calendar_source import (
     CalendarEvent,
     calendar_matches,
     car_named,
@@ -30,7 +30,7 @@ from nornwatt.core.calendar_source import (
     suggested_rule,
     title_suggestions,
 )
-from nornwatt.core.day_types import (
+from nornwatt.core.ev.day_types import (
     AWAY,
     DAY_OFF,
     HOME_OFFICE,

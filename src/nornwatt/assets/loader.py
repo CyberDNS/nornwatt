@@ -14,13 +14,13 @@ from datetime import UTC, date, datetime, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from ..core.day_types import AWAY, DayType, DayTypeTarget, day_type_targets
 from ..core.device_model import DeviceCategory, DeviceSpec
-from ..core.driving_habits import DrivingHabits, weekday_plug_share
-from ..core.journeys import AwayPeriod, Journey
+from ..core.ev.day_types import AWAY, DayType, DayTypeTarget, day_type_targets
+from ..core.ev.driving_habits import DrivingHabits, weekday_plug_share
+from ..core.ev.journeys import AwayPeriod, Journey
 from ..core.models import DeviceState
 from .ev import (
-    _FEASIBILITY_MARGIN,
+    FEASIBILITY_MARGIN,
     ChargeCurvePoint,
     EvChargingAsset,
     EvChargingGoal,
@@ -49,14 +49,14 @@ RARELY_PLUGGED_BELOW = 0.3
 @dataclass
 class CarDays:
     """What a car's day types add to its targets: the day type of each date
-    (``core/day_types.DayTypeResolver.for_car``) and the charge-target
+    (``core/ev/day_types.DayTypeResolver.for_car``) and the charge-target
     template of each day type.  Without it (None) a car's targets are its
     weekly plan and day overrides, as before day types existed."""
 
     day_type_of: Callable[[date], DayType | None]
     templates: dict[str, DayTypeTarget] = field(default_factory=lambda: day_type_targets(None))
     journeys: dict[date, Journey] = field(default_factory=dict)
-    """The car's journeys by departure date (``core/journeys``)."""
+    """The car's journeys by departure date (``core/ev/journeys``)."""
     away: list[AwayPeriod] = field(default_factory=list)
     """The periods the car is gone (away days, and journeys until back)."""
     away_days: frozenset[date] = frozenset()
@@ -139,7 +139,7 @@ def resolve_active_goals(
     day_overrides: dict[str, dict[date, EvDayOverride]],
     now: datetime | None = None,
     overdue_dismissed: dict[str, date] | None = None,
-    feasibility_margin: float = _FEASIBILITY_MARGIN,
+    feasibility_margin: float = FEASIBILITY_MARGIN,
     plugged_since: dict[str, datetime | None] | None = None,
     keep_met: set[str] | frozenset[str] = frozenset(),
     car_days: Mapping[str, CarDays | None] | None = None,
@@ -339,7 +339,7 @@ def effective_day_target(
     planned, its day type's template says no deadline, or the car is away).
 
     Precedence: the day override, then a journey departing that day (its
-    computed target by its departure, ``core/journeys``), then the template
+    computed target by its departure, ``core/ev/journeys``), then the template
     of the day's type (*days*; ``weekly`` defers to the weekly plan), then
     the weekly plan.  On a day the car is away (*days*' ``away_days``) there
     is no weekly target: only an override or a template's own target.
@@ -478,7 +478,7 @@ def build_journey(
     With day types (*days*) each date's trip is that of its day type
     (``DrivingHabits.habit_on``): no trip on a public holiday or a day off
     without learned driving, and targets follow the day type's template.
-    A journey (``core/journeys``) is one trip from its departure until it is
+    A journey (``core/ev/journeys``) is one trip from its departure until it is
     back, down to the reserve; the days it is away have no learned trip.  A
     period away whose use is unknown (away days, a journey without a
     distance) ends the journey there: the car is gone, and nothing after it
@@ -603,7 +603,7 @@ def upcoming_days(
     deadlines already behind us (today, after the deadline); day_type is the
     day's type and where it came from (``DayType.to_dict``), None without
     one; away: the car is gone that day; journey: the journey departing that
-    day (``core/journeys.Journey.to_dict``), complete or not.
+    day (``core/ev/journeys.Journey.to_dict``), complete or not.
     """
     if now is None:
         now = datetime.now(timezone.utc)

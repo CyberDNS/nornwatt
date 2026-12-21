@@ -1,0 +1,285 @@
+"""Figures over stored savings slots: open money, saved series and windows, the planned saving."""
+
+from __future__ import annotations
+
+from collections.abc import Set as AbstractSet
+from datetime import datetime, timedelta, timezone
+from typing import Any, Mapping, Sequence
+
+from ..models import StorageConstraints
+from ..timeutil import local_midnight_utc as _local_midnight
+from .samples import SavingsSlot
+
+
+def mean_price(prices: Sequence[tuple[float, float]]) -> float | None:
+    """Mean of ``(price, hours)`` weighted by the hours; None without any."""
+    hours = sum(h for _p, h in prices)
+    return sum(p * h for p, h in prices) / hours if hours > 0 else None
+
+
+HELD_EMPTY_KWH = 1e-3
+HELD_EMPTY_EUR = 5e-3
+"""Below these (kWh, and € open) a ``held`` entry holds nothing."""
+
+KINDS = ("batteries", "car", "device")
+"""Kinds of ``held`` entries, one held-for-later lane each."""
+
+
+def _group_of(key: str, entry: Mapping[str, Any]) -> str:
+    """The savings group of a ``held`` entry: its ``group`` (a car by its
+    charger, set by the server), else its key."""
+    return str(entry.get("group") or key)
+
+
+def open_by_group(
+    held: Mapping[str, Mapping[str, Any]] | None, groups: AbstractSet[str] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """What waits at the end of a slot, per savings group (of *groups* when
+    given) from its ``held``::
+
+        {group: {"kind", "eur": open money, "kwh", "cost_eur",
+                 "delta": device unit or None, "since": ISO or None,
+                 "entries": {key: same, for one car or device}}}
+
+    A slot recorded before open money was (``held`` None or entries without
+    ``open_eur``) has none open."""
+    out: dict[str, dict[str, Any]] = {}
+    for key, e in (held or {}).items():
+        gid = _group_of(key, e)
+        if groups is not None and gid not in groups:
+            continue
+        one = {"kind": e.get("kind"), "eur": float(e.get("open_eur") or 0.0),
+               "kwh": float(e.get("kwh") or 0.0), "cost_eur": float(e.get("cost_eur") or 0.0),
+               "delta": e.get("delta"), "since": e.get("since")}
+        g = out.setdefault(gid, {**one, "eur": 0.0, "kwh": 0.0, "cost_eur": 0.0, "delta": None,
+                                 "since": None, "entries": {}})
+        g["entries"][key] = one
+        for field_ in ("eur", "kwh", "cost_eur"):
+            g[field_] += one[field_]
+        if one["delta"] is not None:
+            g["delta"] = (g["delta"] or 0.0) + float(one["delta"])
+        if one["since"] and (g["since"] is None or one["since"] < g["since"]):
+            g["since"] = one["since"]
+    return out
+
+
+def open_by_kind(
+    held: Mapping[str, Mapping[str, Any]] | None, groups: AbstractSet[str] | None = None,
+) -> dict[str, float]:
+    """Open money (€) per kind (``KINDS``) at the end of a slot."""
+    out = dict.fromkeys(KINDS, 0.0)
+    for g in open_by_group(held, groups).values():
+        if g["kind"] in out:
+            out[g["kind"]] += g["eur"]
+    return out
+
+
+def open_total(
+    held: Mapping[str, Mapping[str, Any]] | None, groups: AbstractSet[str] | None = None,
+) -> float:
+    """All open money (€) at the end of a slot, of *groups* when given."""
+    return sum(g["eur"] for g in open_by_group(held, groups).values())
+
+
+def _booked(row: Mapping[str, Any], groups: AbstractSet[str] | None) -> float:
+    """The settled saving of a slot row, of *groups* when given."""
+    if groups is None:
+        return float(row.get("saving", row["uncontrolled_cost"] - row["real_cost"]))
+    return sum(v for k, v in (row.get("components") or {}).items() if k in groups)
+
+
+def window_start(days: int, now: datetime) -> datetime:
+    """Start of the window of *days* local calendar days, today included."""
+    return _local_midnight(now.astimezone().date() - timedelta(days=max(1, days) - 1))
+
+
+def saved_series(
+    rows: Sequence[Mapping[str, Any]],
+    start: datetime,
+    step_minutes: int = 15,
+    groups: AbstractSet[str] | None = None,
+) -> dict[str, Any]:
+    """The **saved** figure of the window from *start* on, slot by slot:
+    the settled saving booked in each slot (neutral holding: completed pairs
+    only, see the module docstring), and what is open at its end.
+
+    *rows*: savings slots oldest first (``query_savings_slots``, wear added),
+    each with ``slot_start``, ``saving``, ``components`` and ``held``.
+    *groups*: only these groups (component keys, ``held`` entries by their
+    ``group``)::
+
+        {"saved": €, "open_start": €, "open_end": €,
+         "points": [{"start", "end", "booked", "saved", "open"}],
+         "days": [{"date", "saved", "open_end"}]}          # local days
+    """
+    step = timedelta(minutes=step_minutes)
+    open_start = 0.0
+    points: list[dict[str, Any]] = []
+    saved = 0.0
+    for row in rows:
+        if row["slot_start"] < start:
+            open_start = open_total(row.get("held"), groups)
+            continue
+        booked = _booked(row, groups)
+        saved += booked
+        points.append({"start": row["slot_start"], "end": row["slot_start"] + step,
+                       "booked": booked, "saved": saved,
+                       "open": open_total(row.get("held"), groups)})
+    days: dict[str, dict[str, Any]] = {}
+    for p in points:
+        key = p["start"].astimezone().date().isoformat()
+        day = days.setdefault(key, {"date": key, "saved": 0.0, "open_end": 0.0})
+        day["saved"] += p["booked"]
+        day["open_end"] = p["open"]
+    return {
+        "saved": saved,
+        "open_start": open_start,
+        "open_end": points[-1]["open"] if points else open_start,
+        "points": points,
+        "days": list(days.values()),
+    }
+
+
+SAVED_WINDOWS = (1, 3, 7)
+"""The windows of local days the saved figure is given for (today, 3, 7)."""
+
+
+def saved_figures(
+    rows: Sequence[Mapping[str, Any]],
+    now: datetime,
+    ids: Sequence[str],
+    step_minutes: int = 15,
+    groups: AbstractSet[str] | None = None,
+    windows: Sequence[int] = SAVED_WINDOWS,
+) -> list[dict[str, Any]]:
+    """The saved figure of each window of local days (*windows*: today, the
+    last 3, the last 7), for all groups or *groups*; *ids*: the groups to
+    give ``by_group`` for (with ``power_charges`` and any component the
+    window books).  The one place the figures are summed::
+
+        {"days", "start", "saved": settled €,
+         "open": € open now, "open_by_kind": {kind: €},
+         "held_by_group": {group: open_by_group entry},
+         "by_group": {group: settled €}}
+
+    ``saved`` is the sum of ``by_group``; the open money is not part of it
+    (shown next to it, never added)."""
+    held = rows[-1].get("held") if rows else None
+    held_now = open_by_group(held, groups)
+    out = []
+    for days in windows:
+        start = window_start(days, now)
+        seen = {k for r in rows if r["slot_start"] >= start for k in (r.get("components") or {})}
+        names = sorted(set(ids) | (seen if groups is None else seen & set(groups)))
+        by_group = {gid: saved_series(rows, start, step_minutes, {gid})["saved"] for gid in names}
+        out.append({
+            "days": days, "start": start.isoformat(),
+            "saved": saved_series(rows, start, step_minutes, groups)["saved"],
+            "open": sum(g["eur"] for g in held_now.values()),
+            "open_by_kind": open_by_kind(held, groups),
+            "held_by_group": {gid: {k: v for k, v in g.items() if k != "entries"}
+                              for gid, g in held_now.items()},
+            "by_group": by_group,
+        })
+    return out
+
+
+def saved_days(
+    rows: Sequence[Mapping[str, Any]],
+    start: datetime,
+    ids: Sequence[str],
+    step_minutes: int = 15,
+) -> dict[str, dict[str, Any]]:
+    """Per local day (ISO date) from *start* on: the settled saving and the
+    open money at its end, in total and per group of *ids*::
+
+        {date: {"saved", "open", "components": {group: {"saved", "open"}}}}
+    """
+    out: dict[str, dict[str, Any]] = {}
+    for d in saved_series(rows, start, step_minutes)["days"]:
+        out[d["date"]] = {"saved": d["saved"], "open": d["open_end"], "components": {}}
+    for gid in ids:
+        for d in saved_series(rows, start, step_minutes, {gid})["days"]:
+            out[d["date"]]["components"][gid] = {"saved": d["saved"], "open": d["open_end"]}
+    return out
+
+
+def planned_saving(
+    slots: Sequence[SavingsSlot],
+    batteries: Sequence[StorageConstraints],
+    stored_values: Mapping[str, float],
+    ev_ahead: Mapping[str, tuple[float, float]] | None = None,
+    ev_values: Mapping[str, float] | None = None,
+) -> dict[str, Any]:
+    """Sum the slots of ``SavingsTracker.forecast`` to the planned saving.
+
+    *stored_values*: what the plan holds a stored kWh of each battery to be
+    worth at its end (€/kWh stored).  Returns::
+
+        {"start", "end",                  # ISO, of the slots
+         "days": [{"date", "planned", "hours", "components", "wear"}],   # local days
+         "stored_at_end": €,              # energy the real house still holds
+                                          # beyond the uncontrolled one then
+         "total": €}                      # the days and stored_at_end
+
+    Battery wear (each kWh stored costs ``degradation_cost_per_kwh``) is a
+    cost in both houses, booked as in the realized saving when the stored
+    energy is used: part of the ``batteries`` component, and ``wear`` says
+    how much of it (uncontrolled minus real).  ``stored_at_end`` counts
+    usable energy (above the minimum SoC) at its value minus what it cost to
+    store (its ledger share, wear included), real minus uncontrolled.  A car with a value in *ev_values* (€/kWh at the
+    wall: what charging later is expected to cost, ``core/ev/driving_habits``)
+    adds the energy it got beyond the uncontrolled car, *ev_ahead*
+    ``(kWh, €)`` from ``SavingsTracker.forecast``, at that value minus its cost.
+    """
+    by_id = {sc.device_id: sc for sc in batteries}
+    days: dict[str, dict[str, Any]] = {}
+    for slot in slots:
+        day = days.setdefault(
+            slot.start.astimezone().date().isoformat(),
+            {"planned": 0.0, "hours": 0.0, "components": {}, "wear": 0.0},
+        )
+        day["wear"] += slot.uncontrolled_wear - slot.real_wear
+        day["planned"] += slot.saving
+        day["hours"] += slot.hours
+        for key, value in slot.components.items():
+            day["components"][key] = day["components"].get(key, 0.0) + value
+
+    stored_at_end = 0.0
+    if slots:
+        last = slots[-1]
+        for kwh_by, value_by, sign in (
+            (last.real_stored, last.real_stored_value, 1.0),
+            (last.uncontrolled_stored, last.uncontrolled_stored_value, -1.0),
+        ):
+            for device_id, kwh in kwh_by.items():
+                sc = by_id.get(device_id)
+                if sc is None or kwh <= 1e-9 or device_id not in stored_values:
+                    continue
+                usable = max(0.0, kwh - sc.capacity_kwh * sc.min_soc_pct / 100.0)
+                avg_cost = value_by.get(device_id, 0.0) / kwh
+                stored_at_end += sign * usable * (stored_values[device_id] - avg_cost)
+    for vehicle_id, (kwh, cost) in (ev_ahead or {}).items():
+        value = (ev_values or {}).get(vehicle_id)
+        if value is not None and kwh > 0:
+            stored_at_end += kwh * value - cost
+    rows = [{"date": date, **values} for date, values in sorted(days.items())]
+    return {
+        "start": slots[0].start.isoformat() if slots else None,
+        "end": (slots[-1].start + timedelta(hours=slots[-1].hours)).isoformat() if slots else None,
+        "days": rows,
+        "stored_at_end": stored_at_end,
+        "total": sum(r["planned"] for r in rows) + stored_at_end,
+    }
+
+
+def day_ahead_window_end(now: datetime, lead: timedelta) -> datetime:
+    """End (exclusive) of the local day a plan made at *now* plans ahead for.
+
+    Within *lead* before local midnight this is the end of the coming day;
+    otherwise the end of the current day.
+    """
+    day = (now + lead).astimezone().date() + timedelta(days=1)
+    # A naive datetime is read as local time, which keeps midnight correct
+    # across daylight-saving changes.
+    return datetime(day.year, day.month, day.day).astimezone(timezone.utc)

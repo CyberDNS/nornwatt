@@ -7,10 +7,11 @@ from types import SimpleNamespace
 import pytest
 
 from nornwatt.core.config import AppConfig
+from nornwatt.core.control.ledger import BatteryCostLedger
 from nornwatt.core.device_model import DeviceCategory, DeviceSpec
-from nornwatt.core.ledger import BatteryCostLedger
 from nornwatt.core.models import DeviceState
-from nornwatt.server import Application, _TariffZone
+from nornwatt.server import Application
+from nornwatt.server.app.tariff_zones import _TariffZone
 
 
 class _Registry:

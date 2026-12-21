@@ -1,0 +1,18 @@
+/* Narrow screens. These rules override rules of the files before this one
+   (layout, controls, cars, devices) and have to come after them: `.btn` here
+   must follow `.btn-edit` of devices.css, both set min-height. */
+
+@media (max-width: 1000px) {
+  .row2 { grid-template-columns: 1fr; }
+}
+@media (max-width: 600px) {
+  /* KPI bar: one horizontally scrollable row instead of a tall grid */
+  .kpis { display:flex; overflow-x:auto; -webkit-overflow-scrolling:touch; padding-bottom:2px; }
+  .kpis .card { flex:0 0 auto; min-width:120px; }
+  /* comfortable touch targets */
+  .btn { min-height:38px; }
+  .basis-edit input { min-height:38px; }
+}
+@media (max-width: 500px) {
+  .ev-inputs { grid-template-columns: 1fr; }
+}

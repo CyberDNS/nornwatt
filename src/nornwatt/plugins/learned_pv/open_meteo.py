@@ -20,7 +20,7 @@ from typing import Any
 
 import httpx
 
-from ...core.pv_model import WeatherSeries
+from ...core.learning.pv_model import WeatherSeries
 
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 ARCHIVE_URL = "https://historical-forecast-api.open-meteo.com/v1/forecast"

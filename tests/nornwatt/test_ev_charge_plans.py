@@ -325,7 +325,7 @@ def test_feasibility_margin_triggers_before_the_bare_minimum_is_exhausted() -> N
     moment, leaving zero room for charger ramp-up/mode-switch delay or the
     next replanning cycle to react. 10 kWh needs 50 min at 12 kW — 55 min
     remains, so the bare-minimum check alone would call this feasible, but
-    the _FEASIBILITY_MARGIN buffer must flag it early instead."""
+    the FEASIBILITY_MARGIN buffer must flag it early instead."""
     goal = build_goal_from_parts(
         asset_id="ev1", device_id="wallbox", capacity_kwh=50.0,
         max_charge_kw=12.0, min_charge_kw=4.14, charge_limit_soc_pct=100.0,
@@ -342,7 +342,7 @@ def test_feasibility_margin_triggers_before_the_bare_minimum_is_exhausted() -> N
 
 def test_feasibility_margin_is_configurable() -> None:
     """resolve_active_goals must honour a caller-supplied feasibility_margin
-    end to end (server/__init__.py wires controller.ev_feasibility_margin
+    end to end (server/app/runtime.py wires controller.ev_feasibility_margin
     through to here), not just the ev.py default.
 
     0% -> 20% on a 60 kWh battery at 11 kW needs 12 kWh / 65.45 min bare

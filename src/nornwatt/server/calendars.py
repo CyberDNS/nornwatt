@@ -2,9 +2,9 @@
 
 ``CalendarSync`` reads every selected calendar through Home Assistant's
 generic ``calendar.get_events`` service (calendars are never written), maps
-the events with the user's rules (``core/calendar_source``) and stores the
+the events with the user's rules (``core/ev/calendar_source``) and stores the
 matches (``storage/sqlite`` ``day_type_calendar``), which the day-type
-resolver uses (``core/day_types``).
+resolver uses (``core/ev/day_types``).
 
 * At start-up, every ``read_interval_min`` and on "read now".  A calendar
   whose owner or whose rules changed since its matches were made (its
@@ -32,8 +32,8 @@ from typing import TYPE_CHECKING, Any
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
-from ..core import public_holidays
-from ..core.calendar_source import (
+from ..core.ev import public_holidays
+from ..core.ev.calendar_source import (
     RULE_KIND_LABELS,
     RULE_KINDS,
     CalendarEvent,
@@ -45,7 +45,7 @@ from ..core.calendar_source import (
     suggested_rule,
     title_suggestions,
 )
-from ..core.day_types import (
+from ..core.ev.day_types import (
     DAY_TYPE_LABELS,
     DAY_TYPES,
     HOUSEHOLD,

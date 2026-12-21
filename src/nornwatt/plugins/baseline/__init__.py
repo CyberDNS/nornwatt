@@ -35,6 +35,7 @@ def register(registry: PluginRegistry) -> None:
     # Deferred: reads the other devices' readings from the registry.
     registry.register_device(
         BASELINE_TYPE, _build,
+        source="derived",
         title="Household baseline",
         description="What the house consumes apart from the devices with their own meter. "
                     "Calculated: the consumption behind the household meter minus those devices. "

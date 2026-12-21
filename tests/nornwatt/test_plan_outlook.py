@@ -19,10 +19,10 @@ from nornwatt.core.models import (
 )
 from nornwatt.core.optimizer import OptimizationContext
 from nornwatt.plugins.milp_highs import MilpHigsOptimizer
-from nornwatt.plugins.milp_highs.optimizer import _interpolate_kw, _outlook_slots
+from nornwatt.plugins.milp_highs.slots import _interpolate_kw, _outlook_slots
 from nornwatt.replay.inputs import PlanRecorder, compress, decompress, load_inputs
 from nornwatt.replay.run import Overrides
-from nornwatt.server import _infer_outlook
+from nornwatt.server.plan_inputs import _infer_outlook
 
 NOW = datetime(2026, 12, 4, 16, 0, tzinfo=UTC)
 HORIZON = timedelta(hours=24)

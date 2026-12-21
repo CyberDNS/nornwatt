@@ -35,17 +35,16 @@ Examples::
 
 from __future__ import annotations
 
-import logging
 from typing import Any
 
 from ...core.device_model import Capability as Cap
 from ...core.device_model import DeviceCategory as C
 from ...core.device_model import DeviceConfigError, ParamSpec
+from ...core.param_spec import spec_value
 from ...core.plugin_registry import BuildContext, PluginRegistry
+from .._homeassistant import config_check, require_ha
 from .._homeassistant.bindings import binding_specs, parse_bindings
 from .control import POWER_SETPOINT_BINDING, parse_control
-
-_log = logging.getLogger(__name__)
 
 TYPE = "homeassistant_charger"
 _READINGS = frozenset({Cap.POWER_W, Cap.PLUGGED})
@@ -64,6 +63,8 @@ SETTINGS: dict[str, ParamSpec] = {
 def register(registry: PluginRegistry) -> None:
     registry.register_device(
         TYPE, build,
+        check=config_check(build),
+        source="homeassistant",
         title="Charger from Home Assistant",
         description="Any EV charger whose power and plug state are in Home Assistant; "
                     "commanded through a current or power number, a script or its charge modes.",
@@ -85,13 +86,10 @@ def build(device_id: str, cfg: dict[str, Any], ctx: BuildContext, *,
     if require_power and Cap.POWER_W not in readings:
         raise DeviceConfigError([(f"device {device_id!r} ({type_name}) needs "
                                   "'capabilities: {power_w: {entity: …}}'")])
-    if ctx.ha_client is None:
-        _log.warning("Device %r (%s) requires Home Assistant backend — skipping",
-                     device_id, type_name)
-        return None
+    ha = require_ha(ctx, device_id, type_name)
     setpoint = (cfg.get("capabilities") or {}).get("power_setpoint")
-    control = (parse_control(f"device {device_id!r}", ctx.ha_client, setpoint,
-                             phases=int(cfg.get("phases", 3)),
-                             voltage_v=float(cfg.get("voltage_v", 230.0)))
+    control = (parse_control(f"device {device_id!r}", ha, setpoint,
+                             phases=int(spec_value(SETTINGS, cfg, "phases")),
+                             voltage_v=float(spec_value(SETTINGS, cfg, "voltage_v")))
                if setpoint else None)
-    return HAChargerDevice(device_id, ctx.ha_client, readings, control)
+    return HAChargerDevice(device_id, ha, readings, control)

@@ -496,7 +496,7 @@ async def test_without_a_plan_only_the_past(app) -> None:
     t = await build_timeline(app, "tv", "mid", NOW)
     assert all(r.get("kw") is None for r in seg(t, "plan")["rows"])
     app._display_plan = None
-    app._control_loop = SimpleNamespace(_active_plan=None)
+    app._control_loop = SimpleNamespace(active_plan=None)
     t = await build_timeline(app, "bat", "short", NOW)
     assert kinds(t) == ["past"]
     assert t["plan_end"] is None and t["end"] == NOW.isoformat()

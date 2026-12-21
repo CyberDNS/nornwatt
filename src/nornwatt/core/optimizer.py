@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Protocol
+from typing import Protocol
 
+from .ev.models import EvChargingGoal
+from .learning.thermal_model import ThermalModel
 from .models import (
     DeviceState,
     EnergyPlan,
@@ -14,13 +16,8 @@ from .models import (
     StorageConstraints,
     ThresholdConstraints,
 )
-
-if TYPE_CHECKING:
-    from ..assets.ev import EvChargingGoal
-    from .constraint import Constraint
-    from .power_charge import PowerChargeContext
-    from .tariff import TariffModel
-    from .thermal_model import ThermalModel
+from .power_charge import PowerChargeContext
+from .tariff import TariffModel
 
 
 @dataclass
@@ -90,7 +87,6 @@ class OptimizationContext:
     tariffs: dict[str, TariffModel] = field(default_factory=dict)
     feed_in_tariff_id: str | None = None
     forecasts: dict[ForecastQuantity, list[ForecastPoint]] = field(default_factory=dict)
-    constraints: list[Constraint] = field(default_factory=list)
     horizon: timedelta = field(default_factory=lambda: timedelta(hours=24))
     outlook: timedelta = field(default_factory=timedelta)
     """Time after ``horizon`` that is planned along in coarse steps, on
@@ -142,7 +138,7 @@ class OptimizationContext:
     """Power-dependent charges of the grid connection (``core/power_charge``)
     with this month's peak and the running interval's import.  None = none."""
     thermal_models: dict[str, ThermalModel] = field(default_factory=dict)
-    """Thermal model per threshold device (learned, see ``core/thermal_model``).
+    """Thermal model per threshold device (learned, see ``core/learning/thermal_model``).
     Devices without an entry use the configured constant rates."""
     ambient_forecasts: dict[str, list[ForecastPoint]] = field(default_factory=dict)
     """Ambient forecast per threshold device whose model has an ambient term."""

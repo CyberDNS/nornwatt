@@ -40,9 +40,7 @@ from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
-from .config.yaml import YamlConfigLoader
-from .loader.baseline import ensure_baseline
-from .loader.device_loader import validate_plugins
+from .loader.checks import file_problems
 from .storage.sqlite import SCHEMA_VERSION, online_backup
 from .support import age
 from .version import version_info
@@ -440,16 +438,7 @@ def _extract(plain: Path, files_dir: Path, report: Report) -> dict[str, Any] | N
 def config_problems(config_file: Path) -> list[str]:
     """Why *config_file* (with the ``secrets.yaml`` next to it) does not
     validate with this build; empty when it does (or there is none)."""
-    if not config_file.exists():
-        return []
-    try:
-        cfg = YamlConfigLoader(config_file).load_text(config_file.read_text())
-        ensure_baseline(cfg)
-        validate_plugins(cfg.devices, cfg.tariffs)
-    except Exception as exc:  # noqa: BLE001 — every problem is a reason to refuse
-        errors = getattr(exc, "errors", None)
-        return [str(e) for e in errors] if errors else [str(exc) or type(exc).__name__]
-    return []
+    return file_problems(config_file)
 
 
 def pending_report(db_path: Path) -> dict[str, Any] | None:

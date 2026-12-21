@@ -23,11 +23,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
-from . import public_holidays
 from .appearance import GROUPS, PALETTE, SWATCH_NAMES
-from .calendar_source import DEFAULT_READ_INTERVAL_MIN, RULE_KIND_LABELS, RULE_KINDS
-from .day_types import DAY_TYPE_LABELS, DAY_TYPES
 from .device_model import DeviceCategory, ParamSpec, specs_to_dict
+from .ev import public_holidays
+from .ev.calendar_source import DEFAULT_READ_INTERVAL_MIN, RULE_KIND_LABELS, RULE_KINDS
+from .ev.day_types import DAY_TYPE_LABELS, DAY_TYPES
 from .power_charge import POWER_CHARGES_SPEC
 
 
@@ -38,7 +38,7 @@ def colour_spec(label: str, description: str, default: str | None = None) -> Par
                      widget="swatch")
 
 
-#: One person of ``household.people`` (``core/day_types.parse_people``).
+#: One person of ``household.people`` (``core/ev/day_types.parse_people``).
 _PEOPLE = ParamSpec(
     list, item_label="person", label="People",
     description="Each person's working weekdays and the public holidays that apply to them",
@@ -70,7 +70,7 @@ _PEOPLE = ParamSpec(
     }),
 )
 
-#: ``calendars:`` (``core/calendar_source``).
+#: ``calendars:`` (``core/ev/calendar_source``).
 _CALENDAR_ENTITY: dict[str, Any] = {"entity": True, "domains": ("calendar",)}
 _CALENDARS = {
     "sources": ParamSpec(
@@ -539,3 +539,14 @@ LEARNING_KINDS: dict[DeviceCategory, str] = {
     DeviceCategory.CONSUMER: "consumer",
     DeviceCategory.THERMAL_LOAD: "thermal_load",
 }
+
+
+def setting(section: str, values: Mapping[str, Any] | None, key: str) -> Any:
+    """The value of setting *key* of *section*: what the configuration says
+    (*values*, the section as loaded), else the default its schema declares.
+
+    The schema is the only place a section setting's default is written."""
+    value = (values or {}).get(key)
+    if value is not None:
+        return value
+    return SECTION_SCHEMAS[section].fields[key].default

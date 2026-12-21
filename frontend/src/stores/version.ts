@@ -1,15 +1,8 @@
 // Version of the running build, fetched once (it only changes with a restart,
 // which reloads the page anyway).
 import { computed, ref } from 'vue'
-import { fetchVersion } from '../api.js'
-
-export interface VersionInfo {
-  /** As shown to users: "0.2.0" or "0.2.1-dev.20261129153012" (the add-on version). */
-  version: string
-  release: string
-  channel: string | null
-  commit: string | null
-}
+import type { VersionInfo } from '../api'
+import { fetchVersion } from '../api'
 
 const REPO = 'https://github.com/CyberDNS/nornwatt'
 
@@ -29,5 +22,5 @@ let started = false
 export function loadVersion(): void {
   if (started) return
   started = true
-  fetchVersion().then((v: VersionInfo) => { versionInfo.value = v }).catch(() => { started = false })
+  fetchVersion().then((v) => { versionInfo.value = v }).catch(() => { started = false })
 }

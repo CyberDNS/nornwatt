@@ -16,7 +16,7 @@ Push (optional)
 
 A call that fails (Home Assistant restarting) is tried again on the next
 sync; the failure is logged once.  MQTT is the publisher's job
-(``plugins/mqtt_publisher.py``), the history the database's.
+(``mqtt/alert_entities.py``), the history the database's.
 """
 
 from __future__ import annotations

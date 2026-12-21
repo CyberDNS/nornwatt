@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { PowerChargeStatus } from '../composables/usePowerFlow'
+import type { PowerChargeStatus } from '../api'
 import { computed } from 'vue'
 import { fmt, fmtDateTime, fmtTime } from '../lib/format'
 

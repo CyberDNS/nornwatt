@@ -25,10 +25,7 @@ from nornwatt.core.health import (
     prices_missing_for,
 )
 from nornwatt.core.models import ForecastQuantity
-from nornwatt.plugins.mqtt_publisher import (
-    _alert_discovery_configs,
-    _alert_payload,
-)
+from nornwatt.mqtt.alert_entities import _alert_discovery_configs, _alert_payload
 from nornwatt.server.alert_channels import (
     AlertNotifier,
     NotifierSettings,
@@ -645,7 +642,7 @@ def test_mqtt_has_a_problem_sensor_per_alert_and_a_summary() -> None:
 
 async def test_mqtt_publishes_alert_states_only_on_change() -> None:
     from nornwatt.core.config import MqttConfig
-    from nornwatt.plugins.mqtt_publisher import EvMqttPublisher
+    from nornwatt.mqtt.publisher import EvMqttPublisher
 
     async def noop(*_a) -> None:
         return None

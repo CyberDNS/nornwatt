@@ -39,7 +39,7 @@ Power numbers in kW are converted.  Writes go through the shared actuators
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
+from collections.abc import Mapping
 from typing import Any
 
 from ...core.device_model import DeviceConfigError, ParamSpec
@@ -49,8 +49,15 @@ from .._homeassistant.actuators import (
     SELECT_DOMAINS,
     ActionActuator,
     NumberActuator,
-    SelectActuator,
 )
+from .._homeassistant.modes import (
+    ActuatorCache,
+    Mode,
+    ModeTable,
+    parse_control_kind,
+    unique_actuators,
+)
+from .._homeassistant.modes import control_when as _when
 
 _log = logging.getLogger(__name__)
 
@@ -73,10 +80,6 @@ _FALLBACK: dict[Behaviour, tuple[Behaviour, ...]] = {
     Behaviour.SELF_CONSUMPTION: (),
 }
 _BEHAVIOURS = tuple(b.value for b in Behaviour if b is not Behaviour.STOP)
-
-
-def _when(*controls: str) -> dict[str, Any]:
-    return {"control": controls if len(controls) > 1 else controls[0]}
 
 
 def _number(label: str, description: str, *controls: str, required: bool = True) -> ParamSpec:
@@ -179,13 +182,6 @@ POWER_SETPOINT_BINDING: dict[str, ParamSpec] = {
 }
 
 
-@dataclass
-class _Mode:
-    option: str | None
-    power: NumberActuator | None = None
-    fixed: list[tuple[Any, Any]] = field(default_factory=list)  # (actuator, value)
-
-
 class BatteryControl:
     """Turns ``set_power_w`` commands (watt value + behaviour) into writes."""
 
@@ -196,41 +192,30 @@ class BatteryControl:
         *,
         numbers: dict[str, NumberActuator] | None = None,
         invert_sign: bool = False,
-        mode: SelectActuator | None = None,
-        modes: dict[Behaviour, _Mode] | None = None,
-        release: Behaviour | str | None = None,
+        modes: ModeTable | None = None,
+        release_option: str | None = None,
         action: ActionActuator | None = None,
     ) -> None:
         self.where = where
         self.control = control
         self._numbers = numbers or {}
         self._invert = invert_sign
-        self._mode = mode
-        self._modes = modes or {}
-        self._release = release
+        self._modes = modes or ModeTable(None)
+        self._release_option = release_option
         self._action = action
         self._warned: set[Behaviour] = set()
 
     @property
     def supported_behaviours(self) -> frozenset[Behaviour] | None:
         """Mode control: the behaviours with a mode.  Setpoint control: None."""
-        return frozenset(self._modes) if self.control == "modes" else None
+        return self._modes.behaviours if self.control == "modes" else None
 
     @property
     def actuators(self) -> list[Any]:
-        out: list[Any] = list(self._numbers.values())
-        if self._mode is not None:
-            out.append(self._mode)
-        for m in self._modes.values():
-            if m.power is not None:
-                out.append(m.power)
-            out.extend(a for a, _v in m.fixed)
+        out: list[Any] = [*self._numbers.values(), *self._modes.actuators]
         if self._action is not None:
             out.append(self._action)
-        unique: dict[str, Any] = {}
-        for a in out:
-            unique.setdefault(a.entity_id, a)
-        return list(unique.values())
+        return unique_actuators(out)
 
     async def apply(self, power_w: float, behaviour: Behaviour | None) -> None:
         if self.control == "number":
@@ -253,35 +238,22 @@ class BatteryControl:
                 return
             _used, mode = chosen
             # A hold that ended up in the charge mode charges at 0 W.
-            await self._set_mode(mode, 0.0 if behaviour is Behaviour.HOLD else abs(power_w))
+            await self._modes.set(mode, 0.0 if behaviour is Behaviour.HOLD else abs(power_w))
 
-    def _mode_for(self, behaviour: Behaviour) -> tuple[Behaviour, _Mode] | None:
+    def _mode_for(self, behaviour: Behaviour) -> tuple[Behaviour, Mode] | None:
         for candidate in (behaviour, *_FALLBACK.get(behaviour, ())):
             mode = self._modes.get(candidate)
             if mode is not None:
                 return candidate, mode
         return None
 
-    async def _set_mode(self, mode: _Mode, power_w: float | None) -> None:
-        # Values first, then the mode: the battery never starts a forced
-        # mode with the previous power.
-        if mode.power is not None and power_w is not None:
-            await mode.power.apply(power_w)
-        for actuator, value in mode.fixed:
-            await actuator.apply(value)
-        if mode.option is not None:
-            assert self._mode is not None
-            await self._mode.apply(mode.option)
-
     async def release(self) -> None:
         """Hand the battery back to its own operation (if a release mode is set)."""
-        if self.control == "mode_power" and isinstance(self._release, str):
-            assert self._mode is not None
-            await self._mode.apply(self._release)
-        elif self.control == "modes" and isinstance(self._release, Behaviour):
-            mode = self._modes.get(self._release)
-            if mode is not None:
-                await self._set_mode(mode, None)
+        if self.control == "mode_power" and self._release_option is not None:
+            assert self._modes.select is not None
+            await self._modes.select.apply(self._release_option)
+        elif self.control == "modes":
+            await self._modes.release()
 
 
 def _by_sign(power_w: float) -> Behaviour:
@@ -294,38 +266,20 @@ def _by_sign(power_w: float) -> Behaviour:
 # Parsing
 # ---------------------------------------------------------------------------
 
+def _mode_numbers(
+    entry: Mapping[str, Any], cache: ActuatorCache,
+) -> tuple[NumberActuator | None, NumberActuator | None]:
+    power = entry.get("power")
+    return None, cache.number(str(power)) if power else None
+
+
 def parse_control(where: str, client: Any, raw: Any) -> BatteryControl:
     """A ``BatteryControl`` from the ``power_setpoint`` binding."""
-    if not isinstance(raw, dict):
-        raise DeviceConfigError([f"{where}: must be a mapping with 'control: …'"])
-    control = raw.get("control")
-    if control not in CONTROLS:
-        raise DeviceConfigError([(f"{where}: control must be one of {', '.join(CONTROLS)}, "
-                                  f"got {control!r}")])
+    control, need = parse_control_kind(where, raw, CONTROLS)
     deadband = float(raw.get("deadband_w", 25.0))
-
-    def need(key: str) -> str:
-        value = raw.get(key)
-        if not isinstance(value, str) or not value:
-            raise DeviceConfigError([f"{where}: control {control} needs '{key}'"])
-        return value
-
-    # One actuator per entity: two modes writing the same entity must share
-    # its write state (rate limit, read-back), or one would hold back the
-    # value the other just changed.
-    actuators: dict[str, Any] = {}
-
-    def number(entity: str) -> NumberActuator:
-        if entity not in actuators:
-            actuators[entity] = NumberActuator(where, client, entity, power=True,
-                                               tolerance=deadband,
-                                               minimum=0.0 if control != "number" else None)
-        return actuators[entity]
-
-    def select(entity: str) -> SelectActuator:
-        if entity not in actuators:
-            actuators[entity] = SelectActuator(where, client, entity)
-        return actuators[entity]
+    # The numbers of a battery take the power, never below zero (one signed
+    # number is made apart, below).
+    cache = ActuatorCache(where, client, power=True, tolerance=deadband, minimum=0.0)
 
     if control == "number":
         return BatteryControl(where, control, numbers={"number": NumberActuator(
@@ -333,61 +287,36 @@ def parse_control(where: str, client: Any, raw: Any) -> BatteryControl:
             invert_sign=bool(raw.get("invert_sign", False)))
     if control == "charge_discharge":
         return BatteryControl(where, control, numbers={
-            "charge": number(need("charge")), "discharge": number(need("discharge"))})
+            "charge": cache.number(need("charge")),
+            "discharge": cache.number(need("discharge"))})
     if control == "action":
         return BatteryControl(where, control, action=ActionActuator(
             where, client, need("action"), data=raw.get("data") or {},
             value_key=str(raw.get("power_key") or "power_w"), tolerance=deadband))
-    mode_select = select(need("mode"))
+    mode_select = cache.select(need("mode"))
     if control == "mode_power":
         split = raw.get("charge_power") or raw.get("discharge_power")
         if split and raw.get("power"):
             raise DeviceConfigError([(f"{where}: set either 'power' or 'charge_power' + "
                                       "'discharge_power', not both")])
         if split:
-            charge, discharge = number(need("charge_power")), number(need("discharge_power"))
+            charge = cache.number(need("charge_power"))
+            discharge = cache.number(need("discharge_power"))
         else:
-            charge = discharge = number(need("power"))
+            charge = discharge = cache.number(need("power"))
         modes = {
-            Behaviour.CHARGE: _Mode(need("charge_option"), charge),
-            Behaviour.DISCHARGE: _Mode(need("discharge_option"), discharge),
-            Behaviour.HOLD: _Mode(need("hold_option")),
+            Behaviour.CHARGE: Mode(need("charge_option"), charge),
+            Behaviour.DISCHARGE: Mode(need("discharge_option"), discharge),
+            Behaviour.HOLD: Mode(need("hold_option")),
         }
-        return BatteryControl(where, control, mode=mode_select, modes=modes,
-                              release=raw.get("release_option") or None)
-    modes_raw = raw.get("modes")
-    if not isinstance(modes_raw, dict) or not modes_raw:
-        raise DeviceConfigError([(f"{where}: control modes needs "
-                                  "'modes: {<behaviour>: {option: …}}'")])
-    errors: list[str] = []
-    modes: dict[Behaviour, _Mode] = {}
-    for name, entry in modes_raw.items():
-        try:
-            behaviour = Behaviour(name)
-        except ValueError:
-            errors.append(f"{where}: modes.{name}: not a behaviour ({', '.join(_BEHAVIOURS)})")
-            continue
-        if behaviour is Behaviour.STOP or not isinstance(entry, dict) or not entry.get("option"):
-            errors.append(f"{where}: modes.{name}: needs 'option: <select option>'")
-            continue
-        fixed: list[tuple[Any, Any]] = []
-        for entity, value in (entry.get("set") or {}).items():
-            domain = str(entity).split(".", 1)[0]
-            if domain in SELECT_DOMAINS:
-                fixed.append((select(str(entity)), str(value)))
-            elif domain in NUMBER_DOMAINS and isinstance(value, (int, float)):
-                fixed.append((number(str(entity)), float(value)))
-            else:
-                errors.append(f"{where}: modes.{name}.set: {entity}: needs a number or "
-                              "select entity with a number / option")
-        power = entry.get("power")
-        modes[behaviour] = _Mode(str(entry["option"]),
-                                 number(str(power)) if power else None, fixed)
-    release_raw = raw.get("release")
-    release = Behaviour(release_raw) if release_raw else (
-        Behaviour.SELF_CONSUMPTION if Behaviour.SELF_CONSUMPTION in modes else None)
-    if release is not None and release not in modes:
-        errors.append(f"{where}: release {release.value!r} has no mode in 'modes'")
-    if errors:
-        raise DeviceConfigError(errors)
-    return BatteryControl(where, control, mode=mode_select, modes=modes, release=release)
+        return BatteryControl(where, control, modes=ModeTable(mode_select, modes),
+                              release_option=raw.get("release_option") or None)
+    table = ModeTable.parse(
+        where, raw, mode_select, cache,
+        behaviours=tuple(b.value for b in Behaviour),
+        unknown=f"not a behaviour ({', '.join(_BEHAVIOURS)})",
+        without_mode=(Behaviour.STOP,),
+        numbers=_mode_numbers,
+        default_release=Behaviour.SELF_CONSUMPTION,
+    )
+    return BatteryControl(where, control, modes=table)

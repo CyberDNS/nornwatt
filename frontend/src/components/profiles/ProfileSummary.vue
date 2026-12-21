@@ -3,12 +3,13 @@ import { Settings } from '@lucide/vue'
 import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
 import InfoHint from '../InfoHint.vue'
-import { useSavingsProfiles } from '../../lib/savingsProfile'
+import { useSavingsProfiles } from '../../stores/savingsProfile'
+import { fmtDateYear } from '../../lib/format'
 
 // The profile the figures are compared with: what each device does in it and
 // since when it has data.  Before that there are no figures for it.
 const { shown } = useSavingsProfiles()
-const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })
+const day = fmtDateYear
 const kindWord = computed(() => shown.value?.kind === 'builtin' ? 'Built-in level' : 'Your profile')
 </script>
 

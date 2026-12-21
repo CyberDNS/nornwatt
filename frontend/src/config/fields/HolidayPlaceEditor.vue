@@ -1,74 +1,74 @@
-<script>
-import { defineComponent, computed, inject, onMounted, ref, watch } from 'vue'
-import { fetchHolidayPlaces, fetchHolidayPreview } from '../../api.js'
+<script lang="ts">
+import type { HolidayPreview } from '../../api'
+import type { HolidayPlaces, Place } from '../../lib/holidayPlace'
+
+// Shared by every editor on the page: the list is read once.
+let placesCache: HolidayPlaces | null = null
+</script>
+
+<script setup lang="ts">
+import { computed, inject, onMounted, ref, watch } from 'vue'
+import { fetchHolidayPlaces, fetchHolidayPreview, readableError } from '../../api'
 import { UI_LANGUAGE } from '../../lib/locale'
 import { NATIONAL_ONLY, NO_HOLIDAYS, chooseCountry, chooseRegion, countryItems, regionsOf } from '../../lib/holidayPlace'
-import { FORM_SCOPE } from './scope.js'
+import { FORM_SCOPE } from './scope'
+import { fmtDayDateYear } from '../../lib/format'
+import { localDay } from '../../lib/plotTime'
 
 // A person's public holidays: the country by name (searchable, also by its
 // code), the region from the country's own regions (only where it has any),
 // and the next holidays that choice gives, before it is saved.  It edits
 // holiday_country (its own field) and holiday_region (a `part_of:` field)
 // together, through the form's scope; config.yaml keeps the codes.
-let placesCache = null
+const props = withDefaults(defineProps<{
+  modelValue?: unknown
+  ariaLabel?: string | null
+}>(), { modelValue: undefined, ariaLabel: null })
+const emit = defineEmits<{ 'update:modelValue': [value: string | undefined] }>()
 
-export default defineComponent({
-  name: 'HolidayPlaceEditor',
-  props: {
-    modelValue: { default: undefined },
-    ariaLabel:  { type: String, default: null },
-  },
-  emits: ['update:modelValue'],
-  setup(props, { emit }) {
-    const scope = inject(FORM_SCOPE, null)
-    const places = ref(placesCache)
-    const loadError = ref('')
-    onMounted(async () => {
-      if (placesCache) return
-      try {
-        places.value = placesCache = await fetchHolidayPlaces(UI_LANGUAGE)
-      } catch (e) {
-        loadError.value = `The list of countries could not be loaded: ${e?.message ?? e}`
-      }
-    })
-    const country = computed(() => props.modelValue || undefined)
-    const region = computed(() => scope?.lookup('holiday_region') || undefined)
-    const items = computed(() => countryItems(places.value))
-    const regions = computed(() => regionsOf(places.value, country.value))
-    const regionOptions = computed(() => regions.value.map(r => ({ value: r.code, label: r.name })))
-
-    function update(place) {
-      if (scope?.update) scope.update(place)
-      else emit('update:modelValue', place.holiday_country)
-    }
-    const setCountry = (code) => update(chooseCountry(places.value, { holiday_country: country.value, holiday_region: region.value }, code))
-    const setRegion = (code) => update(chooseRegion({ holiday_country: country.value }, code))
-
-    // The next holidays of what the form holds now, and what is wrong with it.
-    const preview = ref(null)
-    let asked = 0
-    async function load() {
-      const n = ++asked
-      if (!country.value) { preview.value = null; return }
-      try {
-        const answer = await fetchHolidayPreview(country.value, region.value, UI_LANGUAGE)
-        if (n === asked) preview.value = answer
-      } catch {
-        if (n === asked) preview.value = null
-      }
-    }
-    watch([country, region], load, { immediate: true })
-    // A region the list knows under another spelling (a local alias) shows as its code.
-    const regionValue = computed(() => preview.value?.region_code ?? region.value)
-    const showRegion = computed(() => regions.value.length > 0 || !!region.value)
-    const fmt = (d) => new Date(d + 'T00:00:00').toLocaleDateString(undefined,
-      { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })
-    return {
-      items, regionOptions, country, region, regionValue, showRegion, preview, loadError,
-      setCountry, setRegion, fmt, NO_HOLIDAYS, NATIONAL_ONLY,
-    }
-  },
+const scope = inject(FORM_SCOPE, null)
+const places = ref<HolidayPlaces | null>(placesCache)
+const loadError = ref('')
+onMounted(async () => {
+  if (placesCache) return
+  try {
+    places.value = placesCache = await fetchHolidayPlaces(UI_LANGUAGE)
+  } catch (e) {
+    loadError.value = `The list of countries could not be loaded: ${readableError(e)}`
+  }
 })
+const text = (v: unknown) => (typeof v === 'string' && v ? v : undefined)
+const country = computed(() => text(props.modelValue))
+const region = computed(() => text(scope?.lookup('holiday_region')))
+const items = computed(() => countryItems(places.value))
+const regions = computed(() => regionsOf(places.value, country.value))
+const regionOptions = computed(() => regions.value.map(r => ({ value: r.code, label: r.name })))
+
+function update(place: Place) {
+  if (scope?.update) scope.update({ ...place })
+  else emit('update:modelValue', place.holiday_country)
+}
+const setCountry = (code: string | undefined) => update(chooseCountry(places.value, { holiday_country: country.value, holiday_region: region.value }, code))
+const setRegion = (code: string | undefined) => update(chooseRegion({ holiday_country: country.value }, code))
+
+// The next holidays of what the form holds now, and what is wrong with it.
+const preview = ref<HolidayPreview | null>(null)
+let asked = 0
+async function load() {
+  const n = ++asked
+  if (!country.value) { preview.value = null; return }
+  try {
+    const answer = await fetchHolidayPreview(country.value, region.value, UI_LANGUAGE)
+    if (n === asked) preview.value = answer
+  } catch {
+    if (n === asked) preview.value = null
+  }
+}
+watch([country, region], load, { immediate: true })
+// A region the list knows under another spelling (a local alias) shows as its code.
+const regionValue = computed(() => preview.value?.region_code ?? region.value)
+const showRegion = computed(() => regions.value.length > 0 || !!region.value)
+const fmt = (d: string) => fmtDayDateYear(localDay(d))
 </script>
 
 <template>

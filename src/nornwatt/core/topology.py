@@ -33,7 +33,7 @@ Grid connection limit
 ---------------------
 The planner keeps planned import below ``max_import_kw``; the control loop
 enforces it every tick by reducing flexible loads (see
-``core/grid_limit.py``).  Without ``curtail_order``, storage charging is
+``core/control/grid_limit.py``).  Without ``curtail_order``, storage charging is
 curtailed before EV charging, each in registration order.
 """
 

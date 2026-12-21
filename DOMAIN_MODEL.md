@@ -31,7 +31,7 @@ For a complete annotated example covering all sections, see [`config.yaml.exampl
 ## Layer 1 — `backends`
 
 Connections shared by the plugins: `homeassistant` (REST/WebSocket API, for
-HA-backed devices such as `generic_homeassistant`, `homeassistant_vehicle`,
+HA-backed devices such as `homeassistant_sensor`, `homeassistant_vehicle`,
 learned forecasts and the Energy dashboard import) and `mqtt` (the broker for
 `openwb_mqtt`, local `zendure` and the Home Assistant discovery entities).
 Devices that talk to hardware directly (`tasmota`, `tibber_local`, `modbus`,

@@ -21,7 +21,10 @@ from __future__ import annotations
 import math
 from typing import Any, Protocol
 
+from ...core.category_schemas import BATTERY_PARAMS
 from ...core.models import DeviceCommand
+from ...core.param_spec import spec_value
+from . import SETTINGS
 
 
 class ControlConfigError(ValueError):
@@ -77,8 +80,8 @@ class DischargeLimitPct:
         max_discharge_w = float(device_cfg.get("max_discharge_kw") or 0.0) * 1000.0
         if max_discharge_w <= 0:
             raise ControlConfigError("'max_discharge_kw' must be set and positive")
-        v_factor = float(device_cfg.get("voltage_max_v", 253.0)) / float(
-            device_cfg.get("voltage_nominal_v", 230.0)
+        v_factor = float(spec_value(SETTINGS, device_cfg, "voltage_max_v")) / float(
+            spec_value(SETTINGS, device_cfg, "voltage_nominal_v")
         )
         self._full_scale_w = max_discharge_w * v_factor
 
@@ -185,17 +188,17 @@ class BmsOperatingMode:
         self._max_discharge_w = float(device_cfg.get("max_discharge_kw") or 0.0) * 1000.0
         if self._max_charge_w <= 0 or self._max_discharge_w <= 0:
             raise ControlConfigError("'max_charge_kw' and 'max_discharge_kw' must be set and positive")
-        self._step_w = float(device_cfg.get("bms_step_w", 50.0))
+        self._step_w = float(spec_value(SETTINGS, device_cfg, "bms_step_w"))
         if self._step_w <= 0:
             raise ControlConfigError("'bms_step_w' must be positive")
         legacy = device_cfg.get("bms_discharge_offset_w")
         self._dsch_offset_w = float(legacy) if legacy is not None else None
         if self._dsch_offset_w is not None and self._dsch_offset_w < 0:
             raise ControlConfigError("'bms_discharge_offset_w' must not be negative")
-        self._eta_d = float(device_cfg.get("discharge_efficiency", 0.95))
+        self._eta_d = float(spec_value(BATTERY_PARAMS, device_cfg, "discharge_efficiency"))
         if not 0 < self._eta_d <= 1:
             raise ControlConfigError("'discharge_efficiency' must be in (0, 1]")
-        self._eta_c = float(device_cfg.get("charge_efficiency", 0.95))
+        self._eta_c = float(spec_value(BATTERY_PARAMS, device_cfg, "charge_efficiency"))
         if not 0 < self._eta_c <= 1:
             raise ControlConfigError("'charge_efficiency' must be in (0, 1]")
         self._self_w = max(0.0, float(device_cfg.get("self_consumption_w", 0.0)))

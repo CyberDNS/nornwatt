@@ -49,10 +49,11 @@ from ..core.config import (
     OcppConfig,
 )
 from ..core.device_model import DeviceConfigError, parse_devices
-from ..core.public_holidays import config_errors
+from ..core.ev.public_holidays import config_errors
 from ..core.tariff_resolution import TariffResolution
 from ..secrets import SecretNotFoundError, SecretsManager
 from .migrate import migrate
+from .removed import _assets_hint, _removed_types
 
 #: ``17:00`` and the like.  YAML 1.1 (PyYAML) reads them as base-60 numbers
 #: (17:00 → 1020); YAML 1.2 — and ruamel, which writes the file from the
@@ -169,7 +170,11 @@ class YamlConfigLoader:
                 "a power sensor or params.rated_power_w) and the thermal_load with type homeassistant_thermal, "
                 "'controlled_by: <switch>' and the thresholds / rates under 'params:'"
             )])
-        removed = _removed_types(raw)
+        removed = _removed_types({
+            "devices": _normalize_devices(raw.get("devices") or {}),
+            "tariffs": raw.get("tariffs") or {},
+            "forecasts": _normalize_forecasts(raw.get("forecasts") or {}),
+        })
         if removed:
             raise DeviceConfigError(removed)
         # Check everything and report all problems together.
@@ -302,7 +307,7 @@ def colour_problems(text: str) -> list[str]:
 
 def holiday_problems(text: str) -> list[str]:
     """The unknown public holiday countries and regions of the people in config
-    file *text* (``core/public_holidays``).
+    file *text* (``core/ev/public_holidays``).
 
     Loading ignores them (that person gets no public holidays, or the national
     ones); saving and validating report them.  A file that does not parse has
@@ -313,58 +318,6 @@ def holiday_problems(text: str) -> list[str]:
         return []
     household = raw.get("household") if isinstance(raw, dict) else None
     return config_errors(household.get("people") if isinstance(household, dict) else None)
-
-
-#: Device plugin types that were renamed: old → new.
-_RENAMED_DEVICE_TYPES = {"tibber": "tibber_cloud"}
-
-#: Plugin types that were removed, with what to use instead.
-_REMOVED_TYPES = {
-    "generic_iobroker": "homeassistant_sensor (capabilities.power_w), tasmota or tibber_local",
-    "sma_modbus_iobroker": "modbus (profile: sma_sunny_boy_storage)",
-    "zendure_iobroker": "zendure",
-    "tibber_iobroker": "tibber (tariff) or tibber_cloud (meter)",
-    "pvforecast_iobroker": "forecast_solar",
-}
-
-
-def _removed_types(raw: dict[str, Any]) -> list[str]:
-    """Errors for devices, tariffs and forecasts that use a removed plugin type."""
-    sections = {
-        "devices": _normalize_devices(raw.get("devices") or {}),
-        "tariffs": raw.get("tariffs") or {},
-        "forecasts": _normalize_forecasts(raw.get("forecasts") or {}),
-    }
-    errors = []
-    for section, entries in sections.items():
-        for entry_id, cfg in entries.items():
-            type_name = cfg.get("type") if isinstance(cfg, dict) else None
-            if section == "devices" and type_name in _RENAMED_DEVICE_TYPES:
-                errors.append(f"devices: {entry_id}: type {type_name!r} was renamed to "
-                              f"{_RENAMED_DEVICE_TYPES[type_name]!r}")
-            if type_name in _REMOVED_TYPES:
-                errors.append(f"{section}: {entry_id}: type {type_name!r} was removed with the "
-                              f"ioBroker support — use {_REMOVED_TYPES[type_name]}")
-    return errors
-
-
-def _assets_hint(assets: Any) -> str:
-    """Migration hint for a leftover ``assets:`` section."""
-    kinds = {
-        str(cfg.get("type")) if isinstance(cfg, dict) and cfg.get("type") == "threshold" else "ev"
-        for cfg in (assets.values() if isinstance(assets, dict) else [])
-    }
-    parts = []
-    if "ev" in kinds:
-        parts.append("EVs are 'category: vehicle' devices (capacity, charge curve, SoC entity) with "
-                     "'params: {default_vehicle: <car>, min_power_kw, max_power_kw}' on the charger")
-    if "threshold" in kinds:
-        parts.append("threshold loads are 'category: thermal_load' devices (thresholds, rates "
-                     "and run times under 'params:', 'model: fixed' → 'learning: false') "
-                     "'controlled_by' a 'category: switch' device with a power sensor or "
-                     "params.rated_power_w; "
-                     "keep the device id so stored models and savings stay")
-    return "the 'assets:' section was removed — " + "; ".join(parts)
 
 
 def _normalize_forecasts(raw: Any) -> dict[str, dict[str, Any]]:
@@ -532,3 +485,5 @@ def _parse_backends(cfg: dict[str, Any]) -> BackendsConfig:
         )
 
     return BackendsConfig(homeassistant=homeassistant, mqtt=mqtt, ocpp=ocpp)
+
+

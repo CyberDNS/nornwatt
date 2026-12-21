@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from functools import lru_cache
 
-from ...core.price_model import easter
+from ...core.learning.price_model import easter
 
 
 @dataclass(frozen=True)

@@ -1,4 +1,4 @@
-"""Energy held for later and neutral holding (core/savings.py).
+"""Energy held for later and neutral holding (core/savings/).
 
 A saving is booked only when it is realized: what one house paid ahead of
 the other is open money of its group until the counterpart kWh are used or
@@ -30,7 +30,7 @@ from nornwatt.core.savings import (
     saved_series,
     window_start,
 )
-from nornwatt.core.savings_rebuild import state_from_slot
+from nornwatt.core.savings.rebuild import state_from_slot
 from nornwatt.storage.sqlite import SqliteStorageBackend
 
 T0 = datetime(2026, 11, 15, 12, 0).astimezone().astimezone(UTC)   # local noon

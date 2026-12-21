@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from nornwatt.core.ledger import BatteryCostLedger
+from nornwatt.core.control.ledger import BatteryCostLedger
 
 
 class TestBatteryCostLedgerInitialise:

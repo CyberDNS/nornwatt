@@ -127,19 +127,6 @@ def build_top_level_forecasts(
     return providers
 
 
-def build_all_forecasts(
-    app_config: AppConfig,
-    ctx: BuildContext | None = None,
-) -> list:
-    """Build all forecast providers — top-level and per-device.
-
-    Combines the results of ``build_top_level_forecasts`` and
-    ``build_device_forecasts`` into a single list.  All providers sharing
-    the same ``BuildContext`` so they reuse backend connections.
-    """
-    return build_top_level_forecasts(app_config, ctx) + build_device_forecasts(app_config, ctx)
-
-
 def build_device_forecast_map(
     app_config: AppConfig,
     ctx: BuildContext | None = None,
@@ -210,50 +197,66 @@ def validate_plugins(
     """
     errors: list[str] = []
     for spec in devices.values():
-        where = f"device {spec.id!r}"
-        info = plugin_registry.device_info(spec.type)
-        if info is None:
-            errors.append(f"{where}: unknown type {spec.type!r} "
-                          f"(one of {', '.join(plugin_registry.device_types())})")
-            continue
-        if info.categories and spec.category not in info.categories:
-            allowed = ", ".join(sorted(c.value for c in info.categories))
-            errors.append(f"{where}: plugin {spec.type!r} cannot be a "
-                          f"{spec.category.value!r} (allowed: {allowed})")
-            continue
-        for cap, binding in spec.capabilities.items():
-            if cap not in info.bindable:
-                bindable = ", ".join(sorted(c.value for c in info.bindable)) or "none"
-                errors.append(f"{where}: plugin {spec.type!r} cannot bind capability "
-                              f"{cap.value!r} (bindable: {bindable})")
-                continue
-            errors.extend(_spec_errors(
-                f"{where}: capabilities.{cap.value}", binding, info.binding_for(cap), kind="key",
-            ))
-        if info.settings is not None:
-            errors.extend(_spec_errors(where, spec.settings, info.settings, kind="setting",
-                                       plugin=spec.type))
-        errors.extend(forecast_errors(spec))
-        errors.extend(learning_errors(spec))
-        if tariffs is not None:
-            for direction in (IMPORT, EXPORT):
-                key = f"{direction}_tariff"
-                if (tariff_id := getattr(spec, key)) is not None:
-                    errors.extend(f"{where}: {p}" for p in
-                                  tariff_ref_errors(key, tariff_id, direction, tariffs))
-        provided = info.provides | set(spec.capabilities)
-        missing = CATEGORY_SCHEMAS[spec.category].required_capabilities - provided
-        for cap in sorted(missing, key=lambda c: c.value):
-            hint = (f" — bind it under 'capabilities: {{{cap.value}: {{entity: …}}}}'"
-                    if cap in info.bindable else "")
-            errors.append(f"{where}: category {spec.category.value!r} requires capability "
-                          f"{cap.value!r}, which plugin {spec.type!r} does not provide{hint}")
+        errors.extend(_device_errors(spec, tariffs))
     if tariffs is not None:
         # Power charges belong to the site's purchase tariff (the default meter's).
         site = TariffResolution(devices, tariffs).site_import_tariff
         errors.extend(validate_tariffs(tariffs, site))
     if errors:
         raise DeviceConfigError(errors)
+
+
+def _device_errors(spec: DeviceSpec, tariffs: Mapping[str, object] | None) -> list[str]:
+    """The problems of one device entry: against its plugin's metadata, and
+    then (when that found nothing) what the plugin's own check finds."""
+    errors = _metadata_errors(spec, tariffs)
+    if not errors:
+        errors = plugin_registry.check_device(spec.id, spec.plugin_config())
+    return errors
+
+
+def _metadata_errors(spec: DeviceSpec, tariffs: Mapping[str, object] | None) -> list[str]:
+    """*spec* against what its plugin registered: category, bindings, settings."""
+    errors: list[str] = []
+    where = f"device {spec.id!r}"
+    info = plugin_registry.device_info(spec.type)
+    if info is None:
+        errors.append(f"{where}: unknown type {spec.type!r} "
+                      f"(one of {', '.join(plugin_registry.device_types())})")
+        return errors
+    if info.categories and spec.category not in info.categories:
+        allowed = ", ".join(sorted(c.value for c in info.categories))
+        errors.append(f"{where}: plugin {spec.type!r} cannot be a "
+                      f"{spec.category.value!r} (allowed: {allowed})")
+        return errors
+    for cap, binding in spec.capabilities.items():
+        if cap not in info.bindable:
+            bindable = ", ".join(sorted(c.value for c in info.bindable)) or "none"
+            errors.append(f"{where}: plugin {spec.type!r} cannot bind capability "
+                          f"{cap.value!r} (bindable: {bindable})")
+            continue
+        errors.extend(_spec_errors(
+            f"{where}: capabilities.{cap.value}", binding, info.binding_for(cap), kind="key",
+        ))
+    if info.settings is not None:
+        errors.extend(_spec_errors(where, spec.settings, info.settings, kind="setting",
+                                   plugin=spec.type))
+    errors.extend(forecast_errors(spec))
+    errors.extend(learning_errors(spec))
+    if tariffs is not None:
+        for direction in (IMPORT, EXPORT):
+            key = f"{direction}_tariff"
+            if (tariff_id := getattr(spec, key)) is not None:
+                errors.extend(f"{where}: {p}" for p in
+                              tariff_ref_errors(key, tariff_id, direction, tariffs))
+    provided = info.provides | set(spec.capabilities)
+    missing = CATEGORY_SCHEMAS[spec.category].required_capabilities - provided
+    for cap in sorted(missing, key=lambda c: c.value):
+        hint = (f" — bind it under 'capabilities: {{{cap.value}: {{entity: …}}}}'"
+                if cap in info.bindable else "")
+        errors.append(f"{where}: category {spec.category.value!r} requires capability "
+                      f"{cap.value!r}, which plugin {spec.type!r} does not provide{hint}")
+    return errors
 
 
 def _spec_errors(

@@ -16,12 +16,9 @@ from nornwatt.core.price_curve import (
     effective_price,
     price_curve_payload,
 )
-from nornwatt.plugins.mqtt_publisher import (
-    _PRICE_ATTR_TOPIC,
-    _PRICE_TOPIC,
-    EvMqttPublisher,
-    _price_discovery_configs,
-)
+from nornwatt.mqtt.price_entities import _price_discovery_configs
+from nornwatt.mqtt.publisher import EvMqttPublisher
+from nornwatt.mqtt.topics import _PRICE_ATTR_TOPIC, _PRICE_TOPIC
 
 T0 = datetime(2026, 11, 15, 12, 0, tzinfo=timezone.utc)
 

@@ -1,4 +1,4 @@
-"""Browser test: the car page explains a planned journey (``core/journeys``).
+"""Browser test: the car page explains a planned journey (``core/ev/journeys``).
 
 Serves the real frontend with mocked API answers (the house of
 test_time_sections) and a car with two coming journeys: one whose title has

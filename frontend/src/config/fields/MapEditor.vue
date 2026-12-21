@@ -1,57 +1,57 @@
-<script>
-import { defineComponent, computed, inject, ref, watch } from 'vue'
-import { isEmpty } from '../useConfig.js'
-import { FORM_SCOPE } from './scope.js'
+<script setup lang="ts">
+import type { ParamSpec } from '../../api'
+import { computed, inject, ref, watch } from 'vue'
+import { isEmpty } from '../useConfig'
+import { FORM_SCOPE } from './scope'
 
 // A mapping with free keys (name → value): one row per pair.  `valueSpec`
 // is the spec of each value; `keySpec` the spec of each key (with choices:
 // a dropdown of the keys not used yet; with choices_from: the values of a
 // field of the items of a list elsewhere in the form, e.g. the period names).
 // `itemLabel` names one pair in the buttons ("+ Add price").
-export default defineComponent({
-  name: 'MapEditor',
-  props: {
-    valueSpec:  { type: Object, default: () => ({ kind: 'any' }) },
-    keySpec:    { type: Object, default: null },
-    modelValue: { default: undefined },
-    keyLabel:   { type: String, default: 'name' },
-    itemLabel:  { type: String, default: 'entry' },
-    valueLabel: { type: String, default: 'value' },
-  },
-  emits: ['update:modelValue'],
-  setup(props, { emit }) {
-    // Rows are kept locally so a pair can be typed key first, value second.
-    const rows = ref([])
-    const asObject = (list) => Object.fromEntries(
-      list.filter(r => r.key.trim() && !(isEmpty(r.value) && r.value !== false && r.value !== 0))
-        .map(r => [r.key.trim(), r.value]))
-    watch(() => props.modelValue, (v) => {
-      const incoming = v && typeof v === 'object' ? v : {}
-      if (JSON.stringify(asObject(rows.value)) !== JSON.stringify(incoming)) {
-        rows.value = Object.entries(incoming).map(([key, value]) => ({ key, value }))
-      }
-    }, { immediate: true })
-    function push() {
-      const obj = asObject(rows.value)
-      emit('update:modelValue', Object.keys(obj).length ? obj : undefined)
-    }
-    const remove = (i) => { rows.value.splice(i, 1); push() }
-    const add = () => rows.value.push({ key: '', value: undefined })
-    const scope = inject(FORM_SCOPE, null)
-    const choices = computed(() => {
-      const from = props.keySpec?.choices_from
-      if (!from) return props.keySpec?.choices ?? null
-      const list = scope?.lookup(from.list, Array.isArray)
-      return (Array.isArray(list) ? list : []).map(item => item?.[from.field])
-        .filter(v => v != null && v !== '').map(String)
-    })
-    const keyChoices = (i) => (choices.value ?? [])
-      .filter(c => c === rows.value[i].key || !rows.value.some(r => r.key === c))
-    const keyLabelOf = (c) => props.keySpec?.choice_labels?.[c] ?? c
-    const keyName = computed(() => (props.keySpec?.label || props.keyLabel).toLowerCase())
-    return { rows, push, remove, add, choices, keyChoices, keyLabelOf, keyName }
-  },
+interface Row { key: string, value: unknown }
+
+const props = withDefaults(defineProps<{
+  valueSpec?: ParamSpec
+  keySpec?: ParamSpec | null
+  modelValue?: unknown
+  keyLabel?: string
+  itemLabel?: string
+  valueLabel?: string
+}>(), { valueSpec: () => ({ kind: 'any' }), keySpec: null, modelValue: undefined, keyLabel: 'name', itemLabel: 'entry', valueLabel: 'value' })
+const emit = defineEmits<{ 'update:modelValue': [value: Record<string, unknown> | undefined] }>()
+
+// Rows are kept locally so a pair can be typed key first, value second.
+const rows = ref<Row[]>([])
+const asObject = (list: Row[]) => Object.fromEntries(
+  list.filter(r => r.key.trim() && !(isEmpty(r.value) && r.value !== false && r.value !== 0))
+    .map(r => [r.key.trim(), r.value]))
+watch(() => props.modelValue, (v) => {
+  const incoming = v && typeof v === 'object' ? v : {}
+  if (JSON.stringify(asObject(rows.value)) !== JSON.stringify(incoming)) {
+    rows.value = Object.entries(incoming).map(([key, value]) => ({ key, value }))
+  }
+}, { immediate: true })
+function push() {
+  const obj = asObject(rows.value)
+  emit('update:modelValue', Object.keys(obj).length ? obj : undefined)
+}
+const remove = (i: number) => { rows.value.splice(i, 1); push() }
+const add = () => rows.value.push({ key: '', value: undefined })
+const scope = inject(FORM_SCOPE, null)
+const choices = computed<string[] | null>(() => {
+  const from = props.keySpec?.choices_from as { list: string, field: string } | undefined
+  if (!from) return props.keySpec?.choices ?? null
+  const list = scope?.lookup(from.list, Array.isArray)
+  return (Array.isArray(list) ? list as (Record<string, unknown> | null)[] : []).map(item => item?.[from.field])
+    .filter(v => v != null && v !== '').map(String)
 })
+const keyChoices = (i: number) => (choices.value ?? [])
+  .filter(c => c === rows.value[i].key || !rows.value.some(r => r.key === c))
+const keyLabelOf = (c: string) => props.keySpec?.choice_labels?.[c] ?? c
+const keyName = computed(() => (props.keySpec?.label || props.keyLabel).toLowerCase())
+/** The entity domains a key may be of (a key that is an entity). */
+const keyDomains = computed(() => (props.keySpec?.domains ?? []) as string[])
 </script>
 
 <template>
@@ -62,7 +62,7 @@ export default defineComponent({
         <option v-for="c in keyChoices(i)" :key="c" :value="c">{{ keyLabelOf(c) }}</option>
         <option v-if="row.key && !choices.includes(row.key)" :value="row.key">{{ row.key }} (unknown)</option>
       </select>
-      <EntityPicker v-else-if="keySpec?.entity" :model-value="row.key || undefined" :domains="keySpec.domains ?? []"
+      <EntityPicker v-else-if="keySpec?.entity" :model-value="row.key || undefined" :domains="keyDomains"
                     :aria-label="keyLabel + ' ' + (i + 1)" @update:model-value="row.key = $event ?? ''; push()" />
       <input v-else type="text" v-model="row.key" :placeholder="keyLabel" :aria-label="keyLabel + ' ' + (i + 1)"
              autocapitalize="off" spellcheck="false" @input="push" />

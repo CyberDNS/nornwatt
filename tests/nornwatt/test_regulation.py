@@ -1,5 +1,5 @@
 """What a battery leaves at the meter while regulating: measured on the real
-house (core/regulation, plugins/learned/regulation) and left by the
+house (core/learning/regulation, plugins/learned/regulation) and left by the
 uncontrolled battery too (core/savings)."""
 
 from __future__ import annotations
@@ -8,16 +8,16 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from nornwatt.core.models import Behaviour, StorageConstraints
-from nornwatt.core.regulation import (
+from nornwatt.core.learning.regulation import (
     CHARGE,
     DISCHARGE,
     MIN_HOURS,
     RegulationError,
     RegulationMeasurement,
 )
+from nornwatt.core.models import Behaviour, StorageConstraints
 from nornwatt.core.savings import LiveSample, SavingsSlot, SavingsTracker
-from nornwatt.core.savings_rebuild import HistoryBucket, rebuild_slots
+from nornwatt.core.savings.rebuild import HistoryBucket, rebuild_slots
 from nornwatt.plugins.learned.regulation import RegulationLearner, regulating_direction
 
 T0 = datetime(2026, 11, 15, 12, 0, tzinfo=UTC)

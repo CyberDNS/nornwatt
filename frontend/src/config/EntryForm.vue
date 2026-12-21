@@ -1,52 +1,52 @@
-<script>
-import { defineComponent, computed, reactive, ref } from 'vue'
+<script setup lang="ts">
+import type { CollectionSchema, ConfigEntry } from '../api'
+import { computed, reactive } from 'vue'
 import FormShell from './FormShell.vue'
-import { useConfig, useConfigForm, clone } from './useConfig.js'
+import { useConfig, useConfigForm, clone } from './useConfig'
 
 // Form for one entry of a plugin-configured section (a tariff, a forecast).
-export default defineComponent({
-  name: 'EntryForm',
-  components: { FormShell },
-  props: {
-    collection: { type: Object, required: true },   // schema.collections[n]
-    entry:      { type: Object, default: null },    // { id, type, settings } or null = new
-    initial:    { type: Object, default: null },    // a new entry's first settings (e.g. { direction })
-  },
-  emits: ['done', 'cancel'],
-  setup(props, { emit }) {
-    const cfg = useConfig()
-    const isNew = props.entry == null
-    const form = reactive({
-      id: props.entry?.id ?? '',
-      // PluginEditor edits the flat mapping written to config.yaml.
-      flat: props.entry ? { type: props.entry.type, ...clone(props.entry.settings) } : { ...(props.initial ?? {}) },
-    })
-    const singular = props.collection.name === 'tariffs' && form.flat.direction === 'export'
-      ? 'feed-in tariff' : props.collection.plugin_kind
-    const idProblem = computed(() => {
-      if (!isNew || !form.id) return null
-      if (!/^[a-z][a-z0-9_]*$/.test(form.id)) return 'Lower-case letters, digits and "_", starting with a letter.'
-      if (cfg.file.value[props.collection.name].some(e => e.id === form.id)) return 'This id is already used.'
-      return null
-    })
-    const value = () => {
-      const { type, ...settings } = form.flat ?? {}
-      return { type, settings }
-    }
-    const state = useConfigForm({
-      kind: props.collection.name, id: () => form.id, value, create: isNew, watchSource: form,
-      ready: () => !!form.id && !!form.flat?.type && !idProblem.value,
-    })
-    if (!isNew) state.check()
-    async function save() {
-      if (await state.save()) emit('done', `${singular} ${form.id} ${isNew ? 'added' : 'saved'} and applied.`)
-    }
-    async function remove() {
-      if (await state.remove()) emit('done', `${singular} ${form.id} removed.`)
-    }
-    return { isNew, form, singular, idProblem, state, save, remove }
-  },
+type Flat = Record<string, unknown> & { type?: string | null, direction?: string }
+
+const props = withDefaults(defineProps<{
+  /** schema.collections[n] */
+  collection: CollectionSchema
+  /** { id, type, settings } or null = new */
+  entry?: ConfigEntry | null
+  /** A new entry's first settings (e.g. { direction }). */
+  initial?: Record<string, unknown> | null
+}>(), { entry: null, initial: null })
+const emit = defineEmits<{ done: [message: string], cancel: [] }>()
+
+const cfg = useConfig()
+const isNew = props.entry == null
+const form = reactive<{ id: string, flat: Flat }>({
+  id: props.entry?.id ?? '',
+  // PluginEditor edits the flat mapping written to config.yaml.
+  flat: props.entry ? { type: props.entry.type, ...clone(props.entry.settings) } : { ...(props.initial ?? {}) },
 })
+const singular = props.collection.name === 'tariffs' && form.flat.direction === 'export'
+  ? 'feed-in tariff' : props.collection.plugin_kind
+const idProblem = computed(() => {
+  if (!isNew || !form.id) return null
+  if (!/^[a-z][a-z0-9_]*$/.test(form.id)) return 'Lower-case letters, digits and "_", starting with a letter.'
+  if (cfg.file.value?.[props.collection.name].some(e => e.id === form.id)) return 'This id is already used.'
+  return null
+})
+const value = () => {
+  const { type, ...settings } = form.flat ?? {}
+  return { type, settings }
+}
+const state = useConfigForm({
+  kind: props.collection.name, id: () => form.id, value, create: isNew, watchSource: form,
+  ready: () => !!form.id && !!form.flat?.type && !idProblem.value,
+})
+if (!isNew) state.check()
+async function save() {
+  if (await state.save()) emit('done', `${singular} ${form.id} ${isNew ? 'added' : 'saved'} and applied.`)
+}
+async function remove() {
+  if (await state.remove()) emit('done', `${singular} ${form.id} removed.`)
+}
 </script>
 
 <template>

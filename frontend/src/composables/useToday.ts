@@ -1,26 +1,12 @@
 // Today in the house, for the Home page: the energy since midnight and its
 // grid energy per tariff, today's cost, the saved figure of today and the
-// last 3 and 7 days (as on the Savings page), and the controllable devices with their plan (what changes next).
-import type { Ref } from 'vue'
-import type { Status } from './usePowerFlow'
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { fetchControllable, fetchEnergy, fetchSavingsDays, fetchSavingsSince } from '../api.js'
+// last 3 and 7 days (as on the Savings page).
+import type { TariffUse } from '../api'
+import { computed, ref, watch } from 'vue'
+import { fetchEnergy, fetchSavingsDays, fetchSavingsSince } from '../api'
 import { startOfToday } from '../lib/plotTime'
-import { chosenProfile } from '../lib/savingsProfile'
-import { planVersion } from './useStatus.js'
-
-/* eslint-disable @typescript-eslint/no-explicit-any */
-
-/** Grid energy on one tariff today. */
-export interface TariffUse {
-  tariff_id: string
-  label: string
-  default: boolean
-  /** Loads billed on this tariff apart from the house. */
-  devices: string[]
-  import_kwh: number
-  cost_eur: number | null
-}
+import { chosenProfile } from '../stores/savingsProfile'
+import { usePolling } from './usePolling'
 
 /** The saved figure of a window of local days, today included (€). */
 export interface SavingWindow { days: number, saving: number | null }
@@ -49,7 +35,7 @@ export function tariffRow(t: { label: string, devices: string[] }): { title: str
   return { title: `${t.label} tariff`, sub }
 }
 
-export function useToday(_status: Ref<Status | null>) {
+export function useToday() {
   const energy = ref<{ solar: number, imported: number, exported: number, used: number } | null>(null)
   const tariffs = ref<TariffUse[]>([])
   /** Today's cost so far (€). */
@@ -59,9 +45,7 @@ export function useToday(_status: Ref<Status | null>) {
   /** The money held for later now (€): paid by one house before the other,
    *  not in the saved figures; null before the first figures. */
   const open = ref<number | null>(null)
-  const controllable = ref<any[]>([])
   const loaded = ref(false)
-  let timer: ReturnType<typeof setInterval> | undefined
 
   async function loadMeasured() {
     // The server splits the measurements (/api/energy): it knows the meters.
@@ -73,29 +57,23 @@ export function useToday(_status: Ref<Status | null>) {
     tariffs.value = resp.tariffs ?? []
   }
 
-  async function loadControllable() {
-    controllable.value = (await fetchControllable().catch(() => null))?.devices ?? []
-  }
-
   async function loadSavings() {
-    const [today, week] = await Promise.allSettled([fetchSavingsSince(startOfToday()), fetchSavingsDays(7)])
+    const [today, week] = await Promise.allSettled([fetchSavingsSince(startOfToday(), chosenProfile.value), fetchSavingsDays(7, chosenProfile.value)])
     cost.value = today.status === 'fulfilled' ? today.value?.totals?.real_cost ?? null : null
     savings.value = week.status === 'fulfilled' && week.value?.figures?.length
       ? savingWindows(week.value.figures)
       : []
     open.value = week.status === 'fulfilled'
-      ? week.value?.figures?.find((f: { days: number }) => f.days === 1)?.open ?? null
+      ? week.value?.figures?.find(f => f.days === 1)?.open ?? null
       : null
   }
 
   async function refresh() {
-    await Promise.allSettled([loadMeasured(), loadControllable(), loadSavings()])
+    await Promise.allSettled([loadMeasured(), loadSavings()])
     loaded.value = true
   }
 
-  onMounted(() => { refresh(); timer = setInterval(refresh, 5 * 60_000) })
-  onUnmounted(() => clearInterval(timer))
-  watch(planVersion, () => { loadControllable() })
+  usePolling(refresh, 5 * 60_000)
   watch(chosenProfile, () => { loadSavings() })
 
   /** Share of the energy the house took in today that was its own solar
@@ -109,5 +87,5 @@ export function useToday(_status: Ref<Status | null>) {
     return own + e.imported > 0.05 ? own / (own + e.imported) : null
   })
 
-  return { energy, tariffs, cost, savings, open, selfSufficiency, controllable, loaded, refresh }
+  return { energy, tariffs, cost, savings, open, selfSufficiency, loaded, refresh }
 }

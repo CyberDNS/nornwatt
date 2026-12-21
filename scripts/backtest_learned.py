@@ -21,7 +21,7 @@ import statistics
 from datetime import datetime, timedelta
 
 from nornwatt.config.yaml import YamlConfigLoader
-from nornwatt.core.learned_model import fit
+from nornwatt.core.learning.learned_model import fit
 from nornwatt.loader.device_loader import make_build_context
 from nornwatt.plugins import registry
 

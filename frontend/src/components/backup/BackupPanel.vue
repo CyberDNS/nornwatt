@@ -4,10 +4,11 @@
 import { computed, onMounted, ref } from 'vue'
 import { Download, Lock, RotateCcw, TriangleAlert, Upload, X } from '@lucide/vue'
 import {
-  applyBackupImport, discardBackupImport, downloadBackup, fetchBackup, uploadBackup,
-} from '../../api.js'
+  applyBackupImport, discardBackupImport, downloadBackup, fetchBackup, readableError, uploadBackup,
+} from '../../api'
 import { type BackupReport, canApply, passphraseProblem } from '../../lib/backup'
 import { fileNameOf, formatSize } from '../../lib/support'
+import { fmtStamp } from '../../lib/format'
 
 interface BackupInfo {
   version: string
@@ -52,7 +53,7 @@ async function runExport() {
     exportPass.value = ''
     exportRepeat.value = ''
   } catch (e) {
-    exportError.value = String((e as Error).message ?? e)
+    exportError.value = readableError(e)
   } finally {
     exporting.value = false
   }
@@ -134,22 +135,22 @@ const lastImport = computed(() => {
   if (!last?.applied_at) return null
   return {
     from: last.source_version ?? '(unknown version)',
-    madeAt: last.created_at ? new Date(last.created_at).toLocaleString() : null,
-    appliedAt: new Date(last.applied_at).toLocaleString(),
+    madeAt: last.created_at ? fmtStamp(last.created_at) : null,
+    appliedAt: fmtStamp(last.applied_at),
     // Right after the restart: say that it worked.
     fresh: Date.now() - new Date(last.applied_at).getTime() < 15 * 60_000,
   }
 })
 
 const madeAt = computed(() =>
-  report.value?.created_at ? new Date(report.value.created_at).toLocaleString() : null)
+  report.value?.created_at ? fmtStamp(report.value.created_at) : null)
 
 onMounted(async () => {
   try {
     info.value = await fetchBackup()
     report.value = info.value!.pending
   } catch (e) {
-    loadError.value = String((e as Error).message ?? e)
+    loadError.value = readableError(e)
   }
 })
 </script>

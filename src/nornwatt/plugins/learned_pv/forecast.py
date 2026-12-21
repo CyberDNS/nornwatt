@@ -1,6 +1,6 @@
 """LearnedPvForecast — PV forecast from a model learned on the measured production.
 
-The model (``core/pv_model.py``) is trained on Home Assistant's hourly
+The model (``core/learning/pv_model.py``) is trained on Home Assistant's hourly
 statistics of the PV power sensor against Open-Meteo's archived forecasts for
 the same hours, refitted every ``refit_interval_h`` and persisted next to the
 database.  The forecast applies it to Open-Meteo's current forecast.
@@ -21,8 +21,6 @@ morning on.
 from __future__ import annotations
 
 import asyncio
-import gzip
-import json
 import logging
 import math
 from collections.abc import Callable
@@ -30,8 +28,10 @@ from datetime import UTC, date, datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import Any
 
+from ...core.learning.pv_model import PvModel, WeatherSeries, fit
 from ...core.models import ForecastPoint, ForecastQuantity
-from ...core.pv_model import PvModel, WeatherSeries, fit
+from ..learned.refit import FittedModelRefit, RefitSchedule
+from ..learned.store import ModelStore
 from .open_meteo import OpenMeteoClient
 
 _log = logging.getLogger(__name__)
@@ -51,7 +51,7 @@ def _hour(ts: datetime) -> datetime:
     return ts.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
 
 
-class LearnedPvForecast:
+class LearnedPvForecast(FittedModelRefit):
     """``ForecastProvider`` for PV generation learned from history."""
 
     def __init__(
@@ -82,21 +82,22 @@ class LearnedPvForecast:
         self._lon = longitude
         self._history_entity = history_entity
         self._history = timedelta(days=history_days)
-        self._refit_interval = timedelta(hours=refit_interval_h)
+        self._schedule = RefitSchedule(timedelta(hours=refit_interval_h), retry_after=_RETRY_AFTER)
         self._min_days = min_days
         self._capacity_kw = capacity_kw
         self._forecast_days = forecast_days
         self._intraday = intraday_correction
         self._device_id = device_id
         self._fallback = fallback
-        self._model_path = model_path
+        self._store = ModelStore(
+            model_path, forecast_id, log=_log, indent=2,
+            load_error="could not load persisted model", save_error="could not persist model",
+        )
         self._tz = tz
         self._clock = clock or (lambda: datetime.now(UTC))
 
         self._model: PvModel | None = None
         self._loaded = False
-        self._refit_task: asyncio.Task[None] | None = None
-        self._next_attempt: datetime | None = None
         self._last_error: str | None = None
         self._forecast: tuple[datetime, WeatherSeries, list[float | None]] | None = None
         self._next_forecast: datetime | None = None
@@ -105,8 +106,13 @@ class LearnedPvForecast:
         self._snapshot: tuple[WeatherSeries, list[float]] | None = None
         self._intraday_state: dict[str, Any] | None = None
         # The weather archive by hour: (ghi, dni, dhi, temperature, snow depth).
-        self._archive_path = (model_path.with_name(f"{model_path.stem}_weather.json.gz")
-                              if model_path is not None else None)
+        self._archive_store = ModelStore(
+            model_path.with_name(f"{model_path.stem}_weather.json.gz")
+            if model_path is not None else None,
+            forecast_id, log=_log, gz=True, compact=True,
+            load_error="could not read the saved weather archive",
+            save_error="could not save the weather archive",
+        )
         self._archive: dict[datetime, tuple[float, float, float, float | None, float | None]] | None = None
 
     # ------------------------------------------------------------------ API
@@ -230,8 +236,8 @@ class LearnedPvForecast:
             "device_id": self._device_id,
             "history_entity": self._history_entity,
             "status": "fitted" if model else ("fallback" if self._fallback else "no_model"),
-            "refitting": self._refit_task is not None and not self._refit_task.done(),
-            "refit_interval_h": self._refit_interval.total_seconds() / 3600.0,
+            "refitting": self._schedule.running,
+            "refit_interval_h": self._schedule.interval.total_seconds() / 3600.0,
             "intraday_correction": self._intraday,
             "intraday": self._intraday_state,
             "last_error": self._last_error,
@@ -345,32 +351,20 @@ class LearnedPvForecast:
                              [r[2] for r in rows], [r[3] for r in rows], [r[4] for r in rows])
 
     def _load_archive(self) -> dict[datetime, tuple[float, float, float, float | None, float | None]]:
-        if self._archive_path is None or not self._archive_path.exists():
-            return {}
-        try:
-            data = json.loads(gzip.decompress(self._archive_path.read_bytes()))
+        def parse(data: Any) -> dict[datetime, Any]:
             if (data["latitude"], data["longitude"]) != (self._lat, self._lon):
                 return {}
-            return {datetime.fromisoformat(row[0]): tuple(row[1:]) for row in data["hours"]}  # type: ignore[misc]
-        except Exception as exc:  # noqa: BLE001 — it is fetched again
-            _log.warning("%s: could not read the saved weather archive: %s", self._id, exc)
-            return {}
+            return {datetime.fromisoformat(row[0]): tuple(row[1:]) for row in data["hours"]}
+
+        return self._archive_store.load(parse) or {}   # unreadable: it is fetched again
 
     def _save_archive(
         self, archive: dict[datetime, tuple[float, float, float, float | None, float | None]],
     ) -> None:
-        if self._archive_path is None:
-            return
-        try:
-            self._archive_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self._archive_path.with_name(self._archive_path.name + ".tmp")
-            tmp.write_bytes(gzip.compress(json.dumps({
-                "latitude": self._lat, "longitude": self._lon,
-                "hours": [[h.isoformat(), *archive[h]] for h in sorted(archive)],
-            }, separators=(",", ":")).encode()))
-            tmp.replace(self._archive_path)
-        except OSError as exc:
-            _log.warning("%s: could not save the weather archive: %s", self._id, exc)
+        self._archive_store.save({
+            "latitude": self._lat, "longitude": self._lon,
+            "hours": [[h.isoformat(), *archive[h]] for h in sorted(archive)],
+        })
 
     async def _pv_history(self, start: datetime, end: datetime) -> dict[datetime, float]:
         """Hourly mean PV power (kW, production positive) by hour start."""
@@ -384,54 +378,21 @@ class LearnedPvForecast:
         sign = -1.0 if sum(v for _, v in rows) < 0 else 1.0
         return {_hour(s): max(0.0, sign * v / 1000.0) for s, v in rows}
 
-    async def _ensure_model(self) -> None:
-        now = self._clock()
-        if not self._loaded:
-            self._loaded = True
-            self._model = self._load()
-        if self._next_attempt is not None and now < self._next_attempt:
-            return
-        if self._model is None:
-            await self._guarded_refit()
-            return
-        fitted_at = datetime.fromisoformat(self._model.fitted_at) if self._model.fitted_at else None
-        stale = fitted_at is None or now - fitted_at >= self._refit_interval
-        if stale and (self._refit_task is None or self._refit_task.done()):
-            self._refit_task = asyncio.create_task(self._guarded_refit(), name=f"refit-{self._id}")
+    _refit_log = _log
 
-    async def _guarded_refit(self) -> None:
-        try:
-            model = await self.refit()
-            self._last_error = None if model is not None else "not enough usable history"
-        except Exception as exc:  # noqa: BLE001 — forecasting must never break planning
-            _log.warning("%s: refit failed (%s) — keeping previous model", self._id, exc)
-            self._last_error = str(exc)
-            model = None
-        self._next_attempt = None if model is not None else self._clock() + _RETRY_AFTER
+    @property
+    def _model_path(self) -> Path | None:
+        return self._store.path
 
     def _load(self) -> PvModel | None:
-        if self._model_path is None or not self._model_path.exists():
-            return None
-        try:
-            model = PvModel.from_dict(json.loads(self._model_path.read_text()))
-        except Exception as exc:  # noqa: BLE001
-            _log.warning("%s: could not load persisted model: %s", self._id, exc)
-            return None
-        if (model.latitude, model.longitude) != (self._lat, self._lon):
+        model = self._store.load(PvModel.from_dict)
+        if model is None or (model.latitude, model.longitude) != (self._lat, self._lon):
             return None
         _log.info("%s: loaded persisted model fitted at %s", self._id, model.fitted_at)
         return model
 
     def _save(self, model: PvModel) -> None:
-        if self._model_path is None:
-            return
-        try:
-            self._model_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self._model_path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(model.to_dict(), indent=2))
-            tmp.replace(self._model_path)
-        except OSError as exc:
-            _log.warning("%s: could not persist model: %s", self._id, exc)
+        self._store.save(model.to_dict())
 
 
 def _diag_days(

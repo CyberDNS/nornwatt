@@ -14,15 +14,14 @@ from __future__ import annotations
 import gzip
 import io
 import json
-import sqlite3
 import zipfile
-import zlib
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Protocol
 
 from ..core.models import EnergyPlan
+from ..storage.sqlite.reader import DatabaseReader
 from .inputs import decompress
 
 __all__ = ["BundleSource", "DatabaseSource", "Measured", "ReplaySource", "Snapshot", "open_source"]
@@ -75,36 +74,22 @@ class DatabaseSource:
 
     def __init__(self, path: Path | str) -> None:
         self.name = str(path)
-        self._db = sqlite3.connect(f"file:{Path(path).resolve()}?mode=ro", uri=True)
+        self._db = DatabaseReader(path)
 
     def snapshot_times(self, start: datetime, end: datetime) -> list[datetime]:
-        rows = self._db.execute(
-            "SELECT created_at FROM plan_snapshots WHERE created_at >= ? AND created_at < ?"
-            " AND inputs IS NOT NULL ORDER BY created_at",
-            (_iso(start), _iso(end)),
-        ).fetchall()
-        return [_utc(r[0]) for r in rows]
+        return self._db.snapshot_times(start, end)
 
     def snapshot(self, created_at: datetime) -> Snapshot:
-        row = self._db.execute(
-            "SELECT day_ahead, plan, inputs FROM plan_snapshots WHERE created_at = ?",
-            (_iso(created_at),),
-        ).fetchone()
+        row = self._db.snapshot(created_at)
         if row is None:
             raise KeyError(f"no plan made at {created_at.isoformat()}")
-        plan = EnergyPlan.model_validate_json(zlib.decompress(row[1]))
-        return Snapshot(created_at, bool(row[0]), plan, decompress(row[2]) if row[2] else None)
+        day_ahead, plan, inputs = row
+        return Snapshot(created_at, day_ahead, plan, decompress(inputs) if inputs else None)
 
     def history(self, device_id: str, start: datetime, end: datetime) -> dict[datetime, Measured]:
-        rows = self._db.execute(
-            "SELECT timestamp, pos_w, neg_w, soc_pct FROM history_5m"
-            " WHERE device_id = ? AND timestamp >= ? AND timestamp < ? ORDER BY timestamp",
-            (device_id, _iso(start), _iso(end)),
-        ).fetchall()
         return {
-            _utc(ts): Measured(
-                None if pos is None and neg is None else (pos or 0.0) - (neg or 0.0), soc)
-            for ts, pos, neg, soc in rows
+            ts: Measured(power_w, soc)
+            for ts, power_w, soc in self._db.history_5m(device_id, start, end)
         }
 
 

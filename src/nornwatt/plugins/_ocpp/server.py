@@ -425,10 +425,8 @@ class OcppCentralSystem:
     def ensure_started(self) -> None:
         if self._task is None or self._task.done():
             self._task = asyncio.create_task(self._run(), name=f"ocpp_server_{self.port}")
-            _running.add(self)
 
     async def stop(self) -> None:
-        _running.discard(self)
         tasks = [t for t in (self._task, *self._tasks) if t is not None]
         for t in tasks:
             t.cancel()
@@ -523,7 +521,6 @@ def _select_subprotocol(connection: ServerConnection,
 
 _systems: SharedPool[tuple[str, int], OcppCentralSystem] = SharedPool(
     stop=lambda cs: cs.stop())
-_running: set[OcppCentralSystem] = set()
 
 
 def get_central_system(cfg: OcppConfig) -> OcppCentralSystem:
@@ -534,6 +531,8 @@ def get_central_system(cfg: OcppConfig) -> OcppCentralSystem:
 
 
 async def stop_central_systems() -> None:
-    """Stop every running central system (``App.stop``)."""
-    for cs in list(_running):
+    """Stop every central system.  The application stops them together with
+    all other shared connections (``SharedPool.stop_all``); this is for code
+    that runs a central system alone."""
+    for cs in _systems.items():
         await cs.stop()

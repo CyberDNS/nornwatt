@@ -65,7 +65,7 @@ from ...core.device_model import (
 )
 from ...core.device_model import Capability as Cap
 from ...core.device_model import DeviceCategory as C
-from ...core.plugin_registry import BuildContext, PluginRegistry
+from ...core.plugin_registry import BuildContext, PluginRegistry, PluginUnavailable
 
 _log = logging.getLogger(__name__)
 
@@ -101,6 +101,7 @@ SETTINGS = {
 def register(registry: PluginRegistry) -> None:
     registry.register_device(
         "tibber_local", _build_device,
+        source="native",
         title="Tibber Pulse (local bridge)",
         description="Live meter data straight from the Tibber Pulse Bridge on the LAN.",
         categories={C.METER},
@@ -129,8 +130,8 @@ def _build_device(device_id: str, cfg: dict[str, Any], ctx: BuildContext) -> obj
     host = str(cfg.get("host") or "").strip()
     password = str(cfg.get("password") or "").strip()
     if not host or not password:
-        _log.warning("Device %r (tibber_local): 'host' and 'password' are required — skipping", device_id)
-        return None
+        raise PluginUnavailable(
+            f"Device {device_id!r} (tibber_local): 'host' and 'password' are required")
 
     category = DeviceCategory(cfg["category"])
     poller = PulseBridgePoller(

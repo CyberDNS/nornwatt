@@ -50,12 +50,18 @@ RUN pip install --no-cache-dir uv
 
 # Copy only the files needed to resolve and install dependencies first
 # (maximises Docker layer cache — source changes don't invalidate deps)
-COPY pyproject.toml uv.lock* README.md ./
+COPY pyproject.toml uv.lock README.md ./
+
+# The runtime dependencies in exactly the versions of uv.lock, which is what
+# CI tests against: a new upstream release cannot change what the image runs.
+RUN uv export --frozen --no-emit-project --no-hashes -o requirements.txt \
+    && uv pip install --system --no-cache -r requirements.txt
+
 COPY src/ ./src/
 COPY --from=frontend /build/src/nornwatt/frontend ./src/nornwatt/frontend
 
-# Install the package and its runtime dependencies into an isolated prefix
-RUN uv pip install --system --no-cache .
+# The package itself; its dependencies are installed above.
+RUN uv pip install --system --no-cache --no-deps .
 
 # --------------------------------------------------------------------------
 # Stage 3 — runtime: minimal image with only what is needed to run
@@ -104,9 +110,10 @@ EXPOSE 8088
 # OCPP 1.6J central system (wallboxes, backends.ocpp)
 EXPOSE 9000
 
-# Health check — poll the API root endpoint
+# Health check: the API's /health (the port of NORNWATT_PORT when it is set;
+# a port set only in config.yaml needs its own health check)
 HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
-    CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8088/health')" || exit 1
+    CMD python -c "import os, urllib.request; urllib.request.urlopen('http://localhost:%s/health' % (os.environ.get('NORNWATT_PORT') or 8088))" || exit 1
 
 # Entrypoint: pass config path and db path from well-known container locations
 ENTRYPOINT ["nornwatt", "/config/config.yaml", "--db", "/data/history.db"]

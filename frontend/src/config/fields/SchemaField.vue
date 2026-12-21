@@ -1,37 +1,34 @@
-<script>
-import { defineComponent, computed } from 'vue'
-import { editorFor, WIDE } from './FieldInput.vue'
+<script setup lang="ts">
+import type { ParamSpec } from '../../api'
+import { computed } from 'vue'
+import { editorFor, WIDE } from './editors'
 
 // One labelled form field: the spec's label, the editor for the spec, and a
 // hint built from the description and limits that ends with the config.yaml key.
-export default defineComponent({
-  name: 'SchemaField',
-  props: {
-    name:       { type: String, required: true },
-    spec:       { type: Object, required: true },
-    modelValue: { default: undefined },
-    selfId:     { type: String, default: '' },
-    showKey:    { type: Boolean, default: true },   // name the config.yaml key in the hint
-  },
-  emits: ['update:modelValue'],
-  setup(props) {
-    const editor = computed(() => editorFor(props.spec, props.modelValue))
-    // A selector heads its own row, above the fields it switches.
-    const wide = computed(() => WIDE.has(editor.value) || !!props.spec.selector)
-    const hint = computed(() => {
-      const s = props.spec
-      const parts = []
-      if (s.description) parts.push(s.description)
-      const lo = s.minimum != null ? `${s.exclusive_minimum ? '>' : '≥'} ${s.minimum}` : null
-      const hi = s.maximum != null ? `≤ ${s.maximum}` : null
-      if (lo || hi) parts.push([lo, hi].filter(Boolean).join(', '))
-      return parts.join(' · ')
-    })
-    // Compound editors are a group of controls, not one control to label.
-    const group = computed(() => wide.value || ['secret', 'entity', 'entity-value', 'time', 'month_day', 'weekdays', 'swatch'].includes(editor.value) || !!props.spec.selector)
-    return { editor, wide, hint, group }
-  },
+const props = withDefaults(defineProps<{
+  name: string
+  spec: ParamSpec
+  modelValue?: unknown
+  selfId?: string
+  /** Name the config.yaml key in the hint. */
+  showKey?: boolean
+}>(), { modelValue: undefined, selfId: '', showKey: true })
+defineEmits<{ 'update:modelValue': [value: unknown] }>()
+
+const editor = computed(() => editorFor(props.spec, props.modelValue))
+// A selector heads its own row, above the fields it switches.
+const wide = computed(() => WIDE.has(editor.value) || !!props.spec.selector)
+const hint = computed(() => {
+  const s = props.spec
+  const parts: string[] = []
+  if (s.description) parts.push(s.description)
+  const lo = s.minimum != null ? `${s.exclusive_minimum ? '>' : '≥'} ${s.minimum}` : null
+  const hi = s.maximum != null ? `≤ ${s.maximum}` : null
+  if (lo || hi) parts.push([lo, hi].filter(Boolean).join(', '))
+  return parts.join(' · ')
 })
+// Compound editors are a group of controls, not one control to label.
+const group = computed(() => wide.value || ['secret', 'entity', 'entity-value', 'time', 'month_day', 'weekdays', 'swatch'].includes(editor.value) || !!props.spec.selector)
 </script>
 
 <template>

@@ -1,4 +1,4 @@
-"""Planned journeys and away days of a car (``core/journeys``): the target a
+"""Planned journeys and away days of a car (``core/ev/journeys``): the target a
 journey sets and how the plan treats the days a car is gone."""
 
 from __future__ import annotations
@@ -15,14 +15,20 @@ from nornwatt.assets.loader import (
     effective_day_target,
     upcoming_days,
 )
-from nornwatt.core.day_types import AWAY, JOURNEY, WORKING_AWAY, CalendarMatch, DayType
-from nornwatt.core.driving_habits import (
+from nornwatt.core.ev.day_types import (
+    AWAY,
+    JOURNEY,
+    WORKING_AWAY,
+    CalendarMatch,
+    DayType,
+)
+from nornwatt.core.ev.driving_habits import (
     DayRecord,
     DrivingHabits,
     WeekdayHabit,
     likely_arrival,
 )
-from nornwatt.core.journeys import (
+from nornwatt.core.ev.journeys import (
     Consumption,
     JourneyEntry,
     away_dates,
@@ -355,8 +361,8 @@ def _server(matches=(), entries=None, *, learner=None):
     from types import SimpleNamespace
 
     from nornwatt.assets.loader import vehicle_assets
-    from nornwatt.core.day_types import DayTypeResolver
     from nornwatt.core.device_model import DeviceCategory, DeviceSpec
+    from nornwatt.core.ev.day_types import DayTypeResolver
     from nornwatt.server import Application
 
     vehicle = DeviceSpec(id="ev1", category=DeviceCategory.VEHICLE, type="homeassistant_vehicle",
@@ -373,7 +379,7 @@ def _server(matches=(), entries=None, *, learner=None):
         _day_types=resolver, _ev_day_type_targets={}, _ev_assets=[asset],
         _habits_learners={"ev1": learner} if learner else {}, _ev_journeys={"ev1": entries or {}},
         _ev_weekly_plans={"ev1": WEEKLY}, _ev_day_overrides={}, _ev_left_soc={},
-        _optimizer=SimpleNamespace(_step_min=15), _ev_feasibility_margin=1.2,
+        _optimizer=SimpleNamespace(step_minutes=15), _ev_feasibility_margin=1.2,
         _fleet=SimpleNamespace(vehicles={"ev1": vehicle}, chargers={"cp": charger},
                                sessions=sessions, with_power_curve=lambda a: a),
     )

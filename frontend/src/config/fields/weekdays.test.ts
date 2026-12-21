@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatDays, parseDays } from './weekdays.js'
+import { formatDays, parseDays } from './weekdays'
 
 const days = (v: unknown): number[] => [...(parseDays(v) ?? [])].sort()
 

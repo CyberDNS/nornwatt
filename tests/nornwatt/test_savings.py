@@ -1,4 +1,4 @@
-"""Tests for the savings accounting (core/savings.py) and its persistence.
+"""Tests for the savings accounting (core/savings/) and its persistence.
 
 Real house vs. a simulated uncontrolled house, ledger on both sides (#82).
 Batteries here are lossless (η = 1) so the numbers can be checked by hand.
@@ -14,6 +14,7 @@ import pytest
 
 from nornwatt.assets.fleet import VehicleFleet
 from nornwatt.core.device_model import DeviceCategory, DeviceSpec
+from nornwatt.core.learning.thermal_model import ThermalModel
 from nornwatt.core.models import (
     DeviceState,
     StorageConstraints,
@@ -34,8 +35,7 @@ from nornwatt.core.savings import (
     day_ahead_window_end,
     settle,
 )
-from nornwatt.core.thermal_model import ThermalModel
-from nornwatt.plugins.mqtt_publisher import _savings_discovery_configs
+from nornwatt.mqtt.savings_entities import _savings_discovery_configs
 from nornwatt.storage.sqlite import SqliteStorageBackend
 
 T0 = datetime(2026, 11, 15, 12, 0, tzinfo=timezone.utc)
@@ -913,9 +913,9 @@ class TestServerWiring:
     async def _app(self, tmp_path: Path):
         from types import SimpleNamespace
 
-        from nornwatt.core.change_gate import ChangeGate
         from nornwatt.core.config import AppConfig
-        from nornwatt.core.ledger import BatteryCostLedger
+        from nornwatt.core.control.change_gate import ChangeGate
+        from nornwatt.core.control.ledger import BatteryCostLedger
         from nornwatt.server import Application
 
         app = Application.__new__(Application)
@@ -1321,7 +1321,7 @@ def test_kpi_sensor_is_a_monetary_total() -> None:
 
 def test_a_wear_component_of_its_own_is_folded_into_the_batteries() -> None:
     """Day-ahead plans stored before wear became part of the batteries' saving."""
-    from nornwatt.server import _fold_wear
+    from nornwatt.server.savings_figures import _fold_wear
 
     assert _fold_wear({"batteries": 0.50, "battery_wear": -0.20, "cp": 0.1}) == {
         "batteries": pytest.approx(0.30), "cp": 0.1}
@@ -1342,7 +1342,7 @@ class TestBatteryWear:
                 "stored_detail": {"real": real, "uncontrolled": unc}}
 
     def test_charge_is_split_by_which_battery_rose(self) -> None:
-        from nornwatt.server import _with_battery_wear
+        from nornwatt.server.savings_figures import _with_battery_wear
 
         rows = [
             self._row(0.0, 0.0, {"sma": 1.0, "zen": 1.0}, {"sma": 1.0, "zen": 1.0}),
@@ -1358,7 +1358,7 @@ class TestBatteryWear:
         assert rows[1]["real_cost"] == 0.0  # input rows untouched
 
     def test_discharge_and_batteries_without_prices_cost_nothing(self) -> None:
-        from nornwatt.server import _with_battery_wear
+        from nornwatt.server.savings_figures import _with_battery_wear
 
         rows = [self._row(-1.0, -1.0, {"bat": 1.0}, {"bat": 1.0})]
         assert _with_battery_wear(rows, [self.SMA])[0]["real_wear_eur"] == 0.0
@@ -1367,7 +1367,7 @@ class TestBatteryWear:
     def test_slots_carrying_their_wear_get_none_added(self) -> None:
         """Slots of the current baseline carry the wear they expensed; older
         ones still get the wear of their charge when read."""
-        from nornwatt.server import _savings_totals, _with_battery_wear
+        from nornwatt.server.savings_figures import _savings_totals, _with_battery_wear
 
         old = self._row(1.0, 0.0, {"sma": 1.9}, {"sma": 1.0})
         new = {**self._row(1.0, 0.0, {"sma": 2.8}, {"sma": 1.0}),
@@ -1420,7 +1420,7 @@ class TestWearInTheLedger:
         assert sum(s.saving for s in worn) == pytest.approx(
             sum(s.saving for s in unworn) - 4.0 * rate)
         # The same total as the wear added when the slots are read, in the charging slot.
-        from nornwatt.server import _with_battery_wear
+        from nornwatt.server.savings_figures import _with_battery_wear
 
         rows = [{"real_cost": s.real_cost, "uncontrolled_cost": s.uncontrolled_cost, "saving": s.saving,
                  "components": dict(s.components), "real_battery_kwh": s.real_battery_kwh,

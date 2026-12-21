@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { fetchConfigText, saveConfigText } from '../api.js'
+import { fetchConfigText, saveConfigText } from '../api'
 
 // config.yaml as text: for what the forms do not cover, and the way out when
 // the file cannot be read at all (invalid YAML).  While Nornwatt runs,

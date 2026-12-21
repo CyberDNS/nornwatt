@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { resolveTariff, tariffDirection } from './useConfig.js'
+import type { TariffEntry } from './useConfig'
+import { resolveTariff, tariffDirection } from './useConfig'
 
-const tariffs = [
+const tariffs: TariffEntry[] = [
   { id: 'household', direction: 'import' },
   { id: 'heatpump', direction: 'import' },
   { id: 'feed_in', direction: 'export' },

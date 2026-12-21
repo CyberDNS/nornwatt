@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from nornwatt.core.ledger import BatteryCostLedger
+from nornwatt.core.control.ledger import BatteryCostLedger
 from nornwatt.server import Application
 
 

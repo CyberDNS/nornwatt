@@ -1,43 +1,41 @@
-<script>
-import { defineComponent, computed } from 'vue'
-import { buildWeek, runs, weekProblems, formatQuarter, DAY_NAMES } from './tou.js'
+<script setup lang="ts">
+import type { ParamSpec } from '../../api'
+import type { Cell, Run } from './tou'
+import { computed } from 'vue'
+import { buildWeek, runs, weekProblems, formatQuarter, DAY_NAMES } from './tou'
 
 // The periods of a time-of-use tariff: a card per period (CardListEditor)
 // and below them the resulting week, one bar per weekday coloured by period,
 // with the gaps and overlaps spelled out.
-export default defineComponent({
-  name: 'TouPeriodsEditor',
-  props: {
-    spec:       { type: Object, required: true },
-    modelValue: { default: undefined },
-    selfId:     { type: String, default: '' },
-  },
-  emits: ['update:modelValue'],
-  setup(props) {
-    const periods = computed(() => (Array.isArray(props.modelValue) ? props.modelValue : []))
-    const week = computed(() => buildWeek(periods.value))
-    const problems = computed(() => weekProblems(week.value))
-    const days = computed(() => week.value.table.map((day, d) => ({
-      name: DAY_NAMES[d],
-      runs: runs(day).map(r => ({ ...r, left: (r.start / 96) * 100, width: ((r.end - r.start) / 96) * 100 })),
-    })))
-    const priceOf = (i) => {
-      const p = periods.value[i]?.price_eur_per_kwh
-      return typeof p === 'number' ? `${p} €/kWh` : 'no price'
-    }
-    // Categorical slots in fixed order (see styles: --tou-1 … --tou-8); a 9th
-    // period and beyond repeat nothing: they are shown in neutral grey.
-    const colorClass = (cell) => (cell === null ? 'is-gap' : cell === -1 ? 'is-overlap'
-      : cell < 8 ? `tou-${cell + 1}` : 'tou-other')
-    const label = (day, r) => {
-      const range = `${day.name} ${formatQuarter(r.start)}–${formatQuarter(r.end)}`
-      if (r.cell === null) return `${range}: no price`
-      if (r.cell === -1) return `${range}: overlapping windows`
-      return `${range}: ${week.value.names[r.cell]}, ${priceOf(r.cell)}`
-    }
-    return { periods, week, problems, days, priceOf, colorClass, label }
-  },
-})
+const props = withDefaults(defineProps<{
+  spec: ParamSpec
+  modelValue?: unknown
+  selfId?: string
+}>(), { modelValue: undefined, selfId: '' })
+defineEmits<{ 'update:modelValue': [value: unknown] }>()
+
+const periods = computed<({ price_eur_per_kwh?: unknown } | null | undefined)[]>(
+  () => (Array.isArray(props.modelValue) ? props.modelValue : []))
+const week = computed(() => buildWeek(periods.value))
+const problems = computed(() => weekProblems(week.value))
+const days = computed(() => week.value.table.map((day, d) => ({
+  name: DAY_NAMES[d],
+  runs: runs(day).map(r => ({ ...r, left: (r.start / 96) * 100, width: ((r.end - r.start) / 96) * 100 })),
+})))
+const priceOf = (i: number) => {
+  const p = periods.value[i]?.price_eur_per_kwh
+  return typeof p === 'number' ? `${p} €/kWh` : 'no price'
+}
+// Categorical slots in fixed order (see styles: --tou-1 … --tou-8); a 9th
+// period and beyond repeat nothing: they are shown in neutral grey.
+const colorClass = (cell: Cell) => (cell === null ? 'is-gap' : cell === -1 ? 'is-overlap'
+  : cell < 8 ? `tou-${cell + 1}` : 'tou-other')
+const label = (day: { name: string }, r: Run<Cell>) => {
+  const range = `${day.name} ${formatQuarter(r.start)}–${formatQuarter(r.end)}`
+  if (r.cell === null) return `${range}: no price`
+  if (r.cell === -1) return `${range}: overlapping windows`
+  return `${range}: ${week.value.names[r.cell]}, ${priceOf(r.cell)}`
+}
 </script>
 
 <template>

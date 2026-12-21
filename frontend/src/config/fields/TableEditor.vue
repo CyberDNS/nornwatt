@@ -1,42 +1,40 @@
-<script>
-import { defineComponent, computed } from 'vue'
-import { isEmpty } from '../useConfig.js'
-import { applies } from './when.js'
+<script setup lang="ts">
+import type { ParamSpec, Specs } from '../../api'
+import { computed } from 'vue'
+import { isEmpty } from '../useConfig'
+import { applies } from './when'
 
 // A list of records as a table: one column per field of `fields`
 // ({ key: spec }), one row per record.  Used for charge curves, PV planes,
 // time windows, exclusion rules.  `itemLabel` names one row in the buttons
 // ("+ Add time window").  A field whose `when` does not hold for its row is
 // left empty and dropped from the row (e.g. from/to of an all-day window).
-export default defineComponent({
-  name: 'TableEditor',
-  props: {
-    fields:     { type: Object, required: true },
-    modelValue: { default: undefined },
-    selfId:     { type: String, default: '' },
-    itemLabel:  { type: String, default: 'row' },
-  },
-  emits: ['update:modelValue'],
-  setup(props, { emit }) {
-    const rows = computed(() => (Array.isArray(props.modelValue) ? props.modelValue : []))
-    const emitRows = (next) => emit('update:modelValue', next.length ? next : undefined)
-    const shows = (spec, row) => applies(spec, row ?? {}, props.fields)
-    function setCell(i, key, v) {
-      emitRows(rows.value.map((r, n) => {
-        if (n !== i) return r
-        const next = { ...r, [key]: v }
-        if (isEmpty(v) && v !== false && v !== 0) delete next[key]
-        for (const [name, spec] of Object.entries(props.fields)) {
-          if (spec.when && key in spec.when && !applies(spec, next, props.fields)) delete next[name]
-        }
-        return next
-      }))
+type Row = Record<string, unknown> | null | undefined
+
+const props = withDefaults(defineProps<{
+  fields: Specs
+  modelValue?: unknown
+  selfId?: string
+  itemLabel?: string
+}>(), { modelValue: undefined, selfId: '', itemLabel: 'row' })
+const emit = defineEmits<{ 'update:modelValue': [value: Row[] | undefined] }>()
+
+const rows = computed<Row[]>(() => (Array.isArray(props.modelValue) ? props.modelValue : []))
+const emitRows = (next: Row[]) => emit('update:modelValue', next.length ? next : undefined)
+const shows = (spec: ParamSpec, row: Row) => applies(spec, row ?? {}, props.fields)
+function setCell(i: number, key: string, v: unknown) {
+  emitRows(rows.value.map((r, n) => {
+    if (n !== i) return r
+    const next = { ...r, [key]: v }
+    if (isEmpty(v) && v !== false && v !== 0) delete next[key]
+    for (const [name, spec] of Object.entries(props.fields)) {
+      if (spec.when && key in spec.when && !applies(spec, next, props.fields)) delete next[name]
     }
-    const remove = (i) => emitRows(rows.value.filter((_, n) => n !== i))
-    const add = () => emit('update:modelValue', [...rows.value, {}])
-    return { rows, shows, setCell, remove, add }
-  },
-})
+    return next
+  }))
+}
+const remove = (i: number) => emitRows(rows.value.filter((_, n) => n !== i))
+const add = () => emit('update:modelValue', [...rows.value, {}])
 </script>
 
 <template>
@@ -44,7 +42,7 @@ export default defineComponent({
     <table v-if="rows.length" class="cfg-table">
       <thead>
         <tr>
-          <th v-for="(spec, key) in fields" :key="key" :title="spec.description || null">
+          <th v-for="(spec, key) in fields" :key="key" :title="spec.description || undefined">
             {{ spec.label || key }}<span v-if="spec.required" class="cfg-req">*</span>
           </th>
           <th class="cfg-table-act"></th>

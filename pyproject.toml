@@ -40,7 +40,7 @@ dev = [
 ]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/energy_manager", "src/nornwatt"]
+packages = ["src/nornwatt"]
 # The built web UI (`npm run build` in frontend/); git ignores it, the wheel ships it.
 artifacts = ["src/nornwatt/frontend/**"]
 
@@ -51,3 +51,9 @@ markers = [
     "slow: slow on purpose; skipped unless pytest is given --slow (see tests/conftest.py)",
 ]
 
+
+[tool.ruff.lint]
+# What CI checks (`uvx ruff check src tests scripts`): real errors and the
+# import order.  Style rules are not enforced; do not run `--fix` with a wider
+# selection, it restyles files nobody touched.
+select = ["E9", "F", "I"]

@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-// deeplink.js reads the page URL when it is loaded, so each case sets the URL
+// deeplink.ts reads the page URL when it is loaded, so each case sets the URL
 // first and then loads a fresh copy of the module.
 async function load(url: string) {
   window.history.replaceState(null, '', url)
   vi.resetModules()
-  return await import('./deeplink.js')
+  return await import('./deeplink')
 }
 
 describe('deep links', () => {

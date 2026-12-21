@@ -13,9 +13,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from .device_model import DeviceCategory
-from .power_curve import N_BINS, PowerCurve
-from .regulation import RegulationError
+from .learning.power_curve import N_BINS, PowerCurve
+from .learning.regulation import RegulationError
 
 
 class DeviceState(BaseModel):
@@ -42,7 +41,7 @@ class DeviceState(BaseModel):
     """A battery's power on the battery side of its inverter (W, positive =
     charging), when the device reports it.  Next to ``power_w`` (at the AC
     connection) it gives the inverter's loss directly
-    (``core/battery_conversion``)."""
+    (``core/learning/battery_conversion``)."""
 
     available: bool = True
     """False when the device is unreachable or returned an error."""
@@ -212,13 +211,13 @@ class StorageConstraints(BaseModel):
     charge_limits: list[float | None] = Field(default_factory=list)
     discharge_limits: list[float | None] = Field(default_factory=list)
     """The most power (kW) per 5 % SoC bin while charging / discharging,
-    learned from the battery (``core/power_curve``, #203); empty or ``None``
+    learned from the battery (``core/learning/power_curve``, #203); empty or ``None``
     where ``max_charge_kw`` / ``max_discharge_kw`` applies.  The planner and
     the savings accounting's uncontrolled house both use it."""
 
     regulation: RegulationError = RegulationError()
     """What the battery leaves at the meter while it regulates on it
-    (``core/regulation``): measured on the real house, never configured.
+    (``core/learning/regulation``): measured on the real house, never configured.
     Only the savings accounting's uncontrolled house uses it."""
 
     def charge_curve(self) -> PowerCurve:
@@ -434,7 +433,7 @@ class ControlIntent(BaseModel):
     """Why the plan does this in this slot, in a sentence or two."""
     binding_constraints: list[str] = Field(default_factory=list)
     """Constraints that limit this slot (``min_soc``, ``max_charge_power``,
-    ``grid_limit``, ``ev_deadline``, …; see ``explain.CONSTRAINT_LABELS``)."""
+    ``grid_limit``, ``ev_deadline``, …; see ``explain_battery.CONSTRAINT_LABELS``)."""
     energy_value_eur_per_kwh: float | None = None
     """Batteries: what one more kWh stored at the end of this slot is worth
     to the plan (€/kWh; shadow price of the state of charge)."""
@@ -524,7 +523,7 @@ class PlanFlow(BaseModel):
     grid_import_kw: float
     grid_export_kw: float
 
-    # ── Economics (see ``core/savings.py``) ───────────────────────────
+    # ── Economics (see ``core/savings/``) ───────────────────────────
     # Everything needed to price this slot and to simulate the unplanned
     # site on the same inputs.  ``load_kw is None`` means the plan carries
     # no economics.
@@ -625,15 +624,3 @@ class EnergyPlan(BaseModel):
     """How the plan was solved (None: plans without a solve, or made before
     it was recorded)."""
 
-
-class ConfigEntry(BaseModel):
-    """A single device/plugin declaration from the config manager.
-
-    ``data`` is a free-form dict validated by the plugin that owns the entry.
-    """
-
-    id: str
-    plugin: str
-    category: DeviceCategory | None = None
-    tariff_id: str | None = None
-    data: dict[str, Any] = Field(default_factory=dict)

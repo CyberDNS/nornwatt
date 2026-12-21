@@ -33,6 +33,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from ..core.alerts import AlertDef, AlertRegistry
 from ..core.baseline import is_baseline
 from ..core.device_model import DeviceCategory
+from ..core.ev.public_holidays import problem as holiday_problem
 from ..core.forecast import ForecastQuantity
 from ..core.health import (
     CONFIGURATION_NEEDED,
@@ -48,7 +49,7 @@ from ..core.health import (
     catalog,
     prices_missing_for,
 )
-from ..core.public_holidays import problem as holiday_problem
+from ..plugins import registry as plugin_registry
 from .alert_channels import AlertNotifier, NotifierSettings
 
 if TYPE_CHECKING:
@@ -233,7 +234,7 @@ class AlertService:
             spec = app._cfg.devices.get(did)
             baseline = is_baseline(spec)
             depends_on: tuple[str, ...] = ()
-            if spec is not None and spec.type == "differential":
+            if spec is not None and plugin_registry.source_of(spec.type) == "derived" and not baseline:
                 depends_on = tuple(
                     str(v) for v in (spec.settings.get("minuend"), spec.settings.get("subtrahend")) if v
                 )
@@ -353,7 +354,8 @@ class AlertService:
                 "homeassistant", "Home Assistant",
                 connected=True if connected is None else connected,
                 # Critical when devices are read or controlled through it.
-                core=any("homeassistant" in spec.type for spec in app._cfg.devices.values()),
+                core=any(plugin_registry.source_of(spec.type) == "homeassistant"
+                         for spec in app._cfg.devices.values()),
             ))
         if app._cfg.backends.mqtt:
             publisher = app._mqtt_publisher
@@ -365,7 +367,7 @@ class AlertService:
 
     def _planning(self, now: datetime) -> PlanningHealth:
         app = self._app
-        plan = app._control_loop._active_plan
+        plan = app._control_loop.active_plan
         labels = {a.asset_id: a.label for a in getattr(app, "_ev_assets", ())}
         return PlanningHealth(
             plan_interval_s=app._plan_interval_s,

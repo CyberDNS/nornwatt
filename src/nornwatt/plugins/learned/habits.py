@@ -1,4 +1,4 @@
-"""HabitsLearner: learns a car's driving habits (``core/driving_habits``).
+"""HabitsLearner: learns a car's driving habits (``core/ev/driving_habits``).
 
 Every car is learned, so the Learning tab shows what was found before the
 plan uses it.  The plan uses it once enough days are learned, unless the car
@@ -25,7 +25,7 @@ has ``use_learned_habits: false``::
           journey_departure: "08:00" # an all-day journey's departure
 
 Days away or on a journey are left out, and the habits are learned per day
-type as well (``core/day_types``): the server sets ``day_type_of``.  An
+type as well (``core/ev/day_types``): the server sets ``day_type_of``.  An
 ``exclude:`` list of older versions is turned into "away" entries of the
 car once at startup (``exclude_days``) and then removed from the file.
 
@@ -45,8 +45,6 @@ seen once is not lost when the recorder's history ends.
 
 from __future__ import annotations
 
-import asyncio
-import json
 import logging
 import statistics
 from collections.abc import Callable, Mapping
@@ -55,8 +53,9 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from ...core.category_schemas import HABITS_LEARNING
 from ...core.device_model import Capability, DeviceCategory, DeviceSpec
-from ...core.driving_habits import (
+from ...core.ev.driving_habits import (
     EVENING_SOC_AT,
     DayRecord,
     DrivingHabits,
@@ -69,8 +68,13 @@ from ...core.driving_habits import (
     plug_in_probability,
     presence_days,
 )
-from ...core.journeys import recent_kwh_per_km
-from .._homeassistant.bindings import _GONE, DEFAULT_ON
+from ...core.ev.journeys import recent_kwh_per_km
+from ...core.param_spec import spec_value
+from .._homeassistant import GONE_STATES
+from .._homeassistant.bindings import DEFAULT_ON
+from .exclude import parse_exclude
+from .refit import PeriodicRefit, RefitSchedule
+from .store import ModelStore, path_for
 
 _log = logging.getLogger(__name__)
 
@@ -80,18 +84,11 @@ RECORDER_DAYS = 10
 NEED_QUANTILES = (50, 80, 95)
 
 
-def _parse_local(value: Any, tz: ZoneInfo) -> datetime | None:
-    try:
-        return datetime.fromisoformat(str(value).strip()).replace(tzinfo=tz)
-    except ValueError:
-        return None
-
-
 def exclude_days(raw: Any, tz: ZoneInfo) -> list[date]:
     """Every local date an old ``exclude:`` list's periods touch (a period
     ``[from, to)``; a day counts when any part of it is inside)."""
     out: set[date] = set()
-    for start, end in parse_exclude(raw, tz):
+    for start, end in parse_exclude(raw, tz, strict=False):
         day = start.date()
         last = (end - timedelta(microseconds=1)).date()
         while day <= last:
@@ -100,19 +97,7 @@ def exclude_days(raw: Any, tz: ZoneInfo) -> list[date]:
     return sorted(out)
 
 
-def parse_exclude(raw: Any, tz: ZoneInfo) -> list[Interval]:
-    """``[{from, to}]`` in local time → intervals; bad entries are skipped."""
-    out: list[Interval] = []
-    for item in raw or []:
-        if not isinstance(item, Mapping):
-            continue
-        start, end = _parse_local(item.get("from"), tz), _parse_local(item.get("to"), tz)
-        if start is not None and end is not None and end > start:
-            out.append((start, end))
-    return out
-
-
-class HabitsLearner:
+class HabitsLearner(PeriodicRefit):
     """Keeps the learned driving habits of one car up to date."""
 
     def __init__(
@@ -155,16 +140,14 @@ class HabitsLearner:
         self.reserve_soc_pct = reserve_soc_pct
         self.need_quantile = need_quantile if need_quantile in NEED_QUANTILES else 80
         self.plug_in_threshold = plug_in_threshold_pct / 100.0
-        self._refit_interval = timedelta(hours=refit_interval_h)
+        self._schedule = RefitSchedule(timedelta(hours=refit_interval_h))
         self._fit = HabitsFit(min_days=min_days, exclude=exclude or [])
-        self._model_path = model_path
+        self._store = ModelStore(model_path, f"habits:{vehicle_id}", log=_log)
         self._records: dict[date, DayRecord] = {}
         self._habits: DrivingHabits | None = None
-        self._last_attempt: datetime | None = None
         self._last_error: str | None = None
         self._sources: dict[str, Any] = {}
-        self._task: asyncio.Task | None = None
-        #: The car's day type of a date (``core/day_types.DayTypeResolver.
+        #: The car's day type of a date (``core/ev/day_types.DayTypeResolver.
         #: for_car``); None: no day types, the weekday model only.
         self.day_type_of: Callable[[date], Any] | None = None
         self._load()
@@ -182,7 +165,7 @@ class HabitsLearner:
 
     def invalidate(self) -> None:
         """Refit at the next chance (day types changed)."""
-        self._last_attempt = None
+        self._schedule.reset()
 
     def _label_days(self) -> None:
         for day, rec in self._records.items():
@@ -200,22 +183,11 @@ class HabitsLearner:
 
     # -- fitting -----------------------------------------------------------
 
-    def schedule_refit(self) -> None:
-        """Start a background refit when due (at most one at a time)."""
-        if self._task is None or self._task.done():
-            self._task = asyncio.create_task(self.maybe_refit())
-
-    async def maybe_refit(self, now: datetime | None = None) -> None:
-        now = now or datetime.now(UTC)
-        if self._last_attempt is not None and now - self._last_attempt < self._refit_interval:
-            return
-        await self.refit(now)
-
     async def refit(self, now: datetime | None = None) -> DrivingHabits | None:
         """Read the history, update the day records and fit the model.
         Keeps the previous model when nothing could be read."""
         now = now or datetime.now(UTC)
-        self._last_attempt = now
+        self._schedule.attempted(now)
         start = now - self._history
         today = now.astimezone(self.tz).date()
         errors: list[str] = []
@@ -367,7 +339,7 @@ class HabitsLearner:
 
     def recent_kwh_per_km(self, today: date) -> tuple[float, int] | None:
         """Energy per km of the car's recent days with an odometer, and how
-        many days (``core/journeys.recent_kwh_per_km``); None without enough."""
+        many days (``core/ev/journeys.recent_kwh_per_km``); None without enough."""
         return recent_kwh_per_km(self._records.values(), today)
 
     def settings(self) -> dict[str, Any]:
@@ -393,7 +365,7 @@ class HabitsLearner:
 
     async def diagnostics(self, *, detail: bool = True) -> dict[str, Any]:
         """Learning-tab payload; without the days with ``detail=False``."""
-        if self._last_attempt is None:
+        if self._schedule.last_attempt is None:
             await self.refit()
         h = self._habits
         if self.in_use:
@@ -433,30 +405,20 @@ class HabitsLearner:
     # -- persistence -------------------------------------------------------
 
     def _load(self) -> None:
-        if self._model_path is None or not self._model_path.exists():
-            return
-        try:
-            data = json.loads(self._model_path.read_text())
-            self._records = {
-                r.day: r for r in (DayRecord.from_dict(d) for d in data.get("days", []))
-            }
-            if data.get("model"):
-                self._habits = DrivingHabits.from_dict(data["model"])
-        except Exception as exc:  # noqa: BLE001
-            _log.warning("%s: could not read %s: %s", self.id, self._model_path, exc)
+        self._store.load(self._restore)
+
+    def _restore(self, data: Mapping[str, Any]) -> None:
+        self._records = {
+            r.day: r for r in (DayRecord.from_dict(d) for d in data.get("days", []))
+        }
+        if data.get("model"):
+            self._habits = DrivingHabits.from_dict(data["model"])
 
     def _save(self) -> None:
-        if self._model_path is None:
-            return
-        data = {
+        self._store.save({
             "days": [r.to_dict() for r in self._records.values()],
             "model": self._habits.to_dict() if self._habits else None,
-        }
-        try:
-            self._model_path.parent.mkdir(parents=True, exist_ok=True)
-            self._model_path.write_text(json.dumps(data))
-        except OSError as exc:
-            _log.warning("%s: could not save %s: %s", self.id, self._model_path, exc)
+        })
 
 
 def _evening_soc(records: Mapping[date, DayRecord], soc: Mapping[datetime, float], tz: ZoneInfo) -> None:
@@ -475,7 +437,7 @@ def _evening_soc(records: Mapping[date, DayRecord], soc: Mapping[datetime, float
 def _on(binding: Mapping[str, Any], raw: str) -> bool | None:
     """A recorded state as true/false (None: unavailable), as the binding reads it."""
     text = str(raw).strip().lower()
-    if text in _GONE:
+    if text in GONE_STATES:
         return None
     on = binding.get("on")
     on_states = {str(v).strip().lower() for v in on} if on else DEFAULT_ON
@@ -516,13 +478,13 @@ def build_habits_learners(
             plugged_binding=_binding(spec, Capability.PLUGGED),
             location_binding=_binding(spec, Capability.LOCATION_HOME),
             use_in_plan=bool(params.get("use_learned_habits", True)),
-            history_days=float(opts.get("history_days", 56)),
-            min_days=int(opts.get("min_days", 14)),
-            lookahead_days=int(opts.get("lookahead_days", 7)),
-            reserve_soc_pct=float(opts.get("reserve_soc_pct", 20)),
-            need_quantile=int(opts.get("need_quantile", 80)),
-            plug_in_threshold_pct=float(opts.get("plug_in_threshold_pct", 70)),
-            refit_interval_h=float(opts.get("refit_interval_h", 6)),
-            model_path=(data_dir / "learned_models" / f"habits_{spec.id}.json") if data_dir else None,
+            history_days=float(spec_value(HABITS_LEARNING, opts, "history_days")),
+            min_days=int(spec_value(HABITS_LEARNING, opts, "min_days")),
+            lookahead_days=int(spec_value(HABITS_LEARNING, opts, "lookahead_days")),
+            reserve_soc_pct=float(spec_value(HABITS_LEARNING, opts, "reserve_soc_pct")),
+            need_quantile=int(spec_value(HABITS_LEARNING, opts, "need_quantile")),
+            plug_in_threshold_pct=float(spec_value(HABITS_LEARNING, opts, "plug_in_threshold_pct")),
+            refit_interval_h=float(spec_value(HABITS_LEARNING, opts, "refit_interval_h")),
+            model_path=path_for(data_dir, "habits", spec.id),
         )
     return out

@@ -456,7 +456,7 @@ async def test_stop_ends_a_request_that_does_not_finish(tmp_path: Path, monkeypa
     port = _free_port()
     monkeypatch.setenv("NORNWATT_PORT", str(port))
     monkeypatch.setenv("NORNWATT_DRY_RUN", "1")
-    monkeypatch.setattr("nornwatt.server._API_GRACE_S", 0.2)
+    monkeypatch.setattr("nornwatt.server.application._API_GRACE_S", 0.2)
     app = Application(config_path=config, db_path=tmp_path / "history.db")
     await app.start()
 

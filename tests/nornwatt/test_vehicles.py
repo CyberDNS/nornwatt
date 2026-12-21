@@ -15,9 +15,7 @@ from nornwatt.core.device_model import (
     DeviceConfigError,
     parse_devices,
 )
-from nornwatt.core.models import DeviceState
-from nornwatt.core.plugin_registry import BuildContext
-from nornwatt.core.vehicles import (
+from nornwatt.core.ev.vehicles import (
     GUEST,
     GUEST_INSTANT,
     MANUAL,
@@ -28,6 +26,8 @@ from nornwatt.core.vehicles import (
     SocEstimator,
     efficiency_at,
 )
+from nornwatt.core.models import DeviceState
+from nornwatt.core.plugin_registry import BuildContext
 from nornwatt.loader.device_loader import validate_plugins
 from nornwatt.plugins import registry as plugin_registry
 from nornwatt.storage.sqlite import SqliteStorageBackend
@@ -188,7 +188,7 @@ def test_compose_lays_the_vehicle_soc_over_its_charger() -> None:
 
 
 def test_charged_kwh_counts_the_part_of_each_bucket_in_the_window() -> None:
-    from nornwatt.core.vehicles import charged_kwh
+    from nornwatt.core.ev.vehicles import charged_kwh
 
     five = timedelta(minutes=5)
     rows = [

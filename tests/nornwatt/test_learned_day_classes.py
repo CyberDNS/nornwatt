@@ -1,5 +1,5 @@
-"""Day classes in the learned consumption model (``core/learned_model``) and
-the household's day class (``core/day_types.DayTypeResolver.household_class``)."""
+"""Day classes in the learned consumption model (``core/learning/learned_model``) and
+the household's day class (``core/ev/day_types.DayTypeResolver.household_class``)."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
-from nornwatt.core.day_types import (
+from nornwatt.core.ev.day_types import (
     AWAY,
     CLASS_AWAY,
     CLASS_HOME,
@@ -22,7 +22,12 @@ from nornwatt.core.day_types import (
     Person,
     person_owner,
 )
-from nornwatt.core.learned_model import MIN_CLASS_DAYS, DaySample, LearnedModel, fit
+from nornwatt.core.learning.learned_model import (
+    MIN_CLASS_DAYS,
+    DaySample,
+    LearnedModel,
+    fit,
+)
 from nornwatt.plugins.learned.forecast import LearnedConsumptionForecast
 
 START = date(2026, 3, 2)  # a Monday
