@@ -395,8 +395,11 @@ class PlanningMixin:
             _log.error("Optimizer failed: %s", exc)
             self._alerts.plan_failed(exc)
             return
+        solve = plan.solve
         self._alerts.plan_made(
-            hit_time_limit=plan.solve is not None and plan.solve.hit_time_limit,
+            hit_time_limit=solve is not None and solve.hit_time_limit,
+            gap_eur=solve.gap_eur if solve is not None else None,
+            gap=solve.gap if solve is not None else None,
             dropped_car_goals=plan.solve.dropped_car_goals if plan.solve is not None else (),
         )
 

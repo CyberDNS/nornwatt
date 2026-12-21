@@ -23,6 +23,7 @@ from nornwatt.core.health import (
     PlanningHealth,
     catalog,
     prices_missing_for,
+    time_limit_counts,
 )
 from nornwatt.core.models import ForecastQuantity
 from nornwatt.mqtt.alert_entities import _alert_discovery_configs, _alert_payload
@@ -723,3 +724,45 @@ def test_a_car_without_its_max_charge_power_is_an_info() -> None:
     keys = {d.key for d in catalog(_snapshot(cars=(car,)), HealthSettings())}
     assert "vehicle_max_power.car" in keys
     assert HealthChecks().run(_snapshot(cars=(CarChargeHealth("car", "Car"),))) == []
+
+
+@pytest.mark.parametrize(("gap_eur", "gap", "counts"), [
+    (0.10, 0.002, False),      # the plans of a good day at the limit
+    (0.25, 0.05, False),       # at the euro floor
+    (0.26, 0.05, True),        # just above it
+    (5.0, 0.005, False),       # large plan: at 0.5 %
+    (5.0, 0.0051, True),       # just above 0.5 %
+    (0.26, 0.0, False),        # a tiny objective's share is guarded by the share, too
+    (None, None, True),        # the solver cannot tell: as before
+    (0.0, 0.0, False),         # proven
+])
+def test_a_stop_at_the_limit_counts_only_with_a_meaningful_amount_open(gap_eur, gap, counts) -> None:
+    assert time_limit_counts(gap_eur, gap) is counts
+
+
+def test_time_limit_alert_follows_the_unproven_amount() -> None:
+    service = _outlook_service()
+
+    def plan(eur, gap, *, hit=True):
+        service.plan_made(hit_time_limit=hit, gap_eur=eur, gap=gap)
+
+    for _ in range(6):
+        plan(0.10, 0.002)
+    assert service._time_limit_runs == 0
+    for _ in range(4):
+        plan(1.2, 0.02)
+    assert service._time_limit_runs == 4
+    service.plan_failed("boom")
+    assert service._time_limit_runs == 4          # a failed plan does not change the count
+    plan(1.2, 0.02, hit=False)                    # a plan in time ends the run
+    assert service._time_limit_runs == 0
+    plan(None, None)                              # unknown gap counts as before
+    assert service._time_limit_runs == 1
+
+
+def test_time_limit_alert_text_names_the_unproven_amount() -> None:
+    planning = PlanningHealth(plan_age_s=60.0, time_limit_runs=4, time_limit_gap_eur=1.234,
+                              time_limit_gap=0.0123)
+    [finding] = HealthChecks().run(_snapshot(planning=planning))
+    assert "1.23 €" in finding.message and "1.2 %" in finding.message
+    assert "shorter planning horizon" in finding.message
