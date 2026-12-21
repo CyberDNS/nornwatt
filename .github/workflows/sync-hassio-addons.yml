@@ -1,11 +1,17 @@
 # Synchronise CyberDNS/hassio-addons-repository after source-repo events.
 #
 # Trigger behaviour:
-#   push to main       → open/update PR for nornwatt-dev  (dev channel)
+#   push to main       → called by "Publish Docker image" (docker-publish.yml)
+#                        as its last job: open/update PR for nornwatt-dev (dev
+#                        channel), only after that commit's tests passed and
+#                        its image was published.  No push trigger here, so a
+#                        commit whose tests fail gets no sync pull request.
 #   release published  → open/update PR for nornwatt-edge (edge channel)
-#   run by hand        → as a push to main, for a run GitHub lost (run it on
-#                        main, after "Publish Docker image" has built the
-#                        image of that commit)
+#   run by hand        → as a push to main, sync only (run it on main, after
+#                        "Publish Docker image" has built the image of that
+#                        commit).  Usually "Run workflow" on "Publish Docker
+#                        image" is the better way: it runs tests, image and
+#                        sync in order.
 #
 # There is no direct path to the prod channel here. Promoting an already
 # published (and validated) edge version to prod is a separate, manual step —
@@ -29,7 +35,7 @@
 # The edge changelog is a copy of the curated GitHub Release; the release
 # itself remains canonical.
 #
-# Required secret:
+# Required secret (passed on by docker-publish.yml when it calls this):
 #   HASSIO_ADDONS_PAT — a GitHub personal access token (classic) or fine-grained
 #                       PAT with "Contents: Read & Write" and "Pull requests:
 #                       Read & Write" permissions on
@@ -38,9 +44,10 @@
 name: Sync HA add-on repository
 
 on:
-  push:
-    branches:
-      - main
+  workflow_call:
+    secrets:
+      HASSIO_ADDONS_PAT:
+        required: true
   release:
     types:
       - published
