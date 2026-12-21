@@ -148,37 +148,73 @@ async def test_export_holds_config_secrets_db_and_state_files(tmp_path: Path) ->
 
 
 def test_online_backup_is_consistent_while_writes_go_on(tmp_path: Path) -> None:
+    """The writer holds one big transaction open (its pages already in the database
+    file) while the backup starts, once per round.  The overlap is made by signals
+    and the work is bounded (the writer commits only once the backup has been started,
+    and the test fails if that did not hold), so the duration does not depend on thread scheduling.
+    A writer committing flat out would starve the backup's read lock instead: the
+    backup polls for it every 250 ms, and a lost race costs that much each time."""
+    seed, txn_rows, rounds = 5_000, 302, 2
     db = tmp_path / "live.db"
     conn = sqlite3.connect(db)
     conn.execute("CREATE TABLE t (a INTEGER, b TEXT)")
-    conn.executemany("INSERT INTO t VALUES (?, ?)", [(i, "x" * 200) for i in range(20_000)])
+    conn.executemany("INSERT INTO t VALUES (?, ?)", [(i, "x" * 200) for i in range(seed)])
     conn.commit()
     conn.close()
     stop = threading.Event()
+    go = threading.Event()  # the test asks for the next transaction
+    mid_write = threading.Event()  # a transaction is open and not committed
+    backup_started = threading.Event()  # set by the test just before the backup call
+    backup_done = threading.Event()
+    committed = threading.Semaphore(0)  # one release per commit
+    overlapped: list[bool] = []  # per commit: the backup was under way when it came
 
     def writer() -> None:
-        w = sqlite3.connect(db, timeout=30)
-        i = 0
-        while not stop.is_set():
-            # Pairs: a consistent copy always holds an even number of rows.
-            w.executemany("INSERT INTO t VALUES (?, ?)", [(i, "y"), (i, "z")])
-            w.commit()
-            i += 1
+        w = sqlite3.connect(db, timeout=30, isolation_level=None)
+        # A tiny page cache pushes the pages of an open transaction into the database
+        # file before the commit: a plain file copy taken now holds half a transaction.
+        w.execute("PRAGMA cache_size=2")
+        while go.wait(10) and not stop.is_set():
+            go.clear()
+            w.execute("BEGIN")
+            w.executemany("INSERT INTO t VALUES (?, ?)", [(0, "y" * 200)] * txn_rows)
+            mid_write.set()
+            # Stays open until the test is about to start the backup, then a short hold
+            # for the backup to reach its lock request.
+            started = backup_started.wait(5)
+            stop.wait(0.1)
+            overlapped.append(started and not backup_done.is_set())
+            w.execute("COMMIT")
+            mid_write.clear()
+            committed.release()
         w.close()
 
     thread = threading.Thread(target=writer)
     thread.start()
     try:
-        for n in range(3):
-            copy = tmp_path / f"copy{n}.db"
-            online_backup(db, copy)
-            c = sqlite3.connect(copy)
+        for n in range(rounds):
+            backup_started.clear()
+            backup_done.clear()
+            go.set()
+            assert mid_write.wait(5), "the writer does not write"
+            backup_started.set()
+            online_backup(db, tmp_path / f"copy{n}.db")  # waits for the open transaction
+            backup_done.set()
+            assert committed.acquire(timeout=5), "the writer did not commit"
+            c = sqlite3.connect(tmp_path / f"copy{n}.db")
             assert c.execute("PRAGMA quick_check").fetchone()[0] == "ok"
-            assert c.execute("SELECT COUNT(*) FROM t").fetchone()[0] % 2 == 0
+            rows = c.execute("SELECT COUNT(*) FROM t").fetchone()[0]
             c.close()
+            # Seed rows plus whole transactions only (the open one is in or out, not half).
+            assert rows >= seed + txn_rows * n
+            assert (rows - seed) % txn_rows == 0
     finally:
         stop.set()
+        go.set()
+        backup_started.set()
         thread.join()
+    # A run in which a commit came before the backup had started proves nothing.
+    assert overlapped == [True] * rounds
 
 
 async def test_export_needs_a_passphrase_of_eight_characters(tmp_path: Path) -> None:
