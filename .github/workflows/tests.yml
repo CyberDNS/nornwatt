@@ -1,16 +1,23 @@
-# Run tests on every pull request and push to main: the web UI (type check,
-# build, unit tests) and the Python suite, which also checks that the server
-# serves the UI just built.
+# Run the tests: the web UI (type check, build, unit tests) and the Python
+# suite, which also checks that the server serves the UI just built.
 # Uses uv for fast dependency installation.
+#
+# Trigger behaviour:
+#   pull_request   → run the tests (the check a pull request needs before merge)
+#   run by hand    → run the tests on the chosen branch
+#   workflow_call  → called by "Publish Docker image" (docker-publish.yml) on a
+#                    push to main, a tag push (v*) or a run by hand there: its
+#                    image build waits for these tests, so a commit whose tests
+#                    fail publishes no image and gets no add-on sync.  There is
+#                    no separate push trigger here, so each commit on main has
+#                    exactly one test run, the one its publishing depends on.
 
 name: Tests
 
 on:
-  push:
-    branches:
-      - main
   pull_request:
   workflow_dispatch:
+  workflow_call:
 
 jobs:
   test:

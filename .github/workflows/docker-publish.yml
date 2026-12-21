@@ -1,17 +1,37 @@
-# Build and publish container images.
+# Test, build and publish container images, and sync the dev add-on.
+#
+# Order of a publishing run (push to main, tag push, run by hand):
+#   1. Tests        → the full test suite (tests.yml, called as a reusable
+#                     workflow, the same steps as on a pull request)
+#   2. Build        → per platform, pushed by digest; starts only when the
+#                     tests passed
+#   3. Manifest     → the multi-arch manifest with the channel's tags
+#   4. Sync add-on  → main only: the nornwatt-dev pull request in
+#                     hassio-addons-repository (sync-hassio-addons.yml, called
+#                     as a reusable workflow), after the manifest, so the
+#                     add-on never names an image that does not exist yet
+# Each step starts only after the one before succeeded.  When the tests fail,
+# the run is red at "Tests" and the later jobs are skipped: no image is pushed
+# and no sync pull request is opened.  "Re-run failed jobs" on such a run
+# reruns the tests; when they pass, build, manifest and sync follow by
+# themselves, with the same version and tags (all from the run's commit).
 #
 # Trigger behaviour:
-#   pull_request             → build only (all platforms), no push — used to
-#                              catch Dockerfile/dependency issues before merge
-#   push to main    → build + publish :dev + :sha-<short-sha> + :<dev version>
-#                     (e.g. :0.2.1-dev.20261129153012, see scripts/dev_version.sh;
-#                     the nornwatt-dev add-on installs exactly that tag)
-#   tag push (v*)   → build + publish :edge + :<tag>
+#   pull_request    → build only (all platforms), no push, no test job of its
+#                     own (the pull request's "Tests" workflow runs them) —
+#                     used to catch Dockerfile/dependency issues before merge
+#   push to main    → tests, then build + publish :dev + :sha-<short-sha> +
+#                     :<dev version> (e.g. :0.2.1-dev.20261129153012, see
+#                     scripts/dev_version.sh; the nornwatt-dev add-on installs
+#                     exactly that tag), then the dev add-on sync
+#   tag push (v*)   → tests, then build + publish :edge + :<tag> (the edge
+#                     add-on sync follows the published release, in
+#                     sync-hassio-addons.yml)
 #   run by hand     → as a push of the branch or tag it is run on ("Run
-#                     workflow", on main: the dev image).  For a run GitHub
-#                     lost: on 2026-12-07 an Actions outage left the runs of
-#                     a merge queued for good, and they could neither be
-#                     cancelled nor run again.
+#                     workflow", on main: tests, the dev image and the dev
+#                     sync).  For a run GitHub lost: on 2026-12-07 an Actions
+#                     outage left the runs of a merge queued for good, and
+#                     they could neither be cancelled nor run again.
 #
 # :latest is intentionally NOT set here — it only moves when a version is
 # promoted to prod (see hassio-addons-repository's "Promote to prod"
@@ -34,6 +54,8 @@ on:
       - src/**
       - frontend/**
       - .github/workflows/docker-publish.yml
+      - .github/workflows/tests.yml
+      - .github/workflows/sync-hassio-addons.yml
   push:
     branches:
       - main
@@ -46,9 +68,24 @@ env:
   IMAGE_NAME: cyberdns/nornwatt
 
 jobs:
+  # The gate: nothing is built or published for a commit whose tests fail.
+  # Not on a pull request, where the "Tests" workflow runs on its own.
+  tests:
+    name: Tests
+    if: github.event_name != 'pull_request'
+    uses: ./.github/workflows/tests.yml
+    permissions:
+      contents: read
+
   build-and-push:
     name: ${{ github.event_name == 'pull_request' && 'Build' || 'Build and push' }} (${{ matrix.platform }})
     runs-on: ${{ matrix.runner }}
+    needs: tests
+    # After passing tests; on a pull request the test job is skipped, and the
+    # build check runs anyway.  A failed or cancelled test job stops it.
+    if: >-
+      ${{ !cancelled() && (needs.tests.result == 'success'
+      || (github.event_name == 'pull_request' && needs.tests.result == 'skipped')) }}
 
     permissions:
       contents: read
@@ -168,7 +205,7 @@ jobs:
   merge-manifest:
     name: Merge multi-arch manifest
     runs-on: ubuntu-latest
-    needs: build-and-push
+    needs: [tests, build-and-push]
     if: github.event_name != 'pull_request'
 
     permissions:
@@ -219,3 +256,19 @@ jobs:
             $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
             $(printf "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@sha256:%s " *)
         working-directory: /tmp/digests
+
+  # The dev add-on follows the image of exactly this commit: only on main,
+  # and only once its manifest (and with it the :<dev version> tag the
+  # add-on's Dockerfile pins) is published.  Inside a called workflow
+  # github.event_name is this run's (push or workflow_dispatch), so the sync
+  # takes its dev path.  The edge sync stays on "release published" in
+  # sync-hassio-addons.yml.
+  sync-addon:
+    name: Sync add-on
+    needs: [tests, build-and-push, merge-manifest]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/sync-hassio-addons.yml
+    permissions:
+      contents: read
+    secrets:
+      HASSIO_ADDONS_PAT: ${{ secrets.HASSIO_ADDONS_PAT }}
