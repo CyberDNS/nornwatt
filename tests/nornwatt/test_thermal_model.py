@@ -530,7 +530,7 @@ class TestPlanner:
         optimizer = MilpHigsOptimizer(step_minutes=60)
         now = T0
         tc = _cooler(bottom_threshold=24.0, top_threshold=28.0, active_rate_per_h=2.0,
-                     drift_rate_per_h=1.0)
+                     drift_rate_per_h=1.0, plan_model="detailed")
         model = ThermalModel(offset=0.0, gains={COOL: -2.0}, a=0.2, form="ambient")
         ctx = OptimizationContext(
             device_states={"aquarium": DeviceState(device_id="aquarium",
@@ -563,7 +563,7 @@ class TestPlanner:
 
 
 class TestPlannerEquilibrium:
-    """Hourly steps, 12 hours: the aquarium (18–20.5 °C) at 20.2 °C, warming
+    """The detailed plan model. Hourly steps, 12 hours: the aquarium (18–20.5 °C) at 20.2 °C, warming
     towards 23 °C at 0.05/h (0.25 °C/h at 18 °C, 0.125 at 20.5), against the
     constant drift of the same model at mid-band."""
 
@@ -581,7 +581,7 @@ class TestPlannerEquilibrium:
             storage_constraints=[StorageConstraints(
                 device_id="bat", capacity_kwh=10.0, max_charge_kw=0.0, max_discharge_kw=0.0,
                 min_soc_pct=10.0, max_soc_pct=95.0)],
-            threshold_constraints=[_cooler()],
+            threshold_constraints=[_cooler(plan_model="detailed")],
             thermal_models={"aquarium": model},
             forecasts={ForecastQuantity.PRICE: [
                 ForecastPoint(timestamp=T0 + timedelta(hours=k), value=p)
@@ -614,7 +614,7 @@ class TestPlannerEquilibrium:
 
 
 class TestPlannerStartLoss:
-    """15-minute steps, 6 hours: a cooler at 20.2 °C (18–20.5) that must run
+    """The detailed plan model. 15-minute steps, 6 hours: a cooler at 20.2 °C (18–20.5) that must run
     about an hour and a half; with the start-up loss it loses 7 minutes of
     running on each start."""
 
@@ -632,7 +632,7 @@ class TestPlannerStartLoss:
             storage_constraints=[StorageConstraints(
                 device_id="bat", capacity_kwh=10.0, max_charge_kw=0.0, max_discharge_kw=0.0,
                 min_soc_pct=10.0, max_soc_pct=95.0)],
-            threshold_constraints=[_cooler()],
+            threshold_constraints=[_cooler(plan_model="detailed")],
             thermal_models={"aquarium": model},
             forecasts={ForecastQuantity.PRICE: [
                 ForecastPoint(timestamp=T0 + timedelta(minutes=15 * k), value=p)

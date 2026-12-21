@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import datetime
 
 import pulp
@@ -10,14 +11,20 @@ from ...assets.ev import EvChargingGoal
 from ...core.models import ControlIntent, StorageConstraints, ThresholdConstraints
 from .constants import _WH
 from .ev_terms import _has_journey
+from .threshold_terms import ShownPath
 
 
 def _extract_threshold_intents(
     threshold_devices: list[ThresholdConstraints],
     variables: dict,
     timestamps: list[datetime],
+    shown_values: Mapping[str, ShownPath] | None = None,
 ) -> list[ControlIntent]:
     """Convert threshold device solver values into ``ControlIntent`` objects.
+
+    *shown_values*: per device, the predicted value to show per step instead
+    of the solver's (a device planned with a simpler model than its learned
+    one, ``optimizer._shown_threshold_values``).
 
     Modes emitted:
     ``"run"``      — optimizer scheduled the device to run this step.
@@ -28,10 +35,11 @@ def _extract_threshold_intents(
     intents: list[ControlIntent] = []
     for tc in threshold_devices:
         d = tc.device_id
+        shown = (shown_values or {}).get(d)
         for t, ts in enumerate(timestamps):
             run_val = pulp.value(run.get((d, t))) or 0.0
             is_running = run_val > 0.5
-            predicted_value = pulp.value(val.get((d, t)))
+            predicted_value = shown.values[t] if shown is not None else pulp.value(val.get((d, t)))
             intents.append(ControlIntent(
                 device_id=d,
                 timestep=ts,

@@ -8,6 +8,7 @@ from datetime import datetime
 from ...assets.ev import EvChargingGoal, EvTopOff
 from ...core.models import StorageConstraints, ThresholdConstraints
 from ...core.reason_time import time_marker
+from .threshold_terms import ShownPath
 
 _WH = 1000.0
 # Energy below this (Wh per slot) counts as "nothing".
@@ -85,7 +86,11 @@ class ExplainInputs:
     price_down: list[float] | None = None
     """Per slot: what grid-bought energy used there was counted below it."""
     start_loss_h: dict[str, float] = field(default_factory=dict)
-    """Per threshold device: running time (h) a start loses (0 = none)."""
+    """Per threshold device: running time (h) a start loses in the plan
+    (0 = none, also for a device on the simple plan model)."""
+    threshold_values: dict[str, ShownPath] = field(default_factory=dict)
+    """Per threshold device: the predicted value per slot the plan shows,
+    when it is not the solver's (``optimizer._shown_threshold_values``)."""
     price_estimated: list[bool] | None = None
     """Per slot: whether its import price is an estimate (not published yet);
     a price a reason quotes from such a slot says "estimated".  None = all

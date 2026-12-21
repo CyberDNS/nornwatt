@@ -348,6 +348,13 @@ class ThresholdConstraints(BaseModel):
     """Minimum off time after stopping (compressor protection), in hours."""
     label: str = ""
     """Human-readable display name shown in the UI (defaults to device_id if empty)."""
+    plan_model: Literal["simple", "detailed"] = "simple"
+    """Which thermal model the plan uses.  ``"simple"``: a drift that does not
+    depend on the value (the learned drift at the threshold the value drifts
+    towards) and no start-up loss, so the plan stays quick to prove.
+    ``"detailed"``: the learned model as it is (drift depending on the value,
+    start-up loss).  The savings and the shown forecast use the learned model
+    either way."""
 
 
 class Measurement(BaseModel):

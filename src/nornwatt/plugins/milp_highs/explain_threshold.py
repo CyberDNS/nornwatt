@@ -18,6 +18,7 @@ def _explain_threshold(tc: ThresholdConstraints, inp: ExplainInputs, marginal,
     loss_min = inp.start_loss_h.get(tc.device_id, 0.0) * 60.0
     runs = [(pulp.value(v["run"].get((tc.device_id, t))) or 0.0) > 0.5 for t in range(n)]
     price = inp.prices
+    shown = inp.threshold_values.get(tc.device_id)
 
     def _cheaper_off_later(t: int) -> int | None:
         """Of a run going on at *t*: the first off slot after it, up to the
@@ -54,6 +55,20 @@ def _explain_threshold(tc: ThresholdConstraints, inp: ExplainInputs, marginal,
             binding.append("threshold_top")
         elif value <= tc.bottom_threshold + 1e-6:
             binding.append("threshold_bottom")
+        # The text quotes the value the plan shows (the learned model's, for
+        # a device planned with the simple one); the binding is the solver's.
+        past = ""
+        if shown is not None:
+            value = shown.values[t]
+            minutes = shown.switched_h[t] * 60.0
+            if minutes >= 1.0:
+                past = (f" The control loop keeps it off for about {minutes:.0f} min here, at a "
+                        f"threshold or for its minimum off time." if running else
+                        f" The control loop runs it for about {minutes:.0f} min here, at a "
+                        f"threshold or for its minimum run time.")
+        # Shown with one decimal: a value that rounds onto the threshold is
+        # still within it.
+        outside = (value > tc.top_threshold + 0.05 or value < tc.bottom_threshold - 0.05)
         if t < held:
             binding.append("min_runtime" if running else "min_offtime")
             text = (
@@ -62,20 +77,21 @@ def _explain_threshold(tc: ThresholdConstraints, inp: ExplainInputs, marginal,
                 if running else
                 f"Kept off: its minimum off time of {tc.min_offtime_h * 60:g} min "
                 f"is not over yet (predicted {value:.1f}{unit})."
-            )
+            ) + past
         elif running:
             text = (
                 f"Running at {_price(marginal[t], inp.estimated(t) and marginal[t] >= inp.prices[t] - 0.005)} "
                 f"to keep it within {span} "
                 f"(predicted {value:.1f}{unit})."
-            )
+            ) + past
             if loss_min and t > 0 and runs[t - 1] and (cheaper := _cheaper_off_later(t)) is not None:
                 binding.append("start_loss")
                 text += (f" Kept running rather than stopping and starting again at "
                          f"{_when(inp.timestamps[cheaper])}: a start loses about {loss_min:.0f} min "
                          f"of running, more than the lower price saves.")
         else:
-            text = f"Off: predicted {value:.1f}{unit} stays within {span}."
+            text = (f"Off: predicted {value:.1f}{unit} stays within {span}." if not outside
+                    else f"Off: predicted {value:.1f}{unit}, outside {span}.") + past
             if loss_min and (dearer := _dearer_run_later(t)) is not None:
                 binding.append("start_loss")
                 text += (f" Not run here although cheaper than at {_when(inp.timestamps[dearer])}: "

@@ -468,6 +468,19 @@ _THERMAL_PARAMS = {
         description="What the device draws while it runs. Only for a device that switches "
                     "itself, such as a thermostat: with a switch under Controlled by, the "
                     "power of the switch counts"),
+    "plan_model": ParamSpec(
+        str, default="simple", advanced=True, label="Model the plan uses",
+        choices=("simple", "detailed"),
+        choice_labels={
+            "simple": "Simple: steady drift, no start-up loss (default)",
+            "detailed": "Detailed: the learned model with its start-up loss",
+        },
+        description="How the plan predicts the value. Simple keeps planning quick: the "
+                    "drift learned at the threshold the value drifts towards and no loss when the device "
+                    "starts. "
+                    "Detailed plans with everything Nornwatt has learned, which can make each "
+                    "plan take much longer to work out; worth it only for a large device. "
+                    "The savings and the forecast shown use the learned model either way"),
 }
 
 #: Params of the grid connection meter (the meter without ``metered_by``).

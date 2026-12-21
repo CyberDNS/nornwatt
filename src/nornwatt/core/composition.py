@@ -145,5 +145,6 @@ def threshold_constraints(
             min_runtime_h=float(p.get("min_runtime_h", 0.0)),
             min_offtime_h=float(p.get("min_offtime_h", 0.0)),
             label=spec.label or "",
+            plan_model=str(p.get("plan_model", "simple")),  # type: ignore[arg-type]
         ))
     return out
