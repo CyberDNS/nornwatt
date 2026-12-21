@@ -188,6 +188,7 @@ from .solve import (
     _solve_info,
     _WarmHiGHS,
 )
+from .threshold_terms import ShownPath, _simulate_values, planning_model
 
 _log = logging.getLogger(__name__)
 
@@ -226,6 +227,10 @@ class _PlanInputs:
     terminal_split: Any
     terminal_value_basis: Any
     thermal_models: Any
+    """Per threshold device: the model the plan uses (``planning_model``)."""
+    learned_models: Any
+    """Per threshold device: the learned (or configured) model, for the
+    value the plan shows (``_shown_threshold_values``)."""
     threshold_devices: Any
     timestamps: Any
 
@@ -526,8 +531,15 @@ class MilpHigsOptimizer:
         initial_threshold_hold = self._initial_threshold_hold(
             threshold_devices, context, initial_threshold_running, real_now
         )
-        thermal_models = {
+        learned_models = {
             tc.device_id: context.thermal_models.get(tc.device_id) or ThermalModel.from_constraints(tc)
+            for tc in threshold_devices
+        }
+        # The plan uses a simple model unless a device asks for the detailed
+        # one (``ThresholdConstraints.plan_model``); the savings and the value
+        # the plan shows keep the learned model.
+        thermal_models = {
+            tc.device_id: planning_model(tc, learned_models[tc.device_id])
             for tc in threshold_devices
         }
         ambient_series = {
@@ -544,6 +556,7 @@ class MilpHigsOptimizer:
             secondary_kw=secondary_kw, secondary_load=secondary_load, secondary_prices=secondary_prices, slot_starts=slot_starts,
             solver_terminal_value=solver_terminal_value, step_h=step_h, step_td=step_td, terminal_split=terminal_split,
             terminal_value_basis=terminal_value_basis, thermal_models=thermal_models, threshold_devices=threshold_devices, timestamps=timestamps,
+            learned_models=learned_models,
         )
 
     async def _solve(self, context: OptimizationContext, inputs: _PlanInputs) -> _Solved | EnergyPlan:
@@ -786,7 +799,9 @@ class MilpHigsOptimizer:
                 else " — UNDER-SCHEDULED, target will likely be missed" if under_scheduled
                 else "",
             )
-        threshold_intents = _extract_threshold_intents(threshold_devices, variables, timestamps)
+        shown_values = self._shown_threshold_values(inputs, variables)
+        threshold_intents = _extract_threshold_intents(
+            threshold_devices, variables, timestamps, shown_values)
 
         # Solved site-level flows per step — includes internal adjustments
         # (live-PV floor, phase-2 loads) so the UI shows grid import/export
@@ -904,6 +919,7 @@ class MilpHigsOptimizer:
                 batteries=batteries,
                 ev_goals=ev_goals,
                 threshold_devices=threshold_devices,
+                threshold_values=shown_values,
                 start_loss_h={
                     tc.device_id: thermal_models[tc.device_id].start_loss_h(device_mode(tc))
                     for tc in threshold_devices
@@ -957,6 +973,29 @@ class MilpHigsOptimizer:
             solve=stats,
         )
 
+
+    @staticmethod
+    def _shown_threshold_values(inputs: _PlanInputs, variables: dict) -> dict[str, ShownPath]:
+        """Per threshold device planned with a model other than its learned
+        one: the value the learned model predicts for the planned on/off
+        steps as the control loop executes them, switching the device at a
+        threshold.  The plan shows this value (timeline, reasons), the same
+        model the savings use; the solver's own value stays internal.  A
+        device planned with its learned model shows the solver's value."""
+        out: dict[str, ShownPath] = {}
+        run = variables.get("run", {})
+        for tc in inputs.threshold_devices:
+            d = tc.device_id
+            learned = inputs.learned_models[d]
+            if inputs.thermal_models[d] is learned:
+                continue
+            runs = [(pulp.value(run.get((d, t))) or 0.0) > 0.5 for t in range(len(inputs.timestamps))]
+            out[d] = _simulate_values(
+                tc, learned, inputs.initial_threshold_values[d],
+                bool(inputs.initial_threshold_running.get(d)), runs, inputs.dur_h,
+                inputs.ambient_series.get(d), inputs.initial_threshold_hold.get(d, 0.0),
+            )
+        return out
 
     def _explain(
         self,
