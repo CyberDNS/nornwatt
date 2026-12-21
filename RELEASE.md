@@ -23,8 +23,8 @@ later whether/when to promote that exact version to prod.
 
 | Channel   | How a version gets there                                  | Image tag(s)               | Intended audience            |
 |-----------|-------------------------------------------------------------|-----------------------------|-------------------------------|
-| **dev**   | every push to `main`                                        | `:dev`, `:sha-<short-sha>`, `:<X.Y.Z>-dev.<commit time>` | Developers; nightly testers  |
-| **edge**  | tag `vX.Y.Z` pushed, GitHub Release published                | `:edge`, `:<tag>`          | Early adopters                |
+| **dev**   | every push to `main` whose tests pass                       | `:dev`, `:sha-<short-sha>`, `:<X.Y.Z>-dev.<commit time>` | Developers; nightly testers  |
+| **edge**  | tag `vX.Y.Z` pushed (tests pass), GitHub Release published   | `:edge`, `:<tag>`          | Early adopters                |
 | **prod**  | a maintainer manually promotes an already-published edge version | `:latest` (retagged, not rebuilt) | All users |
 
 Images are published to **GHCR**:
@@ -37,17 +37,19 @@ ghcr.io/cyberdns/nornwatt:<tag>
 ## Workflow overview
 
 ```
-main branch ──────────────────────────────────────────────► :dev, :sha-<sha>
-                                                             (every push)
+main branch ──► tests ──► :dev, :sha-<sha>, :<dev version> ──► PR opens in
+               (every push; nothing     (multi-arch manifest)      nornwatt-dev
+                is published when
+                they fail)
 
-tag v0.2.0 pushed ─────► draft GitHub Release (auto-generated notes)
+tag v0.2.0 pushed ─────► tests ──► :edge, :v0.2.0 (image built and pushed)
+                  └────► draft GitHub Release (auto-generated notes)
                               │
                     maintainer rewrites notes,
                         clicks "Publish"
                               │
                               ▼
-                    release: published event ─────────────► :edge, :v0.2.0
-                                                              PR opens in
+                    release: published event ─────────────► PR opens in
                                                               nornwatt-edge
 
     (some time later, once v0.2.0 has proven stable on edge)
@@ -60,12 +62,17 @@ tag v0.2.0 pushed ─────► draft GitHub Release (auto-generated notes)
                     PR opens in nornwatt (prod folder)
 ```
 
-- `.github/workflows/docker-publish.yml` builds and pushes images on `main`
-  push and tag push.
+- `.github/workflows/docker-publish.yml` is the publishing pipeline on `main`
+  push and tag push: it runs the tests (`tests.yml`, called as a reusable
+  workflow) first, and builds and pushes the image only when they pass. On
+  `main` it then opens the dev add-on pull request (`sync-hassio-addons.yml`,
+  called after the multi-arch manifest is pushed). Each job starts only after
+  the one before succeeded, so a red "Publish Docker image" run at its
+  "Tests" job means nothing was published for that commit.
 - `.github/workflows/release.yml` creates a **draft** GitHub Release on tag
   push.
-- `.github/workflows/sync-hassio-addons.yml` opens the dev PR on `main` push,
-  and the edge PR when a release is **published** (not on tag push — this
+- `.github/workflows/sync-hassio-addons.yml` opens the dev PR on `main` push
+  (as the last job of `docker-publish.yml`, see above), and the edge PR when a release is **published** (not on tag push — this
   gives the curation step in between a chance to happen first).
 - Promotion to prod lives entirely in `CyberDNS/hassio-addons-repository`
   (`promote-to-prod.yml`), not in this repo.
@@ -83,17 +90,21 @@ tag v0.2.0 pushed ─────► draft GitHub Release (auto-generated notes)
 
 | Workflow | File | Triggered by |
 |---|---|---|
-| Tests | `tests.yml` | every PR and `main` push |
-| Publish Docker image | `docker-publish.yml` | every PR (build-only), `main` push, and tag push |
+| Tests | `tests.yml` | every PR; on `main` push and tag push as the first job of "Publish Docker image" |
+| Publish Docker image | `docker-publish.yml` | every PR (build-only), `main` push and tag push (tests first, then build and push) |
 | Create release | `release.yml` | tag push `v*` (creates a draft) |
-| Sync HA add-on repo | `sync-hassio-addons.yml` | `main` push, and `release: published` |
+| Sync HA add-on repo | `sync-hassio-addons.yml` | `main` push (as the last job of "Publish Docker image", after tests and image), and `release: published` |
+
+All of them can also be run by hand ("Run workflow"). For a `main` commit
+whose runs GitHub lost, run "Publish Docker image" on `main`: it runs the
+tests, the image and the dev sync in order.
 
 ### Required secrets
 
 | Secret | Used by | Purpose |
 |---|---|---|
 | `GITHUB_TOKEN` | all workflows in this repo | default; provided automatically |
-| `HASSIO_ADDONS_PAT` | `sync-hassio-addons.yml` | push a branch and open a PR in `CyberDNS/hassio-addons-repository` |
+| `HASSIO_ADDONS_PAT` | `sync-hassio-addons.yml` (passed on by `docker-publish.yml` for the dev sync) | push a branch and open a PR in `CyberDNS/hassio-addons-repository` |
 
 `HASSIO_ADDONS_PAT` must be a fine-grained PAT (or classic PAT) with:
 - **Contents: Read & Write** on `CyberDNS/hassio-addons-repository`
@@ -107,12 +118,21 @@ this repo's GHCR image) lives in `CyberDNS/hassio-addons-repository`, not here.
 ## Making a release
 
 ### Dev (automatic)
-Every push to `main`:
+Every push to `main` starts one "Publish Docker image" run, which in this
+order, each step only after the one before succeeded:
+- runs the full test suite (the same as on a pull request),
 - publishes a fresh `:dev` Docker image, `:sha-<short-sha>` and
   `:<dev version>`,
 - opens a PR in `CyberDNS/hassio-addons-repository` updating
   `nornwatt-dev/config.yaml` (the dev version), `Dockerfile` (pinned to the
   `:<dev version>` image), `README.md` and `CHANGELOG.md`.
+
+A dev deploy therefore takes about the length of a test run longer than the
+build alone. When the tests fail on `main`, the run is red at its "Tests"
+job, the later jobs are skipped, and nothing is published: no image, no add-on
+pull request. "Re-run failed jobs" on that run reruns the tests; if they pass,
+the image and the add-on pull request follow by themselves, with the same
+version (it comes from the commit, not from the time of the run).
 
 The dev version is the patch after the newest release tag (`v0.2.0` → `0.2.1`),
 then `-dev.` and the commit's time in UTC, e.g. `0.2.1-dev.20261129153012`
@@ -131,8 +151,11 @@ No manual steps needed.
    git tag v0.2.0
    git push origin v0.2.0
    ```
-4. Automation publishes `:edge` and `:v0.2.0` Docker images, and creates a
-   **draft** GitHub Release with auto-generated notes.
+4. Automation runs the tests on the tagged commit and, when they pass,
+   publishes `:edge` and `:v0.2.0` Docker images; it also creates a **draft**
+   GitHub Release with auto-generated notes. When the tests fail, no edge image
+   is published ("Re-run failed jobs" as for dev); do not publish the release
+   until the image exists.
 5. Rewrite the release body in the GitHub Releases UI into user-friendly
    language, including the **"What you need to do"** section (see
    [Compatibility of configuration and data](#compatibility-of-configuration-and-data)),
