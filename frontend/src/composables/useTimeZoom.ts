@@ -8,15 +8,37 @@
 import Plotly from 'plotly.js-basic-dist-min'
 import { ref } from 'vue'
 
-/* eslint-disable @typescript-eslint/no-explicit-any */
 type Range = [number, number]
+
+/** An axis of a drawn chart, as far as the charts read Plotly's internals. */
+export interface PlotAxis {
+  type?: string
+  range: [unknown, unknown]
+  /** A range value → ms, and back. */
+  r2l: (v: unknown) => number
+  l2r: (v: number) => string
+  _offset?: number
+  _id?: string
+}
+
+/** The element Plotly draws into. */
+export type PlotElement = HTMLElement & {
+  _fullLayout?: { xaxis?: PlotAxis, _size: { l: number, w: number } }
+  on?: (event: string, handler: (ev: PlotEvent) => void) => void
+}
+
+/** What Plotly passes to a click handler. */
+export interface PlotEvent {
+  points?: { xaxis?: PlotAxis, yaxis?: PlotAxis }[]
+  event?: MouseEvent
+}
 
 const MIN_SPAN_MS = 30 * 60_000
 
 export function useTimeZoom() {
   /** True while the chart shows less than everything (for the reset button). */
   const zoomed = ref(false)
-  let el: any = null
+  let el: PlotElement | null = null
   let range: Range | null = null // what is shown while zoomed, in ms
   let frame = 0
   const pointers = new Map<number, number>() // pointer id → clientX
@@ -66,8 +88,9 @@ export function useTimeZoom() {
 
   /** Where in the plot area a pointer is, 0 (left) … 1 (right). */
   function fraction(clientX: number): number {
-    const size = el._fullLayout._size
-    const left = el.getBoundingClientRect().left + size.l
+    // Only reached over a drawn chart.
+    const size = el!._fullLayout!._size
+    const left = el!.getBoundingClientRect().left + size.l
     return Math.min(1, Math.max(0, (clientX - left) / size.w))
   }
 
@@ -114,7 +137,7 @@ export function useTimeZoom() {
       const dx = e.clientX - before
       if (!dx) return
       lastTap = 0
-      const shift = -dx / el._fullLayout._size.w * (now[1] - now[0])
+      const shift = -dx / el!._fullLayout!._size.w * (now[1] - now[0])
       apply([now[0] + shift, now[1] + shift])
     }
   }

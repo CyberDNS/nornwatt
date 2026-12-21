@@ -1,20 +1,21 @@
 <script setup lang="ts">
 import { ChevronRight } from '@lucide/vue'
-import type { Ref } from 'vue'
-import type { Status } from '../composables/usePowerFlow'
+import type { LearnedEntry, LearnedItem, LearnedPrice } from '../api'
 import type { AccuracyData } from '../lib/forecastAccuracy'
-import { computed, inject, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
-import { fetchForecastAccuracy, fetchLearned } from '../api.js'
-import ForecastAccuracy from '../components/ForecastAccuracy.vue'
+import { fetchForecastAccuracy, fetchLearned, readableError } from '../api'
+import ForecastAccuracy from '../components/learned/ForecastAccuracy.vue'
 import RangeButtons from '../components/RangeButtons.vue'
-import { labelOf } from '../composables/useStatus.js'
+import { labelOf } from '../stores/status'
 import { deviceLink, learnedDeviceId } from '../lib/deviceLinks'
 import { leadLabel, METRICS, pickLead } from '../lib/forecastAccuracy'
 import { LEARNED_KINDS, learnedHeadline, learnedStatus, learnedTitle } from '../lib/learned'
+import { isDeviceModel } from '../lib/learned/types'
 import { usedClassLabels, usesDayTypes } from '../lib/dayClasses'
 import { PURPOSE_ORDER, PURPOSE_TITLES, purposeOf } from '../lib/purposes'
 import { vehicles } from '../stores/inventory'
+import { injectStatus } from '../composables/useStatus'
 
 // The past, turned into knowledge.  First how well the forecasts the plan
 // works with turned out: prices, solar and the consumption Nornwatt does not
@@ -22,8 +23,7 @@ import { vehicles } from '../stores/inventory'
 // Below, collapsed, every model Nornwatt has learned from what it measured,
 // by what the devices are for: whether planning uses it and how accurate it
 // is; the charts of a model are on its device's page.
-/* eslint-disable @typescript-eslint/no-explicit-any */
-const items = ref<any[]>([])
+const items = ref<LearnedEntry[]>([])
 const loading = ref(true)
 const error = ref('')
 
@@ -31,7 +31,7 @@ onMounted(async () => {
   try {
     items.value = await fetchLearned({ summary: true })
   } catch (e) {
-    error.value = String((e as Error).message ?? e)
+    error.value = readableError(e)
   } finally {
     loading.value = false
   }
@@ -47,7 +47,7 @@ async function loadAccuracy() {
     accuracy.value = await fetchForecastAccuracy(range.value.days)
     accuracyError.value = ''
   } catch (e) {
-    accuracyError.value = String((e as Error).message ?? e)
+    accuracyError.value = readableError(e)
   }
 }
 onMounted(loadAccuracy)
@@ -60,10 +60,10 @@ const lead = computed(() => pickLead(leads.value, wanted.value))
 const leadOptions = computed(() => leads.value.map(l => ({ label: leadLabel(l), lead: l })))
 const activeLead = computed(() => leadOptions.value.find(o => o.lead === lead.value) ?? null)
 
-const status = inject('status') as Ref<Status | null>
+const status = injectStatus()
 /** What the device of a model is for; a model without a known device counts as an appliance. */
-function purpose(item: any): string {
-  if (item.kind === 'habits' || item.device_kind === 'vehicle') return 'mobility'
+function purpose(item: LearnedItem): string {
+  if (item.kind === 'habits' || (item.kind === 'power_curve' && item.device_kind === 'vehicle')) return 'mobility'
   const id = learnedDeviceId(item)
   const device = (status.value?.devices ?? []).find(d => d.device_id === id)
   return device ? purposeOf(device) : 'appliance'
@@ -76,10 +76,11 @@ const ABOUT: Record<string, string> = {
   appliance: 'Daily energy per consumer from the kind of day, spread over the day with a learned hourly shape; for a device that runs and pauses, such as a freezer, its on/off cycle for the next hours. Feeds the consumption forecast.',
 }
 // A price forecast belongs to no device: it has a group and a page of its own.
-const priceItems = computed(() => items.value.filter(i => i.kind === 'price'))
+const priceItems = computed(() => items.value.filter((i): i is LearnedPrice => i.kind === 'price'))
+const deviceItems = computed(() => items.value.filter(isDeviceModel))
 const PRICE_KIND = LEARNED_KINDS.find(k => k.id === 'price')!
 const groups = computed(() => PURPOSE_ORDER
-  .map(p => ({ id: p, title: PURPOSE_TITLES[p], about: ABOUT[p] ?? '', items: items.value.filter(i => i.kind !== 'price' && purpose(i) === p) }))
+  .map(p => ({ id: p, title: PURPOSE_TITLES[p], about: ABOUT[p] ?? '', items: deviceItems.value.filter(i => purpose(i) === p) }))
   .filter(g => g.items.length))
 
 const counts = computed(() => {
@@ -87,12 +88,14 @@ const counts = computed(() => {
   return { ok, total: items.value.length }
 })
 
-function link(item: any): string {
+function link(item: LearnedItem): string {
   const id = learnedDeviceId(item)
   const isCar = vehicles.value.some(v => v.vehicle_id === id)
   return deviceLink({ device_id: id, category: isCar ? 'vehicle' : null }) + '#learned'
 }
-const name = (item: any) => item.label ?? labelOf(learnedDeviceId(item))
+/** The day types of a model that has them (a consumption forecast). */
+const dayTypes = (item: LearnedItem) => ('day_types' in item ? item.day_types : null)
+const name = (item: LearnedItem) => item.label ?? labelOf(learnedDeviceId(item))
 </script>
 
 <template>
@@ -101,10 +104,10 @@ const name = (item: any) => item.label ?? labelOf(learnedDeviceId(item))
       <div v-if="leadOptions.length" class="learn-toolbar-group">
         <span class="learn-toolbar-label">Forecast made</span>
         <RangeButtons :ranges="leadOptions" :active="activeLead" aria-label="Forecast made" data-testid="lead-switch"
-                      @pick="(o: any) => (wanted = o.lead)" />
+                      @pick="(o: { lead: number }) => (wanted = o.lead)" />
       </div>
       <RangeButtons :ranges="RANGES" :active="range" class="learn-toolbar-range" aria-label="Days shown" data-testid="accuracy-range"
-                    @pick="(r: any) => (range = r)" />
+                    @pick="(r: typeof range) => (range = r)" />
     </div>
     <div v-if="accuracyError" class="panel ev-error">Could not load the forecasts: {{ accuracyError }}</div>
     <ForecastAccuracy
@@ -156,8 +159,8 @@ const name = (item: any) => item.label ?? labelOf(learnedDeviceId(item))
           <RouterLink v-for="i in g.items" :key="i.id" :to="link(i)" class="link-row">
             <span class="link-row-main">{{ name(i) }} <span class="link-row-sub">· {{ learnedTitle(i) }}</span></span>
             <span class="link-row-sub hidden sm:inline">{{ learnedHeadline(i) }}</span>
-            <span v-if="usesDayTypes(i)" class="pill pill-day-types" data-testid="day-types-badge"
-                  :title="'Uses day types: ' + usedClassLabels(i.day_types).join(', ')">Day types</span>
+            <span v-if="usesDayTypes({ day_types: dayTypes(i) })" class="pill pill-day-types" data-testid="day-types-badge"
+                  :title="'Uses day types: ' + usedClassLabels(dayTypes(i)).join(', ')">Day types</span>
             <span :class="['pill', learnedStatus(i).cls]">{{ learnedStatus(i).text }}</span>
             <ChevronRight class="link-row-chevron" />
           </RouterLink>

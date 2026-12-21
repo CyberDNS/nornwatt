@@ -42,22 +42,22 @@ Example::
 
 from __future__ import annotations
 
-import logging
 from typing import Any
 
 from ...core.device_model import Capability as Cap
 from ...core.device_model import DeviceCategory as C
 from ...core.device_model import DeviceConfigError
-from ...core.plugin_registry import BuildContext, PluginRegistry
+from ...core.plugin_registry import BuildContext, PluginRegistry, PluginUnavailable
+from .._homeassistant import config_check, require_ha
 from .._homeassistant.bindings import binding_specs, parse_bindings
-
-_log = logging.getLogger(__name__)
 
 
 def register(registry: PluginRegistry) -> None:
     # Deferred: needs the switch device it is controlled_by.
     registry.register_device(
         "homeassistant_thermal", _build,
+        check=config_check(_build),
+        source="homeassistant",
         title="Home Assistant temperature sensor",
         description="A cooler, fridge or heating rod with a temperature sensor in Home "
                     "Assistant, switched through a switch device.",
@@ -79,21 +79,15 @@ def _build(device_id: str, cfg: dict[str, Any], ctx: BuildContext) -> object | N
             f"device {device_id!r} (homeassistant_thermal) needs "
             "'capabilities: {temperature_c: {entity: …}}'"
         )])
-    if ctx.ha_client is None:
-        _log.warning(
-            "Device %r (homeassistant_thermal) requires Home Assistant backend — skipping",
-            device_id,
-        )
-        return None
+    ha = require_ha(ctx, device_id, "homeassistant_thermal")
     switch_id = cfg.get("controlled_by")
     switch = ctx.device_registry.get(switch_id) if ctx.device_registry and switch_id else None
     if switch is None:
-        _log.warning("Device %r (homeassistant_thermal): switch %r was not built — skipping",
-                     device_id, switch_id)
-        return None
+        raise PluginUnavailable(
+            f"Device {device_id!r} (homeassistant_thermal): switch {switch_id!r} was not built")
     return ThermalLoadDevice(
         device_id=device_id,
-        client=ctx.ha_client,
+        client=ha,
         sensor=readings[Cap.TEMPERATURE_C],
         switch=switch,
     )

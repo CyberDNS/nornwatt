@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
-import PriceForecast from '../components/PriceForecast.vue'
+import PriceForecast from '../components/learned/PriceForecast.vue'
 import { LEARNED_KINDS } from '../lib/learned'
 
 // The page of a learned price forecast, opened from the Learning page: a

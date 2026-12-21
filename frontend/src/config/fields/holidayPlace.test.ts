@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createApp, defineComponent, h, nextTick, ref, resolveComponent } from 'vue'
-import { registerFieldComponents } from './index.js'
+import { registerFieldComponents } from './index'
 import { chooseCountry, chooseRegion, countryItems, type HolidayPlaces } from '../../lib/holidayPlace'
 
 // Neutral example data, as GET /api/calendar/holiday-places sends it.
@@ -19,7 +19,7 @@ const preview = vi.fn(async (country: string, region?: string) => ({
   problem: region === 'ZH' ? "'ZH' is not a region of Germany: only its national holidays apply" : null,
   holidays: [{ date: '2026-12-25', name: 'Christmas Day' }, { date: '2027-01-01', name: "New Year's Day" }],
 }))
-vi.mock('../../api.js', () => ({
+vi.mock('../../api', () => ({
   fetchHolidayPlaces: async () => PLACES,
   fetchHolidayPreview: (c: string, r?: string) => preview(c, r),
 }))

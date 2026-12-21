@@ -1,4 +1,4 @@
-"""Tests for the learned thermal model (core/thermal_model.py), its learner
+"""Tests for the learned thermal model (core/learning/thermal_model.py), its learner
 (plugins/learned/thermal.py) and its use in the MILP planner."""
 
 from __future__ import annotations
@@ -12,15 +12,7 @@ from pathlib import Path
 import pytest
 
 from nornwatt.core.device_model import parse_devices
-from nornwatt.core.models import (
-    DeviceState,
-    ForecastPoint,
-    ForecastQuantity,
-    StorageConstraints,
-    ThresholdConstraints,
-)
-from nornwatt.core.optimizer import OptimizationContext
-from nornwatt.core.thermal_model import (
+from nornwatt.core.learning.thermal_model import (
     COOL,
     HEAT,
     StepSeries,
@@ -30,6 +22,14 @@ from nornwatt.core.thermal_model import (
     fit,
     simulate,
 )
+from nornwatt.core.models import (
+    DeviceState,
+    ForecastPoint,
+    ForecastQuantity,
+    StorageConstraints,
+    ThresholdConstraints,
+)
+from nornwatt.core.optimizer import OptimizationContext
 from nornwatt.plugins.learned.thermal import (
     ThermalLearner,
     build_thermal_learners,
@@ -185,7 +185,7 @@ class TestFit:
         assert model.horizon_h == 2.0 and model.horizon_error < 0.07   # in °C
 
     def test_prediction_error_needs_gapless_stretches(self) -> None:
-        from nornwatt.core.thermal_model import prediction_error
+        from nornwatt.core.learning.thermal_model import prediction_error
 
         model = ThermalModel(offset=0.2, gains={})
         step = timedelta(minutes=15)

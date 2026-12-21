@@ -16,42 +16,14 @@ the value of the ``soc_limit`` number; ``release()`` the release mode.
 
 from __future__ import annotations
 
-from typing import Any
-
 from ...core.device_model import Capability, DeviceCategory
-from ...core.models import Behaviour, DeviceCommand, DeviceState, charger_behaviour
-from .._homeassistant.bindings import ReadBinding
+from ...core.models import DeviceCommand, DeviceState, charger_behaviour
+from .._homeassistant.device import HAModeDevice
 from .control import ChargerControl
 
 
-class HAChargerDevice:
-    def __init__(
-        self,
-        device_id: str,
-        client: Any,
-        readings: dict[Capability, ReadBinding],
-        control: ChargerControl | None,
-    ) -> None:
-        self._device_id = device_id
-        self._client = client
-        self._readings = dict(readings)
-        self._control = control
-
-    @property
-    def device_id(self) -> str:
-        return self._device_id
-
-    @property
-    def category(self) -> DeviceCategory:
-        return DeviceCategory.CHARGER
-
-    @property
-    def control(self) -> ChargerControl | None:
-        return self._control
-
-    @property
-    def supported_behaviours(self) -> frozenset[Behaviour] | None:
-        return self._control.supported_behaviours if self._control is not None else None
+class HAChargerDevice(HAModeDevice[ChargerControl]):
+    CATEGORY = DeviceCategory.CHARGER
 
     async def get_state(self) -> DeviceState:
         reading = self._readings.get(Capability.POWER_W)
@@ -60,9 +32,7 @@ class HAChargerDevice:
         # Without a plug sensor (old openwb_homeassistant configs) a car is
         # taken as always connected.
         plugged = (await plug.read(self._client)).value if plug is not None else True
-        extra: dict[str, Any] = {"plugged": plugged is True}
-        if self._control is not None:
-            extra["actuators"] = [a.health.to_dict() for a in self._control.actuators]
+        extra = self._with_actuators({"plugged": plugged is True})
         return DeviceState(
             device_id=self._device_id,
             power_w=power,
@@ -80,7 +50,3 @@ class HAChargerDevice:
     def update_target_soc(self, soc_pct: float | None) -> None:
         if self._control is not None:
             self._control.update_target_soc(soc_pct)
-
-    async def release(self) -> None:
-        if self._control is not None:
-            await self._control.release()

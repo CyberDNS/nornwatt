@@ -46,17 +46,15 @@ Examples::
 
 from __future__ import annotations
 
-import logging
 from typing import Any
 
 from ...core.device_model import Capability as Cap
 from ...core.device_model import DeviceCategory as C
 from ...core.device_model import DeviceConfigError
 from ...core.plugin_registry import BuildContext, PluginRegistry
+from .._homeassistant import config_check, require_ha
 from .._homeassistant.bindings import CHARGE_DISCHARGE, binding_specs, parse_bindings
 from .control import POWER_SETPOINT_BINDING, parse_control
-
-_log = logging.getLogger(__name__)
 
 TYPE = "homeassistant_battery"
 _READINGS = frozenset({Cap.POWER_W, Cap.SOC_PCT, Cap.BATTERY_POWER_W})
@@ -65,6 +63,8 @@ _READINGS = frozenset({Cap.POWER_W, Cap.SOC_PCT, Cap.BATTERY_POWER_W})
 def register(registry: PluginRegistry) -> None:
     registry.register_device(
         TYPE, _build,
+        check=config_check(_build),
+        source="homeassistant",
         title="Battery from Home Assistant",
         description="Any battery whose power and state of charge are in Home Assistant; "
                     "commanded through a power number, mode select or script.",
@@ -90,11 +90,8 @@ def _build(device_id: str, cfg: dict[str, Any], ctx: BuildContext) -> object | N
             f"device {device_id!r} ({TYPE}) needs {' and '.join(missing)} bound, e.g. "
             "'capabilities: {power_w: {entity: …}, soc_pct: {entity: …}}'"
         )])
-    if ctx.ha_client is None:
-        _log.warning("Device %r (%s) requires Home Assistant backend — skipping",
-                     device_id, TYPE)
-        return None
+    ha = require_ha(ctx, device_id, TYPE)
     setpoint = (cfg.get("capabilities") or {}).get("power_setpoint")
-    control = (parse_control(f"device {device_id!r}", ctx.ha_client, setpoint)
+    control = (parse_control(f"device {device_id!r}", ha, setpoint)
                if setpoint else None)
-    return HABatteryDevice(device_id, ctx.ha_client, readings, control)
+    return HABatteryDevice(device_id, ha, readings, control)

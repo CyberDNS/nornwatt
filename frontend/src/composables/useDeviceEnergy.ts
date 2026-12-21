@@ -2,7 +2,7 @@
 // One request for all pages that show it, refreshed every five minutes.
 import type { DeviceEnergy } from '../lib/energy'
 import { onMounted, onUnmounted, ref } from 'vue'
-import { fetchDeviceEnergy } from '../api.js'
+import { fetchDeviceEnergy } from '../api'
 
 const today = ref<Record<string, DeviceEnergy>>({})
 let users = 0

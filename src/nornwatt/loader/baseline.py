@@ -31,8 +31,9 @@ _log = logging.getLogger(__name__)
 DEFAULT_ID = "baseline"
 DEFAULT_LABEL = "Baseline"
 
-#: Options of the learned forecast a baseline may set under ``learning:``.
-LEARNING_OPTIONS = (
+#: The options of the learned forecast (``plugins.learned.LEARNING_OPTIONS``) a
+#: baseline may set under ``learning:``.
+BASELINE_LEARNING_KEYS = (
     "temperature_entity", "weather_entity", "history_days", "refit_interval_h",
     "min_days", "exclude", "exclude_when",
 )
@@ -57,7 +58,7 @@ def _convert(spec: DeviceSpec) -> None:
     entity = fc.get("history_entity")
     if entity and not spec.history:
         spec.history = {"power": {"entity": str(entity)}}
-    learning = {k: fc[k] for k in LEARNING_OPTIONS if fc.get(k) is not None}
+    learning = {k: fc[k] for k in BASELINE_LEARNING_KEYS if fc.get(k) is not None}
     if isinstance(spec.learning, dict):
         learning.update(spec.learning)
     spec.learning = learning or True
@@ -108,7 +109,7 @@ def baseline_forecast_cfg(spec: DeviceSpec) -> dict[str, Any]:
     """The forecast of a baseline device: learned from its own history."""
     out: dict[str, Any] = {"type": "learned", "history_device": spec.id}
     if isinstance(spec.learning, dict):
-        out.update({k: v for k, v in spec.learning.items() if k in LEARNING_OPTIONS})
+        out.update({k: v for k, v in spec.learning.items() if k in BASELINE_LEARNING_KEYS})
     if spec.forecast and spec.forecast.get("type") != "learned":
         out["fallback"] = dict(spec.forecast)
     return out

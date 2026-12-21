@@ -8,9 +8,10 @@ import pytest
 
 from nornwatt.assets.threshold import ThresholdControlContributor
 from nornwatt.core.composition import threshold_constraints
-from nornwatt.core.control import ControlIntent, LiveSituation
+from nornwatt.core.control import LiveSituation
 from nornwatt.core.device_model import DeviceConfigError, parse_devices
 from nornwatt.core.models import (
+    ControlIntent,
     DeviceState,
     ForecastPoint,
     ForecastQuantity,
@@ -333,7 +334,7 @@ class TestThresholdMilp:
         assert runs[:3] == [1, 1, 1]
 
     def test_steps_covering(self) -> None:
-        from nornwatt.plugins.milp_highs.optimizer import _steps_covering
+        from nornwatt.plugins.milp_highs.slots import _steps_covering
         dur = [0.0075, 0.25, 0.25, 0.25]
         assert _steps_covering(dur, 0, 0.5) == 3
         assert _steps_covering(dur, 1, 0.5) == 2

@@ -1,3 +1,4 @@
+import type { LearnedPowerCurve } from './learned/types'
 import { describe, expect, it } from 'vitest'
 import { learnedStatus, learnedHeadline } from './learned'
 import { curveHeadline, curveSubline, curveTraces, curveWhere, type PowerCurveDirection } from './powerCurve'
@@ -32,7 +33,7 @@ describe('power curve card', () => {
     const d = direction([null, null, ...Array(18).fill(10.4)], { tapers: true })
     const traces = curveTraces(d, 'vehicle', C)
     const learned = traces.find(t => t.name === 'Learned')
-    expect(learned.y.slice(0, 3)).toEqual([null, null, 10.4])   // nothing drawn where not learned
+    expect(learned!.y!.slice(0, 3)).toEqual([null, null, 10.4])   // nothing drawn where not learned
     expect(curveHeadline(d, 'vehicle')).toBe('Takes less than its limit')
     expect(curveSubline(d, 'vehicle')).toBe('car limit 11.0 kW · learned 10.4 kW')
     expect(curveWhere(d)).toBe('Learned from 10 % to 100 % SoC.')
@@ -57,7 +58,8 @@ describe('power curve card', () => {
   })
 
   it('the overview line of a car says what it learned', () => {
-    const item = { kind: 'power_curve', device_kind: 'vehicle', status: 'collecting',
+    const item: LearnedPowerCurve = { id: 'car_power', device_id: 'car', kind: 'power_curve', device_kind: 'vehicle',
+      status: 'collecting', in_use: false, min_limited_minutes: 30,
       directions: [direction([null, null, ...Array(18).fill(10.4)])] }
     expect(learnedHeadline(item)).toBe('car limit 11.0 kW · learned 10.4 kW')
     expect(learnedStatus(item).text).toBe('Collecting, nothing learned yet')

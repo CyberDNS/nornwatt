@@ -1,4 +1,4 @@
-"""ConfigManager protocol and structured AppConfig data classes.
+"""Structured ``AppConfig`` data classes.
 
 Phase 1 — YAML config
 ----------------------
@@ -25,32 +25,10 @@ the file without a restart (``server.Application.reload_config``).
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from typing import Any
 
 from .device_model import DeviceSpec
-from .models import ConfigEntry
 from .tariff_resolution import TariffResolution
-
-# ---------------------------------------------------------------------------
-# Protocol
-# ---------------------------------------------------------------------------
-
-
-class ConfigManager(Protocol):
-    """Manages device/plugin configuration entries."""
-
-    async def load_entries(self) -> list[ConfigEntry]:
-        """Return all declared device entries."""
-        ...
-
-    async def save_entry(self, entry: ConfigEntry) -> None:
-        """Persist a new or updated entry."""
-        ...
-
-    async def delete_entry(self, entry_id: str) -> None:
-        """Remove the entry with *entry_id*."""
-        ...
-
 
 # ---------------------------------------------------------------------------
 # Structured config data classes
@@ -125,10 +103,10 @@ class AppConfig:
     ``server/alert_channels.py``)."""
     appearance: dict[str, str] = field(default_factory=dict)
     household: dict[str, Any] = field(default_factory=dict)
-    """The people of the household (``core/day_types.parse_people``)."""
+    """The people of the household (``core/ev/day_types.parse_people``)."""
     calendars: dict[str, Any] = field(default_factory=dict)
     """The Home Assistant calendars read into day types, and the rules
-    (``core/calendar_source.parse_calendars``)."""
+    (``core/ev/calendar_source.parse_calendars``)."""
     habit_excludes: dict[str, list[Any]] = field(default_factory=dict)
     """Car id → the excluded periods of an older version's habits learning,
     still in the file (``config/yaml.pop_habit_excludes``)."""

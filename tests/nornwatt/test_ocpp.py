@@ -18,8 +18,8 @@ from ocpp.v16.enums import Action
 
 from nornwatt.config.yaml import _parse_backends
 from nornwatt.core.config import OcppConfig
+from nornwatt.core.ev.vehicles import MANUAL, ChargingSession, SessionManager
 from nornwatt.core.models import Behaviour, DeviceCommand
-from nornwatt.core.vehicles import MANUAL, ChargingSession, SessionManager
 from nornwatt.loader.config_validation import validate_sections
 from nornwatt.plugins._ocpp import OcppCentralSystem, server
 from nornwatt.plugins.ocpp import _build

@@ -22,6 +22,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from .models import EnergyPlan, PlanFlow
+from .timeutil import local_midnight_utc as local_midnight
 
 FORECAST_ARCHIVE_KEEP_DAYS = 400
 """Days of origin kept (a full year, like the price forecast's scores)."""
@@ -55,11 +56,6 @@ def origin_day(created_at: datetime) -> date:
     """The local day a day-ahead plan made at *created_at* was made for
     (it is made shortly before that day's midnight)."""
     return (created_at.astimezone() + timedelta(hours=12)).date()
-
-
-def local_midnight(day: date) -> datetime:
-    """Start of the local *day*, in UTC (naive = local time keeps DST right)."""
-    return datetime(day.year, day.month, day.day).astimezone(UTC)
 
 
 def lead_of(origin: date, hour: datetime) -> int:

@@ -8,13 +8,13 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from nornwatt.core.battery_efficiency import (
+from nornwatt.core.composition import storage_constraints
+from nornwatt.core.device_model import parse_devices
+from nornwatt.core.learning.battery_efficiency import (
     BalanceWindow,
     find_balance_windows,
     fit_balance,
 )
-from nornwatt.core.composition import storage_constraints
-from nornwatt.core.device_model import parse_devices
 from nornwatt.core.models import (
     DeviceCommand,
     DeviceState,
@@ -23,7 +23,8 @@ from nornwatt.core.models import (
     StorageConstraints,
 )
 from nornwatt.core.optimizer import OptimizationContext
-from nornwatt.core.savings import Ledger, _house_costs
+from nornwatt.core.savings import Ledger
+from nornwatt.core.savings.costs import _house_costs
 from nornwatt.plugins import registry as plugin_registry
 from nornwatt.plugins.learned.efficiency import EfficiencyLearner, _merge_windows
 from nornwatt.plugins.milp_highs import MilpHigsOptimizer
@@ -472,7 +473,7 @@ def _readings(conv, start: datetime, hours: float, power_w, *, eta_c=0.93, eta_d
 
 
 def test_conversion_is_measured_from_both_sides() -> None:
-    from nornwatt.core.battery_conversion import ConversionMeasurement
+    from nornwatt.core.learning.battery_conversion import ConversionMeasurement
 
     conv = ConversionMeasurement(3700.0, 3700.0)
     t = _readings(conv, T0, 3.0, lambda i: 300.0 + (i * 37) % 2700)
@@ -494,7 +495,7 @@ def test_conversion_is_measured_from_both_sides() -> None:
 
 
 def test_conversion_needs_a_range_of_power_and_both_directions() -> None:
-    from nornwatt.core.battery_conversion import ConversionMeasurement
+    from nornwatt.core.learning.battery_conversion import ConversionMeasurement
 
     conv = ConversionMeasurement(3700.0, 3700.0)
     # Always about the same power: slope and intercept cannot be told apart.

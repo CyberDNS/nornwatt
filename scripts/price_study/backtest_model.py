@@ -1,4 +1,4 @@
-"""Walk-forward backtest of the shipped model (``nornwatt.core.price_model``) on the study's cache.
+"""Walk-forward backtest of the shipped model (``nornwatt.core.learning.price_model``) on the study's cache.
 
 Unlike ``study.py`` nothing here sees the future: both regressions are refitted
 every ``--refit-days`` days on the days before, as the add-on does.
@@ -21,8 +21,8 @@ import pandas as pd
 from fetch import DEFAULT_CACHE
 from study import load_entsoe, load_weather, to_days
 
-from nornwatt.core import price_model
-from nornwatt.core.price_model import (
+from nornwatt.core.learning import price_model
+from nornwatt.core.learning.price_model import (
     PowerModel,
     PriceModel,
     day_features,

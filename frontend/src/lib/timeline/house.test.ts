@@ -27,6 +27,9 @@ function house(rows: Partial<Row>[], extra: Partial<TimelineData> = {}): Timelin
 
 const keys = (d: TimelineData) => houseLanes(d).map(l => l.key)
 
+/** The values of a trace that are numbers. */
+const ys = (t: { y?: (number | null | undefined)[] }) => (t.y ?? []).filter((v): v is number => v != null)
+
 describe('house lanes', () => {
   const full = house([{ solar_kw: 2, battery_kw: 1, soc_pct: 50 }, { solar_kw: 1, battery_kw: -1, soc_pct: 48 }])
   const bare = house([{}, {}], { columns: ['household_kw', 'import_kw', 'price'] })
@@ -43,7 +46,7 @@ describe('house lanes', () => {
     expect(traces.filter(t => t.stackgroup).map(t => t.name)).toEqual(['Household'])
     const solar = traces.find(t => t.name === 'Solar')!
     expect(solar.stackgroup).toBeUndefined()
-    expect(Math.max(...solar.y)).toBe(2)
+    expect(Math.max(...ys(solar))).toBe(2)
     // The grid is a layer that is off at first.
     expect(traces.some(t => t.name === 'From the grid')).toBe(false)
   })
@@ -52,8 +55,8 @@ describe('house lanes', () => {
     const traces = stackTraces(full, [housePart.charge(COLORS), housePart.discharge(COLORS, -1)], 'battery')
     const up = traces.find(t => t.name === 'Battery charging')!
     const down = traces.find(t => t.name === 'Battery discharging')!
-    expect(Math.max(...up.y)).toBe(1)
-    expect(Math.min(...down.y)).toBe(-1)
+    expect(Math.max(...ys(up))).toBe(1)
+    expect(Math.min(...ys(down))).toBe(-1)
     // The hover says how much, without the sign.
     expect(down.customdata).toContain(1)
   })

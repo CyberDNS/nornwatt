@@ -17,7 +17,7 @@ Configured on the ``thermal_load`` device (learning is on by default)::
         refit_interval_h: 6
 
 History comes from Home Assistant's state history (full resolution), cut
-into 15-minute windows and fitted with ``core/thermal_model.fit``, which
+into 15-minute windows and fitted with ``core/learning/thermal_model.fit``, which
 also learns each mode's start-up loss from the switch's runs.  Until a fit
 succeeds — and whenever it fails — the configured rates are used, with no
 start-up loss.
@@ -26,16 +26,15 @@ start-up loss.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from ...core.config_schema import THERMAL_LEARNING
 from ...core.device_model import Capability, DeviceSpec
-from ...core.models import ForecastPoint, ThresholdConstraints
-from ...core.thermal_model import (
+from ...core.learning.thermal_model import (
     StepSeries,
     ThermalModel,
     build_windows,
@@ -44,16 +43,20 @@ from ...core.thermal_model import (
     fit,
     simulate,
 )
+from ...core.models import ForecastPoint, ThresholdConstraints
+from ...core.param_spec import spec_value
+from .._homeassistant import GONE_STATES
+from .refit import PeriodicRefit, RefitSchedule
+from .store import ModelStore, path_for
 
 _log = logging.getLogger(__name__)
 
 _ON_STATES = {"on", "true", "1", "heat", "cool", "heating", "cooling"}
-_GAP_STATES = {"unavailable", "unknown", "none", ""}
 
 
 def _bool_series(rows: list[tuple[datetime, str]]) -> StepSeries:
     return StepSeries(
-        (ts, None if s.lower() in _GAP_STATES else (1.0 if s.lower() in _ON_STATES else 0.0))
+        (ts, None if s.lower() in GONE_STATES else (1.0 if s.lower() in _ON_STATES else 0.0))
         for ts, s in rows
     )
 
@@ -67,7 +70,7 @@ def _float_series(rows: list[tuple[datetime, str]]) -> StepSeries:
     return StepSeries((ts, val(s)) for ts, s in rows)
 
 
-class ThermalLearner:
+class ThermalLearner(PeriodicRefit):
     """Keeps the learned thermal model of one threshold device up to date."""
 
     def __init__(
@@ -90,14 +93,12 @@ class ThermalLearner:
         self._ambient_entity = ambient_entity
         self._ambient_weather_entity = ambient_weather_entity
         self._history = timedelta(days=history_days)
-        self._refit_interval = timedelta(hours=refit_interval_h)
-        self._model_path = model_path
+        self._schedule = RefitSchedule(timedelta(hours=refit_interval_h))
+        self._store = ModelStore(model_path, f"thermal:{constraints.device_id}", log=_log)
         self._configured = ThermalModel.from_constraints(constraints)
         self._learned: ThermalModel | None = self._load()
-        self._last_attempt: datetime | None = None
         self._last_error: str | None = None
         self._snapshot: dict[str, Any] | None = None
-        self._task: asyncio.Task | None = None
 
     @property
     def device_id(self) -> str:
@@ -113,23 +114,10 @@ class ThermalLearner:
         """The learned model, or the configured rates until one is fitted."""
         return self._learned or self._configured
 
-    def schedule_refit(self) -> None:
-        """Start a background refit when due — at most one at a time, so
-        planning never waits for Home Assistant's history."""
-        if self._task is None or self._task.done():
-            self._task = asyncio.create_task(self.maybe_refit())
-
-    async def maybe_refit(self, now: datetime | None = None) -> None:
-        """Refit when the last attempt is older than the refit interval."""
-        now = now or datetime.now(timezone.utc)
-        if self._last_attempt is not None and now - self._last_attempt < self._refit_interval:
-            return
-        await self.refit(now)
-
     async def refit(self, now: datetime | None = None) -> ThermalModel | None:
         """Fetch history and fit; keep the previous model when the fit fails."""
         now = now or datetime.now(timezone.utc)
-        self._last_attempt = now
+        self._schedule.attempted(now)
         try:
             windows, runs = await self._windows(now)
         except Exception as exc:  # noqa: BLE001 — HA unreachable etc.
@@ -311,22 +299,11 @@ class ThermalLearner:
     # -- persistence -------------------------------------------------------
 
     def _load(self) -> ThermalModel | None:
-        if self._model_path is None or not self._model_path.exists():
-            return None
-        try:
-            return ThermalModel.from_dict(json.loads(self._model_path.read_text()))
-        except Exception as exc:  # noqa: BLE001
-            _log.warning("%s: could not read %s: %s", self.id, self._model_path, exc)
-            return None
+        return self._store.load(ThermalModel.from_dict)
 
     def _save(self) -> None:
-        if self._model_path is None or self._learned is None:
-            return
-        try:
-            self._model_path.parent.mkdir(parents=True, exist_ok=True)
-            self._model_path.write_text(json.dumps(self._learned.to_dict()))
-        except OSError as exc:
-            _log.warning("%s: could not save %s: %s", self.id, self._model_path, exc)
+        if self._learned is not None:
+            self._store.save(self._learned.to_dict())
 
 
 def build_thermal_learners(
@@ -366,8 +343,8 @@ def build_thermal_learners(
             mode_entities={str(m): str(e) for m, e in modes.items()},
             ambient_entity=learn.get("ambient_entity"),
             ambient_weather_entity=learn.get("ambient_weather_entity"),
-            history_days=float(learn.get("history_days", 10)),
-            refit_interval_h=float(learn.get("refit_interval_h", 6)),
-            model_path=(data_dir / "learned_models" / f"thermal_{device_id}.json") if data_dir else None,
+            history_days=float(spec_value(THERMAL_LEARNING, learn, "history_days")),
+            refit_interval_h=float(spec_value(THERMAL_LEARNING, learn, "refit_interval_h")),
+            model_path=path_for(data_dir, "thermal", device_id),
         )
     return out

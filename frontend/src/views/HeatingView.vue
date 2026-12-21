@@ -1,19 +1,14 @@
 <script setup lang="ts">
-import type { Ref } from 'vue'
-import type { Status } from '../composables/usePowerFlow'
-import { computed, inject, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
-import { fetchControllable } from '../api.js'
-import ComingNextList from '../components/ComingNextList.vue'
-import DeviceNow from '../components/DeviceNow.vue'
-import DeviceSavings from '../components/DeviceSavings.vue'
-import DeviceTimeline from '../components/DeviceTimeline.vue'
-import { useLiveDevices } from '../composables/useLiveDevices'
-import { planVersion } from '../composables/useStatus.js'
+import ComingNextList from '../components/devices/ComingNextList.vue'
+import DeviceNow from '../components/devices/DeviceNow.vue'
+import DeviceSavings from '../components/savings/DeviceSavings.vue'
+import DeviceTimeline from '../components/devices/DeviceTimeline.vue'
+import { useDeviceGroup } from '../composables/useDeviceGroup'
 import { COMING_HOURS, devicesComingNext } from '../lib/comingNext'
-import { deviceLink } from '../lib/deviceLinks'
 import { heatingNow } from '../lib/deviceNow'
-import { controlLevel, purposeOf } from '../lib/purposes'
+import { purposeOf } from '../lib/purposes'
 
 // Heating and cooling at a glance, laid out like the Cars page: each device
 // as one row as on Home, next to them what the plan changes next; below, the
@@ -21,41 +16,14 @@ import { controlLevel, purposeOf } from '../lib/purposes'
 // right time saved.  Whether Nornwatt runs a device or only measures it, it
 // is one row; a plug and the load behind it are one device.  What was learned
 // and the plan of a device are on its own page.
-/* eslint-disable @typescript-eslint/no-explicit-any */
-const status = inject('status') as Ref<Status | null>
-const all = useLiveDevices(status, { primary: true })
-const live = computed(() => all.value.filter(d => purposeOf(d) === 'heating_cooling'))
-
-const controllable = ref<any[]>([])
-const loaded = ref(false)
-let timer: ReturnType<typeof setInterval> | undefined
-async function load() {
-  try {
-    controllable.value = (await fetchControllable())?.devices ?? []
-  } catch { /* keep the last plan */ } finally {
-    loaded.value = true
-  }
-}
-onMounted(() => { load(); timer = setInterval(load, 60_000) })
-onUnmounted(() => clearInterval(timer))
-watch(planVersion, load)
-
-const entry = (id: string) => controllable.value.find((c: any) => c.device_id === id)
-const rows = computed(() => live.value.map(d => ({ row: heatingNow(d, entry(d.device_id)), to: deviceLink(d) })))
-// The bars are drawn against the largest device, as on Home.
-const scale = computed(() => Math.max(1000, ...rows.value.map(r => Math.abs(r.row.powerW))))
-
-const now = ref(new Date())
-watch(controllable, () => { now.value = new Date() })
-const coming = computed(() => devicesComingNext(controllable.value, live.value.map(d => d.device_id), now.value))
-
-const timelineDevices = computed(() => live.value.map(d => ({ device_id: d.device_id, category: d.category, label: d.label })))
-/** The devices Nornwatt plans: only they can have saved something. */
-const run = computed(() => live.value.filter(d => controlLevel(d) !== 'measured'))
-const savedMembers = computed(() => run.value.map(d => ({
-  id: d.device_id, label: d.label ?? d.device_id, to: deviceLink(d) + '#saved', anchor: 'saved-' + d.device_id,
-})))
-const empty = computed(() => loaded.value && status.value != null && !live.value.length)
+const {
+  live, planned: run, rows, scale, coming, timelineDevices, savedMembers, now, planLoaded: loaded, statusLoaded,
+} = useDeviceGroup({
+  filter: d => purposeOf(d) === 'heating_cooling',
+  nowRow: heatingNow,
+  comingNext: (entries, ids, now) => devicesComingNext(entries, ids.all, now),
+})
+const empty = computed(() => loaded.value && statusLoaded.value && !live.value.length)
 </script>
 
 <template>

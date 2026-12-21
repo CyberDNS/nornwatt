@@ -18,15 +18,19 @@ interface Drawing {
   forecast_power_w?: number | null
 }
 
-/** The power a device draws now (W): measured, or for a consumer without a
- *  meter what its forecast expects. */
-export function devicePowerW(d: Drawing): number | null | undefined {
-  return d.is_virtual ? d.forecast_power_w ?? d.power_w : d.power_w
-}
-
 /** The same in words; a forecast is marked ("≈ 380 W"). */
 export function fmtDevicePower(d: Drawing): string {
   return d.is_virtual && d.forecast_power_w != null ? `≈ ${fmtPower(d.forecast_power_w)}` : fmtPower(d.power_w)
+}
+
+/** A share as a percentage: 0.934 → "93.4 %". */
+export function fmtPct(fraction: number | null | undefined, decimals = 1): string {
+  return fraction == null ? DASH : `${(fraction * 100).toFixed(decimals)} %`
+}
+
+/** A power in kW: 4 → "4.0 kW". */
+export function fmtKw(kw: number | null | undefined, decimals = 1): string {
+  return kw == null ? DASH : `${Number(kw).toFixed(decimals)} kW`
 }
 
 /** An amount of energy: "0.84 kWh", "12.4 kWh", "153 kWh". */
@@ -84,7 +88,39 @@ export function fmtDateTime(at: Date | string | number): string {
   return `${fmtDate(at)} ${fmtTime(at)}`
 }
 
+/** "28.11.2026". */
+export function fmtDateYear(at: Date | string | number): string {
+  const d = new Date(at)
+  return `${fmtDate(d)}${d.getFullYear()}`
+}
+
+/** A full timestamp: "28.11.2026 18:14". */
+export function fmtStamp(at: Date | string | number): string {
+  return `${fmtDateYear(at)} ${fmtTime(at)}`
+}
+
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+const WEEKDAYS_LONG = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
+
+/** The weekday: "Sat"; *long*: "Saturday". */
+export function fmtWeekday(at: Date | string | number, long = false): string {
+  return (long ? WEEKDAYS_LONG : WEEKDAYS)[new Date(at).getDay()]
+}
+
+/** A day: "Sat 05.12."; *long*: "Saturday 05.12.". */
+export function fmtDayDate(at: Date | string | number, long = false): string {
+  return `${fmtWeekday(at, long)} ${fmtDate(at)}`
+}
+
+/** A day of the month for a narrow column: "Sat 05.". */
+export function fmtWeekdayDay(at: Date | string | number): string {
+  return `${fmtWeekday(at)} ${pad(new Date(at).getDate())}.`
+}
+
+/** A day with its year: "Sat 05.12.2026". */
+export function fmtDayDateYear(at: Date | string | number): string {
+  return `${fmtWeekday(at)} ${fmtDateYear(at)}`
+}
 
 /** A time with its day when that is not today: "18:14", "tomorrow 18:14", "Mon 18:14". */
 export function fmtWhen(at: Date | string | number, now: Date = new Date()): string {

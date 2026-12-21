@@ -32,7 +32,8 @@ from typing import Any
 from ...core.device_model import Capability as Cap
 from ...core.device_model import DeviceCategory, ParamSpec
 from ...core.device_model import DeviceCategory as C
-from ...core.plugin_registry import BuildContext, PluginRegistry
+from ...core.param_spec import spec_value
+from ...core.plugin_registry import BuildContext, PluginRegistry, PluginUnavailable
 
 _log = logging.getLogger(__name__)
 
@@ -51,18 +52,22 @@ _ACCOUNT = {
 }
 
 
+SETTINGS = {**_ACCOUNT, "resolution": ParamSpec(
+    str, choices=_RESOLUTIONS, default="QUARTER_HOURLY", label="Price resolution",
+    choice_labels={"QUARTER_HOURLY": "Quarter-hourly", "HOURLY": "Hourly"},
+    description="Whether the prices are fetched per quarter hour or per hour")}
+
+
 def register(registry: PluginRegistry) -> None:
     registry.register_tariff(
         "tibber", _build_tariff,
         title="Tibber",
         description="Tibber spot prices from the Tibber API.",
-        settings={**_ACCOUNT, "resolution": ParamSpec(
-            str, choices=_RESOLUTIONS, default="QUARTER_HOURLY", label="Price resolution",
-            choice_labels={"QUARTER_HOURLY": "Quarter-hourly", "HOURLY": "Hourly"},
-            description="Whether the prices are fetched per quarter hour or per hour")},
+        settings=SETTINGS,
     )
     registry.register_device(
         "tibber_cloud", _build_device,
+        source="native",
         title="Tibber Pulse (cloud)",
         description="Live meter power from the Tibber cloud (Pulse or Watty).",
         categories={C.METER},
@@ -71,11 +76,10 @@ def register(registry: PluginRegistry) -> None:
     )
 
 
-def _token(kind: str, item_id: str, cfg: dict[str, Any]) -> str | None:
+def _token(kind: str, item_id: str, cfg: dict[str, Any]) -> str:
     token = str(cfg.get("token") or "").strip()
     if not token:
-        _log.warning("%s %r (tibber): 'token' is required — skipping", kind, item_id)
-        return None
+        raise PluginUnavailable(f"{kind} {item_id!r} (tibber): 'token' is required")
     return token
 
 
@@ -88,9 +92,7 @@ def _build_tariff(tariff_id: str, cfg: dict[str, Any], ctx: BuildContext) -> obj
     from .tariff import TibberTariff
 
     token = _token("Tariff", tariff_id, cfg)
-    if token is None:
-        return None
-    resolution = str(cfg.get("resolution", "QUARTER_HOURLY")).upper()
+    resolution = str(spec_value(SETTINGS, cfg, "resolution")).upper()
     if resolution not in _RESOLUTIONS:
         _log.warning(
             "Tariff %r (tibber): unknown resolution %r — using QUARTER_HOURLY", tariff_id, resolution
@@ -108,8 +110,6 @@ def _build_device(device_id: str, cfg: dict[str, Any], ctx: BuildContext) -> obj
     from .device import TibberDevice
 
     token = _token("Device", device_id, cfg)
-    if token is None:
-        return None
     return TibberDevice(
         device_id=device_id,
         category=DeviceCategory(cfg["category"]),

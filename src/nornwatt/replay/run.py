@@ -17,7 +17,7 @@ Two modes:
     are driven by the control loop's rules (``StorageControlContributor``)
     and kept within their limits and efficiencies; the grid takes what the
     house needs besides.  Both runs, the real one and the simulated one, are
-    then scored by the savings accounting (``core/savings_rebuild``) against
+    then scored by the savings accounting (``core/savings/rebuild``) against
     the same uncontrolled house.
 
 What is not simulated: cars and threshold devices (aquarium cooler, …) do
@@ -39,6 +39,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from ..core.config_schema import setting
 from ..core.control import LiveSituation, StorageControlContributor
 from ..core.models import (
     ControlIntent,
@@ -50,7 +51,7 @@ from ..core.models import (
 )
 from ..core.optimizer import OptimizationContext
 from ..core.savings import SavingsTracker
-from ..core.savings_rebuild import HistoryBucket, rebuild_slots
+from ..core.savings.rebuild import HistoryBucket, rebuild_slots
 from ..core.tariff import feed_in_schedule
 from ..plugins.milp_highs import MilpHigsOptimizer
 from .inputs import load_inputs
@@ -96,11 +97,11 @@ class Overrides:
 
     def optimizer(self, site: Mapping[str, Any]) -> MilpHigsOptimizer:
         return MilpHigsOptimizer(
-            step_minutes=self.step_minutes or int(site.get("step_minutes") or 60),
+            step_minutes=self.step_minutes or int(setting("optimizer", site, "step_minutes")),
             precision=self.precision if self.precision is not None else float(
-                site.get("precision", 0.5)),
+                setting("optimizer", site, "precision")),
             outlook_step_minutes=self.outlook_step_minutes or int(
-                site.get("outlook_step_minutes") or 60),
+                setting("optimizer", site, "outlook_step_minutes")),
             estimated_price_caution=self.estimated_price_caution
             if self.estimated_price_caution is not None
             else float(site.get("estimated_price_caution") or 0.0),
@@ -189,7 +190,7 @@ def solver_gap(optimizer: MilpHigsOptimizer) -> tuple[float, float]:
     """The relative MIP gap and the absolute one (€) the optimizer accepts
     (``_get_solver``)."""
     solver = optimizer._get_solver()
-    rel = 10.0 ** -(2.0 + 7.0 * optimizer._precision)
+    rel = 10.0 ** -(2.0 + 7.0 * optimizer.precision)
     return rel, float(getattr(solver, "gapAbs", None) or 0.0)
 
 

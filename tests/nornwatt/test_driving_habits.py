@@ -1,4 +1,4 @@
-"""Driving habits of a car: the model (core/driving_habits), the learner
+"""Driving habits of a car: the model (core/ev/driving_habits), the learner
 (plugins/learned/habits) and what the plan and the control loop make of it."""
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from nornwatt.assets.ev import EvChargingAsset, build_goal_from_parts
-from nornwatt.core.driving_habits import (
+from nornwatt.core.ev.driving_habits import (
     DayRecord,
     HabitsFit,
     daily_use,
@@ -28,7 +28,8 @@ from nornwatt.core.models import (
     StorageConstraints,
 )
 from nornwatt.core.optimizer import OptimizationContext
-from nornwatt.plugins.learned.habits import HabitsLearner, parse_exclude
+from nornwatt.plugins.learned.exclude import parse_exclude
+from nornwatt.plugins.learned.habits import HabitsLearner
 from nornwatt.plugins.milp_highs import MilpHigsOptimizer
 
 TZ = ZoneInfo("Europe/Berlin")
@@ -234,7 +235,7 @@ def test_a_day_it_was_not_seen_leaving_but_used_energy_counts_as_driven() -> Non
 
 
 def test_the_model_survives_a_round_trip_through_json() -> None:
-    from nornwatt.core.driving_habits import DrivingHabits
+    from nornwatt.core.ev.driving_habits import DrivingHabits
     habits = fit_habits(_records({i: 10.0 for i in range(14)}), TZ, NOW)
     assert habits is not None
     assert DrivingHabits.from_dict(habits.to_dict()) == habits
@@ -415,7 +416,8 @@ async def test_the_learner_fits_from_home_assistant_and_keeps_its_days(tmp_path)
 
 
 def test_exclude_periods_are_read_in_local_time() -> None:
-    out = parse_exclude([{"from": "2026-08-01 00:00", "to": "2026-08-15 00:00"}, {"from": "x"}], TZ)
+    out = parse_exclude([{"from": "2026-08-01 00:00", "to": "2026-08-15 00:00"}, {"from": "x"}], TZ,
+                        strict=False)
     assert out == [(datetime(2026, 8, 1, tzinfo=TZ), datetime(2026, 8, 15, tzinfo=TZ))]
 
 
@@ -439,7 +441,7 @@ def _plug_records(n_days: int = 28) -> dict[date, DayRecord]:
 
 
 def test_a_fuller_car_is_plugged_in_less_often() -> None:
-    from nornwatt.core.driving_habits import plug_in_probability
+    from nornwatt.core.ev.driving_habits import plug_in_probability
     habits = fit_habits(_plug_records(), TZ, NOW)
     assert habits is not None and habits.plug_slope < 0 and habits.plug_evenings == 28
     low, high = plug_in_probability(habits, 2, 35.0), plug_in_probability(habits, 2, 80.0)
@@ -455,7 +457,7 @@ def test_few_evenings_learn_no_slope() -> None:
 
 
 def test_expected_arrival_takes_off_what_the_day_still_uses() -> None:
-    from nornwatt.core.driving_habits import expected_arrival, next_departure
+    from nornwatt.core.ev.driving_habits import expected_arrival, next_departure
     habits = fit_habits(_plug_records(), TZ, NOW)
     assert habits is not None
     wednesday_noon = datetime(2026, 12, 2, 12, 0, tzinfo=TZ).astimezone(UTC)
@@ -503,7 +505,7 @@ def _fake_app(habits, *, threshold: float = 0.7, weekly=None, status=None):
     sessions = SimpleNamespace(status=lambda vid: status or {"charger_id": "cp", "state": "default"})
     app = SimpleNamespace(
         _habits_learners={"ev1": learner}, _ev_left_soc={},
-        _optimizer=SimpleNamespace(_step_min=15), _ev_feasibility_margin=1.2,
+        _optimizer=SimpleNamespace(step_minutes=15), _ev_feasibility_margin=1.2,
         _fleet=SimpleNamespace(sessions=sessions, chargers={"cp": charger}, vehicles={"ev1": vehicle},
                                with_power_curve=lambda asset: asset),
         _ev_weekly_plans={"ev1": weekly or {}}, _ev_day_overrides={},
@@ -558,14 +560,14 @@ WEDNESDAY_NOON = datetime(2026, 12, 2, 12, 0, tzinfo=TZ).astimezone(UTC)
 
 
 def _walk(soc: float, threshold: float = 0.7, *, now: datetime = WEDNESDAY_NOON, days: int = 3, **kw):
-    from nornwatt.core.driving_habits import likely_arrival
+    from nornwatt.core.ev.driving_habits import likely_arrival
     habits = fit_habits(_plug_records(), TZ, NOW)
     return likely_arrival(habits, now, TZ, soc, 80.0, until=now + timedelta(days=days),
                           threshold=threshold, **kw)
 
 
 def test_an_evening_at_the_threshold_is_likely_just_above_it_is_skipped() -> None:
-    from nornwatt.core.driving_habits import plug_in_probability
+    from nornwatt.core.ev.driving_habits import plug_in_probability
     p = plug_in_probability(fit_habits(_plug_records(), TZ, NOW), 3, 50.0)  # 65 % − 15 % tonight
     for threshold in (p - 0.001, p):
         walk = _walk(65.0, threshold)

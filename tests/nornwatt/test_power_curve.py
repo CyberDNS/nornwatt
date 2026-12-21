@@ -15,8 +15,7 @@ from nornwatt.assets.ev import (
     build_goal_from_parts,
     learned_charge_curve,
 )
-from nornwatt.core.models import StorageConstraints
-from nornwatt.core.power_curve import (
+from nornwatt.core.learning.power_curve import (
     CHARGE,
     DISCHARGE,
     MIN_LIMITED_MINUTES,
@@ -25,6 +24,7 @@ from nornwatt.core.power_curve import (
     PowerCurveMeasurement,
     bin_of,
 )
+from nornwatt.core.models import StorageConstraints
 from nornwatt.plugins.learned.power_curve import PowerCurveLearner
 from nornwatt.plugins.milp_highs import MilpHigsOptimizer
 
@@ -495,7 +495,7 @@ class TestCarFullRequest:
     def test_the_rule_against_the_history_of_a_real_charge(self) -> None:
         """10.3-10.5 kW at a 16 A request (230 V, 3 phases = 11.04 kW) is
         limited everywhere."""
-        from nornwatt.core.power_curve import is_limited
+        from nornwatt.core.learning.power_curve import is_limited
         for kw in (10.3, 10.4, 10.5, 10.65):
             assert is_limited(11040.0, kw * 1000.0, full=True)
             assert is_limited(11000.0, kw * 1000.0, full=True)

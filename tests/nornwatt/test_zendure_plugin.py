@@ -12,7 +12,7 @@ import pytest
 from nornwatt.core.config import BackendsConfig, MqttConfig
 from nornwatt.core.device_model import DeviceCategory
 from nornwatt.core.models import DeviceCommand
-from nornwatt.core.plugin_registry import BuildContext, SharedPool
+from nornwatt.core.plugin_registry import BuildContext, PluginUnavailable, SharedPool
 from nornwatt.plugins import zendure as zendure_plugin
 from nornwatt.plugins.zendure import cloud
 from nornwatt.plugins.zendure.bridge import BrokerParams, ZendureBridge
@@ -289,8 +289,10 @@ def test_build_takes_the_wear_settings() -> None:
 
 def test_build_requires_keys() -> None:
     ctx = BuildContext(backends=BackendsConfig())
-    assert zendure_plugin._build("z", {"cloud_key": _key()}, ctx) is None
-    assert zendure_plugin._build("z", {"product_key": PK, "device_key": DK}, ctx) is None
+    with pytest.raises(PluginUnavailable, match="'product_key' and 'device_key' required"):
+        zendure_plugin._build("z", {"cloud_key": _key()}, ctx)
+    with pytest.raises(PluginUnavailable, match="'cloud_key' required"):
+        zendure_plugin._build("z", {"product_key": PK, "device_key": DK}, ctx)
 
 
 def test_build_local_mode() -> None:
@@ -299,8 +301,9 @@ def test_build_local_mode() -> None:
                                       "device_key": DK}, ctx)
     assert isinstance(dev, ZendureDevice)
     no_mqtt = BuildContext(backends=BackendsConfig())
-    assert zendure_plugin._build("z", {"connection": "local", "product_key": PK,
-                                       "device_key": DK}, no_mqtt) is None
+    with pytest.raises(PluginUnavailable, match="local mode requires backends.mqtt"):
+        zendure_plugin._build("z", {"connection": "local", "product_key": PK,
+                                    "device_key": DK}, no_mqtt)
 
 
 async def test_calibration_charge_is_reported_as_forced(fake: FakeBridge) -> None:

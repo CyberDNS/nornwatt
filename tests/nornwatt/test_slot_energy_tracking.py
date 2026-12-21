@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from nornwatt.core.control import ControlLoop, LiveSituation, StorageControlContributor
-from nornwatt.core.ledger import BatteryCostLedger
+from nornwatt.core.control.ledger import BatteryCostLedger
 from nornwatt.core.models import (
     ControlIntent,
     DeviceState,

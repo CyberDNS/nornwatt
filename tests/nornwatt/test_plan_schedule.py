@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-import nornwatt.server as server_mod
+import nornwatt.server.app.planning as server_mod
 from nornwatt.core.plan_schedule import aligned_plan_period, next_plan_run
 from nornwatt.server import Application
 
@@ -179,7 +179,7 @@ async def _drive_loop(
     app = Application()
     app._plan_interval_s = 900.0
     app._plan_lead_s = 30.0
-    app._optimizer = SimpleNamespace(_step_min=15)
+    app._optimizer = SimpleNamespace(step_minutes=15)
     app._first_poll_done = asyncio.Event()
     app._first_poll_done.set()
 
@@ -261,7 +261,7 @@ async def test_event_replan_does_not_shift_schedule(monkeypatch: pytest.MonkeyPa
     app = Application()
     app._plan_interval_s = 900.0
     app._plan_lead_s = 30.0
-    app._optimizer = SimpleNamespace(_step_min=15)
+    app._optimizer = SimpleNamespace(step_minutes=15)
     app._first_poll_done = asyncio.Event()
     app._first_poll_done.set()
 

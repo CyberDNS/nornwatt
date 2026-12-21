@@ -102,19 +102,19 @@ class SelfTestRunner:
         if app._config_problems or not app._first_poll_done.is_set():
             raise SelfTestRefused("Nornwatt is not ready yet: try again in a minute.")
         now = datetime.now(UTC)
-        problem = app._failsafe.plan_problem(app._control_loop._active_plan, now)
+        problem = app._failsafe.plan_problem(app._control_loop.active_plan, now)
         if problem is not None or app._failsafe.released:
             raise SelfTestRefused(
                 f"Nornwatt has no current plan ({problem or app._failsafe.reason}); "
                 "the self-test needs one.")
         device = app._registry.get(device_id)
         contributor = next(
-            (c for c in app._control_loop._contributors if c.device_id == device_id), None)
+            (c for c in app._control_loop.contributors if c.device_id == device_id), None)
         if device is None or contributor is None:
             raise SelfTestRefused("The device is not running.")
         deviation_w = app._alerts._checks.settings.deviation_w
         if kind == "battery":
-            sc = contributor._constraints  # type: ignore[attr-defined]
+            sc = contributor.constraints  # type: ignore[attr-defined]
             test = SelfTest(device_id, kind, battery_steps(sc.max_charge_kw, sc.max_discharge_kw),
                             started_at=now, deviation_w=deviation_w,
                             min_soc_pct=sc.min_soc_pct, max_soc_pct=sc.max_soc_pct)
@@ -126,7 +126,7 @@ class SelfTestRunner:
             if not switch_ok:
                 raise SelfTestRefused(
                     "Tick that the device may be switched on and off for the test.")
-            tc = contributor._constraints  # type: ignore[attr-defined]
+            tc = contributor.constraints  # type: ignore[attr-defined]
             test = SelfTest(device_id, kind, thermal_steps(tc.rated_power_kw),
                             started_at=now, deviation_w=deviation_w)
         self.test = test
@@ -238,7 +238,7 @@ class SelfTestRunner:
             if isinstance(plugged, bool):
                 ctx.plugged = plugged
             else:
-                contributor = next((c for c in app._control_loop._contributors
+                contributor = next((c for c in app._control_loop.contributors
                                     if c.device_id == test.device_id), None)
                 ctx.plugged = bool(getattr(contributor, "car_present", False))
         return ctx

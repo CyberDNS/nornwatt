@@ -5,7 +5,7 @@ Reads the hourly history of devices as Nornwatt's API returns it
 the training days of learned forecasts (``/api/learned?device_id=…``, saved
 to files: the daily energy and temperature of the whole history the model
 learns from, without the hours, so the shape is flat),
-labels each day with the household's day class (``core/day_types``) and
+labels each day with the household's day class (``core/ev/day_types``) and
 walks forward day by day: the model is refitted weekly on everything before
 the day, once without and once with day classes, and predicts the day's
 energy one day ahead (with the carry-forward of the day before).
@@ -34,8 +34,7 @@ import statistics
 from datetime import date, datetime
 from pathlib import Path
 
-from nornwatt.core import learned_model
-from nornwatt.core.day_types import (
+from nornwatt.core.ev.day_types import (
     AWAY,
     DAY_TYPES,
     HOUSEHOLD,
@@ -44,7 +43,8 @@ from nornwatt.core.day_types import (
     Person,
     person_owner,
 )
-from nornwatt.core.learned_model import (
+from nornwatt.core.learning import learned_model
+from nornwatt.core.learning.learned_model import (
     REGULAR,
     DaySample,
     LearnedModel,

@@ -40,6 +40,7 @@ from ..core.models import (
     intent_display_mode,
 )
 from ..core.reason_time import moments, render_reason
+from ..core.timeutil import local_midnight_utc as _local_midnight
 
 VIEWS = ("short", "mid", "long")
 SHORT_BACK = timedelta(hours=12)
@@ -104,11 +105,6 @@ def plan_steps(
 def _floor(ts: datetime, step: timedelta) -> datetime:
     epoch = datetime(2000, 1, 1, tzinfo=UTC)
     return epoch + step * ((ts - epoch) // step)
-
-
-def _local_midnight(day: date) -> datetime:
-    """The start of local *day* in UTC (the server's time zone)."""
-    return datetime(day.year, day.month, day.day).astimezone().astimezone(UTC)
 
 
 def _iso(ts: datetime) -> str:

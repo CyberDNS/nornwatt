@@ -27,12 +27,15 @@ from typing import Any
 from ...core.device_model import Capability, DeviceCategory
 from ...core.models import DeviceCommand, DeviceState
 from .._homeassistant.bindings import ReadBinding
+from .._homeassistant.device import HAControlledDevice
 from .control import ThermostatControl
 
 _log = logging.getLogger(__name__)
 
 
-class HAThermostatDevice:
+class HAThermostatDevice(HAControlledDevice[ThermostatControl]):
+    CATEGORY = DeviceCategory.THERMAL_LOAD
+
     def __init__(
         self,
         device_id: str,
@@ -41,27 +44,12 @@ class HAThermostatDevice:
         control: ThermostatControl | None,
         rated_power_w: float,
     ) -> None:
-        self._device_id = device_id
-        self._client = client
-        self._readings = dict(readings)
-        self._control = control
+        super().__init__(device_id, client, readings, control)
         self._rated_w = rated_power_w
         self._commanded_run: bool | None = None
         self._last_command_at: float | None = None
         self._restored = False
         self._clock = time.monotonic
-
-    @property
-    def device_id(self) -> str:
-        return self._device_id
-
-    @property
-    def category(self) -> DeviceCategory:
-        return DeviceCategory.THERMAL_LOAD
-
-    @property
-    def control(self) -> ThermostatControl | None:
-        return self._control
 
     async def _hvac_action(self) -> str | None:
         if self._control is None:
@@ -89,10 +77,8 @@ class HAThermostatDevice:
         extra: dict[str, Any] = {"measured_value": measured, "running": running}
         if action is not None:
             extra["hvac_action"] = action
-        if self._control is not None:
-            extra["actuators"] = [a.health.to_dict() for a in self._control.actuators]
         return DeviceState(device_id=self._device_id, power_w=power,
-                           available=measured is not None, extra=extra)
+                           available=measured is not None, extra=self._with_actuators(extra))
 
     async def send_command(self, command: DeviceCommand) -> None:
         """``set_power_w`` > 0 runs, 0 stops.  Raises when the write fails."""

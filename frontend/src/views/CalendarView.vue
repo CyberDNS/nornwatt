@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { CalendarDay, CalendarOwner, CalendarResponse } from '../api'
 // The day types of every person, the household and every car
 // (core/day_types): what kind of day each date is and where that came from.
 // Pick a date (and a second one for a range) and set or remove a type; past
@@ -7,14 +8,15 @@
 import { ChevronLeft, ChevronRight } from '@lucide/vue'
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
-import { fetchCalendar, setDayCar, setDayType } from '../api.js'
+import { fetchCalendar, readableError, setDayCar, setDayType } from '../api'
 import { DAY_TYPE_SOURCES, addDays, isoDate, mondayOf, rangeOf } from '../lib/calendar'
+import { fmtDayDateYear, fmtTime, fmtWeekdayDay } from '../lib/format'
+import { localDay } from '../lib/plotTime'
 
-/* eslint-disable @typescript-eslint/no-explicit-any */
 const WEEKS = 5
 const today = ref(isoDate(new Date()))
 const anchor = ref(addDays(mondayOf(today.value), -14))     // grid: the first Monday shown
-const data = ref<any | null>(null)
+const data = ref<CalendarResponse | null>(null)
 const error = ref('')
 const busy = ref(false)
 
@@ -35,18 +37,18 @@ async function load() {
       if (cell && owner && gridWrap.value) gridWrap.value.scrollLeft = cell.offsetLeft - owner.offsetWidth - 4
     }
   } catch (e) {
-    error.value = String((e as Error).message ?? e)
+    error.value = readableError(e)
   }
 }
 onMounted(load)
 watch(span, load)
 
-const owners = computed<any[]>(() => data.value?.owners ?? [])
-const dayTypes = computed<any[]>(() => data.value?.day_types ?? [])
+const owners = computed(() => data.value?.owners ?? [])
+const dayTypes = computed(() => data.value?.day_types ?? [])
 const dates = computed<string[]>(() => rangeOf(span.value.start, span.value.end))
 const byOwner = computed(() => {
-  const out: Record<string, Record<string, any>> = {}
-  for (const o of owners.value) out[o.owner] = Object.fromEntries(o.days.map((d: any) => [d.date, d]))
+  const out: Record<string, Record<string, CalendarDay>> = {}
+  for (const o of owners.value) out[o.owner] = Object.fromEntries(o.days.map(d => [d.date, d]))
   return out
 })
 
@@ -71,9 +73,9 @@ const selHasManual = computed(() => selDays.value.some(d => byOwner.value[sel.va
 const selDay = computed(() => sel.value && sel.value.start === sel.value.end
   ? byOwner.value[sel.value.owner]?.[sel.value.start] ?? null : null)
 const calName = (e: string) => data.value?.calendars?.[e] ?? e
-const cars = computed<any[]>(() => data.value?.cars ?? [])
+const cars = computed(() => data.value?.cars ?? [])
 const carName = (id: string | null) => cars.value.find(c => c.id === id)?.label ?? id ?? ''
-const fmtTime = (iso: string | null) => iso ? new Date(iso).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }) : ''
+const timeOf = (iso: string | null) => (iso ? fmtTime(iso) : '')
 async function pickCar(car: string) {
   if (!sel.value) return
   busy.value = true
@@ -81,7 +83,7 @@ async function pickCar(car: string) {
     await setDayCar(sel.value.owner, sel.value.start, car || null)
     await load()
   } catch (e) {
-    error.value = String((e as Error).message ?? e)
+    error.value = readableError(e)
   } finally {
     busy.value = false
   }
@@ -94,7 +96,7 @@ async function apply(type: string | null) {
     await setDayType(sel.value.owner, sel.value.start, sel.value.end, type)
     await load()
   } catch (e) {
-    error.value = String((e as Error).message ?? e)
+    error.value = readableError(e)
   } finally {
     busy.value = false
   }
@@ -109,15 +111,15 @@ function toToday() {
   anchor.value = addDays(mondayOf(today.value), -14)
 }
 
-const fmtDay = (d: string) => new Date(d + 'T00:00:00').toLocaleDateString(undefined, { weekday: 'short', day: 'numeric' })
-const fmtLong = (d: string) => new Date(d + 'T00:00:00').toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })
+const fmtDay = (d: string) => fmtWeekdayDay(localDay(d))
+const fmtLong = (d: string) => fmtDayDateYear(localDay(d))
 const short = (label: string | null) => label ?? ''
-function cellTitle(o: any, d: any) {
+function cellTitle(o: CalendarOwner, d: CalendarDay) {
   if (!d) return ''
   const parts = [fmtLong(d.date)]
   if (d.label) {
     const where = d.calendar ? `${calName(d.calendar.calendar)}: ${d.calendar.title}` : d.detail
-    parts.push(`${d.label} (${DAY_TYPE_SOURCES[d.source] ?? d.source}${where ? ': ' + where : ''})`)
+    parts.push(`${d.label} (${DAY_TYPE_SOURCES[d.source ?? ''] ?? d.source}${where ? ': ' + where : ''})`)
   }
   if (d.car) parts.push(`Car: ${carName(d.car)}`)
   if (d.holiday && d.source !== 'holiday') parts.push(`Public holiday: ${d.holiday} (not a working day of ${o.label})`)
@@ -194,7 +196,7 @@ function cellTitle(o: any, d: any) {
           <span class="cal-source-k">From</span>
           <template v-if="selDay.calendar">
             {{ calName(selDay.calendar.calendar) }}: <b>{{ selDay.calendar.title }}</b>
-            <template v-if="selDay.calendar.start"> at {{ fmtTime(selDay.calendar.start) }}</template>
+            <template v-if="selDay.calendar.start"> at {{ timeOf(selDay.calendar.start) }}</template>
             <span class="cal-source-rule">(rule {{ selDay.calendar.rule + 1 }})</span>
           </template>
           <template v-else-if="selDay.source">{{ DAY_TYPE_SOURCES[selDay.source] ?? selDay.source }}<template v-if="selDay.detail">: {{ selDay.detail }}</template></template>

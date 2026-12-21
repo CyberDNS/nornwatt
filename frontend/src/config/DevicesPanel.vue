@@ -1,62 +1,58 @@
-<script>
-import { defineComponent, computed, ref, watch } from 'vue'
+<script setup lang="ts">
+import type { ConfigDevice } from '../api'
+import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import DeviceForm from './DeviceForm.vue'
-import { useConfig } from './useConfig.js'
+import { useConfig } from './useConfig'
 
 // The devices of config.yaml grouped by category; a row opens the device's form.
-export default defineComponent({
-  name: 'DevicesPanel',
-  components: { DeviceForm },
-  emits: ['notice'],
-  setup(_, { emit }) {
-    const cfg = useConfig()
-    const editing = ref(null)   // { device, category } while a form is open
+const emit = defineEmits<{ notice: [message: string | null] }>()
 
-    const all = computed(() => [...cfg.file.value.devices, ...cfg.file.value.imported])
-    const name = (id) => all.value.find(d => d.id === id)?.label || id
-    const groups = computed(() => cfg.schema.value.categories
-      .map(c => ({ ...c, devices: all.value.filter(d => d.category === c.category) }))
-      .filter(g => g.devices.length))
+const cfg = useConfig()
+/** The device (null: a new one, of *category*) while a form is open. */
+const editing = ref<{ device: ConfigDevice | null, category: string | null } | null>(null)
 
-    // What a row says about the device's connections.
-    function links(d) {
-      const out = []
-      if (d.category === 'meter' && !d.metered_by) out.push('grid connection')
-      if (d.metered_by) out.push(`behind ${name(d.metered_by)}`)
-      if (d.controlled_by) out.push(`controlled by ${name(d.controlled_by)}`)
-      if (d.included_in) out.push(`included in ${name(d.included_in)}`)
-      if (d.params?.default_vehicle) out.push(`default vehicle ${name(d.params.default_vehicle)}`)
-      const controls = cfg.file.value.devices.find(o => o.controlled_by === d.id)
-      if (controls) out.push(`controls ${name(controls.id)}`)
-      if (d.default) out.push('default meter')
-      if (d.import_tariff) out.push(`${d.category === 'meter' ? 'purchase' : 'own purchase'} tariff ${d.import_tariff}`)
-      if (d.export_tariff) out.push(`${d.category === 'meter' ? 'feed-in' : 'own feed-in'} tariff ${d.export_tariff}`)
-      return out
-    }
-    function open(device, category = null) {
-      emit('notice', null)
-      editing.value = { device, category }
-      window.scrollTo({ top: 0 })
-    }
-    function done(message) {
-      editing.value = null
-      emit('notice', message)
-    }
-    // A link from elsewhere (…/settings/devices?device=<id>, e.g. from the
-    // Savings page) opens that device's form once the configuration is loaded.
-    const route = useRoute()
-    const router = useRouter()
-    watch(() => [route.query.device, all.value.length], ([id]) => {
-      if (!id) return
-      const device = all.value.find(d => d.id === id)
-      if (!device) return
-      open(device)
-      router.replace({ query: { ...route.query, device: undefined } })
-    }, { immediate: true })
-    return { cfg, editing, groups, links, open, done }
-  },
-})
+const all = computed(() => [...(cfg.file.value?.devices ?? []), ...(cfg.file.value?.imported ?? [])])
+const name = (id: string) => all.value.find(d => d.id === id)?.label || id
+const groups = computed(() => (cfg.schema.value?.categories ?? [])
+  .map(c => ({ ...c, devices: all.value.filter(d => d.category === c.category) }))
+  .filter(g => g.devices.length))
+
+// What a row says about the device's connections.
+function links(d: ConfigDevice): string[] {
+  const out: string[] = []
+  if (d.category === 'meter' && !d.metered_by) out.push('grid connection')
+  if (d.metered_by) out.push(`behind ${name(d.metered_by)}`)
+  if (d.controlled_by) out.push(`controlled by ${name(d.controlled_by)}`)
+  if (d.included_in) out.push(`included in ${name(d.included_in)}`)
+  if (d.params?.default_vehicle) out.push(`default vehicle ${name(String(d.params.default_vehicle))}`)
+  const controls = cfg.file.value?.devices.find(o => o.controlled_by === d.id)
+  if (controls) out.push(`controls ${name(controls.id)}`)
+  if (d.default) out.push('default meter')
+  if (d.import_tariff) out.push(`${d.category === 'meter' ? 'purchase' : 'own purchase'} tariff ${d.import_tariff}`)
+  if (d.export_tariff) out.push(`${d.category === 'meter' ? 'feed-in' : 'own feed-in'} tariff ${d.export_tariff}`)
+  return out
+}
+function open(device: ConfigDevice | null, category: string | null = null) {
+  emit('notice', null)
+  editing.value = { device, category }
+  window.scrollTo({ top: 0 })
+}
+function done(message: string) {
+  editing.value = null
+  emit('notice', message)
+}
+// A link from elsewhere (…/settings/devices?device=<id>, e.g. from the
+// Savings page) opens that device's form once the configuration is loaded.
+const route = useRoute()
+const router = useRouter()
+watch(() => [route.query.device, all.value.length] as const, ([id]) => {
+  if (!id) return
+  const device = all.value.find(d => d.id === id)
+  if (!device) return
+  open(device)
+  router.replace({ query: { ...route.query, device: undefined } })
+}, { immediate: true })
 </script>
 
 <template>
@@ -82,7 +78,7 @@ export default defineComponent({
             <span class="ev-device-id">{{ d.id }}</span>
           </span>
           <span class="cfg-row-meta">
-            <span class="pill cfg-type">{{ cfg.pluginTitle('device', d.type) }}</span>
+            <span class="pill cfg-type">{{ cfg.pluginTitle('device', d.type ?? '') }}</span>
             <span v-if="d.imported" class="pill pill-warn">Energy dashboard</span>
             <span v-for="l in links(d)" :key="l" class="cfg-link">{{ l }}</span>
           </span>

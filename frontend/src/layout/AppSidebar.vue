@@ -1,8 +1,6 @@
 <script setup lang="ts">
-import type { Ref } from 'vue'
-import type { Status } from '@/composables/usePowerFlow'
 import { PanelLeft } from '@lucide/vue'
-import { computed, inject, watch } from 'vue'
+import { computed, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import BrandMark from '@/components/BrandMark.vue'
 import BrandWordmark from '@/components/BrandWordmark.vue'
@@ -17,8 +15,9 @@ import { haState, toggleHAMenu } from '@/lib/homeassistant'
 import { visibleNav } from '@/nav'
 import { vehicles } from '@/stores/inventory'
 import { loadVersion, versionInfo, versionUrl } from '@/stores/version'
+import { injectStatus } from '@/composables/useStatus'
 
-const status = inject('status') as Ref<Status | null>
+const status = injectStatus()
 const { categories, purposes } = usePowerFlow(status)
 const route = useRoute()
 const { isMobile, setOpenMobile, toggleSidebar, state } = useSidebar()

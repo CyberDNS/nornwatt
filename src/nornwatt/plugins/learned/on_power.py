@@ -34,7 +34,6 @@ from __future__ import annotations
 
 import asyncio
 import bisect
-import json
 import logging
 import math
 from collections.abc import Iterable, Mapping, Sequence
@@ -49,6 +48,8 @@ from ...core.device_model import (
     DeviceConfigError,
     DeviceSpec,
 )
+from .refit import PeriodicRefit, RefitSchedule
+from .store import ModelStore, path_for
 
 _log = logging.getLogger(__name__)
 
@@ -69,7 +70,6 @@ MIN_RUN = timedelta(minutes=1)
 """A run counts once it has this much running time after the margins."""
 
 _ON_STATES = {"on", "true", "1"}
-_GAP_STATES = {"unavailable", "unknown", "none", ""}
 
 
 # ---------------------------------------------------------------------------
@@ -269,7 +269,7 @@ def _power_rows(
 # ---------------------------------------------------------------------------
 
 
-class OnPowerLearner:
+class OnPowerLearner(PeriodicRefit):
     """Keeps the learned power while on of one switch up to date."""
 
     def __init__(
@@ -295,13 +295,11 @@ class OnPowerLearner:
         self.controls = tuple(controls)
         """The thermal loads this switch runs (their pages show it too)."""
         self._history = timedelta(days=history_days)
-        self._refit_interval = timedelta(hours=refit_interval_h)
-        self._model_path = model_path
+        self._schedule = RefitSchedule(timedelta(hours=refit_interval_h))
+        self._store = ModelStore(model_path, f"on_power:{device_id}", log=_log)
         self._estimate: OnPowerEstimate | None = self._load()
         self._runs: list[Run] = []
-        self._last_attempt: datetime | None = None
         self._last_error: str | None = None
-        self._task: asyncio.Task | None = None
 
     @property
     def device_id(self) -> str:
@@ -337,23 +335,12 @@ class OnPowerLearner:
 
     # -- refit -------------------------------------------------------------
 
-    def schedule_refit(self) -> None:
-        """Start a background refit when due, at most one at a time."""
-        if self._task is None or self._task.done():
-            self._task = asyncio.create_task(self.maybe_refit())
-
-    async def maybe_refit(self, now: datetime | None = None) -> None:
-        now = now or datetime.now(UTC)
-        if self._last_attempt is not None and now - self._last_attempt < self._refit_interval:
-            return
-        await self.refit(now)
-
     async def refit(self, now: datetime | None = None) -> OnPowerEstimate | None:
         """Fetch the history and estimate.  A new estimate that is not
         confident does not replace a confident one (a load that did not run
         within the history Home Assistant keeps)."""
         now = now or datetime.now(UTC)
-        self._last_attempt = now
+        self._schedule.attempted(now)
         try:
             switch_rows, power_rows = await self._history_rows(now)
         except Exception as exc:  # noqa: BLE001 — HA unreachable etc.
@@ -392,14 +379,14 @@ class OnPowerLearner:
 
     async def _factor(self, entity_id: str) -> float:
         """Scale × the entity's unit to W (history rows carry no unit)."""
-        from .._homeassistant.bindings import ValueKind, _convert
+        from .._homeassistant.bindings import ValueKind, convert_unit
         unit = None
         try:
             state = await self._ha.get_entity(entity_id)
             unit = state.attributes.get("unit_of_measurement") if state is not None else None
         except Exception:  # noqa: BLE001 — read as W
             unit = None
-        return _convert(1.0, ValueKind.POWER, unit) * float(self._binding.scale or 1.0)
+        return convert_unit(1.0, ValueKind.POWER, unit) * float(self._binding.scale or 1.0)
 
     # -- diagnostics -------------------------------------------------------
 
@@ -457,22 +444,11 @@ class OnPowerLearner:
     # -- persistence -------------------------------------------------------
 
     def _load(self) -> OnPowerEstimate | None:
-        if self._model_path is None or not self._model_path.exists():
-            return None
-        try:
-            return OnPowerEstimate.from_dict(json.loads(self._model_path.read_text()))
-        except Exception as exc:  # noqa: BLE001
-            _log.warning("%s: could not read %s: %s", self.id, self._model_path, exc)
-            return None
+        return self._store.load(OnPowerEstimate.from_dict)
 
     def _save(self) -> None:
-        if self._model_path is None or self._estimate is None:
-            return
-        try:
-            self._model_path.parent.mkdir(parents=True, exist_ok=True)
-            self._model_path.write_text(json.dumps(self._estimate.to_dict()))
-        except OSError as exc:
-            _log.warning("%s: could not save %s: %s", self.id, self._model_path, exc)
+        if self._estimate is not None:
+            self._store.save(self._estimate.to_dict())
 
 
 def build_on_power_learners(
@@ -509,8 +485,7 @@ def build_on_power_learners(
             label=spec.display_name,
             controls=[d.id for d in devices.values()
                       if d.category is DeviceCategory.THERMAL_LOAD and d.controlled_by == spec.id],
-            model_path=(data_dir / "learned_models" / f"on_power_{spec.id}.json")
-            if data_dir else None,
+            model_path=path_for(data_dir, "on_power", spec.id),
         )
     return out
 

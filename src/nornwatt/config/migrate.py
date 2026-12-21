@@ -171,9 +171,6 @@ def migrate(raw: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
     old_tariff = {did: e.get("tariff") for did, e in devices}
     old_tariff = {did: t if isinstance(t, str) and t else None for did, t in old_tariff.items()}
 
-    def old_of(did: str) -> str | None:
-        return old_tariff.get(did) or default
-
     grid = next((did for did, e in devices if is_meter(did) and not e.get("metered_by")), None)
     if grid is not None:
         entry = by_id[grid]

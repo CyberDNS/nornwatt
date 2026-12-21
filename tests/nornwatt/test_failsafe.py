@@ -15,8 +15,8 @@ from typing import Any
 import pytest
 
 import nornwatt.plugins as plugins_pkg
-from nornwatt.core import failsafe as fs
-from nornwatt.core.failsafe import FailSafe
+from nornwatt.core.control import failsafe as fs
+from nornwatt.core.control.failsafe import FailSafe
 from nornwatt.core.models import DeviceCommand
 from nornwatt.plugins import registry as plugin_registry
 
@@ -162,7 +162,7 @@ async def test_watchdog_survives_a_failing_release(caplog) -> None:
 
 async def test_control_loop_sends_nothing_while_released() -> None:
     from nornwatt.core.control import ControlLoop
-    from nornwatt.core.ledger import BatteryCostLedger
+    from nornwatt.core.control.ledger import BatteryCostLedger
 
     sent: list[DeviceCommand] = []
     device = SimpleNamespace(send_command=lambda c: sent.append(c) or asyncio.sleep(0))
@@ -237,7 +237,7 @@ async def test_reload_releases_every_device() -> None:
 
 
 async def test_a_hanging_device_does_not_block_the_others(monkeypatch, caplog) -> None:
-    from nornwatt import server
+    from nornwatt.server.app import control_modes as server
 
     monkeypatch.setattr(server, "_RELEASE_TIMEOUT_S", 0.05)
     hanging, ok = _Device("wallbox", hang=True), _Device("sma")
@@ -336,7 +336,7 @@ async def test_a_reload_leaves_the_switch_as_it_is(tmp_path) -> None:
 
 
 async def test_a_start_after_the_grace_period_releases_the_switch(tmp_path) -> None:
-    from nornwatt.core import restart_hold
+    from nornwatt.core.control import restart_hold
 
     old, _plug, _battery = _restart_app(tmp_path)
     await old.stop()

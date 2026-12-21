@@ -10,7 +10,6 @@ from nornwatt.plugins.static_profile.forecast import (
     _normalize_profile,
 )
 
-
 # ---------------------------------------------------------------------------
 # _normalize_profile
 # ---------------------------------------------------------------------------

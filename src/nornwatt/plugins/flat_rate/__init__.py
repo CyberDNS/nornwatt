@@ -7,6 +7,14 @@ from typing import Any
 from ...core.device_model import ParamSpec
 from ...core.plugin_registry import BuildContext, PluginRegistry
 
+SETTINGS = {
+    "price_eur_per_kwh": ParamSpec(float, minimum=0, default=0.0, label="Price (€/kWh)",
+                                   description="Purchase tariff: what you pay for every "
+                                               "kWh drawn from the grid, all included. "
+                                               "Feed-in tariff: what you receive for "
+                                               "every kWh fed in"),
+}
+
 
 def register(registry: PluginRegistry) -> None:
     registry.register_tariff(
@@ -14,13 +22,7 @@ def register(registry: PluginRegistry) -> None:
         title="Fixed price",
         description="Constant price per kWh.",
         directions=("import", "export"),
-        settings={
-            "price_eur_per_kwh": ParamSpec(float, minimum=0, default=0.0, label="Price (€/kWh)",
-                                           description="Purchase tariff: what you pay for every "
-                                                       "kWh drawn from the grid, all included. "
-                                                       "Feed-in tariff: what you receive for "
-                                                       "every kWh fed in"),
-        },
+        settings=SETTINGS,
     )
 
 

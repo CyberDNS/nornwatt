@@ -35,62 +35,67 @@ from typing import Any
 from ...core.device_model import Capability as Cap
 from ...core.device_model import DeviceCategory, ParamSpec
 from ...core.device_model import DeviceCategory as C
-from ...core.plugin_registry import BuildContext, PluginRegistry
+from ...core.param_spec import spec_value
+from ...core.plugin_registry import BuildContext, PluginRegistry, PluginUnavailable
 
 _log = logging.getLogger(__name__)
+
+
+SETTINGS = {
+    "host": ParamSpec(str, required=True,
+                      description="Host name or IP address of the device on your network"),
+    "profile": ParamSpec(str, required=True,
+                         description="Name of a built-in device profile, e.g. "
+                                     "sma_sunny_boy_storage, or the path to a profile "
+                                     "file of your own"),
+    "port": ParamSpec(int, advanced=True, minimum=1, maximum=65535,
+                      description="TCP port of the device. Left empty, the port of the "
+                                  "profile is used, usually 502"),
+    "unit_id": ParamSpec(int, advanced=True, label="Modbus unit ID", minimum=0, maximum=255,
+                         description="Modbus address of the device, also called unit "
+                                     "ID or slave ID. Left empty, the one of the "
+                                     "profile is used"),
+    "timeout_s": ParamSpec(float, advanced=True, minimum=0, exclusive_minimum=True, default=3.0,
+                           description="Seconds to wait for an answer of the device "
+                                       "before a read counts as failed"),
+    "read_only": ParamSpec(bool, default=False,
+                           description="Nornwatt only reads this device and never "
+                                       "sends it commands"),
+    "voltage_nominal_v": ParamSpec(float, advanced=True, minimum=0, exclusive_minimum=True, default=230.0,
+                                   label="Nominal grid voltage (V)",
+                                   description="SMA: with the highest grid voltage it "
+                                               "scales the discharge limit sent to "
+                                               "the inverter. Change it only if your "
+                                               "grid differs"),
+    "voltage_max_v": ParamSpec(float, advanced=True, minimum=0, exclusive_minimum=True, default=253.0,
+                               label="Highest grid voltage (V)",
+                               description="SMA: the voltage at which the inverter "
+                                           "reaches its rated power"),
+    "bms_step_w": ParamSpec(float, advanced=True, label="Battery management step (W)",
+                            minimum=0, exclusive_minimum=True, default=50.0,
+                            description="SMA: the power sent is rounded to this step, "
+                                        "so small changes are not written to the "
+                                        "inverter"),
+    "bms_discharge_offset_w": ParamSpec(float, advanced=True, label="Discharge offset (W, deprecated)",
+                                        minimum=0,
+                                        description="SMA: no longer needed. Set the "
+                                                    "battery's Self-consumption (W) and "
+                                                    "Discharge efficiency instead. When "
+                                                    "set, it is added to the discharge "
+                                                    "limit sent"),
+}
 
 
 def register(registry: PluginRegistry) -> None:
     registry.register_device(
         "modbus", _build,
+        source="native",
         title="Modbus TCP device",
         description="Inverter, battery or meter read over Modbus TCP with a device profile.",
         param_defaults=_battery_defaults,
         categories={C.BATTERY, C.PV, C.METER, C.CONSUMER},
         provides={Cap.POWER_W, Cap.SOC_PCT, Cap.BATTERY_POWER_W},
-        settings={
-            "host": ParamSpec(str, required=True,
-                              description="Host name or IP address of the device on your network"),
-            "profile": ParamSpec(str, required=True,
-                                 description="Name of a built-in device profile, e.g. "
-                                             "sma_sunny_boy_storage, or the path to a profile "
-                                             "file of your own"),
-            "port": ParamSpec(int, advanced=True, minimum=1, maximum=65535,
-                              description="TCP port of the device. Left empty, the port of the "
-                                          "profile is used, usually 502"),
-            "unit_id": ParamSpec(int, advanced=True, label="Modbus unit ID", minimum=0, maximum=255,
-                                 description="Modbus address of the device, also called unit "
-                                             "ID or slave ID. Left empty, the one of the "
-                                             "profile is used"),
-            "timeout_s": ParamSpec(float, advanced=True, minimum=0, exclusive_minimum=True, default=3.0,
-                                   description="Seconds to wait for an answer of the device "
-                                               "before a read counts as failed"),
-            "read_only": ParamSpec(bool, default=False,
-                                   description="Nornwatt only reads this device and never "
-                                               "sends it commands"),
-            "voltage_nominal_v": ParamSpec(float, advanced=True, minimum=0, exclusive_minimum=True, default=230.0,
-                                           label="Nominal grid voltage (V)",
-                                           description="SMA: with the highest grid voltage it "
-                                                       "scales the discharge limit sent to "
-                                                       "the inverter. Change it only if your "
-                                                       "grid differs"),
-            "voltage_max_v": ParamSpec(float, advanced=True, minimum=0, exclusive_minimum=True, default=253.0,
-                                       label="Highest grid voltage (V)",
-                                       description="SMA: the voltage at which the inverter "
-                                                   "reaches its rated power"),
-            "bms_step_w": ParamSpec(float, advanced=True, label="Battery management step (W)",
-                                    minimum=0, exclusive_minimum=True, default=50.0,
-                                    description="SMA: the power sent is rounded to this step, "
-                                                "so small changes are not written to the "
-                                                "inverter"),
-            "bms_discharge_offset_w": ParamSpec(float, advanced=True, label="Discharge offset (W, deprecated)",
-                                                minimum=0,
-                                                description="SMA: no longer needed. Set the "
-                                                            "battery's Self-consumption (W) and "
-                                                            "Discharge efficiency instead. When "
-                                                            "set, it is added to the discharge "
-                                                            "limit sent"),
-        },
+        settings=SETTINGS,
     )
 
 
@@ -115,23 +120,21 @@ def _build(device_id: str, cfg: dict[str, Any], ctx: BuildContext) -> object | N
     host = cfg.get("host")
     profile_ref = cfg.get("profile")
     if not host or not profile_ref:
-        _log.warning("Device %r (modbus) requires 'host' and 'profile' — skipping", device_id)
-        return None
+        raise PluginUnavailable(f"Device {device_id!r} (modbus) requires 'host' and 'profile'")
     try:
         profile = load_profile(profile_ref)
     except ProfileError as exc:
-        _log.warning("Device %r (modbus): %s — skipping", device_id, exc)
-        return None
+        raise PluginUnavailable(f"Device {device_id!r} (modbus): {exc}") from exc
 
     if ctx.modbus_pool is None:
         ctx.modbus_pool = ModbusConnectionPool()
     client = ctx.modbus_pool.get(
         host=str(host),
         port=int(cfg.get("port", profile.port)),
-        timeout=float(cfg.get("timeout_s", 3.0)),
+        timeout=float(spec_value(SETTINGS, cfg, "timeout_s")),
     )
     strategy = None
-    if profile.control is not None and not cfg.get("read_only", False):
+    if profile.control is not None and not spec_value(SETTINGS, cfg, "read_only"):
         try:
             strategy = build_strategy(
                 profile.control.strategy, profile.control.registers,

@@ -4,7 +4,6 @@ import { appliancesComingNext, batteriesComingNext, carsComingNext, comingNext, 
 const NOW = new Date('2026-12-08T12:05:00Z')
 const at = (h: number) => new Date(Date.UTC(2026, 11, 8, 12) + h * 3_600_000).toISOString()
 
-/* eslint-disable @typescript-eslint/no-explicit-any */
 function device(id: string, steps: [number, string, number?, string?][], extra: Record<string, any> = {}) {
   return { device_id: id, label: id, category: 'battery', ...extra,
     plan: { current_mode: steps[0][1], steps: steps.map(([h, mode, kw, reason]) => ({ ts: at(h), mode, planned_kw: kw ?? 0, reason: reason ?? null })) } }

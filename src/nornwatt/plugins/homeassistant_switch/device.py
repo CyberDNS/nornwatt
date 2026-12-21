@@ -39,12 +39,12 @@ from typing import Any
 
 from ...core.device_model import DeviceCategory
 from ...core.models import DeviceCommand, DeviceState
+from .._homeassistant import GONE_STATES
 from .._homeassistant.actuators import SwitchActuator
 from .._homeassistant.bindings import ReadBinding
 
 _log = logging.getLogger(__name__)
 
-_GONE = {"unavailable", "unknown", "none", ""}
 
 
 class HASwitchDevice:
@@ -105,7 +105,7 @@ class HASwitchDevice:
             device_id=self._device_id,
             power_w=power_w,
             energy_kwh=energy,
-            available=raw.lower() not in _GONE,
+            available=raw.lower() not in GONE_STATES,
             extra={"switch_state": raw, "on": on,
                    "actuator": self._switch.health.to_dict()},
         )

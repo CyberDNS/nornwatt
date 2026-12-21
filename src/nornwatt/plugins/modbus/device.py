@@ -38,7 +38,7 @@ import logging
 import time
 from datetime import datetime, timezone
 
-from ...core.change_gate import ChangeGate
+from ...core.control.change_gate import ChangeGate
 from ...core.device_model import DeviceCategory
 from ...core.models import DeviceCommand, DeviceState
 from .._modbus import codec
@@ -122,7 +122,7 @@ class ModbusDevice:
 
     def set_battery_model(self, model: dict[str, float] | None) -> None:
         """Battery model the strategy converts setpoints with, measured on
-        this device (``core/battery_conversion``); None: back to the
+        this device (``core/learning/battery_conversion``); None: back to the
         configured one.  Ignored by strategies that do not convert."""
         setter = getattr(self._strategy, "set_battery_model", None)
         if setter is not None and setter(model):

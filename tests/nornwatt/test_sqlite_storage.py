@@ -10,7 +10,6 @@ import pytest
 
 from nornwatt.storage.sqlite import SqliteStorageBackend
 
-
 _LEGACY_MEASUREMENTS = (
     "CREATE TABLE measurements (device_id TEXT NOT NULL, timestamp TEXT NOT NULL,"
     " power_w REAL, energy_kwh REAL, soc_pct REAL, extra TEXT,"

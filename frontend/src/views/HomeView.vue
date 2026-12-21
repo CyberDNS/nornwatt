@@ -1,17 +1,16 @@
 <script setup lang="ts">
-import type { Ref } from 'vue'
-import type { Status } from '../composables/usePowerFlow'
 import { Check } from '@lucide/vue'
-import { computed, inject } from 'vue'
+import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
-import DeviceGroupCard from '../components/DeviceGroupCard.vue'
-import DeviceNow from '../components/DeviceNow.vue'
-import DeviceTimeline from '../components/DeviceTimeline.vue'
+import DeviceGroupCard from '../components/devices/DeviceGroupCard.vue'
+import DeviceNow from '../components/devices/DeviceNow.vue'
+import DeviceTimeline from '../components/devices/DeviceTimeline.vue'
 import EnergyFlow from '../components/EnergyFlow.vue'
 import EnergyFlowsPanel from '../components/EnergyFlowsPanel.vue'
 import ObservingBanner from '../components/ObservingBanner.vue'
 import PowerChargeStatus from '../components/PowerChargeStatus.vue'
 import { useCars } from '../composables/useCars'
+import { useControllable } from '../composables/useControllable'
 import { useCarRows } from '../composables/useCarRows'
 import { usePowerFlow } from '../composables/usePowerFlow'
 import { tariffRow, useToday } from '../composables/useToday'
@@ -19,14 +18,16 @@ import { savedWords, toneClass, windowName } from '../lib/savings'
 import { scaleOf, useDeviceRows } from '../composables/useDeviceRows'
 import { fmt, fmtEur } from '../lib/format'
 import { PURPOSE_ICONS } from '../lib/purposes'
+import { injectStatus } from '../composables/useStatus'
 
 // Home: the house at a glance, now and next.  What flows where right now,
 // each device with what it does and what the plan changes next, the house
 // on one timeline (past, now, plan, outlook, the price below), today's
 // figures and where the energy went.  Every device has its own page.
-const status = inject('status') as Ref<Status | null>
+const status = injectStatus()
 const { tiles, batterySocPct } = usePowerFlow(status)
-const { energy, tariffs, cost, savings, open, selfSufficiency, controllable } = useToday(status)
+const { energy, tariffs, cost, savings, open, selfSufficiency } = useToday()
+const { devices: controllable } = useControllable()
 const { cars, chargers } = useCars()
 
 // ── nothing configured yet: the first steps instead of empty charts ──

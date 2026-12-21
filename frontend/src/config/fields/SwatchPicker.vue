@@ -1,16 +1,18 @@
 <script setup lang="ts">
+import type { ParamSpec } from '../../api'
 import type { Appearance, Swatch } from '../../lib/colors'
 import { Check } from '@lucide/vue'
 import { computed, onMounted } from 'vue'
 import { isDark } from '../../composables/useTheme'
-import { appearance, loadAppearance, resolve } from '../../lib/colors'
+import { resolve } from '../../lib/colors'
+import { appearance, loadAppearance } from '../../stores/appearance'
 
 // A colour of the palette (core/appearance), picked from its swatches: a
 // group's in Settings → Colours, a device's own in its form.  The file keeps
 // the swatch's name; no value is the default (a group's default swatch, or
 // "Automatic" for a device: see lib/colors).
 const props = withDefaults(defineProps<{
-  spec: Record<string, any>
+  spec: ParamSpec
   modelValue?: string | null
   /** The device being edited (its automatic colour is shown). */
   selfId?: string
@@ -22,7 +24,7 @@ onMounted(() => loadAppearance())
 
 const palette = computed<Swatch[]>(() => appearance.value?.palette ?? [])
 const automatic = computed(() => !!props.spec.automatic)
-const fallback = computed<string | null>(() => props.spec.default ?? null)
+const fallback = computed<string | null>(() => (typeof props.spec.default === 'string' ? props.spec.default : null))
 const label = (name: string | null | undefined) => palette.value.find(s => s.name === name)?.label ?? name ?? ''
 const hex = (name: string | null | undefined, dark = isDark.value) => {
   const s = palette.value.find(x => x.name === name)

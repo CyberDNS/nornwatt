@@ -25,7 +25,7 @@ from typing import Mapping
 from .savings import slot_start
 
 # Ticks further apart than this are not bridged (restart, stalled loop).
-_MAX_GAP_S = 300.0
+MAX_GAP_S = 300.0
 
 
 @dataclass(frozen=True)
@@ -116,7 +116,7 @@ class ExecutionLog:
         start = slot_start(previous, self._step_minutes)
         if self._slot is not None and start != self._slot:
             finished = self._close()
-        if dt <= 0 or dt > _MAX_GAP_S:
+        if dt <= 0 or dt > MAX_GAP_S:
             # Not bridged; the open slot is complete once this tick left it.
             if self._slot is not None and slot_start(ts, self._step_minutes) != self._slot:
                 finished += self._close()

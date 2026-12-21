@@ -35,9 +35,14 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from ..core.device_model import DeviceCategory, DeviceSpec
+from ..core.ev.vehicles import (
+    ChargingSession,
+    SessionChange,
+    SessionManager,
+    SocEstimator,
+)
+from ..core.learning.power_curve import PowerCurve
 from ..core.models import DeviceState
-from ..core.power_curve import PowerCurve
-from ..core.vehicles import ChargingSession, SessionChange, SessionManager, SocEstimator
 from .ev import EvChargerContributor, EvChargingAsset, learned_charge_curve
 from .loader import at_charger, guest_asset, vehicle_assets
 

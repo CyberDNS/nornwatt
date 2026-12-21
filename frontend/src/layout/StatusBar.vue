@@ -1,15 +1,17 @@
 <script setup lang="ts">
-import type { Component, Ref } from 'vue'
-import type { FlowTone, Status } from '@/composables/usePowerFlow'
+import type { Component } from 'vue'
+import type { FlowTone } from '@/composables/usePowerFlow'
 import { ArrowDownToLine, ArrowUpFromLine, Bell, BatteryCharging, BatteryMedium, Car, FlaskConical, Heater, House, Sun, UtilityPole } from '@lucide/vue'
-import { computed, inject, onMounted, onUnmounted, ref } from 'vue'
+import { computed, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { usePowerFlow } from '@/composables/usePowerFlow'
 import { fmt, fmtAgo, fmtPower, fmtPrice } from '@/lib/format'
+import { injectStatus, injectStatusError } from '@/composables/useStatus'
+import { usePolling } from '@/composables/usePolling'
 
 // The always-visible bar at the bottom: what the house is doing right now.
-const status = inject('status') as Ref<Status | null>
-const statusError = inject('statusError') as Ref<string | null>
+const status = injectStatus()
+const statusError = injectStatusError()
 const { tiles, batterySocPct } = usePowerFlow(status)
 
 interface Item {
@@ -61,9 +63,7 @@ const exportPrice = computed(() => status.value?.pv_opportunity_price_eur_per_kw
 
 // Freshness of the live data.
 const now = ref(Date.now())
-let timer: ReturnType<typeof setInterval> | undefined
-onMounted(() => { timer = setInterval(() => { now.value = Date.now() }, 5000) })
-onUnmounted(() => clearInterval(timer))
+usePolling(() => { now.value = Date.now() }, 5000, { immediate: false })
 const ago = computed(() => fmtAgo(status.value?.timestamp, now.value))
 const stale = computed(() => !!statusError.value
   || (status.value != null && now.value - new Date(status.value.timestamp).getTime() > 90_000))

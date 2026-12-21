@@ -1,28 +1,26 @@
-<script>
-import { defineComponent, ref } from 'vue'
+<script setup lang="ts">
+import type { ConfigForm } from './useConfig'
+import { ref } from 'vue'
 
 // The frame every config form shares: title, the form body (default slot),
 // the list of problems reported by the server, and the action bar with save
 // and — for existing entries — remove with confirmation.
-export default defineComponent({
-  name: 'FormShell',
-  props: {
-    title:       { type: String, required: true },
-    form:        { type: Object, required: true },   // from useConfigForm()
-    saveLabel:   { type: String, default: 'Save and apply' },
-    readOnly:    { type: Boolean, default: false },
-    removable:   { type: Boolean, default: false },
-    removeHint:  { type: String, default: '' },
-    cancelable:  { type: Boolean, default: true },
-    dirty:       { type: Boolean, default: true },
-    sticky:      { type: Boolean, default: true },   // keep the action bar in view (single form per page)
-  },
-  emits: ['save', 'remove', 'cancel'],
-  setup() {
-    const confirming = ref(false)
-    return { confirming }
-  },
-})
+withDefaults(defineProps<{
+  title: string
+  /** From useConfigForm(). */
+  form: ConfigForm
+  saveLabel?: string
+  readOnly?: boolean
+  removable?: boolean
+  removeHint?: string
+  cancelable?: boolean
+  dirty?: boolean
+  /** Keep the action bar in view (single form per page). */
+  sticky?: boolean
+}>(), { saveLabel: 'Save and apply', readOnly: false, removable: false, removeHint: '', cancelable: true, dirty: true, sticky: true })
+defineEmits<{ save: [], remove: [], cancel: [] }>()
+
+const confirming = ref(false)
 </script>
 
 <template>

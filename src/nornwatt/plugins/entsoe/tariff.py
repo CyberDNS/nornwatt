@@ -102,7 +102,9 @@ class EntsoeTariff:
     def tariff_id(self) -> str:
         return self._tariff_id
 
-    async def _spot(self) -> list[TariffPoint]:
+    async def spot_points(self) -> list[TariffPoint]:
+        """The published spot prices, before the formula of the tariff; empty
+        while ENTSO-E does not answer."""
         try:
             prices = await self._api.prices()
         except Exception as exc:  # noqa: BLE001
@@ -110,8 +112,9 @@ class EntsoeTariff:
             return []
         return prices.points if prices else []
 
-    async def _spot_at(self, dt: datetime) -> float | None:
-        points = await self._spot()
+    async def spot_at(self, dt: datetime) -> float | None:
+        """The spot price of the slot *dt* is in, None when not published."""
+        points = await self.spot_points()
         if not points:
             return None
         target = dt.astimezone(UTC)
@@ -130,11 +133,11 @@ class EntsoeTariff:
 
     async def price_at(self, dt: datetime) -> float:
         """Price of the slot containing *dt* (0.0 when unknown)."""
-        spot = await self._spot_at(dt)
+        spot = await self.spot_at(dt)
         return 0.0 if spot is None else self._price(spot)
 
     async def price_schedule(self, horizon: timedelta) -> list[TariffPoint]:
-        points = await self._spot()
+        points = await self.spot_points()
         if not points:
             if self._feed_in is None:
                 _log.warning("Tariff %r: no ENTSO-E prices available — returning zero schedule",

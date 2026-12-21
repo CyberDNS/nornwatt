@@ -2,11 +2,10 @@
 // order: from the plan steps of /api/controllable, each change of what a
 // device does (a change of mode within charging or within discharging is
 // not one), in the same words as the next change on Home.
+import type { ControllableDevice, PlanStep } from '../api'
 import { deviceLink } from './deviceLinks'
 import { activity, changeText } from './deviceNow'
 import { fmt } from './format'
-
-/* eslint-disable @typescript-eslint/no-explicit-any */
 
 export interface Upcoming {
   at: Date
@@ -32,11 +31,11 @@ function atPower(kw: number | null | undefined): string {
 }
 
 /** Every change of one device's plan after *now* and before *until*. */
-function changesOf(d: any, now: Date, until: Date): Upcoming[] {
-  const steps: any[] = [...(d?.plan?.steps ?? [])]
+function changesOf(d: ControllableDevice, now: Date, until: Date): Upcoming[] {
+  const steps: PlanStep[] = [...(d?.plan?.steps ?? [])]
     .sort((a, b) => new Date(a.ts).getTime() - new Date(b.ts).getTime())
   if (!steps.length) return []
-  const t = (s: any) => new Date(s.ts).getTime()
+  const t = (s: PlanStep) => new Date(s.ts).getTime()
   // The active step: the last one that has started; what the device does now.
   let i = -1
   while (i + 1 < steps.length && t(steps[i + 1]) <= now.getTime()) i++
@@ -64,7 +63,7 @@ function changesOf(d: any, now: Date, until: Date): Upcoming[] {
  *  the next *hours*, in time order (devices by name within a step), the
  *  first *max*; ``more``: how many more there are in that time. */
 export function comingNext(
-  devices: any[], now: Date = new Date(), hours = COMING_HOURS, max = COMING_MAX,
+  devices: ControllableDevice[], now: Date = new Date(), hours = COMING_HOURS, max = COMING_MAX,
 ): { items: Upcoming[], more: number } {
   const until = new Date(now.getTime() + hours * 3_600_000)
   const all = devices.flatMap(d => changesOf(d, now, until))
@@ -73,25 +72,25 @@ export function comingNext(
 }
 
 /** Whether an entry of /api/controllable is a car. */
-export const isCar = (d: any): boolean => d?.vehicle_id != null || d?.category === 'vehicle'
+export const isCar = (d: ControllableDevice): boolean => d?.vehicle_id != null || d?.category === 'vehicle'
 
 /** The planned changes of the cars only. */
-export function carsComingNext(devices: any[], now: Date = new Date(), hours = COMING_HOURS, max = COMING_MAX) {
+export function carsComingNext(devices: ControllableDevice[], now: Date = new Date(), hours = COMING_HOURS, max = COMING_MAX) {
   return comingNext(devices.filter(isCar), now, hours, max)
 }
 
 /** Whether an entry of /api/controllable is a battery. */
-export const isBattery = (d: any): boolean => !isCar(d) && d?.category === 'battery'
+export const isBattery = (d: ControllableDevice): boolean => !isCar(d) && d?.category === 'battery'
 
 /** The planned changes of the batteries only. */
-export function batteriesComingNext(devices: any[], now: Date = new Date(), hours = COMING_HOURS, max = COMING_MAX) {
+export function batteriesComingNext(devices: ControllableDevice[], now: Date = new Date(), hours = COMING_HOURS, max = COMING_MAX) {
   return comingNext(devices.filter(isBattery), now, hours, max)
 }
 
 /** The planned changes of the given devices only (the heating and cooling
  *  devices of their page): a device that is only measured has no plan. */
 export function devicesComingNext(
-  devices: any[], ids: string[], now: Date = new Date(), hours = COMING_HOURS, max = COMING_MAX,
+  devices: ControllableDevice[], ids: string[], now: Date = new Date(), hours = COMING_HOURS, max = COMING_MAX,
 ) {
   return comingNext(devices.filter(d => !isCar(d) && ids.includes(d.device_id)), now, hours, max)
 }
@@ -100,7 +99,7 @@ export function devicesComingNext(
  *  whose device is one of *applianceIds* (a car, a battery or a heating device
  *  is not one; a measured-only appliance has no plan, so no entries). */
 export function appliancesComingNext(
-  devices: any[], applianceIds: Iterable<string>, now: Date = new Date(), hours = COMING_HOURS, max = COMING_MAX,
+  devices: ControllableDevice[], applianceIds: Iterable<string>, now: Date = new Date(), hours = COMING_HOURS, max = COMING_MAX,
 ) {
   const ids = new Set(applianceIds)
   return comingNext(devices.filter(d => !isCar(d) && ids.has(d.device_id)), now, hours, max)

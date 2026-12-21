@@ -40,17 +40,15 @@ states: with an attribute binding set ``learning: {value_entity: …, modes:
 
 from __future__ import annotations
 
-import logging
 from typing import Any
 
 from ...core.device_model import Capability as Cap
 from ...core.device_model import DeviceCategory as C
 from ...core.device_model import DeviceConfigError
 from ...core.plugin_registry import BuildContext, PluginRegistry
+from .._homeassistant import config_check, require_ha
 from .._homeassistant.bindings import binding_specs, parse_bindings
 from .control import POWER_SETPOINT_BINDING, parse_control
-
-_log = logging.getLogger(__name__)
 
 TYPE = "homeassistant_thermostat"
 _READINGS = frozenset({Cap.TEMPERATURE_C, Cap.POWER_W})
@@ -59,6 +57,8 @@ _READINGS = frozenset({Cap.TEMPERATURE_C, Cap.POWER_W})
 def register(registry: PluginRegistry) -> None:
     registry.register_device(
         TYPE, _build,
+        check=config_check(_build),
+        source="homeassistant",
         title="Thermostat from Home Assistant",
         description="A heater, cooler or hot-water tank run and stopped through its climate "
                     "or water heater entity (target temperature, HVAC mode or preset).",
@@ -89,13 +89,10 @@ def _build(device_id: str, cfg: dict[str, Any], ctx: BuildContext) -> object | N
     rated = cfg.get("rated_power_w")
     if rated is None:
         raise DeviceConfigError([f"{where} needs 'params: {{rated_power_w: …}}'"])
-    if ctx.ha_client is None:
-        _log.warning("Device %r (%s) requires Home Assistant backend — skipping",
-                     device_id, TYPE)
-        return None
+    ha = require_ha(ctx, device_id, TYPE)
     control = parse_control(
-        f"device {device_id!r}", ctx.ha_client, setpoint,
+        f"device {device_id!r}", ha, setpoint,
         bottom=float(cfg["bottom_threshold"]), top=float(cfg["top_threshold"]),
         direction=str(cfg.get("direction", "reduces")),
     )
-    return HAThermostatDevice(device_id, ctx.ha_client, readings, control, float(rated))
+    return HAThermostatDevice(device_id, ha, readings, control, float(rated))

@@ -28,7 +28,7 @@ from typing import Any
 import httpx
 import numpy as np
 
-from ...core.price_model import wind_power_share
+from ...core.learning.price_model import wind_power_share
 from .zones import ZoneSpec
 
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"

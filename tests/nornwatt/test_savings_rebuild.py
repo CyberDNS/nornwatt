@@ -23,14 +23,14 @@ from nornwatt.core.savings import (
     SavingsState,
     SavingsTracker,
 )
-from nornwatt.core.savings_bridge import (
+from nornwatt.core.savings.bridge import (
     BRIDGE_TOLERANCE_EUR,
     DROPPED_AT_RECOMPUTE,
     PastSession,
     bill_bridge,
     dropped_positions,
 )
-from nornwatt.core.savings_rebuild import (
+from nornwatt.core.savings.rebuild import (
     HistoryBucket,
     RebuildSession,
     rebuild_slots,
@@ -233,9 +233,9 @@ def test_an_early_unplug_is_recalculated_into_the_rebuilt_slots() -> None:
 
 
 async def _app(tmp_path: Path):
-    from nornwatt.core.change_gate import ChangeGate
     from nornwatt.core.config import AppConfig
-    from nornwatt.core.ledger import BatteryCostLedger
+    from nornwatt.core.control.change_gate import ChangeGate
+    from nornwatt.core.control.ledger import BatteryCostLedger
     from nornwatt.server import Application
 
     app = Application.__new__(Application)
@@ -436,7 +436,7 @@ def test_a_charge_against_the_setpoint_is_found_in_the_execution_log() -> None:
     """The Zendure on 2026-12-05 (1.2 kW charger): sent -800 W and 0 W, it
     charged 1199 W for hours.  Regulation noise, a charge it was sent, an
     observed device and a slot logged for a minute do not count."""
-    from nornwatt.core.savings_rebuild import charged_on_its_own
+    from nornwatt.core.savings.rebuild import charged_on_its_own
 
     def row(minute: int, device: str, setpoint: float | None, measured: float, **kw) -> dict:
         return {"slot_start": T0 + timedelta(minutes=minute), "device_id": device, "seconds": 900.0,
@@ -783,7 +783,7 @@ async def test_a_new_profile_simulates_a_thermostat_in_allowed_hours(tmp_path: P
     app._savings = SavingsTracker(app._storage_constraints, step_minutes=60, devices=[COOLER])
     db = app._storage
     try:
-        app._optimizer = SimpleNamespace(_step_min=60)
+        app._optimizer = SimpleNamespace(step_minutes=60)
         now = T0 + timedelta(hours=1, minutes=7)
         t = T0
         while t < now:
@@ -819,7 +819,7 @@ async def test_a_new_profile_is_filled_from_the_history(tmp_path: Path) -> None:
     app = await _app(tmp_path)
     db = app._storage
     try:
-        app._optimizer = SimpleNamespace(_step_min=60)
+        app._optimizer = SimpleNamespace(step_minutes=60)
         now = T0 + timedelta(hours=2, minutes=7)
         t = T0
         while t < now:
@@ -859,7 +859,7 @@ async def test_a_builtin_like_a_user_profile_is_recorded_but_not_listed(tmp_path
     again once no user profile is like it."""
     app = await _app(tmp_path)
     try:
-        app._optimizer = SimpleNamespace(_step_min=60)
+        app._optimizer = SimpleNamespace(step_minutes=60)
         await app._setup_profiles()
         by_key = {p.key: pid for pid, p in app._profiles.items()}
         listed = {p["id"] for p in (await app._profiles_json())["profiles"]}
@@ -884,7 +884,7 @@ async def test_past_prices_stay_when_profile_one_is_deleted(tmp_path: Path) -> N
     app = await _app(tmp_path)
     db = app._storage
     try:
-        app._optimizer = SimpleNamespace(_step_min=60)
+        app._optimizer = SimpleNamespace(step_minutes=60)
         app._mqtt_publisher = None
         app._registry.by_category = lambda _category: []
         app._registry.all = list

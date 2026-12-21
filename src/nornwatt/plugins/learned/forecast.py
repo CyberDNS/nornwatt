@@ -3,38 +3,40 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
-from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from ...core.cycle_model import CycleModel, fit_cycles, recent_rows, short_term
-from ...core.day_types import HOUSEHOLD_CLASS_LABELS
-from ...core.learned_model import (
-    MIN_CLASS_DAYS,
-    MIN_GAIN_KWH,
-    MIN_GAIN_SHARE,
-    REGULAR,
-    DaySample,
-    LearnedModel,
-    aggregate_days,
-    fit,
-)
+from ...core.learning.cycle_model import CycleModel, fit_cycles, recent_rows, short_term
+from ...core.learning.learned_model import DaySample, LearnedModel, fit
 from ...core.models import ForecastPoint, ForecastQuantity
+from .diagnostics import DiagnosticsMixin
+from .exclude import ExcludeRange, ExcludeRule, parse_exclude, parse_exclude_when
+from .history import (
+    HistoryMixin,
+    HistorySource,
+    RecentSource,
+    hourly_watts,
+    residual_watts,
+)
+from .refit import FittedModelRefit, RefitSchedule
+from .store import ModelStore
+
+__all__ = [
+    "ExcludeRange",
+    "ExcludeRule",
+    "HistorySource",
+    "LearnedConsumptionForecast",
+    "RecentSource",
+    "hourly_watts",
+    "parse_exclude",
+    "parse_exclude_when",
+    "residual_watts",
+]
 
 _log = logging.getLogger(__name__)
-
-HistorySource = Callable[[datetime, datetime], Awaitable[dict[datetime, float]]]
-"""Hourly mean power (W) by hour start in ``[start, end)``, from somewhere
-other than Home Assistant statistics: Nornwatt's own history of a device."""
-
-RecentSource = Callable[[datetime, datetime], Awaitable[list[tuple[datetime, float]]]]
-"""The device's 5-minute rows ``(bucket start, mean W)`` in ``[start, end]``."""
-
-_PROVISIONAL_DAYS = 14
 
 # After a failed refit, wait this long before trying again.
 _RETRY_AFTER = timedelta(minutes=10)
@@ -44,13 +46,6 @@ _TEMP_CACHE_TTL = timedelta(minutes=30)
 # A local day needs this many hourly temperatures (observed + forecast)
 # before its mean is trusted.
 _MIN_TEMP_HOURS = 18
-# Statistics are requested in these units so power sensors (hourly mean) and
-# energy meters (hourly change) both read as watts.
-_STAT_UNITS = {"power": "W", "energy": "Wh"}
-_STAT_TYPES = ("mean", "min", "max", "change")
-# A subtracted meter that last read below this (W) and then reports nothing
-# is taken to be switched off, not broken.
-_IDLE_W = 5.0
 # The on/off cycle is learned from this much 5-minute history (what storage
 # keeps) …
 _CYCLE_HISTORY = timedelta(days=15)
@@ -59,184 +54,10 @@ _CYCLE_HISTORY = timedelta(days=15)
 _CYCLE_STATE_WINDOW = timedelta(hours=8)
 
 
-def hourly_watts(rows: list[dict[str, Any]], scale: float = 1.0) -> dict[datetime, float]:
-    """Hourly mean power (W) from statistics rows, keyed by hour start.
-
-    A power sensor contributes its hourly ``mean``; an energy meter (a
-    statistic with a sum) its hourly ``change``, which in Wh equals the mean
-    power over that hour.
-    """
-    out: dict[datetime, float] = {}
-    for row in rows:
-        value = row.get("mean")
-        if value is None:
-            value = row.get("change")
-        if value is not None:
-            out[row["start"]] = float(value) * scale
-    return out
-
-
-def residual_watts(
-    target: dict[datetime, float],
-    parts: dict[str, dict[datetime, float]],
-) -> tuple[dict[datetime, float], set[datetime]]:
-    """``target`` minus every series in *parts*, per hour.
-
-    Returns ``(residual, gap_hours)``.  Before a part's first statistics row
-    the part counts as zero (it was not metered yet, its load is part of the
-    residual).  After that, an hour without a value is
-
-    * zero when the part's last value before it was idle (below
-      ``_IDLE_W``): a device switched off at the breaker often reports
-      nothing at all until it is back;
-    * a gap otherwise (a meter or recorder outage while the device was
-      drawing power): the residual would be wrong, so the caller excludes
-      the hour.
-
-    The residual is clamped at zero; consumption cannot be negative, and
-    small negative values only come from the meters not being sampled at
-    the same instant.
-    """
-    first = {name: min(series) for name, series in parts.items() if series}
-    last: dict[str, float] = {}
-    residual: dict[datetime, float] = {}
-    gaps: set[datetime] = set()
-    for ts in sorted(target):
-        value = target[ts]
-        gap = False
-        for name, series in parts.items():
-            if name not in first or ts < first[name]:
-                continue
-            part = series.get(ts)
-            if part is None:
-                if last.get(name, 0.0) >= _IDLE_W:
-                    gap = True
-                continue
-            last[name] = part
-            value -= part
-        if gap:
-            gaps.add(ts)
-        else:
-            residual[ts] = max(0.0, value)
-    return residual, gaps
-
-
-@dataclass(frozen=True)
-class ExcludeRange:
-    """Half-open time range ``[start, end)`` to leave out of training."""
-
-    start: datetime
-    end: datetime
-
-    def contains(self, ts: datetime) -> bool:
-        return self.start <= ts < self.end
-
-
-@dataclass(frozen=True)
-class ExcludeRule:
-    """Per-hour rule on another entity's statistics.
-
-    Exactly one of the conditions applies:
-
-    * ``frozen`` — the entity's min and max were identical for the whole hour
-      (a stuck meter reading).
-    * ``below`` / ``above`` — the entity's hourly mean crossed a threshold.
-
-    ``min_hours`` requires the condition to hold for that many consecutive
-    hours (for ``frozen``: at the same value) before any of them is excluded.
-    Use it for sensors that can legitimately sit still for an hour, such as
-    a temperature reading.
-    """
-
-    entity: str
-    frozen: bool = False
-    below: float | None = None
-    above: float | None = None
-    min_hours: int = 1
-
-    def matches(self, row: dict[str, Any]) -> bool:
-        if self.frozen:
-            lo, hi = row.get("min"), row.get("max")
-            return lo is not None and hi is not None and lo == hi
-        mean = row.get("mean")
-        if mean is None:
-            return False
-        if self.below is not None and mean < self.below:
-            return True
-        return self.above is not None and mean > self.above
-
-    def excluded_hours(self, rows: list[dict[str, Any]]) -> set[datetime]:
-        """Hour starts in *rows* (hourly statistics) this rule excludes."""
-        out: set[datetime] = set()
-        run: list[dict[str, Any]] = []
-
-        def flush() -> None:
-            if len(run) >= self.min_hours:
-                out.update(r["start"] for r in run)
-            run.clear()
-
-        for row in sorted(rows, key=lambda r: r["start"]):
-            if not self.matches(row):
-                flush()
-                continue
-            if run and (
-                row["start"] - run[-1]["start"] != timedelta(hours=1)
-                or (self.frozen and row["min"] != run[-1]["min"])
-            ):
-                flush()
-            run.append(row)
-        flush()
-        return out
-
-
-def _parse_local(value: Any) -> datetime:
-    """Parse a config timestamp; naive values are local time."""
-    if isinstance(value, datetime):
-        ts = value
-    elif isinstance(value, date):
-        ts = datetime(value.year, value.month, value.day)
-    else:
-        ts = datetime.fromisoformat(str(value).strip())
-    return ts.astimezone() if ts.tzinfo is None else ts
-
-
-def parse_exclude(raw: Any) -> list[ExcludeRange]:
-    """Parse the ``exclude:`` config list (``{from: …, to: …}`` items)."""
-    ranges: list[ExcludeRange] = []
-    for item in raw or []:
-        start, end = _parse_local(item["from"]), _parse_local(item["to"])
-        if end <= start:
-            raise ValueError(f"exclude range ends before it starts: {item!r}")
-        ranges.append(ExcludeRange(start, end))
-    return ranges
-
-
-def parse_exclude_when(raw: Any) -> list[ExcludeRule]:
-    """Parse the ``exclude_when:`` config list."""
-    rules: list[ExcludeRule] = []
-    for item in raw or []:
-        condition = str(item.get("condition", "")).lower()
-        below, above = item.get("below"), item.get("above")
-        if condition not in ("", "frozen"):
-            raise ValueError(f"unknown exclude_when condition: {condition!r}")
-        if not (condition == "frozen" or below is not None or above is not None):
-            raise ValueError(f"exclude_when rule has no condition: {item!r}")
-        rules.append(
-            ExcludeRule(
-                entity=str(item["entity"]),
-                frozen=condition == "frozen",
-                below=float(below) if below is not None else None,
-                above=float(above) if above is not None else None,
-                min_hours=max(1, int(item.get("min_hours", 1))),
-            )
-        )
-    return rules
-
-
-class LearnedConsumptionForecast:
+class LearnedConsumptionForecast(FittedModelRefit, HistoryMixin, DiagnosticsMixin):
     """Consumption forecast fitted on Home Assistant long-term statistics.
 
-    The model (see ``core.learned_model``) is refitted periodically from the
+    The model (see ``core.learning.learned_model``) is refitted periodically from the
     hourly statistics of ``history_entity``.  When ``temperature_entity`` is
     set, daily energy is regressed on outdoor temperature and the forecast
     uses ``weather_entity`` for the temperatures ahead.
@@ -289,7 +110,7 @@ class LearnedConsumptionForecast:
     recent_source:
         The device's own 5-minute power history.  With it a device that
         switches between running and pausing learns its cycle
-        (``core.cycle_model``), and the first hours of the forecast follow
+        (``core.learning.cycle_model``), and the first hours of the forecast follow
         its current state.
     cycle_correction:
         ``False`` keeps the forecast from the daily model alone.
@@ -333,12 +154,15 @@ class LearnedConsumptionForecast:
         self._temperature_entity = temperature_entity
         self._weather_entity = weather_entity
         self._history = timedelta(days=history_days)
-        self._refit_interval = timedelta(hours=refit_interval_h)
+        self._schedule = RefitSchedule(timedelta(hours=refit_interval_h), retry_after=_RETRY_AFTER)
         self._min_days = min_days
         self._exclude = list(exclude or [])
         self._exclude_when = list(exclude_when or [])
         self._fallback = fallback
-        self._model_path = model_path
+        self._store = ModelStore(
+            model_path, forecast_id, log=_log, indent=2,
+            load_error="could not load persisted model", save_error="could not persist model",
+        )
         self._clock = clock or (lambda: datetime.now(UTC))
         self._recent_source = recent_source
         self._cycle_correction = cycle_correction
@@ -350,14 +174,12 @@ class LearnedConsumptionForecast:
         self._cycle_why: str | None = None
         self._short_term: dict[str, Any] | None = None
         self._loaded = False
-        self._refit_task: asyncio.Task[None] | None = None
-        self._next_attempt: datetime | None = None
         self._temp_cache: tuple[datetime, dict[date, float]] | None = None
         # (usable days, excluded days) of the latest history fetch — kept for
         # the diagnostics view.
         self._snapshot: tuple[list[DaySample], list[DaySample]] | None = None
         self._last_error: str | None = None
-        #: The household's day class of a date (``core/day_types.
+        #: The household's day class of a date (``core/ev/day_types.
         #: DayTypeResolver.household_class``), set by the server; None when
         #: nothing types a day: the model is fitted and forecasts as before.
         self.day_class_of: Callable[[date], str] | None = None
@@ -389,7 +211,7 @@ class LearnedConsumptionForecast:
     def invalidate(self) -> None:
         """Refit at the next chance (the day types changed)."""
         self._refit_due = True
-        self._next_attempt = None
+        self._schedule.succeeded()   # no pause after a failure
 
     def _day_class(self, day: date) -> str | None:
         """The household's day class of *day*, None without day types."""
@@ -414,49 +236,6 @@ class LearnedConsumptionForecast:
 
         points, _ = await self._predict(model, horizon)
         return points
-
-    async def _provisional(self, horizon: timedelta) -> list[ForecastPoint]:
-        """Before the first fit: the mean of what was measured so far, per
-        hour of the day (the overall mean for an hour not seen yet)."""
-        assert self._history_source is not None
-        now = self._clock()
-        try:
-            watts = await self._history_source(now - timedelta(days=_PROVISIONAL_DAYS), now)
-        except Exception as exc:  # noqa: BLE001
-            _log.debug("%s: no history for a provisional forecast: %s", self._id, exc)
-            return []
-        if not watts:
-            return []
-        by_hour: dict[int, list[float]] = {}
-        for ts, w in watts.items():
-            by_hour.setdefault(ts.astimezone().hour, []).append(w)
-        overall = sum(watts.values()) / len(watts)
-        start = now.replace(minute=0, second=0, microsecond=0)
-        n_hours = max(1, int(horizon.total_seconds() / 3600)) + 1
-        points = []
-        for h in range(n_hours):
-            ts = start + timedelta(hours=h)
-            values = by_hour.get(ts.astimezone().hour)
-            mean = sum(values) / len(values) if values else overall
-            points.append(ForecastPoint(timestamp=ts, value=max(mean, 0.0) / 1000.0))
-        return points
-
-    async def _statistics(self, ids: list[str], start: datetime) -> tuple[dict[str, Any], float]:
-        """Hourly statistics of *ids* from *start*, and the factor to watts."""
-        if not ids or self._ha is None:
-            return {}, 1.0
-        if self._to_w is None:
-            return await self._ha.get_statistics(
-                ids, start=start, period="hour", types=_STAT_TYPES, units=_STAT_UNITS,
-            ), 1.0
-        return await self._ha.get_statistics(ids, start=start, period="hour"), self._to_w
-
-    async def _target(self, stats: dict[str, Any], scale: float,
-                      start: datetime, end: datetime) -> dict[datetime, float]:
-        """The hourly training target (W) before anything is subtracted."""
-        if self._history_source is not None:
-            return dict(await self._history_source(start, end))
-        return hourly_watts(stats.get(self._history_entity, []), scale)
 
     async def _predict(
         self, model: LearnedModel, horizon: timedelta
@@ -560,8 +339,7 @@ class LearnedConsumptionForecast:
                 self._model = None
                 self._cycle = None
                 self._temp_cache = None
-                if self._model_path is not None:
-                    self._model_path.unlink(missing_ok=True)
+                self._store.delete()
                 return None
             _log.warning(
                 "%s: only %d usable days of history (need %d) — model not updated",
@@ -618,238 +396,25 @@ class LearnedConsumptionForecast:
             )
         return cycle.to_dict() if cycle is not None else None
 
-    async def fetch_days(self) -> list[DaySample]:
-        """Fetch hourly statistics and return the usable ``DaySample`` list."""
-        return (await self._fetch_history())[0]
-
-    async def hourly_history(self, start: datetime, end: datetime) -> dict[datetime, float]:
-        """Mean power (W) per hour in ``[start, end)`` as the model sees it:
-        the history entity minus the subtracted meters.  This is the measured
-        past of a consumer that has no meter of its own."""
-        first = start.replace(minute=0, second=0, microsecond=0)
-        ids = [e for e in (self._history_entity, *self._subtract) if e]
-        stats, scale = await self._statistics(ids, first)
-        power = await self._target(stats, scale, first, end)
-        if self._subtract:
-            power, _gaps = residual_watts(
-                power, {e: hourly_watts(stats.get(e, []), scale) for e in self._subtract},
-            )
-        return {ts: w for ts, w in power.items() if first <= ts < end}
-
-    async def _fetch_history(self) -> tuple[list[DaySample], list[DaySample]]:
-        """Fetch hourly statistics; return ``(usable days, excluded days)``."""
-        now = self._clock()
-        ids = [e for e in (self._history_entity, *self._subtract) if e]
-        if self._temperature_entity and self._temperature_entity not in ids:
-            ids.append(self._temperature_entity)
-        ids += [r.entity for r in self._exclude_when if r.entity not in ids]
-        stats, scale = await self._statistics(ids, now - self._history)
-        power = await self._target(stats, scale, now - self._history, now)
-        gaps: set[datetime] = set()
-        if self._subtract:
-            power, gaps = residual_watts(
-                power,
-                {e: hourly_watts(stats.get(e, []), scale) for e in self._subtract},
-            )
-        temp = None
-        if self._temperature_entity:
-            temp = {
-                row["start"]: row["mean"]
-                for row in stats.get(self._temperature_entity, [])
-                if row.get("mean") is not None
-            }
-        excluded = gaps | {
-            ts for ts in power if any(r.contains(ts) for r in self._exclude)
-        }
-        for rule in self._exclude_when:
-            excluded |= rule.excluded_hours(stats.get(rule.entity, []))
-        # The running day is incomplete — never train on it.
-        today = now.astimezone().date()
-        days = [d for d in aggregate_days(power, temp, excluded) if d.day < today]
-        usable = {d.day for d in days}
-        # What the excluded days would have contributed — for inspection only.
-        excluded_days = [
-            d for d in aggregate_days(power, temp)
-            if d.day < today and d.day not in usable
-        ]
-        _log.debug(
-            "%s: %d hourly rows, %d excluded hours, %d usable days",
-            self._id, len(power), len(excluded), len(days),
-        )
-        return days, excluded_days
-
-    async def diagnostics(
-        self, horizon: timedelta = timedelta(hours=48), *, detail: bool = True
-    ) -> dict[str, Any]:
-        """Everything needed to inspect the model: parameters, the training
-        days with their status, and the current forecast.
-
-        Fetches the history on demand when no snapshot is in memory (e.g. the
-        model was loaded from disk after a restart). With ``detail=False``
-        only the status and model parameters, without the training days and
-        the forecast (the Learning overview).
-        """
-        await self._ensure_model()
-        model = self._model
-        summary = {
-            "id": self._id,
-            "history_entity": self._history_entity,
-            # Learned from Nornwatt's own history of the device, not from a sensor.
-            "own_history": self._history_source is not None,
-            "subtract": list(self._subtract),
-            "temperature_entity": self._temperature_entity,
-            "weather_entity": self._weather_entity,
-            "status": "fitted" if model else (
-                "fallback" if self._fallback else
-                "provisional" if self._history_source is not None else "no_model"),
-            "refitting": self._refit_task is not None and not self._refit_task.done(),
-            "refit_interval_h": self._refit_interval.total_seconds() / 3600.0,
-            "last_error": self._last_error,
-            "model": _model_dict(model) if model else None,
-            "cycle": self._cycle_view(model),
-            "day_types": self._day_types_view(model),
-        }
-        if not detail:
-            return summary
-        if self._snapshot is None:
-            try:
-                self._snapshot = await self._fetch_history()
-            except Exception as exc:  # noqa: BLE001
-                self._last_error = str(exc)
-        usable, excluded_days = self._snapshot or ([], [])
-
-        outliers = set(model.outlier_days) if model else set()
-        needs_temp = model is not None and model.mode == "temperature"
-
-        def row(d: DaySample, status: str) -> dict[str, Any]:
-            day_class = self._day_class(d.day)
-            out = {
-                "date": d.day.isoformat(),
-                "kwh": round(d.kwh, 2),
-                "temp": round(d.temp, 1) if d.temp is not None else None,
-                "model_kwh": round(model.base_kwh(d.day, d.temp, day_class), 2)
-                if model and not (needs_temp and d.temp is None) else None,
-                "status": status,
-            }
-            if day_class is not None:
-                out["day_class"] = day_class
-            return out
-
-        days = [
-            row(
-                d,
-                "outlier" if d.day.isoformat() in outliers
-                else "no_temp" if needs_temp and d.temp is None
-                else "used",
-            )
-            for d in usable
-        ] + [row(d, "excluded") for d in excluded_days]
-        days.sort(key=lambda r: r["date"])
-
-        forecast: dict[str, Any] = {"points": [], "days": []}
-        if model is not None:
-            points, temps = await self._predict(model, horizon)
-            forecast["points"] = [
-                {"t": p.timestamp.isoformat(), "kw": round(p.value, 3)} for p in points
-            ]
-            for day in sorted({p.timestamp.astimezone().date() for p in points}):
-                temp = temps.get(day)
-                day_class = self._day_class(day)
-                entry = {
-                    "date": day.isoformat(),
-                    "temp": round(temp, 1) if temp is not None else None,
-                    "kwh": round(model.daily_kwh(day, temp, day_class), 1),
-                }
-                if day_class is not None:
-                    # The class the forecast was made for: a class the model
-                    # does not use is forecast as a regular day.
-                    entry["day_class"] = day_class if model.uses_class(day_class) else REGULAR
-                    entry["day_class_label"] = HOUSEHOLD_CLASS_LABELS[entry["day_class"]]
-                    entry["household_class"] = day_class
-                forecast["days"].append(entry)
-
-        # last_error may have changed while fetching the history.
-        return {**summary, "last_error": self._last_error, "days": days, "forecast": forecast}
-
-    def _day_types_view(self, model: LearnedModel | None) -> dict[str, Any]:
-        """Whether the model uses the household's day classes, and if not,
-        why (``core/learned_model._evaluate_classes``)."""
-        view: dict[str, Any] = {"labels": dict(HOUSEHOLD_CLASS_LABELS), "min_days": MIN_CLASS_DAYS,
-                                "min_gain_share": MIN_GAIN_SHARE, "min_gain_kwh": MIN_GAIN_KWH}
-        if self.day_class_of is None:
-            return {**view, "configured": False, "evaluated": False, "used": []}
-        if model is None or model.day_classes is None:
-            return {**view, "configured": True, "evaluated": False, "used": []}
-        offsets = model.class_offset_kwh
-        return {**view, "configured": True, "evaluated": True, **model.day_classes,
-                "used": sorted(offsets),
-                "offset_kwh": {k: round(v, 2) for k, v in offsets.items()}}
-
-    def _cycle_view(self, model: LearnedModel | None) -> dict[str, Any]:
-        """The learned on/off cycle and whether the short-term forecast uses
-        it now (and if not, why)."""
-        cycle = self._cycle
-        view: dict[str, Any] = {"enabled": self._cycle_correction}
-        if cycle is not None and model is not None:
-            today = self._clock().astimezone().date()
-            view["model"] = cycle.summary(model.daily_kwh(today, None, self._day_class(today)))
-        else:
-            view["model"] = None
-        current = self._short_term
-        if current is None:
-            current = ({"used": False, "reason": "turned off in the settings"}
-                       if not self._cycle_correction else
-                       {"used": False, "reason": self._cycle_why or "no on/off cycle learned"}
-                       if cycle is None else
-                       {"used": False, "reason": "not planned with yet"})
-        view.update({k: v for k, v in current.items() if k != "slots"})
-        return view
-
-    def cycle_now(self) -> dict[str, Any] | None:
-        """What the on/off cycle correction of the last forecast expects
-        (state, when it likely ends, the corrected slots with their
-        probabilities), ``None`` when the forecast does not use it."""
-        current = self._short_term
-        if not current or not current.get("used"):
-            return None
-        return {k: current.get(k) for k in
-                ("on", "since", "minutes", "until", "end", "next_start", "run_min", "slots")}
-
     # ------------------------------------------------------------ internals
 
-    async def _ensure_model(self) -> None:
-        now = self._clock()
-        if not self._loaded:
-            self._loaded = True
-            self._model = self._load()
-            self._cycle = _parse_cycle(self._model)
-        if self._next_attempt is not None and now < self._next_attempt:
-            return
+    _refit_log = _log
 
-        if self._model is None:
-            # Nothing to serve yet — fit now so the very first plan is useful.
-            await self._guarded_refit()
-            return
+    @property
+    def _model_path(self) -> Path | None:
+        return self._store.path
 
-        fitted_at = datetime.fromisoformat(self._model.fitted_at) if self._model.fitted_at else None
-        stale = fitted_at is None or now - fitted_at >= self._refit_interval or self._refit_due
-        if stale and (self._refit_task is None or self._refit_task.done()):
-            self._refit_task = asyncio.create_task(
-                self._guarded_refit(), name=f"refit-{self._id}"
-            )
+    def _model_loaded(self) -> None:
+        self._cycle = _parse_cycle(self._model)
 
-    async def _guarded_refit(self) -> None:
-        self._refit_due = False
-        try:
-            model = await self.refit()
-            self._last_error = None if model is not None else "not enough usable history"
-        except Exception as exc:  # noqa: BLE001 — forecasting must never break planning
-            _log.warning("%s: refit failed (%s) — keeping previous model", self._id, exc)
-            self._last_error = str(exc)
-            model = None
-        # On failure (or too little data) back off; on success the model's
-        # ``fitted_at`` drives the next refit.
-        self._next_attempt = None if model is not None else self._clock() + _RETRY_AFTER
+    def _load(self) -> LearnedModel | None:
+        model = self._store.load(LearnedModel.from_dict)
+        if model is not None:
+            _log.info("%s: loaded persisted model fitted at %s", self._id, model.fitted_at)
+        return model
+
+    def _save(self, model: LearnedModel) -> None:
+        self._store.save(model.to_dict())
 
     async def _daily_temps(self, model: LearnedModel, days: set[date]) -> dict[date, float]:
         """Expected daily mean temperature for each local day in *days*."""
@@ -898,29 +463,6 @@ class LearnedConsumptionForecast:
         self._temp_cache = (now, result)
         return result
 
-    def _load(self) -> LearnedModel | None:
-        if self._model_path is None or not self._model_path.exists():
-            return None
-        try:
-            model = LearnedModel.from_dict(json.loads(self._model_path.read_text()))
-        except Exception as exc:  # noqa: BLE001
-            _log.warning("%s: could not load persisted model: %s", self._id, exc)
-            return None
-        _log.info("%s: loaded persisted model fitted at %s", self._id, model.fitted_at)
-        return model
-
-    def _save(self, model: LearnedModel) -> None:
-        if self._model_path is None:
-            return
-        try:
-            self._model_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self._model_path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(model.to_dict(), indent=2))
-            tmp.replace(self._model_path)
-        except OSError as exc:
-            _log.warning("%s: could not persist model: %s", self._id, exc)
-
-
 def _parse_cycle(model: LearnedModel | None) -> CycleModel | None:
     if model is None or not model.cycle:
         return None
@@ -931,9 +473,3 @@ def _parse_cycle(model: LearnedModel | None) -> CycleModel | None:
         return None
 
 
-def _model_dict(model: LearnedModel) -> dict[str, Any]:
-    """The model's parameters for the diagnostics view: the cycle has a view
-    of its own, without its record of every run and pause."""
-    out = model.to_dict()
-    out.pop("cycle", None)
-    return out

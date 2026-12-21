@@ -1,9 +1,9 @@
 <script setup lang="ts">
 // The calendars of Home Assistant: select the ones Nornwatt reads, and whose
 // days each describes (a person, or the household for a shared calendar).
-import type { CalendarSetup } from './useCalendarSetup'
+import type { CalendarSetup } from '../../composables/useCalendarSetup'
+import { fmtStamp } from '../../lib/format'
 
-/* eslint-disable @typescript-eslint/no-explicit-any */
 const props = defineProps<{ setup: CalendarSetup }>()
 const s = props.setup
 
@@ -11,7 +11,7 @@ const ownerOf = (entity: string) => {
   const src = s.draft.value.sources.find(x => x.entity === entity)
   return src?.owner || 'household'
 }
-const fmt = (iso: string | null | undefined) => iso ? new Date(iso).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' }) : ''
+const fmt = (iso: string | null | undefined) => (iso ? fmtStamp(iso) : '')
 </script>
 
 <template>

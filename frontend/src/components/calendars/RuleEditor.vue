@@ -2,18 +2,20 @@
 // One rule: how the title is matched, the calendar, the day type and the car,
 // with the recent and upcoming events it would match, read live before saving.
 import { onUnmounted, ref, watch } from 'vue'
-import { previewCalendarRule } from '../../api.js'
+import type { CalendarRulePreview } from '../../api'
+import { previewCalendarRule, readableError } from '../../api'
 import type { CalendarRule } from '../../lib/calendarRules'
 import { MAX_PATTERN_LENGTH, RULE_KINDS, cleanRule, ruleProblem } from '../../lib/calendarRules'
-import type { CalendarSetup } from './useCalendarSetup'
+import type { CalendarSetup } from '../../composables/useCalendarSetup'
+import { fmtDayDateYear } from '../../lib/format'
+import { localDay } from '../../lib/plotTime'
 
-/* eslint-disable @typescript-eslint/no-explicit-any */
 const props = defineProps<{ setup: CalendarSetup, rule: CalendarRule }>()
 const emit = defineEmits<{ done: [CalendarRule | null] }>()
 const s = props.setup
 
 const edit = ref<CalendarRule>({ match: 'equals', title: '', calendar: '', car: '', ...props.rule })
-const preview = ref<any | null>(null)
+const preview = ref<CalendarRulePreview | null>(null)
 const loading = ref(false)
 const problem = ref<string | null>(null)
 let timer: ReturnType<typeof setTimeout> | undefined
@@ -30,7 +32,7 @@ async function refresh() {
     preview.value = res
     problem.value = res.problem
   } catch (e) {
-    if (mine === seq) problem.value = String((e as Error).message ?? e)
+    if (mine === seq) problem.value = readableError(e)
   } finally {
     if (mine === seq) loading.value = false
   }
@@ -38,7 +40,7 @@ async function refresh() {
 watch(edit, () => { clearTimeout(timer); timer = setTimeout(refresh, 400) }, { deep: true, immediate: true })
 onUnmounted(() => clearTimeout(timer))
 
-const fmt = (d: string) => new Date(d + 'T00:00:00').toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })
+const fmt = (d: string) => fmtDayDateYear(localDay(d))
 const today = new Date().toISOString().slice(0, 10)
 </script>
 
@@ -83,7 +85,7 @@ const today = new Date().toISOString().slice(0, 10)
       <template v-else-if="preview">
         <p class="re-count">
           {{ loading ? 'Reading…' : preview.matches.length ? `Matches ${preview.matches.length} event${preview.matches.length === 1 ? '' : 's'}` : 'Matches no event' }}
-          <span class="re-span">from {{ fmt(preview.from) }} to {{ fmt(preview.to) }}</span>
+          <span v-if="preview.from && preview.to" class="re-span">from {{ fmt(preview.from) }} to {{ fmt(preview.to) }}</span>
         </p>
         <p v-for="(msg, e) in preview.errors" :key="e" class="ev-error">{{ s.names.value[e] ?? e }}: {{ msg }}</p>
         <ul class="re-list">

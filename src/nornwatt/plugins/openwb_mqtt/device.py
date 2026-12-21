@@ -19,7 +19,7 @@ Write (published on command):
   {root}/set/chargepoint/{id}/set/charge_template   → full template JSON with
       chargemode.instant_charging.{current, limit.selected, limit.soc} updated
 
-Vehicles (``push_vehicle_soc`` / ``assign_vehicle``, see ``core/vehicles.py``):
+Vehicles (``push_vehicle_soc`` / ``assign_vehicle``, see ``core/ev/vehicles.py``):
   {root}/set/mqtt/vehicle/{vid}/get/soc, …/range, …/soc_timestamp
       → the vehicle's SoC for openWB's "MQTT" SoC module (vid = openWB's
         vehicle id, from the vehicle's ``charger_ids: {openwb_mqtt: vid}``)
@@ -386,7 +386,7 @@ class OpenWBMqttDevice:
         mode = _normalize_mode(self._value("chargemode"))
 
         # "available" = a car is connected and the broker is reachable; the
-        # car's SoC comes from the vehicle device (see core/vehicles.py).
+        # car's SoC comes from the vehicle device (see core/ev/vehicles.py).
         available = self._bridge.connected and plugged
         extra: dict[str, Any] = {"plugged": plugged, "chargemode": mode}
         if (vid := self.assigned_vehicle_id) is not None:

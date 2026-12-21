@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createApp, defineComponent, h, nextTick, ref } from 'vue'
+import { createApp, defineComponent, h, nextTick } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import LearningView from './LearningView.vue'
 
 // Plotly needs a real browser: the chart is a stand-in that shows its traces.
-vi.mock('../components/PlotlyChart.js', () => ({
+vi.mock('../components/PlotlyChart', () => ({
   default: defineComponent({
     props: { traces: Array, layout: Object, height: String },
     setup: props => () => h('div', {
@@ -28,7 +28,7 @@ const accuracy = {
 }
 let learned: unknown[] = []
 const fetchForecastAccuracy = vi.fn(async (_days: number) => accuracy)
-vi.mock('../api.js', () => ({
+vi.mock('../api', () => ({
   fetchLearned: async () => learned,
   fetchForecastAccuracy: (days: number) => fetchForecastAccuracy(days),
   fetchChargers: async () => [],
@@ -49,7 +49,6 @@ async function mounted(query = '') {
   document.body.appendChild(el)
   const app = createApp({ render: () => h(LearningView) })
   app.use(router)
-  app.provide('status', ref(null))
   app.mount(el)
   await settle()
   return { el, unmount: () => { app.unmount(); el.remove() } }
@@ -60,7 +59,6 @@ async function settle() {
   await nextTick()
 }
 const q = (el: ParentNode, id: string) => el.querySelector(`[data-testid="${id}"]`) as HTMLElement | null
-const qa = (el: ParentNode, id: string) => [...el.querySelectorAll(`[data-testid="${id}"]`)] as HTMLElement[]
 const buttons = (el: HTMLElement | null) => [...(el?.querySelectorAll('button') ?? [])] as HTMLButtonElement[]
 const figures = (el: HTMLElement) => ['price', 'solar', 'load'].map(m => q(q(el, 'accuracy-' + m)!, 'accuracy-figure')!.textContent)
 

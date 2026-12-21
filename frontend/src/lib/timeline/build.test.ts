@@ -47,21 +47,21 @@ describe('segment styles', () => {
     expect(TINT.measured).toBeGreaterThan(TINT.plan)
     expect(TINT.plan).toBeGreaterThan(TINT.outlook)
     for (const look of ['measured', 'plan', 'outlook'] as const) {
-      expect(lineStyle(look, '#000000').line.dash).toBeUndefined()
+      expect(lineStyle(look, '#000000').line!.dash).toBeUndefined()
     }
-    expect(lineStyle('measured', '#2a78d6').line.color).toBe('rgba(42,120,214,1)')
-    expect(lineStyle('plan', '#2a78d6').line.color).toBe('rgba(42,120,214,0.5)')
+    expect(lineStyle('measured', '#2a78d6').line!.color).toBe('rgba(42,120,214,1)')
+    expect(lineStyle('plan', '#2a78d6').line!.color).toBe('rgba(42,120,214,0.5)')
     const { traces } = buildTimeline(data(), seriesFor('battery'), {}, ctx('battery'))
     // Short: power as lines; the plan's reason in its tooltip.
     expect(traces.find(t => t.name === 'Measured')!.mode).toBe('lines')
     const p = traces.find(t => t.name === 'Plan')!
     expect(p.mode).toBe('lines')
-    expect(p.customdata[0]).toContain('Cheap hour')
+    expect(p.customdata![0]).toContain('Cheap hour')
     // The plan's last step holds for its 15 minutes.
-    expect(p.x.at(-1)).toBe(plotTime('2026-12-08T12:30:00.000Z'))
+    expect(p.x!.at(-1)).toBe(plotTime('2026-12-08T12:30:00.000Z'))
     const o = traces.find(t => t.name === 'Outlook')!
     expect(o.type).toBe('bar')
-    expect(o.marker.color).toBe('rgba(42,120,214,0.2125)')
+    expect(o.marker!.color).toBe('rgba(42,120,214,0.2125)')
   })
 
   it('draws power as bars per hour in the mid view, the outlook as wide as its steps', () => {
@@ -74,21 +74,21 @@ describe('segment styles', () => {
     expect(traces.find(t => t.name === 'Outlook')!.width).toEqual([2 * 3600_000 * 0.88])
     expect(traces.find(t => t.name === 'Plan')!.width).toEqual([3600_000 * 0.88, 3600_000 * 0.88])
     // Measured stronger than planned.
-    expect(traces.find(t => t.name === 'Measured')!.marker.color).toBe('rgba(42,120,214,0.85)')
-    expect(traces.find(t => t.name === 'Plan')!.marker.color).toBe('rgba(42,120,214,0.425)')
+    expect(traces.find(t => t.name === 'Measured')!.marker!.color).toBe('rgba(42,120,214,0.85)')
+    expect(traces.find(t => t.name === 'Plan')!.marker!.color).toBe('rgba(42,120,214,0.425)')
   })
 
   it('splits the price by its source, each step drawn over its length, and names the tariff', () => {
     const { traces, layout } = buildTimeline(data(), seriesFor('battery'), {}, ctx('battery'))
     const prices = traces.filter(t => t.yaxis === 'y3')
     expect(names(prices)).toEqual(['Paid', 'Day-ahead price', 'Estimated price'])
-    expect(prices[0].line.color).toBe('rgba(227,73,72,1)')
-    expect(prices[1].line.color).toBe('rgba(227,73,72,0.5)')
-    expect(prices[2].line.color).toBe('rgba(227,73,72,0.25)')
+    expect(prices[0].line!.color).toBe('rgba(227,73,72,1)')
+    expect(prices[1].line!.color).toBe('rgba(227,73,72,0.5)')
+    expect(prices[2].line!.color).toBe('rgba(227,73,72,0.25)')
     // Paid: two 5-minute steps in a row, one line.
     expect(prices[0].y).toEqual([20, 20, 20, 20])
     // Estimated: 12:15 for 15 minutes, then (after a gap) the outlook hour.
-    expect(prices[2].x[1]).toBe(plotTime('2026-12-08T12:30:00.000Z'))
+    expect(prices[2].x![1]).toBe(plotTime('2026-12-08T12:30:00.000Z'))
     expect(prices[2].y).toEqual([25, 25, null, 30, 30])
     expect((layout.annotations as { text: string }[]).map(a => a.text)).toContain('Price · Spot')
   })
@@ -160,7 +160,7 @@ describe('chips', () => {
     const { traces } = buildTimeline(pv, seriesFor('pv'), {}, ctx('pv'))
     expect(names(traces)).toEqual(expect.arrayContaining(['Solar forecast', 'Forecast then']))
     // Production upwards.
-    expect(traces.find(t => t.name === 'Measured')!.y[0]).toBe(1)
+    expect(traces.find(t => t.name === 'Measured')!.y![0]).toBe(1)
   })
 
   it('offer only what has data', () => {
@@ -168,7 +168,7 @@ describe('chips', () => {
     expect(chips(none, seriesFor('battery'), {}).map(c => c.key)).toEqual(['soc', 'price'])
     const onDemand = buildTimeline(data(), seriesFor('battery'), { intended: true }, ctx('battery'))
     const then = onDemand.traces.find(t => t.name === 'Planned then')!
-    expect(then.y.slice(0, 2)).toEqual([1.5, null])
+    expect(then.y!.slice(0, 2)).toEqual([1.5, null])
   })
 
   it('show the car charge level with its target on a charger', () => {
@@ -211,16 +211,16 @@ describe('chips', () => {
         expect(override.y).toEqual([100])
         expect(weekly.marker).not.toEqual(override.marker)
         // Not in the charge level's colour, and not a line like it.
-        expect(weekly.marker.color).not.toBe(COLORS.home)
+        expect(weekly.marker!.color).not.toBe(COLORS.home)
         expect(weekly.mode).toBe('markers')
         // Hover: the source, and for the top-off that it comes just before.
         expect(weekly.customdata).toEqual(['Weekly target'])
-        expect(override.customdata[0]).toContain('Day override')
-        expect(override.customdata[0]).toContain('above the 90 % limit')
+        expect(override.customdata![0]).toContain('Day override')
+        expect(override.customdata![0]).toContain('above the 90 % limit')
         // Above the limit: the limit as a reference.
         expect(traces.find(t => t.name === 'Charge limit')!.y).toContain(90)
-        expect(weekly.marker.symbol).toBe('diamond-open')
-        expect(override.marker.symbol).toBe('diamond')
+        expect(weekly.marker!.symbol).toBe('diamond-open')
+        expect(override.marker!.symbol).toBe('diamond')
     })
 
     it('show no limit without a target above it, and nothing out of range', () => {
@@ -245,7 +245,7 @@ describe('chips', () => {
     const { traces, layout } = buildTimeline(tv, seriesFor('consumer'), {}, ctx('consumer'))
     const plan_ = traces.find(t => t.name === 'Expected (not controlled)')!
     expect(plan_.y).toEqual([0.5, 0.6, 0.6])
-    expect(plan_.line.color).toBe('rgba(98,80,214,0.5)')   // an appliance's colour
+    expect(plan_.line!.color).toBe('rgba(98,80,214,0.5)')   // an appliance's colour
     expect(plan_.hovertemplate).toContain('Expected (not controlled)')
     const ahead = traces.find(t => t.name === 'Expected outlook (not controlled)')!
     expect(ahead.y).toEqual([0.7])
@@ -348,11 +348,11 @@ describe('lanes', () => {
   it('keep one colour per device in the Combined lane and in its own lane', () => {
     const { traces } = buildLanes(lanes(), null, {}, COLORS)
     for (const p of parts) {
-      const own = traces.find(t => t.name === 'Measured' && t.line?.color === lineStyle('measured', p.color).line.color)
+      const own = traces.find(t => t.name === 'Measured' && t.line?.color === lineStyle('measured', p.color).line!.color)
       expect(own).toBeDefined()
       const stacked = traces.filter(t => t.name === p.label && t.yaxis === 'y')
       expect(stacked.length).toBeGreaterThan(0)
-      expect(stacked[0].line.color).toBe(lineStyle('measured', p.color).line.color)
+      expect(stacked[0].line!.color).toBe(lineStyle('measured', p.color).line!.color)
     }
     // Charging stacks up, giving back down, each part of time in its own stack.
     const groups = new Set(traces.filter(t => t.stackgroup).map(t => t.stackgroup))

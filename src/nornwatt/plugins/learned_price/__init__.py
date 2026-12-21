@@ -36,10 +36,42 @@ import logging
 from typing import Any
 
 from ...core.device_model import ParamSpec
-from ...core.plugin_registry import BuildContext, PluginRegistry
+from ...core.param_spec import spec_value
+from ...core.plugin_registry import BuildContext, PluginRegistry, PluginUnavailable
 from ..entsoe.api import ZONES, zone_eic
 
 _log = logging.getLogger(__name__)
+
+
+SETTINGS = {
+    "zone": ParamSpec(str, required=True, choices=tuple(ZONES), label="Bidding zone",
+                      description="Bidding zone whose spot price is estimated. The model "
+                                  "with weather forecasts is available for DE-LU; other "
+                                  "zones use the mean of the last week's prices"),
+    "token": ParamSpec(str, required=True, secret=True, label="ENTSO-E API token",
+                       description="Free security token of your account at "
+                                   "transparency.entsoe.eu, the same as for an ENTSO-E "
+                                   "tariff"),
+    "max_lead_days": ParamSpec(int, minimum=1, maximum=6, default=4, advanced=True,
+                               label="Days estimated",
+                               description="How many days after the last published day "
+                                           "are estimated"),
+    "history_days": ParamSpec(int, minimum=90, default=730, advanced=True,
+                              description="Days of history the forecast is learned "
+                                          "from"),
+    "min_days": ParamSpec(int, minimum=14, default=60, advanced=True,
+                          label="Days needed",
+                          description="Days of history needed before the learned "
+                                      "forecast is used"),
+    "refit_interval_h": ParamSpec(float, minimum=1, default=24, advanced=True,
+                                  description="Hours between two refits, when the "
+                                              "forecast is learned again from the "
+                                              "history"),
+    "api_url": ParamSpec(str, advanced=True, label="ENTSO-E API URL",
+                         description="Tests only"),
+    "forecast_url": ParamSpec(str, advanced=True, description="Tests only"),
+    "previous_runs_url": ParamSpec(str, advanced=True, description="Tests only"),
+}
 
 
 def register(registry: PluginRegistry) -> None:
@@ -49,40 +81,13 @@ def register(registry: PluginRegistry) -> None:
         description="Spot price of the days after the published day-ahead prices, learned from "
                     "the price history and weather forecasts.",
         scopes=("system",),
-        settings={
-            "zone": ParamSpec(str, required=True, choices=tuple(ZONES), label="Bidding zone",
-                              description="Bidding zone whose spot price is estimated. The model "
-                                          "with weather forecasts is available for DE-LU; other "
-                                          "zones use the mean of the last week's prices"),
-            "token": ParamSpec(str, required=True, secret=True, label="ENTSO-E API token",
-                               description="Free security token of your account at "
-                                           "transparency.entsoe.eu, the same as for an ENTSO-E "
-                                           "tariff"),
-            "max_lead_days": ParamSpec(int, minimum=1, maximum=6, default=4, advanced=True,
-                                       label="Days estimated",
-                                       description="How many days after the last published day "
-                                                   "are estimated"),
-            "history_days": ParamSpec(int, minimum=90, default=730, advanced=True,
-                                      description="Days of history the forecast is learned "
-                                                  "from"),
-            "min_days": ParamSpec(int, minimum=14, default=60, advanced=True,
-                                  label="Days needed",
-                                  description="Days of history needed before the learned "
-                                              "forecast is used"),
-            "refit_interval_h": ParamSpec(float, minimum=1, default=24, advanced=True,
-                                          description="Hours between two refits, when the "
-                                                      "forecast is learned again from the "
-                                                      "history"),
-            "api_url": ParamSpec(str, advanced=True, label="ENTSO-E API URL",
-                                 description="Tests only"),
-            "forecast_url": ParamSpec(str, advanced=True, description="Tests only"),
-            "previous_runs_url": ParamSpec(str, advanced=True, description="Tests only"),
-        },
+        settings=SETTINGS,
     )
 
 
 def _build(forecast_id: str, cfg: dict[str, Any], ctx: BuildContext) -> object | None:
     from ..entsoe.history import get_history
+    from ..learned.store import models_dir
     from .forecast import LearnedPriceForecast
     from .weather import ZoneWeather
     from .zones import ZONE_SPECS
@@ -91,9 +96,9 @@ def _build(forecast_id: str, cfg: dict[str, Any], ctx: BuildContext) -> object |
     eic = zone_eic(zone)
     token = str(cfg.get("token") or "").strip()
     if eic is None or not token:
-        _log.warning("Forecast %r (learned_price): 'zone' (one of the ENTSO-E bidding zones) and "
-                     "'token' are required — skipping", forecast_id)
-        return None
+        raise PluginUnavailable(
+            f"Forecast {forecast_id!r} (learned_price): 'zone' (one of the ENTSO-E bidding "
+            "zones) and 'token' are required")
     spec = ZONE_SPECS.get(zone)
     if spec is None:
         _log.info("Forecast %r (learned_price): no weather points for %s — estimating with the "
@@ -109,9 +114,9 @@ def _build(forecast_id: str, cfg: dict[str, Any], ctx: BuildContext) -> object |
                          str(cfg.get("api_url") or "").strip() or None)
     return LearnedPriceForecast(
         forecast_id, zone=zone, market=market, spec=spec, weather=weather,
-        history_days=int(cfg.get("history_days", 730)),
-        max_lead=int(cfg.get("max_lead_days", 4)),
-        refit_interval_h=float(cfg.get("refit_interval_h", 24)),
-        min_days=int(cfg.get("min_days", 60)),
-        data_dir=ctx.data_dir / "learned_models" if ctx.data_dir is not None else None,
+        history_days=int(spec_value(SETTINGS, cfg, "history_days")),
+        max_lead=int(spec_value(SETTINGS, cfg, "max_lead_days")),
+        refit_interval_h=float(spec_value(SETTINGS, cfg, "refit_interval_h")),
+        min_days=int(spec_value(SETTINGS, cfg, "min_days")),
+        data_dir=models_dir(ctx.data_dir),
     )

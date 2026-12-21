@@ -16,7 +16,6 @@ from collections.abc import Mapping
 from typing import Any
 
 from ..core.appearance import lenient_section
-from ..core.calendar_source import rules_errors
 from ..core.config_schema import (
     COLLECTIONS,
     LEARNING_KINDS,
@@ -24,7 +23,8 @@ from ..core.config_schema import (
     THERMAL_LEARNING,
 )
 from ..core.device_model import DeviceSpec, ParamSpec, check_fields
-from ..core.public_holidays import lenient_household
+from ..core.ev.calendar_source import rules_errors
+from ..core.ev.public_holidays import lenient_household
 from ..core.tariff_resolution import EXPORT, IMPORT, tariff_direction
 from ..plugins import registry as plugin_registry
 from ..plugins.learned import LEARNING_OPTIONS
@@ -145,7 +145,7 @@ def validate_sections(raw: Mapping[str, Any]) -> list[str]:
             values = lenient_section(values)
         if name == "household":
             # The same for an unknown public holiday country or region
-            # (core/public_holidays.config_errors).
+            # (core/ev/public_holidays.config_errors).
             values = lenient_household(values)
         errors.extend(f"{name}: {p}" for p in check_fields(values, schema.fields, what="setting"))
         learning = values.get("learning") if name == "energy_dashboard" else None

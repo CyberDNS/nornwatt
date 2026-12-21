@@ -5,7 +5,7 @@
 // part labelled in kWh.
 import type { Flow, FlowNode } from '../lib/energyFlows'
 import { computed } from 'vue'
-import { chartColors } from '../lib/colors'
+import { chartColors } from '../stores/appearance'
 import { flowBars, nodeColor } from '../lib/energyFlows'
 import { fmt, fmtKwh } from '../lib/format'
 

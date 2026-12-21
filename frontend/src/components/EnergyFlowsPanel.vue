@@ -2,11 +2,12 @@
 // Where the energy went, over a period of choice (/api/energy): what it
 // came from and what it went to, as two bars of 100 %.
 import type { Flow, FlowNode } from '../lib/energyFlows'
-import { onMounted, onUnmounted, ref } from 'vue'
-import { fetchEnergy } from '../api.js'
+import { onMounted, ref } from 'vue'
+import { fetchEnergy } from '../api'
 import { startOfToday } from '../lib/plotTime'
 import EnergyBars from './EnergyBars.vue'
 import RangeButtons from './RangeButtons.vue'
+import { usePolling } from '../composables/usePolling'
 
 interface Range { label: string, days: number, untilNow: boolean }
 // From the midnight `days` ago until now, or until the last midnight.
@@ -22,7 +23,6 @@ const nodes = ref<FlowNode[]>([])
 const flows = ref<Flow[]>([])
 const hourly = ref(false)
 const loaded = ref(false)
-let timer: ReturnType<typeof setInterval> | undefined
 
 async function load(r: Range = range.value) {
   pending.value = r
@@ -39,8 +39,8 @@ async function load(r: Range = range.value) {
     loaded.value = true
   }
 }
-onMounted(() => { load(); timer = setInterval(() => { if (range.value.untilNow) load() }, 5 * 60_000) })
-onUnmounted(() => clearInterval(timer))
+onMounted(() => load())
+usePolling(() => { if (range.value.untilNow) load() }, 5 * 60_000, { immediate: false })
 </script>
 
 <template>

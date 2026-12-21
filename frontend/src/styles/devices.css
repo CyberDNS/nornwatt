@@ -1,0 +1,75 @@
+/* Devices: the plan recalculation indicator, device cards, SoC bars, scrolling
+   tables, the inline edit of the ledger basis, the list of controllable devices,
+   the device page. */
+
+/* ── plan recalculation indicator ── */
+.plan-busy {
+  display:inline-flex; align-items:center; gap:7px;
+  font-size:.78rem; font-weight:600; color:var(--primary);
+  background: color-mix(in srgb, var(--primary) 10%, var(--card));
+  border:1px solid color-mix(in srgb, var(--primary) 35%, var(--card));
+  border-radius:999px; padding:3px 12px;
+}
+.spinner {
+  width:12px; height:12px; border-radius:50%; flex-shrink:0;
+  border:2px solid color-mix(in srgb, var(--primary) 30%, transparent);
+  border-top-color:var(--primary);
+  animation:spin .8s linear infinite;
+}
+@keyframes spin { to { transform:rotate(360deg); } }
+.fade-enter-active, .fade-leave-active { transition:opacity .25s; }
+.fade-enter-from, .fade-leave-to { opacity:0; }
+
+/* ── live view: device cards ── */
+.dev-card { border:1px solid var(--border); border-radius:var(--radius); padding:12px 14px; display:flex; flex-direction:column; gap:8px; }
+.dev-card-header { display:flex; align-items:center; gap:8px; }
+.dev-label { font-weight:600; font-size:.88rem; flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.dev-power { font-size:.86rem; font-weight:600; font-variant-numeric:tabular-nums; white-space:nowrap; }
+.dev-power.producing { color:var(--success); }
+.status-dot { width:9px; height:9px; border-radius:50%; flex-shrink:0; }
+.status-dot.on { background:var(--success); }
+.status-dot.off { background:var(--danger); }
+.dev-sp { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.dev-sp-w { font-size:.8rem; color:var(--muted-foreground); font-variant-numeric:tabular-nums; }
+.dev-flag { font-size:.72rem; color:var(--success); white-space:nowrap; }
+.dev-flag.off { color:var(--muted-foreground); }
+
+/* ── SoC bars (device cards + ledger) ── */
+.soc-row { display:flex; align-items:center; gap:8px; }
+.soc-num { font-size:.82rem; font-weight:700; min-width:36px; font-variant-numeric:tabular-nums; }
+.soc-bar { flex:1; height:8px; background:var(--muted); border-radius:4px; overflow:hidden; min-width:60px; }
+.soc-fill { height:100%; border-radius:4px; background:var(--primary); transition:width .4s; }
+
+/* ── responsive tables ── */
+.table-scroll { overflow-x:auto; -webkit-overflow-scrolling:touch; }
+.table-scroll table { min-width:440px; }
+th.num, td.num { text-align:right; font-variant-numeric:tabular-nums; }
+
+/* ── inline edit ── */
+.basis-edit { display:flex; gap:6px; align-items:center; justify-content:flex-end; }
+.basis-edit input { width:90px; padding:6px 8px; border:1px solid var(--border); border-radius:5px; font-size:.83rem; }
+.basis-edit .btn { min-height:34px; }
+.btn-edit { padding:4px 8px; margin-left:6px; font-size:.8rem; min-height:30px; }
+.basis-value { font-variant-numeric:tabular-nums; }
+
+/* ── controllable devices list ── */
+.ctrl-list { display:flex; flex-direction:column; gap:0; }
+.ctrl-row { display:flex; flex-direction:column; gap:2px; padding:8px 0; border-bottom:1px solid var(--border); }
+.ctrl-row:last-child { border-bottom:none; }
+.ctrl-row-header { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.ctrl-label { font-weight:600; font-size:.88rem; }
+.ctrl-live { font-size:.82rem; color:var(--muted-foreground); }
+.ctrl-next { font-size:.75rem; color:var(--primary); margin-left:auto; }
+.ctrl-why { display:inline-flex; align-items:center; padding:2px; border-radius:4px; color:var(--muted-foreground); background:none; border:none; cursor:pointer; }
+.ctrl-why:hover, .ctrl-why[data-state=open] { color:var(--primary); }
+.ctrl-reason { z-index:50; max-width:min(360px, 90vw); padding:8px 10px; border-radius:6px; font-size:.8rem; line-height:1.35;
+  background:var(--popover); color:var(--popover-foreground); border:1px solid var(--border); box-shadow:0 4px 12px rgba(0,0,0,.15); }
+
+/* ── device pages ── */
+.device-now .dev-card { padding:16px 18px; gap:10px; }
+.device-now .dev-label { font-size:1.05rem; }
+.device-now .dev-power { font-size:1.15rem; }
+.facts { display:flex; flex-wrap:wrap; gap:6px 28px; padding-top:10px; border-top:1px solid var(--border); font-size:.86rem; }
+.facts dt { color:var(--muted-foreground); font-size:.74rem; }
+.facts dd { font-weight:550; }
+.dev-stat { color:var(--muted-foreground); font-size:.78rem; font-variant-numeric:tabular-nums; margin-top:4px; }

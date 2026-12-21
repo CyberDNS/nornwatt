@@ -35,19 +35,23 @@ account and dumps live reports (read-only).
 
 from __future__ import annotations
 
-import logging
 from typing import Any
 
+from ...core.category_schemas import BATTERY_PARAMS
 from ...core.config import MqttConfig
 from ...core.device_model import READ_EVERY_LABEL, UNAVAILABLE_AFTER_LABEL, ParamSpec
 from ...core.device_model import Capability as Cap
 from ...core.device_model import DeviceCategory as C
-from ...core.plugin_registry import BuildContext, PluginRegistry, SharedPool
+from ...core.param_spec import spec_value
+from ...core.plugin_registry import (
+    BuildContext,
+    PluginRegistry,
+    PluginUnavailable,
+    SharedPool,
+)
 from .bridge import BrokerParams, ZendureBridge
 from .cloud import cloud_login, decode_cloud_key
 from .device import ZendureDevice
-
-_log = logging.getLogger(__name__)
 
 # One bridge per broker connection — the cloud hands out a single client id
 # per account, so devices on the same account must share the connection.
@@ -103,6 +107,7 @@ SETTINGS = {
 def register(registry: PluginRegistry) -> None:
     registry.register_device(
         "zendure", _build,
+        source="native",
         title="Zendure battery",
         description="SolarFlow / Hyper battery over the Zendure cloud broker or the local MQTT broker.",
         categories={C.BATTERY},
@@ -142,26 +147,22 @@ def _build(device_id: str, cfg: dict[str, Any], ctx: BuildContext) -> ZendureDev
     product_key = str(cfg.get("product_key") or cfg.get("hub_id") or "")
     device_key = str(cfg.get("device_key") or cfg.get("device_serial") or "")
     if not product_key or not device_key:
-        _log.warning(
-            "Device %r (zendure): 'product_key' and 'device_key' required — skipping", device_id
-        )
-        return None
+        raise PluginUnavailable(
+            f"Device {device_id!r} (zendure): 'product_key' and 'device_key' required")
 
-    poll_interval_s = float(cfg.get("poll_interval_s", 60.0))
-    connection = str(cfg.get("connection", "cloud")).lower()
+    poll_interval_s = float(spec_value(SETTINGS, cfg, "poll_interval_s"))
+    connection = str(spec_value(SETTINGS, cfg, "connection")).lower()
     if connection == "cloud":
         cloud_key = cfg.get("cloud_key")
         if not cloud_key:
-            _log.warning("Device %r (zendure): 'cloud_key' required for cloud mode — skipping",
-                         device_id)
-            return None
+            raise PluginUnavailable(
+                f"Device {device_id!r} (zendure): 'cloud_key' required for cloud mode")
         decode_cloud_key(str(cloud_key))  # fail fast on a malformed key
         bridge = cloud_bridge(str(cloud_key), poll_interval_s=poll_interval_s)
     elif connection == "local":
         if ctx.backends.mqtt is None:
-            _log.warning("Device %r (zendure): local mode requires backends.mqtt — skipping",
-                         device_id)
-            return None
+            raise PluginUnavailable(
+                f"Device {device_id!r} (zendure): local mode requires backends.mqtt")
         bridge = local_bridge(ctx.backends.mqtt, poll_interval_s=poll_interval_s)
     else:
         raise ValueError(
@@ -179,17 +180,17 @@ def _build(device_id: str, cfg: dict[str, Any], ctx: BuildContext) -> ZendureDev
         product_key=product_key,
         device_key=device_key,
         capacity_kwh=float(cfg.get("capacity_kwh", 0.0)),
-        min_soc_pct=float(cfg.get("min_soc_pct", 0.0)),
-        max_soc_pct=float(cfg.get("max_soc_pct", 100.0)),
+        min_soc_pct=float(spec_value(BATTERY_PARAMS, cfg, "min_soc_pct")),
+        max_soc_pct=float(spec_value(BATTERY_PARAMS, cfg, "max_soc_pct")),
         max_charge_kw=float(cfg.get("max_charge_kw", 0.0)),
         max_discharge_kw=float(cfg.get("max_discharge_kw", 0.0)),
-        maintenance_charge_w=float(cfg.get("maintenance_charge_w", 300.0)),
+        maintenance_charge_w=float(spec_value(SETTINGS, cfg, "maintenance_charge_w")),
         purchase_price_eur=float(purchase_price) if purchase_price is not None else None,
         cycle_life=int(cycle_life) if cycle_life is not None else None,
         capacity_left_pct=float(cfg.get("capacity_left_pct", 70.0)),
         trade_margin_eur_per_kwh=float(margin) if margin is not None else None,
-        smart_mode=bool(cfg.get("smart_mode", False)),
-        stale_after_s=float(cfg.get("stale_after_s", 300.0)),
+        smart_mode=bool(spec_value(SETTINGS, cfg, "smart_mode")),
+        stale_after_s=float(spec_value(SETTINGS, cfg, "stale_after_s")),
         release_auto_model=int(release_auto_model) if release_auto_model is not None else None,
         state_path=(ctx.data_dir / "zendure" / f"{device_id}.json") if ctx.data_dir else None,
     )

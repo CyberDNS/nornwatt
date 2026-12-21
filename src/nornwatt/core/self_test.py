@@ -83,7 +83,6 @@ BATTERY_EMPTY = "battery_empty"
 LOW_LOAD = "low_load"
 NO_CAR = "no_car"
 LIMIT = "limit"
-NOT_SELECTED = "not_selected"
 NOT_SENT = "not_sent"
 
 # Test result

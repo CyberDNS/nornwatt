@@ -1,47 +1,44 @@
-<script>
-import { defineComponent, ref } from 'vue'
-import { useConfig } from './useConfig.js'
-import { setConfigSecret, deleteConfigSecret } from '../api.js'
+<script setup lang="ts">
+import { ref } from 'vue'
+import { useConfig } from './useConfig'
+import { setConfigSecret, deleteConfigSecret } from '../api'
 
 // secrets.yaml: names, where each is used, and setting / replacing / removing
 // values.  Values are write-only — they never come back from the server.
-export default defineComponent({
-  name: 'SecretsPanel',
-  emits: ['notice'],
-  setup(_, { emit }) {
-    const cfg = useConfig()
-    const editing = ref(null)     // name being set, or '+new'
-    const confirming = ref(null)  // name whose removal is being confirmed
-    const newName = ref('')
-    const value = ref('')
-    const busy = ref(false)
-    const error = ref(null)
+const emit = defineEmits<{ notice: [message: string | null] }>()
 
-    function start(name) { editing.value = name; newName.value = ''; value.value = ''; error.value = null; confirming.value = null }
-    async function submit() {
-      const name = editing.value === '+new' ? newName.value.trim() : editing.value
-      if (!name || !value.value) { error.value = 'Name and value are needed.'; return }
-      busy.value = true
-      const res = await setConfigSecret(name, value.value)
-      busy.value = false
-      if (!res.ok) { error.value = res.errors.join(' · '); return }
-      editing.value = null
-      value.value = ''
-      await cfg.load()
-      emit('notice', `Secret ${name} saved.`)
-    }
-    async function remove(name) {
-      busy.value = true
-      const res = await deleteConfigSecret(name)
-      busy.value = false
-      confirming.value = null
-      if (!res.ok) { error.value = res.errors.join(' · '); return }
-      await cfg.load()
-      emit('notice', `Secret ${name} removed.`)
-    }
-    return { cfg, editing, confirming, newName, value, busy, error, start, submit, remove }
-  },
-})
+const cfg = useConfig()
+/** The name being set, or '+new'. */
+const editing = ref<string | null>(null)
+/** The name whose removal is being confirmed. */
+const confirming = ref<string | null>(null)
+const newName = ref('')
+const value = ref('')
+const busy = ref(false)
+const error = ref<string | null>(null)
+
+function start(name: string) { editing.value = name; newName.value = ''; value.value = ''; error.value = null; confirming.value = null }
+async function submit() {
+  const name = editing.value === '+new' ? newName.value.trim() : editing.value
+  if (!name || !value.value) { error.value = 'Name and value are needed.'; return }
+  busy.value = true
+  const res = await setConfigSecret(name, value.value)
+  busy.value = false
+  if (!res.ok) { error.value = res.errors.join(' · '); return }
+  editing.value = null
+  value.value = ''
+  await cfg.load()
+  emit('notice', `Secret ${name} saved.`)
+}
+async function remove(name: string) {
+  busy.value = true
+  const res = await deleteConfigSecret(name)
+  busy.value = false
+  confirming.value = null
+  if (!res.ok) { error.value = res.errors.join(' · '); return }
+  await cfg.load()
+  emit('notice', `Secret ${name} removed.`)
+}
 </script>
 
 <template>

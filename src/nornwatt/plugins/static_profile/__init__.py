@@ -25,6 +25,13 @@ from typing import Any
 from ...core.device_model import ParamSpec
 from ...core.plugin_registry import BuildContext, PluginRegistry
 
+SETTINGS = {
+    "profile": ParamSpec(object, required=True, widget="load_profile", label="Load profile",
+                         description="The consumption for weekdays and for weekends: "
+                                     "every entry gives an hour and the kWh consumed "
+                                     "in total from then until the next entry"),
+}
+
 
 def register(registry: PluginRegistry) -> None:
     """Register the static_profile forecast factory."""
@@ -33,12 +40,7 @@ def register(registry: PluginRegistry) -> None:
         title="Static profile",
         description="Fixed consumption per time of day and day type.",
         scopes=("device",),
-        settings={
-            "profile": ParamSpec(object, required=True, widget="load_profile", label="Load profile",
-                                 description="The consumption for weekdays and for weekends: "
-                                             "every entry gives an hour and the kWh consumed "
-                                             "in total from then until the next entry"),
-        },
+        settings=SETTINGS,
     )
 
 

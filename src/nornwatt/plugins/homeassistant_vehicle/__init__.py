@@ -24,44 +24,48 @@ Nissan, …), bound to capabilities::
 Car integrations update every 15–60 min and not at all while the car sleeps,
 so the reading carries the time the integration last reported it
 (``extra["soc_timestamp"]``); the session logic estimates the SoC in between
-from the charger's energy (``core/vehicles.py``).  The car's own plug sensor
+from the charger's energy (``core/ev/vehicles.py``).  The car's own plug sensor
 is informational only (``extra["car_plugged"]``): the charger's plug state
 starts and ends a charging session.
 """
 
 from __future__ import annotations
 
-import logging
 from typing import Any
 
 from ...core.device_model import READ_EVERY_LABEL, ParamSpec
 from ...core.device_model import Capability as Cap
 from ...core.device_model import DeviceCategory as C
+from ...core.param_spec import spec_value
 from ...core.plugin_registry import BuildContext, PluginRegistry
+from .._homeassistant import config_check, require_ha
 from .._homeassistant.bindings import bindings_for, parse_bindings
 
-_log = logging.getLogger(__name__)
-
 _BINDABLE = {Cap.SOC_PCT, Cap.RANGE_KM, Cap.ODOMETER_KM, Cap.PLUGGED, Cap.LOCATION_HOME}
+
+
+SETTINGS = {
+    "refresh_entity": ParamSpec(str, entity=True, label="Refresh button",
+                                description="Button entity of the car's integration "
+                                            "that makes the car report fresh values"),
+    "poll_interval_s": ParamSpec(float, advanced=True, minimum=0, exclusive_minimum=True, default=30.0,
+                                 label=READ_EVERY_LABEL,
+                                 description="Seconds between two reads of the car's "
+                                             "values from Home Assistant"),
+}
 
 
 def register(registry: PluginRegistry) -> None:
     registry.register_device(
         "homeassistant_vehicle", _build,
+        check=config_check(_build),
+        source="homeassistant",
         title="Car from Home Assistant",
         description="SoC, range, odometer, plug and location from the car integration in Home Assistant.",
         categories={C.VEHICLE},
         bindable=_BINDABLE,
         bindings=bindings_for(_BINDABLE),
-        settings={
-            "refresh_entity": ParamSpec(str, entity=True, label="Refresh button",
-                                        description="Button entity of the car's integration "
-                                                    "that makes the car report fresh values"),
-            "poll_interval_s": ParamSpec(float, advanced=True, minimum=0, exclusive_minimum=True, default=30.0,
-                                         label=READ_EVERY_LABEL,
-                                         description="Seconds between two reads of the car's "
-                                                     "values from Home Assistant"),
-        },
+        settings=SETTINGS,
     )
 
 
@@ -69,17 +73,12 @@ def _build(device_id: str, cfg: dict[str, Any], ctx: BuildContext) -> object | N
     from .device import HAVehicleDevice
 
     readings = parse_bindings(device_id, "homeassistant_vehicle", cfg, _BINDABLE)
-    if ctx.ha_client is None:
-        _log.warning(
-            "Device %r (homeassistant_vehicle) requires Home Assistant backend — skipping",
-            device_id,
-        )
-        return None
+    ha = require_ha(ctx, device_id, "homeassistant_vehicle")
     refresh = cfg.get("refresh_entity")
     return HAVehicleDevice(
         device_id=device_id,
-        client=ctx.ha_client,
+        client=ha,
         bindings=readings,
         refresh_entity=str(refresh) if refresh else None,
-        poll_interval_s=float(cfg.get("poll_interval_s", 30.0)),
+        poll_interval_s=float(spec_value(SETTINGS, cfg, "poll_interval_s")),
     )

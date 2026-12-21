@@ -1,0 +1,116 @@
+// The price lane: paid, day-ahead and estimated prices, and the range of an estimate.
+import type { PriceEstimate, PriceSource, Row, SeriesDescriptor, TimelineData } from '../types'
+import { withAlpha } from '../../chartTheme'
+import { plotTime } from '../../plotTime'
+import { PRICE_LOOK, TINT, has, isLong, rowMs, when } from './primitives'
+
+const PRICE_NAME: Record<PriceSource, string> = {
+  actual: 'Paid', day_ahead: 'Day-ahead price', estimated: 'Estimated price',
+}
+
+// ── the price: why something happens when it does ──
+export const price: SeriesDescriptor = {
+  key: 'price',
+  label: 'Price',
+  axis: 'price',
+  defaultOn: d => d.tariff.variable,
+  available: d => !isLong(d) && has(d, 'price'),
+  build(d, ctx) {
+    const color = ctx.colors.import
+    const tariff = d.tariff.label ? ` · ${d.tariff.label}` : ''
+    // Each step from its start to its end, one line per source; a run of
+    // steps joins up, a gap (or another source) breaks the line.
+    type Line = { x: string[], y: (number | null)[], range: string[], end: number | null }
+    const lines: Record<PriceSource, Line> = {
+      actual: { x: [], y: [], range: [], end: null },
+      day_ahead: { x: [], y: [], range: [], end: null },
+      estimated: { x: [], y: [], range: [], end: null },
+    }
+    for (const s of d.segments) {
+      for (const r of s.rows) {
+        if (r.price == null || !r.price_source) continue
+        const l = lines[r.price_source]
+        const from = new Date(r.t).getTime()
+        const to = from + rowMs(s, r)
+        if (l.end != null && l.end !== from) {
+          l.x.push(plotTime(new Date(l.end).toISOString())); l.y.push(null); l.range.push('')
+        }
+        l.x.push(plotTime(r.t), plotTime(new Date(to).toISOString()))
+        l.y.push(r.price * 100, r.price * 100)
+        const range = priceRangeText(r)
+        l.range.push(range, range)
+        l.end = to
+      }
+    }
+    return (Object.keys(lines) as PriceSource[]).filter(k => lines[k].x.length).map(k => ({
+      name: PRICE_NAME[k], mode: 'lines', x: lines[k].x, y: lines[k].y,
+      // Estimated: dotted, so it reads apart from the published price.
+      line: { color: withAlpha(color, TINT[PRICE_LOOK[k]]), width: 1.6, ...(k === 'estimated' ? { dash: 'dot' } : {}) },
+      // An estimate with a range names both its edges.
+      ...(k === 'estimated' && lines[k].range.some(Boolean) ? { customdata: lines[k].range } : {}),
+      hovertemplate: `%{x|${when(d)}}  %{y:.1f} ct/kWh${k === 'estimated' && lines[k].range.some(Boolean) ? '%{customdata}' : ''}`
+        + `<extra>${PRICE_NAME[k]}${tariff}</extra>`,
+    }))
+  },
+}
+
+/** Whether a row carries the range of a learned price estimate. */
+const ranged = (r: Row) => r.price_low != null && r.price_high != null
+
+/** A price's range for its tooltip: "<br>range 54.5–65.4 ct/kWh" (empty without one). */
+export const priceRangeText = (r: Row) =>
+  ranged(r) ? `<br>range ${(r.price_low! * 100).toFixed(1)}–${(r.price_high! * 100).toFixed(1)} ct/kWh` : ''
+
+/** The range 8 of 10 real prices landed in, where the learned price
+ *  forecast estimated the price: shaded under the price line, per run of
+ *  steps (a gap breaks it). */
+export const priceRange: SeriesDescriptor = {
+  key: 'price_range',
+  label: 'Price range',
+  axis: 'price',
+  defaultOn: () => true,
+  available: d => !isLong(d) && d.segments.some(s => s.rows.some(ranged)),
+  build(d, ctx) {
+    const runs: { x: string[], low: number[], high: number[] }[] = []
+    let end: number | null = null
+    for (const s of d.segments) {
+      for (const r of s.rows) {
+        if (!ranged(r)) { end = null; continue }
+        const from = new Date(r.t).getTime()
+        const to = from + rowMs(s, r)
+        if (end == null || end !== from) runs.push({ x: [], low: [], high: [] })
+        const run = runs.at(-1)!
+        run.x.push(plotTime(r.t), plotTime(new Date(to).toISOString()))
+        run.low.push(r.price_low! * 100, r.price_low! * 100)
+        run.high.push(r.price_high! * 100, r.price_high! * 100)
+        end = to
+      }
+    }
+    const fill = withAlpha(ctx.colors.import, 0.16)
+    return runs.flatMap(run => [
+      { name: 'Price range', mode: 'lines', x: run.x, y: run.low, line: { width: 0 }, hoverinfo: 'skip' },
+      { name: 'Where 8 of 10 prices landed', mode: 'lines', x: run.x, y: run.high, line: { width: 0 },
+        fill: 'tonexty', fillcolor: fill, hoverinfo: 'skip' },
+    ])
+  },
+}
+
+/** How the estimated prices were made, in a sentence (empty without any). */
+export const PRICE_ESTIMATE: Record<PriceEstimate, string> = {
+  spot_forecast: 'Dotted: estimated by the learned price forecast; 8 of 10 of its estimates landed inside the shaded range.',
+  spot_weekly_mean: 'Dotted: estimated from the mean of the last week, until the price forecast is fitted.',
+  weekly_mean: 'Dotted: estimated from the mean of the last week.',
+  daily_repeat: 'Dotted: estimated by repeating the last day, flattened.',
+}
+
+/** What the timeline says about its estimated prices: how they were made
+ *  (empty when no price shown is estimated). */
+export function priceEstimateNote(d: TimelineData): string {
+  if (isLong(d) || !d.segments.some(s => s.rows.some(r => r.price_source === 'estimated' && r.price != null))) return ''
+  const note = d.tariff.estimate ? PRICE_ESTIMATE[d.tariff.estimate] : undefined
+  if (!note) return 'Dotted: estimated, not published yet.'
+  // The range is only mentioned where it is drawn.
+  return d.tariff.estimate === 'spot_forecast' && !priceRange.available(d)
+    ? 'Dotted: estimated by the learned price forecast.'
+    : note
+}

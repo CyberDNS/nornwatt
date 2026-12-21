@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { buildWeek, parseTime, weekProblems } from './tou.js'
-import { hasNestedFields, itemLabelOf, summaryOf } from './items.js'
+import { buildWeek, parseTime, weekProblems } from './tou'
+import { hasNestedFields, itemLabelOf, summaryOf } from './items'
 
 const DAY_NIGHT = [
   { name: 'night', price_eur_per_kwh: 0.24, windows: [

@@ -11,7 +11,7 @@ kind                   raised when
 configuration_needed   config.yaml has problems: nothing is planned or
                        controlled
 control_released       the fail-safe released every device (stale plan,
-                       stuck control loop; ``core/failsafe.py``)
+                       stuck control loop; ``core/control/failsafe.py``)
 device_unavailable     a device does not answer, or delivers no new values
 not_following          a battery, charger or switch does not do what was
                        sent: an entity written through Home Assistant shows
@@ -247,7 +247,7 @@ class HealthSnapshot:
     calendars: tuple[CalendarHealth, ...] = ()
     holiday_problems: tuple[tuple[str, str], ...] = ()
     """``(person, problem)``: a person whose public holiday country or region
-    is not known (``core/public_holidays.problem``)."""
+    is not known (``core/ev/public_holidays.problem``)."""
     under_test: frozenset[str] = frozenset()
     """Devices under a self-test (``core/self_test.py``): the test judges
     them, not the "does not follow" check."""

@@ -2,7 +2,7 @@
 // the one place Home and All devices build their rows, so a device reads
 // the same on both.  Cars come from /api/vehicles (useCarRows).
 import type { Ref } from 'vue'
-import type { Status } from './usePowerFlow'
+import type { ControllableDevice, Status } from '../api'
 import type { LiveDevice } from './useLiveDevices'
 import type { DeviceNowRow } from '../lib/deviceNow'
 import { computed } from 'vue'
@@ -11,17 +11,16 @@ import { nowRow } from '../lib/deviceNow'
 import { purposeOf } from '../lib/purposes'
 import { useLiveDevices } from './useLiveDevices'
 
-/* eslint-disable @typescript-eslint/no-explicit-any */
 export interface DeviceRow { device: LiveDevice, row: DeviceNowRow, to: string }
 
 /** *entries*: /api/controllable, for each device's next planned change. */
-export function useDeviceRows(status: Ref<Status | null>, entries: Ref<any[]>) {
+export function useDeviceRows(status: Ref<Status | null>, entries: Ref<ControllableDevice[]>) {
   const live = useLiveDevices(status, { primary: true })
   const byPurpose = computed(() => {
     const groups: Record<string, DeviceRow[]> = {}
     for (const d of live.value) {
       const p = purposeOf(d)
-      const entry = entries.value.find((c: any) => c.device_id === d.device_id)
+      const entry = entries.value.find(c => c.device_id === d.device_id)
       ;(groups[p] ??= []).push({ device: d, row: nowRow(d, p, entry), to: deviceLink(d) })
     }
     return groups

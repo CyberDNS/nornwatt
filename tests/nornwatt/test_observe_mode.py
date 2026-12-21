@@ -16,12 +16,12 @@ import pytest
 
 from nornwatt.config.store import entry_to_form, form_to_entry
 from nornwatt.core.control import ControlLoop
+from nornwatt.core.control.ledger import BatteryCostLedger
 from nornwatt.core.device_model import DeviceConfigError, parse_devices
 from nornwatt.core.execution_log import DeviceTick, ExecutionLog
-from nornwatt.core.ledger import BatteryCostLedger
 from nornwatt.core.models import StorageConstraints, ThresholdConstraints
-from nornwatt.core.projection import ObservedProjection
 from nornwatt.core.savings import DeviceLive, EvLive, LiveSample, SavingsTracker
+from nornwatt.core.savings.projection import ObservedProjection
 
 NOW = datetime(2026, 11, 25, 12, 0, tzinfo=UTC)
 

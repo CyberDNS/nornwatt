@@ -2,7 +2,7 @@
 
 Serves the real frontend (the house of test_time_sections) and answers the
 config, the list of places and the holiday preview from the real code
-(core/public_holidays):
+(core/ev/public_holidays):
 
 * a person stored with codes shows the country and region by name, and the
   coming holidays of that choice;
@@ -30,7 +30,7 @@ sync_api = pytest.importorskip("playwright.sync_api")
 from test_savings_ranges import page  # noqa: F401
 from test_time_sections import server  # noqa: F401
 
-from nornwatt.core import public_holidays as ph
+from nornwatt.core.ev import public_holidays as ph
 from nornwatt.server.config_api import config_schema
 
 SHOTS = os.environ.get("NORNWATT_SCREENSHOTS")
@@ -98,7 +98,7 @@ def test_a_stored_country_and_region_show_by_name_with_their_holidays(server, pa
     _setup_api(page, {"id": "alex", "name": "Alex", "holiday_country": "DE", "holiday_region": "BY"})
     page.goto(f"{server}/#/settings/people")
     editor = _editor(page)
-    sync_api.expect(editor.get_by_role("combobox")).to_have_value("Germany")
+    sync_api.expect(editor.get_by_role("combobox", name="Public holidays of")).to_have_value("Germany")
     sync_api.expect(editor.get_by_label("Region")).to_have_value("BY")
     sync_api.expect(editor.get_by_label("Region").locator("option:checked")).to_have_text("Bavaria")
     preview = editor.get_by_test_id("holiday-preview")
@@ -112,7 +112,7 @@ def test_picking_a_country_by_name_saves_its_code(server, page) -> None:  # noqa
     saved = _setup_api(page, {"id": "alex", "name": "Alex", "holiday_country": "DE", "holiday_region": "BY"})
     page.goto(f"{server}/#/settings/people")
     editor = _editor(page)
-    box = editor.get_by_role("combobox")
+    box = editor.get_by_role("combobox", name="Public holidays of")
     box.click()
     box.fill("lux")
     editor.get_by_role("option", name="Luxembourg").click()

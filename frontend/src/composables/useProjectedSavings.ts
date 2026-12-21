@@ -1,10 +1,9 @@
 import { ref } from 'vue'
-import { fetchSavings } from '../api.js'
+import { fetchSavings } from '../api'
 
 // Projected savings (observe mode, issue #134): what Nornwatt would
 // have saved had it controlled the devices it only observes — a simulation,
 // see core/projection.py.  ``null`` before the first projected slot.
-/* eslint-disable @typescript-eslint/no-explicit-any */
 export interface ProjectedSavings {
   observed: string[]
   since: string

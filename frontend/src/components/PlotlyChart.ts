@@ -1,0 +1,186 @@
+import type { PropType } from 'vue'
+import type { PlotElement, PlotEvent } from '../composables/useTimeZoom'
+import { defineComponent, ref, watch, onMounted, onUnmounted, h } from 'vue'
+import Plotly from 'plotly.js-basic-dist-min'
+import { baseLayout, themeAxes } from '../lib/chartTheme'
+import { isDark } from '../composables/useTheme'
+import { STATIC_INTERACTION, useTimeZoom } from '../composables/useTimeZoom'
+
+// A chart.  Interaction is deliberately small: hover for values, and on time
+// axes drag / pinch / Ctrl+wheel to move and zoom in time (useTimeZoom).
+// The vertical axis is fixed; there is no box zoom, selection or mode bar.
+// `xspan` is emitted with the span of time shown (ms) after each zoom.
+// `compact`: a small overview chart over the hours of a plan, hover only
+// (no zoom, no legend, tight margins).
+
+/** A Plotly trace / layout: the shapes are Plotly's own, not ours to type. */
+export type PlotTrace = Record<string, unknown>
+export type PlotLayout = Record<string, unknown>
+type Axis = Record<string, unknown>
+
+function fixedY(layout: PlotLayout): PlotLayout {
+  const out = { ...layout }
+  for (const key of Object.keys(out)) {
+    if (/^yaxis\d*$/.test(key)) out[key] = { ...(out[key] as Axis), fixedrange: true }
+  }
+  out.xaxis = { ...(out.xaxis as Axis), fixedrange: true }   // Plotly's own drag is off; see useTimeZoom
+  return out
+}
+
+function mkLayout(extra: PlotLayout = {}): PlotLayout {
+  return fixedY(themeAxes({
+    margin: { t: 10, r: 10, b: 60, l: 50 },
+    ...baseLayout(11),
+    legend: { orientation: 'h', y: -0.32, font: { size: 10 } },
+    barmode: extra.barmode,
+    ...STATIC_INTERACTION.layout,
+    ...extra,
+  }))
+}
+
+function xNticks(widthPx: number, compact = false): number {
+  // ~55 px per hour label; at least 3, at most 24 (a compact chart: 2 to 12)
+  return compact
+    ? Math.min(12, Math.max(2, Math.floor(widthPx / 55)))
+    : Math.min(24, Math.max(3, Math.floor(widthPx / 55)))
+}
+
+function compactLayout(layout: PlotLayout, widthPx: number): PlotLayout {
+  return themeAxes({
+    margin: { t: 4, r: 10, b: 36, l: 50 },
+    ...baseLayout(9),
+    showlegend: false,
+    dragmode: false,   // small overview charts: hover only
+    xaxis: {
+      type: 'date',
+      fixedrange: true,
+      tickformat: '%H',
+      tickangle: 0,
+      nticks: xNticks(widthPx, true),
+      minor: { dtick: 900000, ticks: 'outside', ticklen: 3 },
+    },
+    ...layout,
+    yaxis: { ...(layout.yaxis as Axis), fixedrange: true },
+  })
+}
+
+export default defineComponent({
+  name: 'PlotlyChart',
+  props: {
+    traces:  { type: Array as PropType<PlotTrace[]>, default: () => [] },
+    layout:  { type: Object as PropType<PlotLayout>, default: () => ({}) },
+    height:  { type: String, default: '260px' },
+    barmode: { type: String, default: undefined },
+    compact: { type: Boolean, default: false },
+  },
+  emits: { xspan: (_ms: number) => true },
+  setup(props, { emit }) {
+    const el = ref<PlotElement | null>(null)
+    let initialized = false
+    let ro: ResizeObserver | null = null
+    let axisKey: string | null = null
+    let touching = false   // the last pointer down was a finger
+    let tapTimer: ReturnType<typeof setTimeout> | undefined
+    const onPointer = (e: PointerEvent) => { touching = e.pointerType === 'touch' }
+    const zoom = useTimeZoom()
+    const xaxisOf = (): Axis => (props.layout.xaxis ?? {}) as Axis
+
+    function buildLayout(): PlotLayout {
+      if (props.compact) return compactLayout(props.layout, el.value?.offsetWidth ?? 300)
+      const width = el.value?.offsetWidth ?? 600
+      // A fixed tick step (dtick) wins over the width-based tick count.
+      const xaxis: Axis = xaxisOf().dtick
+        ? { ...xaxisOf() }
+        : { ...xaxisOf(), nticks: xNticks(width) }
+      // New data must not throw the reader out of the stretch they zoomed into.
+      const kept = zoom.keptRange()
+      if (kept) { xaxis.range = kept; xaxis.autorange = false }
+      return mkLayout({ ...props.layout, xaxis, ...(props.barmode ? { barmode: props.barmode } : {}) })
+    }
+
+    // x-axis settings whose change makes Plotly.react extremely slow on a
+    // date axis (seconds even for a handful of points) — redraw from
+    // scratch instead, which takes milliseconds.
+    function xAxisKey(): string {
+      const x = xaxisOf()
+      return JSON.stringify([x.type, x.dtick, x.tick0, x.tickformat, x.tickmode])
+    }
+
+    function draw() {
+      const node = el.value
+      if (!node || !props.traces.length) return
+      const key = xAxisKey()
+      if (initialized && key !== axisKey) {
+        Plotly.purge(node)
+        initialized = false
+        zoom.clear()   // another time scale: start from the whole range
+      }
+      axisKey = key
+      const layout = buildLayout()
+      if (initialized) {
+        Plotly.react(node, props.traces, layout, STATIC_INTERACTION.config)
+      } else {
+        Plotly.newPlot(node, props.traces, layout, STATIC_INTERACTION.config)
+        initialized = true
+        if (props.compact) return
+        // A tap: Plotly shows the point's label and takes it away again with
+        // the click that follows.  Show it again once the tap is over, so a
+        // finger reads a value as a pointer does.
+        node.on?.('plotly_click', (ev: PlotEvent) => {
+          if (!touching || !ev?.points?.length || !ev.event) return
+          // Where the finger was, in the pixels of the lane it touched.
+          const p = ev.points[0]
+          const box = node.getBoundingClientRect()
+          const at = { xpx: ev.event.clientX - box.left - (p.xaxis?._offset ?? 0),
+                       ypx: ev.event.clientY - box.top - (p.yaxis?._offset ?? 0) }
+          const subplot = `${p.xaxis?._id ?? 'x'}${p.yaxis?._id ?? 'y'}`
+          clearTimeout(tapTimer)
+          tapTimer = setTimeout(() => { if (el.value) Plotly.Fx.hover(el.value, at, subplot) }, 120)
+        })
+        node.on?.('plotly_relayout', () => {
+          const a = el.value?._fullLayout?.xaxis
+          if (a?.range) emit('xspan', Math.abs(a.r2l(a.range[1]) - a.r2l(a.range[0])))
+        })
+      }
+      zoom.drawn()
+    }
+
+    watch(() => [props.traces, props.layout], draw, { deep: true })
+    // Text and grid colours come from the theme.
+    watch(isDark, () => requestAnimationFrame(draw))
+
+    onMounted(() => {
+      const node = el.value!
+      if (!props.compact) {
+        zoom.attach(node)
+        node.addEventListener('pointerdown', onPointer, true)
+      }
+      draw()
+      ro = new ResizeObserver((entries) => {
+        const w = entries[0]?.contentRect.width
+        if (w && initialized && !xaxisOf().dtick) {
+          Plotly.relayout(node, { 'xaxis.nticks': xNticks(w, props.compact) })
+        }
+      })
+      ro.observe(node)
+    })
+
+    onUnmounted(() => {
+      ro?.disconnect()
+      zoom.detach()
+      clearTimeout(tapTimer)
+      el.value?.removeEventListener('pointerdown', onPointer, true)
+      if (el.value) Plotly.purge(el.value)
+    })
+
+    // A compact chart is the plot alone: nothing to reset.
+    return () => (props.compact
+      ? h('div', { ref: el, style: { height: props.height, minWidth: 0 } })
+      : h('div', { class: 'chart-wrap' }, [
+      h('div', { ref: el, style: { height: props.height } }),
+      zoom.zoomed.value
+        ? h('button', { type: 'button', class: 'chart-reset', onClick: zoom.reset }, 'Show all')
+        : null,
+    ]))
+  },
+})

@@ -1,21 +1,21 @@
 <script setup lang="ts">
-import type { Ref } from 'vue'
-import type { Status } from '../composables/usePowerFlow'
-import { computed, inject, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
-import { fetchControllable, fetchLearned } from '../api.js'
-import ControllableDeviceCard from '../components/ControllableDeviceCard.vue'
-import DeviceCard from '../components/DeviceCard.vue'
-import DeviceControls from '../components/DeviceControls.vue'
-import DeviceSavings from '../components/DeviceSavings.vue'
-import DeviceTimeline from '../components/DeviceTimeline.vue'
-import LearnedModel from '../components/LearnedModel.vue'
-import LedgerBasis from '../components/LedgerBasis.vue'
+import type { LearnedItem } from '../api'
+import { fetchLearned } from '../api'
+import { isDeviceModel } from '../lib/learned/types'
+import ControllableDeviceCard from '../components/devices/ControllableDeviceCard.vue'
+import DeviceCard from '../components/devices/DeviceCard.vue'
+import DeviceControls from '../components/devices/DeviceControls.vue'
+import DeviceSavings from '../components/savings/DeviceSavings.vue'
+import DeviceTimeline from '../components/devices/DeviceTimeline.vue'
+import LearnedModel from '../components/learned/LearnedModel.vue'
+import LedgerBasis from '../components/devices/LedgerBasis.vue'
 import TimeSection from '../components/TimeSection.vue'
+import { useControllable } from '../composables/useControllable'
 import { useDeviceEnergy } from '../composables/useDeviceEnergy'
 import { isPart, useLiveDevices } from '../composables/useLiveDevices'
 import { usePageTitle } from '../composables/usePageTitle'
-import { planVersion } from '../composables/useStatus.js'
 import { deviceLink, deviceNav, learnedDeviceId } from '../lib/deviceLinks'
 import { energyLine } from '../lib/energy'
 import { fmt, fmtPower } from '../lib/format'
@@ -23,17 +23,17 @@ import { learnedHasForecast, learnedTitle } from '../lib/learned'
 import { CONTROL_TITLES, controlLevel, KIND_TITLES } from '../lib/purposes'
 import { navItem } from '../nav'
 import { chargerOccupant, chargers, vehicles } from '../stores/inventory'
+import { injectStatus, injectRefresh } from '../composables/useStatus'
 
 // One device.  Every kind of device has the same page: its timeline on top
 // (measured, plan and outlook on one axis, with the price), then in the order
 // of time: now (state and control), future (what the plan does now and why,
 // the forecast), past (what it saved, what was learned from it).  A section the device has nothing for
 // says why, instead of being left out.
-/* eslint-disable @typescript-eslint/no-explicit-any */
 const route = useRoute()
 const router = useRouter()
-const status = inject('status') as Ref<Status | null>
-const refresh = inject('refresh') as () => Promise<void>
+const status = injectStatus()
+const refresh = injectRefresh()
 const devices = useLiveDevices(status)
 const { today } = useDeviceEnergy()
 
@@ -69,19 +69,14 @@ usePageTitle(
 )
 
 // ── plan and learned models of this device ──
-const planned = ref<any | null>(null)
-const learned = ref<any[]>([])
+const { entryOf, refresh: loadPlan } = useControllable()
+const planned = computed(() => entryOf(id.value) ?? null)
+const learned = ref<LearnedItem[]>([])
 const learnedLoaded = ref(false)
-let timer: ReturnType<typeof setInterval> | undefined
 
-async function loadPlan() {
-  try {
-    planned.value = ((await fetchControllable())?.devices ?? []).find((d: any) => d.device_id === id.value) ?? null
-  } catch { /* keep the last plan */ }
-}
 async function loadLearned() {
   try {
-    learned.value = (await fetchLearned({ deviceId: id.value })).filter((i: any) => learnedDeviceId(i) === id.value)
+    learned.value = (await fetchLearned({ deviceId: id.value })).filter(isDeviceModel).filter(i => learnedDeviceId(i) === id.value)
   } catch { /* the section says that nothing is learned */ }
   learnedLoaded.value = true
   // A link from the Learning overview points at this section.
@@ -90,11 +85,8 @@ async function loadLearned() {
     document.getElementById('learned')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }
 }
-function load() { loadPlan(); loadLearned() }
-onMounted(() => { load(); timer = setInterval(loadPlan, 60_000) })
-onUnmounted(() => clearInterval(timer))
-watch(id, load)
-watch(planVersion, loadPlan)
+onMounted(loadLearned)
+watch(id, loadLearned)
 
 const forecasts = computed(() => learned.value.filter(learnedHasForecast))
 

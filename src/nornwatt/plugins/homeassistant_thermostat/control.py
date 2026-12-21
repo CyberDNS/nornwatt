@@ -31,6 +31,7 @@ from .._homeassistant.actuators import (
     climate_actuator,
     water_heater_actuator,
 )
+from .._homeassistant.modes import control_when as _when
 
 _log = logging.getLogger(__name__)
 
@@ -52,10 +53,6 @@ _VARIANTS: dict[str, tuple[str, str, str, bool]] = {
     "water_heater_operation": ("operation_mode", "run_operation", "stop_operation", False),
 }
 DEFAULT_RUNNING = ("heating", "cooling", "drying", "preheating", "defrosting")
-
-
-def _when(*controls: str) -> dict[str, Any]:
-    return {"control": controls if len(controls) > 1 else controls[0]}
 
 
 def _text(label: str, description: str, *controls: str, options: str) -> ParamSpec:

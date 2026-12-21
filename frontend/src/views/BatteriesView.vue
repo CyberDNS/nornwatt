@@ -1,52 +1,24 @@
 <script setup lang="ts">
-import type { Ref } from 'vue'
-import type { Status } from '../composables/usePowerFlow'
-import { computed, inject, onMounted, onUnmounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
-import { fetchControllable } from '../api.js'
-import ComingNextList from '../components/ComingNextList.vue'
-import DeviceNow from '../components/DeviceNow.vue'
-import DeviceSavings from '../components/DeviceSavings.vue'
-import DeviceTimeline from '../components/DeviceTimeline.vue'
-import { useLiveDevices } from '../composables/useLiveDevices'
-import { planVersion } from '../composables/useStatus.js'
-import { batteriesComingNext, COMING_HOURS, isBattery } from '../lib/comingNext'
-import { deviceLink } from '../lib/deviceLinks'
+import ComingNextList from '../components/devices/ComingNextList.vue'
+import DeviceNow from '../components/devices/DeviceNow.vue'
+import DeviceSavings from '../components/savings/DeviceSavings.vue'
+import DeviceTimeline from '../components/devices/DeviceTimeline.vue'
+import { useDeviceGroup } from '../composables/useDeviceGroup'
+import { batteriesComingNext, COMING_HOURS } from '../lib/comingNext'
 import { batteryNow } from '../lib/deviceNow'
 
 // The batteries at a glance, like the Cars page: each battery as one row as
 // on Home, and next to them what the batteries do next; below, their timeline
 // (together and a lane each, the price below) and what they saved.  What is
 // stored and what it cost is on each battery's own page.
-/* eslint-disable @typescript-eslint/no-explicit-any */
-const status = inject('status') as Ref<Status | null>
-const batteries = useLiveDevices(status, { categories: ['battery'], primary: true })
-
-// The plan of each battery (/api/controllable): every minute and the moment
-// the server publishes a new plan.
-const controllable = ref<any[]>([])
-const planLoaded = ref(false)
-const now = ref(new Date())
-let timer: ReturnType<typeof setInterval> | undefined
-async function loadPlan() {
-  try {
-    controllable.value = ((await fetchControllable())?.devices ?? []).filter(isBattery)
-  } catch { /* keep the last plan */ } finally {
-    planLoaded.value = true
-    now.value = new Date()
-  }
-}
-onMounted(() => { loadPlan(); timer = setInterval(loadPlan, 60_000) })
-onUnmounted(() => clearInterval(timer))
-watch(planVersion, loadPlan)
-
-const entry = (id: string) => controllable.value.find((c: any) => c.device_id === id)
-const rows = computed(() => batteries.value.map(d => ({ row: batteryNow(d, entry(d.device_id)), to: deviceLink(d) })))
-/** What a battery without its own maximum is drawn against: the largest of them, at least 1 kW. */
-const scale = computed(() => Math.max(1000, ...rows.value.map(r => Math.abs(r.row.powerW))))
-const coming = computed(() => batteriesComingNext(controllable.value, now.value))
-const timelineDevices = computed(() => batteries.value.map(d => ({ device_id: d.device_id, category: d.category, label: d.label })))
-const loaded = computed(() => status.value != null)
+const {
+  live: batteries, rows, scale, coming, timelineDevices, now, planLoaded, statusLoaded: loaded,
+} = useDeviceGroup({
+  filter: d => d.category === 'battery',
+  nowRow: batteryNow,
+  comingNext: (entries, _ids, now) => batteriesComingNext(entries, now),
+})
 </script>
 
 <template>

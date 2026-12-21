@@ -8,7 +8,8 @@ from typing import Any
 from ...core.device_model import Capability as Cap
 from ...core.device_model import DeviceCategory, ParamSpec
 from ...core.device_model import DeviceCategory as C
-from ...core.plugin_registry import BuildContext, PluginRegistry
+from ...core.param_spec import spec_value
+from ...core.plugin_registry import BuildContext, PluginRegistry, PluginUnavailable
 
 _log = logging.getLogger(__name__)
 
@@ -39,6 +40,7 @@ def register(registry: PluginRegistry) -> None:
     # Deferred: needs other devices to be built first.
     registry.register_device(
         "differential", _build,
+        source="derived",
         title="Difference of two devices",
         description="Power of one device minus another, e.g. grid meter minus household meter.",
         deferred=True,
@@ -56,18 +58,14 @@ def _build(device_id: str, cfg: dict[str, Any], ctx: BuildContext) -> object | N
     minuend_id = cfg.get("minuend")
     subtrahend_id = cfg.get("subtrahend")
     if not minuend_id or not subtrahend_id:
-        _log.warning(
-            "Differential %r: 'minuend' and 'subtrahend' required — skipping", device_id
-        )
-        return None
+        raise PluginUnavailable(f"Differential {device_id!r}: 'minuend' and 'subtrahend' required")
     minuend = ctx.device_registry.get(minuend_id)
     if minuend is None:
-        _log.warning("Differential %r: minuend %r not found — skipping", device_id, minuend_id)
-        return None
+        raise PluginUnavailable(f"Differential {device_id!r}: minuend {minuend_id!r} not found")
     subtrahend = ctx.device_registry.get(subtrahend_id)
     if subtrahend is None:
-        _log.warning("Differential %r: subtrahend %r not found — skipping", device_id, subtrahend_id)
-        return None
+        raise PluginUnavailable(
+            f"Differential {device_id!r}: subtrahend {subtrahend_id!r} not found")
     min_w = cfg.get("min_w")
     max_w = cfg.get("max_w")
     return DifferentialDevice(
@@ -75,8 +73,8 @@ def _build(device_id: str, cfg: dict[str, Any], ctx: BuildContext) -> object | N
         category=DeviceCategory(cfg["category"]),
         minuend=minuend,
         subtrahend=subtrahend,
-        minuend_field=cfg.get("minuend_field", "power_w"),
-        subtrahend_field=cfg.get("subtrahend_field", "power_w"),
+        minuend_field=spec_value(SETTINGS, cfg, "minuend_field"),
+        subtrahend_field=spec_value(SETTINGS, cfg, "subtrahend_field"),
         min_power_w=float(min_w) if min_w is not None else None,
         max_power_w=float(max_w) if max_w is not None else None,
     )

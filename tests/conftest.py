@@ -11,6 +11,9 @@ Shared pytest fixtures, and the two rules that keep the suite fast.
   values, a small horizon, no real waits) or, when it has to be slow, mark it.
   The budget is wall time and leaves room for a busy machine: a test should
   take well under a second, and none more than about 1.5 s on a quiet one.
+  A test that passes but goes over the budget is run once more and fails only
+  when it is over it again: a machine that does other work slows a test down
+  now and then, a slow test is slow every time.
 """
 
 from __future__ import annotations
@@ -56,13 +59,29 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo):
     if (_BUDGET_S > 0 and report.when in ("setup", "call") and report.passed
             and report.duration > _BUDGET_S and item.get_closest_marker("slow") is None):
         report.outcome = "failed"
+        report.over_budget = True
         report.longrepr = (
             f"{item.nodeid}: {report.when} took {report.duration:.1f} s, the budget is "
-            f"{_BUDGET_S:g} s (NORNWATT_TEST_BUDGET_S). Make the test fast (limit values, a "
-            "small horizon, no real waits) or mark it @pytest.mark.slow: it then runs only "
-            "with --slow."
+            f"{_BUDGET_S:g} s (NORNWATT_TEST_BUDGET_S), also when it was run a second time. "
+            "Make the test fast (limit values, a small horizon, no real waits) or mark it "
+            "@pytest.mark.slow: it then runs only with --slow."
         )
     return report
+
+
+def pytest_runtest_protocol(item: pytest.Item, nextitem: pytest.Item | None) -> bool:
+    """Run *item*; when it only failed the time budget, run it once more
+    (with fresh fixtures) and report that second run."""
+    from _pytest.runner import runtestprotocol
+
+    item.ihook.pytest_runtest_logstart(nodeid=item.nodeid, location=item.location)
+    reports = runtestprotocol(item, nextitem=nextitem, log=False)
+    if any(getattr(r, "over_budget", False) for r in reports):
+        reports = runtestprotocol(item, nextitem=nextitem, log=False)
+    for report in reports:
+        item.ihook.pytest_runtest_logreport(report=report)
+    item.ihook.pytest_runtest_logfinish(nodeid=item.nodeid, location=item.location)
+    return True
 
 
 @pytest.fixture
@@ -75,10 +94,18 @@ def tmp_yaml(tmp_path: Path) -> Path:
     return tmp_path / "config.yaml"
 
 
+def pytest_sessionstart(session: pytest.Session) -> None:
+    """Import the application before the first test: every test's setup needs
+    it (``_no_poll_warm_up``), and the import takes a second or more, which
+    would otherwise count against the time budget of whichever test runs
+    first."""
+    import nornwatt.server  # noqa: F401
+
+
 @pytest.fixture(autouse=True)
 def _no_poll_warm_up(monkeypatch: pytest.MonkeyPatch) -> None:
     """A started application does not wait for devices to connect before
     its first poll: no test has a device that connects late."""
-    from nornwatt import server
+    from nornwatt.server.app import history as server
 
     monkeypatch.setattr(server, "_POLL_WARM_UP_S", 0.0)

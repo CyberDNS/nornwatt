@@ -103,11 +103,6 @@ const TICKS: Record<TimelineData['view'], Record<string, unknown>> = {
   long: { dtick: 'M1', tick0: '2000-01-01', tickformat: '%b<br>%Y', tickangle: 0 },
 }
 
-/** Height of a one-lane chart (px): taller with the price strip. */
-export function chartHeight(withPrice: boolean): number {
-  return laneLayout(1, withPrice, false).height
-}
-
 /** The energy of a lane in the range shown (kWh), to pick the lanes that
  *  matter most when there are many. */
 export function laneEnergy(d: TimelineData): number {

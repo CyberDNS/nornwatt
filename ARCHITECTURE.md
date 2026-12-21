@@ -1,6 +1,6 @@
 # Architecture
 
-This document describes the technical architecture of Energy Manager: the
+This document describes the technical architecture of Nornwatt: the
 structure, key abstractions, design decisions, and the rationale behind them.
 It is intended as a reference for contributors and as a guide for incremental
 implementation.
@@ -19,58 +19,74 @@ implementation.
 
 ## Repository Layout
 
-Uses the [src layout](https://packaging.python.org/en/latest/discussions/src-layout-vs-flat-layout/)
-as recommended by PyPA. This prevents accidental imports from the working
-directory and makes broken installs detectable during development.
+[src layout](https://packaging.python.org/en/latest/discussions/src-layout-vs-flat-layout/);
+the web UI is a separate Vue project in `frontend/`, built into
+`src/nornwatt/frontend/`.
 
 ```
-src/
-  energy_manager/
-    core/              # Abstractions, event bus, registry, config & storage protocols
-      models.py        # Pure data models: DeviceState, EnergyPlan, Measurement, etc.
-      device.py        # Device protocol
-      device_model.py  # DeviceSpec, categories, capabilities, connections, schemas
-      composition.py   # devices → optimizer / control inputs
-      event.py         # Event dataclass + EventBus
-      forecast.py      # ForecastProvider protocol
-      tariff.py        # TariffModel protocol
-      optimizer.py     # Optimizer protocol
-      constraint.py    # Constraint base class
-      registry.py      # DeviceRegistry
-      config.py        # ConfigEntry model + ConfigManager protocol
-      config_schema.py # schemas of the sections other than devices
-      storage.py       # StorageBackend protocol
-      topology.py      # TopologyNode tree built from metered_by
-    config/            # Config file handling
-      yaml.py          # YamlConfigLoader: config.yaml → AppConfig
-      store.py         # DeviceConfigStore: edits device entries of config.yaml in place
-    storage/           # Storage backend implementations
-      sqlite.py        # SqliteStorageBackend (aiosqlite)
-    plugins/           # Built-in device & service integrations
-      generic_homeassistant/   # HA sensor as meter / PV / consumer
-      homeassistant_vehicle/   # car from its HA integration (SoC, range, plug)
-      homeassistant_switch/    # on/off switch in HA (executes a thermal load)
-      homeassistant_thermal/   # thermal load read from HA, switched by its switch
-      tasmota/           # Tasmota devices read on the LAN (profiles/*.yaml per meter script or plug)
-      tibber/            # Tibber prices (tariff) and live stream (meter)
-      tibber_local/      # Tibber Pulse Bridge read on the LAN (SML telegrams)
-      openwb_mqtt/       # openWB 2.x chargepoint over MQTT
-      zendure/           # Zendure battery (cloud or local MQTT)
-      _modbus/           # shared Modbus TCP transport + register codec
-      modbus/            # profile-driven Modbus device (profiles/*.yaml per vendor model)
-      differential/      # power = minuend − subtrahend of two devices
-      learned/           # learned consumption, thermal and efficiency models
-      milp_highs/        # the MILP optimizer (HiGHS)
-      mqtt_publisher.py  # Home Assistant MQTT discovery entities
-      ...
-    server/            # HTTP API, WebSocket, startup lifecycle
-tests/
-pyproject.toml
+src/nornwatt/
+  core/        # The domain, no I/O of its own: models, protocols and the logic on them
+    models.py, device.py, tariff.py, forecast.py, optimizer.py, registry.py
+    param_spec.py         # ParamSpec: one setting, validated by the loader, drawn by the UI
+    category_schemas.py   # categories, capabilities, connections, model params per category
+    device_model.py       # DeviceSpec: a device entry of config.yaml, parsed and validated
+    config.py, config_schema.py   # AppConfig; schemas and defaults of the sections (`setting()`)
+    plugin_registry.py    # what a plugin registers; shared connection pools
+    control/              # the control loop (loop.py), its types, grid limit, fail-safe,
+                          #   restart hold, the batteries' cost ledger
+    savings/              # savings accounting: tracker (+ holding, ev_sessions, uncontrolled,
+                          #   devices), ledger, state, samples, reporting, profiles, rebuild
+    ev/                   # cars: models, vehicles and sessions, journeys, driving habits,
+                          #   day types, calendars, public holidays
+    learning/             # the learned models: consumption, cycles, thermal, PV, price, ...
+    health.py, alerts.py, self_test.py     # what can go wrong, and what then
+    timeutil.py           # time helpers every layer shares
+  assets/      # Control contributors: what a car (ev.py) or a threshold device does per tick
+  config/      # config.yaml: load (yaml.py), removed forms (removed.py), migrate (migrate.py),
+               #   edit in place (document.py, form.py, store.py)
+  loader/      # AppConfig -> devices, tariffs, forecasts; checks.py is the one place that
+               #   says whether a configuration is valid
+  plugins/     # Device, tariff and forecast integrations, and the MILP optimizer
+    _homeassistant/       # client, bindings, actuators, modes (ModeTable), device bases
+    _modbus/, _ocpp/      # shared transports (not plugins themselves)
+    homeassistant_*/, modbus/, tasmota/, zendure/, openwb_*/, ocpp/, tibber*/, ...
+    learned/              # the learned forecast and the learners (store.py: ModelStore,
+                          #   refit.py: RefitSchedule, learners.py: build_learners)
+    learned_pv/, learned_price/
+    milp_highs/           # the optimizer: optimizer.py (prepare, solve, plan), model.py
+                          #   (ModelBuilder, one method per part of the model), solve.py,
+                          #   extract.py, ev_terms.py, threshold_terms.py, slots.py, explain.py
+  mqtt/        # Home Assistant entities over MQTT discovery (publisher + one module per entity group)
+  storage/
+    sqlite/    # the database: schema.py (tables, MIGRATIONS), backend.py, one store per
+               #   kind of data, reader.py (read-only access for tools)
+  server/      # The running application and its HTTP API (see "The application" below)
+  replay/      # `nornwatt replay`: make past plans again from stored inputs
+  support/     # support bundles (anonymise, encrypt), the log buffer
+  backup.py    # export / import of an installation
+tests/         # tests/nornwatt (unit and API), tests/e2e (browser, with --slow)
 ```
 
-Plugins ship with the core package but are only loaded when the user
-configures them. External community plugins register via `entry_points`
-without requiring changes to this repository.
+Plugins ship with the package and are listed once in `plugins/__init__.py`
+(`register(registry)` per plugin); only those a configuration names are
+built. A device plugin says where its readings come from (`source`:
+`homeassistant`, `native`, `virtual`, `derived`), so no code outside a plugin
+matches on plugin names. A factory that cannot build because something it
+needs is not configured raises `PluginUnavailable`; a mistake in the
+configuration is a `DeviceConfigError`.
+
+A setting's default is written once, in its `ParamSpec`: the loader validates
+against it, the UI shows it, and the code reads the value with
+`spec_value(SETTINGS, cfg, "key")` (sections: `config_schema.setting`).
+What a plugin can only tell by looking at an entry as a whole (a mode table
+without the mode it releases to, a control without the entity it needs) it
+reports through `register_device(check=…)`; validation calls it, so a save
+finds the same mistakes a build would.
+
+**Dependencies point inwards.** `core` imports nothing from the other
+packages at runtime (`plugin_registry.py` names plugin types for type
+checking only). `assets`, `config`, `loader`, `storage`, `mqtt` and `plugins` build
+on `core`; no plugin imports `server`. `server` wires everything together.
 
 ---
 
@@ -78,9 +94,11 @@ without requiring changes to this repository.
 
 ### Typing approach: `Protocol` over `ABC`
 
-All interfaces are defined as `typing.Protocol`. Plugins do not need to
-inherit from a base class — they only need to structurally match the
-interface. This reduces coupling and makes third-party contributions easier.
+The interfaces plugins implement (`Device`, `TariffModel`, `ForecastProvider`,
+`Optimizer`, `ControlContributor`) are `typing.Protocol`s. Plugins do not
+inherit from a base class; they only need to match the interface. Optional
+abilities of a device (`release`, `refit`, `diagnostics`, …) are looked up on
+the object where they are used.
 
 ### Device
 
@@ -100,7 +118,7 @@ class Device(Protocol):
     async def send_command(self, command: DeviceCommand) -> None: ...
 ```
 
-`DeviceCategory` (`core/device_model.py`) says what a device is:
+`DeviceCategory` (`core/category_schemas.py`) says what a device is:
 `METER`, `PV`, `BATTERY`, `CHARGER`, `THERMAL_LOAD`, `SWITCH`, `CONSUMER`,
 `VEHICLE`, `SENSOR`.  It comes from the `category:` of the device's config
 entry (`DeviceSpec`); see DOMAIN_MODEL.md for the category schemas.
@@ -108,21 +126,13 @@ entry (`DeviceSpec`); see DOMAIN_MODEL.md for the category schemas.
 `DeviceState` is a Pydantic model holding normalized readings (power,
 SoC, availability, etc.) with a timestamp.
 
-### EventBus
+### How the parts talk
 
-The event bus is the nervous system of the platform. Devices publish state
-updates; modules subscribe to the events they care about. This decouples
-producers from consumers.
-
-```python
-class EventBus:
-    def subscribe(self, event_type: type[T], handler: Callable[[T], Awaitable[None]]) -> None: ...
-    async def publish(self, event: Event) -> None: ...
-    async def flush(self) -> None:  # drains all pending handlers; used in tests
-```
-
-All communication between layers goes through the event bus — no direct
-method calls between modules.
+There is no message bus: the application calls storage, tariffs, forecasts,
+the optimizer and the control loop through their interfaces. The polling
+loop writes each reading to the registry and the database; the planning loop
+hands every new plan to the control loop (`ControlLoop.update_plan`), which
+follows it from its next tick.
 
 ### ForecastProvider
 
@@ -174,20 +184,36 @@ estimated prices and the forecasts that reach that far, so that a deadline or
 an expensive day after the horizon shapes the plan. The outlook's flows are
 returned as `EnergyPlan.outlook`; they carry no intents and are not followed.
 
-### Constraint
+### The application
 
-A hard or soft rule the optimizer must respect. Declared by device plugins
-or configured by the user.
+`server.Application` is the one object that owns the runtime: the registry,
+tariffs, forecasts, optimizer, control loop, savings trackers, storage and
+the three loops (polling, planning, control). It is composed of one mixin per
+concern, so each concern has its own module:
 
-```python
-@dataclass
-class Constraint:
-    device_id: str
-    description: str
-    is_hard: bool
+| Module | Concern |
+|---|---|
+| `server/application.py` | Construction, start / stop, reload, "configuration needed", building the API |
+| `server/app/runtime.py` | Building everything from the configuration |
+| `server/app/history.py` | Polling loop, retention, history imports |
+| `server/app/planning.py` | Planning loop: optimizer inputs, the plan run, the forecast archive |
+| `server/app/control.py` | Control tick: live situation, setpoints, power charges, execution log |
+| `server/app/control_modes.py` | Releasing devices, restart hold, observe / active |
+| `server/app/ev_plans.py`, `ev_sessions.py` | Charge plans, journeys, day types; sessions, habits, charging goals |
+| `server/app/savings.py`, `savings_views.py`, `savings_rebuild.py`, `profiles.py` | Savings: tracking, the figures shown, rebuilding from history, comparison profiles |
+| `server/app/tariff_zones.py`, `prices.py` | Tariff zones and energy flows; price schedules for the planner |
+| `server/plan_inputs.py`, `savings_figures.py` | Pure functions the parts above use |
 
-    def is_satisfied(self, plan: EnergyPlan) -> bool: ...
-```
+The mixins share the application's state (`self`); they are a split by
+concern, not independent services. A part reads another part's state through
+`self`, so a new attribute is set in `Application.__init__` or
+`_build_runtime`, where all of them are listed.
+
+The HTTP API is one `mount_*_api(api, app)` function per topic
+(`server/status_api.py`, `plan_api.py`, `savings_api.py`, `history_api.py`,
+`vehicles_api.py`, `config_api.py`, `calendars.py`, `backup_api.py`,
+`support_api.py`, `self_test_api.py`), mounted by `Application._build_api`
+in that order; the static frontend is mounted last.
 
 ---
 
@@ -212,7 +238,7 @@ exactly what the loader accepts:
 
 | Part of the file | Schema |
 |---|---|
-| devices: capabilities, params, allowed connections | `CATEGORY_SCHEMAS` (`core/device_model.py`) |
+| devices: capabilities, params, allowed connections | `CATEGORY_SCHEMAS` (`core/category_schemas.py`) |
 | devices: plugin settings, bindable capabilities, binding keys | each plugin's `register_device(..., settings=…, binding=…)` |
 | `tariffs:`, `forecasts:`, a device's `forecast:` | each plugin's `register_tariff` / `register_forecast(..., settings=…)` |
 | `backends`, `optimizer`, `controller`, `server`, `logging`, `energy_dashboard`, `alerts` | `SECTION_SCHEMAS` (`core/config_schema.py`) |
@@ -234,7 +260,7 @@ schema-driven; a form is a `SchemaForm` over a `{key: spec}` mapping.
 
 | Component | Edits |
 |---|---|
-| `fields/FieldInput` | picks the editor for a spec (`editorFor`) |
+| `fields/FieldInput`, `fields/editors.ts` | picks the editor for a spec (`editorFor`) |
 | `fields/SchemaField`, `fields/SchemaForm` | a labelled field; a grid of fields for a mapping |
 | `fields/ScalarInput`, `OptionSelect`, `EntityPicker` | single values, dropdowns, HA entities |
 | `fields/SecretPicker` | a reference to a secret, with creating / replacing it in place |
@@ -244,12 +270,12 @@ schema-driven; a form is a `SchemaForm` over a `{key: spec}` mapping.
 | `FormShell` + `useConfigForm` | the frame of a form: live validation, save, remove |
 | `DeviceForm`, `CollectionPanel`, `SectionForm`, `SecretsPanel` | the pages, composed from the above |
 
-A new kind of value needs one editor component and one line in `editorFor`; a
+A new kind of value needs one editor component and one line in `editorFor` (`fields/editors.ts`); a
 new setting only needs its `ParamSpec`.
 
 A save (`PUT /api/config/…`, `server/config_api.py`) goes through these steps:
 
-1. `config/store.py` applies the change to the file text in memory. Only the
+1. `config/document.py` (through `config/store.py`) applies the change to the file text in memory. Only the
    lines of that entry or section are rewritten, in the list style the file
    already uses; comments, `!secret` tags and all other lines stay byte for
    byte. The result is parsed again and must hold exactly what was asked for.
@@ -298,7 +324,7 @@ contributor but sends none to observed devices; the charger side effects
 (vehicle assignment, SoC push, refresh) are skipped for them too, and
 `_release_devices` leaves them (and the switch of an observed thermal load)
 alone.  Switching to observe releases the device once.  The projected
-savings (`core/projection.py`) run a second `SavingsTracker` on samples in
+savings (`core/savings/projection.py`) run a second `SavingsTracker` on samples in
 which the observed devices follow the would-send setpoints; its slots are
 stored in `projected_savings_slots`.  New devices get `control: observe` from
 the config API (`create`); an entry without it is active, so existing
@@ -315,7 +341,7 @@ through every channel from there (#67):
 | `core/alerts.py` | `AlertRegistry`: a finding becomes an alert after its `raise_after_s`, is cleared after being absent for `clear_after_s`, escalates after `escalate_after_s`. Stable keys (`device_unavailable.<device>`) |
 | `server/alerting.py` | `AlertService`, one per process (it survives reloads): builds the snapshot from the application every 30 s in its own task, applies the findings, stores changes (table `alerts`) and syncs the channels. The planning loop reports its runs to it |
 | `server/alert_channels.py` | `AlertNotifier`: `persistent_notification.create` / `dismiss` with a fixed id per alert, and the optional push through a `notify` action; failed calls are retried |
-| `plugins/mqtt_publisher.py` | A `problem` binary sensor per catalog entry and two summary sensors |
+| `mqtt/alert_entities.py` | A `problem` binary sensor per catalog entry and two summary sensors |
 
 The UI computes nothing itself: the status payload carries the active alerts
 (`alerts`), `GET /api/alerts` adds history, catalog and channels.  A new
@@ -353,69 +379,33 @@ install needs no token.
 
 ## Storage
 
-Runtime device state is always **in-memory**. The `StorageBackend` is only
-for persisted history (graphs, analytics, state across restarts).
+Runtime device state is **in memory**. `SqliteStorageBackend`
+(`storage/sqlite/`, `aiosqlite`) is the only database and no external server
+is ever required. It is composed of one store per kind of data:
 
-```python
-class StorageBackend(Protocol):
-    async def write(self, measurement: Measurement) -> None: ...
-    async def query(
-        self,
-        device_id: str,
-        start: datetime,
-        end: datetime,
-    ) -> list[Measurement]: ...
-```
+| Store | Holds |
+|---|---|
+| `history.py` | measured power / SoC per 5 minutes and per hour, imported history |
+| `ledger.py` | the battery cost ledger and its history |
+| `savings.py` | savings slots, checkpoints and state per comparison profile, the profiles |
+| `plans.py` | plan snapshots with their inputs, the forecast archive, the execution log |
+| `ev_plans.py`, `day_types.py`, `vehicles.py` | what the user set for the cars and days; charging sessions |
+| `alerts.py`, `self_tests.py` | alert history, self-test results |
 
-The only planned implementation is `SqliteStorageBackend` using `aiosqlite`,
-with an index on `(device_id, timestamp)`. No external database server is
-ever required.
+`schema.py` has every table; `backend.py` creates them, adds missing columns
+and runs the versioned migrations (`SCHEMA_VERSION`, `PRAGMA user_version`).
 
-Configuration is **never** stored in SQLite — only time-series data.
-
----
-
-## Separation of Concerns
-
-| Layer | Responsibility | Communicates via |
-|---|---|---|
-| **Data acquisition** | Read state from real-world devices | Publishes `DeviceStateEvent` |
-| **Forecasting** | Predict future prices, generation, consumption | Queried by optimizer |
-| **Optimization** | Decide what actions to take and when | Produces `EnergyPlan` |
-| **Actuation** | Send commands to devices | Subscribes to `PlanUpdatedEvent` |
-| **Observation** | Logging, storage, dashboards | Subscribes to all events |
-
-These layers communicate through the event bus and defined protocol interfaces.
-No layer holds a direct reference to another layer's implementation.
+Devices, tariffs and settings are **never** stored in the database, only in
+`config.yaml`. What the user sets from the UI day to day (charge plans, day
+types, comparison profiles, guest mode) is stored in the database.
 
 ---
 
 ## Testing
 
 - **`pytest` + `pytest-asyncio`** with `asyncio_mode = "auto"` in `pyproject.toml`
-- Tests use a real `EventBus` instance — no mocking of the bus itself
-- `EventBus.flush()` drains all pending handlers synchronously within the
-  current event loop iteration, giving tests full control over ordering
 - Device plugins are tested with lightweight fakes that implement the
-  `Device` protocol — no real hardware required
-- All Pydantic models are tested for validation boundaries
-
----
-
-## Build Order
-
-| Step | What |
-|---|---|
-| 1 | `pyproject.toml` scaffold + project structure |
-| 2 | Data models (`DeviceState`, `EnergyPlan`, `Measurement`, `ConfigEntry`, etc.) |
-| 3 | `EventBus` + tests |
-| 4 | `Device` protocol + `DeviceCategory` enum + `DeviceRegistry` + fake device for testing |
-| 5 | `ConfigManager` protocol + `YamlConfigManager` (backends / tariffs / devices / topology / assets / optimizer) |
-| 6 | `TopologyNode` tree + residual derivation |
-| 7 | `StorageBackend` protocol + `SqliteStorageBackend` |
-| 8 | `TariffModel` protocol + flat-rate implementation |
-| 9 | `ForecastProvider` protocol + pass-through stub |
-| 10 | `Optimizer` protocol + MILP implementation |
-| 11 | `Asset` constraint model + runtime discovery |
-| 12 | First generic device plugins (`generic_homeassistant`, `differential`) |
-| 13 | First typed device plugin (e.g. Zendure battery with SOC tracking) |
+  `Device` protocol; no real hardware is required (`tests/helpers`)
+- The application is tested through its API with a real `Application` on a
+  temporary configuration and database
+- Rules for fast tests and the tests per area: `docs/development.md`

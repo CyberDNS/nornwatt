@@ -3,7 +3,7 @@ at each SoC (#203).
 
 Fed live by the control loop: every tick, the power it asked the device for,
 the measured power and the SoC (a car's estimated SoC, at its charger).  The
-measurement and the fit are in ``core/power_curve``.  The samples are kept in
+measurement and the fit are in ``core/learning/power_curve``.  The samples are kept in
 ``learned_models/power_curve_<id>.json``.
 
 Configured on the battery or vehicle::
@@ -36,7 +36,6 @@ of the chargers (and an alert asks for the setting).
 
 from __future__ import annotations
 
-import json
 import logging
 from collections.abc import Mapping
 from datetime import datetime, timedelta
@@ -44,8 +43,7 @@ from pathlib import Path
 from typing import Any
 
 from ...core.device_model import DeviceCategory, DeviceSpec
-from ...core.models import StorageConstraints
-from ...core.power_curve import (
+from ...core.learning.power_curve import (
     CHARGE,
     DISCHARGE,
     MIN_LIMITED_MINUTES,
@@ -54,6 +52,8 @@ from ...core.power_curve import (
     PowerCurveMeasurement,
     bin_centre,
 )
+from ...core.models import StorageConstraints
+from .store import ModelStore, path_for
 
 _log = logging.getLogger(__name__)
 
@@ -88,7 +88,7 @@ class PowerCurveLearner:
         self.mode = mode if mode in MODES else "configured"
         self.label = label or device_id.replace("_", " ").title()
         self.reference_source = reference_source   # "configured" (battery) | "car" | "charger"
-        self._model_path = model_path
+        self._store = ModelStore(model_path, f"power_curve:{device_id}", log=_log)
         self._measurement = PowerCurveMeasurement(stop_w=stop_w, drop_stop_minute=kind == "vehicle")
         self._curves: dict[str, PowerCurve] = {}
         self._last_save: datetime | None = None
@@ -243,28 +243,18 @@ class PowerCurveLearner:
     # ── persistence ────────────────────────────────────────────────────
 
     def _load(self) -> None:
-        if self._model_path is None or not self._model_path.exists():
-            return
-        try:
-            data = json.loads(self._model_path.read_text())
-            self._measurement.load(data.get("bins") or {})
-            if data.get("updated_at"):
-                self._updated_at = datetime.fromisoformat(data["updated_at"])
-        except Exception as exc:  # noqa: BLE001
-            _log.warning("%s: could not read %s: %s", self.id, self._model_path, exc)
+        self._store.load(self._restore)
+
+    def _restore(self, data: Mapping[str, Any]) -> None:
+        self._measurement.load(data.get("bins") or {})
+        if data.get("updated_at"):
+            self._updated_at = datetime.fromisoformat(data["updated_at"])
 
     def _save(self) -> None:
-        if self._model_path is None:
-            return
-        data = {
+        self._store.save({
             "bins": self._measurement.to_dict(),
             "updated_at": self._updated_at.isoformat() if self._updated_at else None,
-        }
-        try:
-            self._model_path.parent.mkdir(parents=True, exist_ok=True)
-            self._model_path.write_text(json.dumps(data))
-        except OSError as exc:
-            _log.warning("%s: could not save %s: %s", self.id, self._model_path, exc)
+        })
 
     def save(self) -> None:
         self._save()
@@ -291,7 +281,7 @@ def build_power_curve_learners(
     out: dict[str, PowerCurveLearner] = {}
 
     def path(device_id: str) -> Path | None:
-        return data_dir / "learned_models" / f"power_curve_{device_id}.json" if data_dir else None
+        return path_for(data_dir, "power_curve", device_id)
 
     for sc in constraints:
         spec = devices.get(sc.device_id)

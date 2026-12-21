@@ -1,6 +1,6 @@
 """Learned regulation error per battery — what it leaves at the meter.
 
-Measured on the real house while the battery regulates (``core/regulation``),
+Measured on the real house while the battery regulates (``core/learning/regulation``),
 kept in ``learned_models/regulation_<device>.json`` and applied to the
 storage constraints the savings accounting runs on, so its uncontrolled
 battery regulates as well as the real one, not perfectly.  Nothing to
@@ -10,21 +10,21 @@ configure: the values are in use as soon as a direction has
 
 from __future__ import annotations
 
-import json
 import logging
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from ...core.models import Behaviour, StorageConstraints
-from ...core.realtime_slice_optimizer import DISCHARGE_FOLLOW_HEADROOM
-from ...core.regulation import (
+from ...core.control.realtime_slice_optimizer import DISCHARGE_FOLLOW_HEADROOM
+from ...core.learning.regulation import (
     CHARGE,
     DISCHARGE,
     MIN_HOURS,
     RegulationError,
     RegulationMeasurement,
 )
+from ...core.models import Behaviour, StorageConstraints
+from .store import ModelStore, path_for
 
 _log = logging.getLogger(__name__)
 
@@ -83,7 +83,7 @@ class RegulationLearner:
 
     def __init__(self, constraints: StorageConstraints, model_path: Path | None = None) -> None:
         self.constraints = constraints
-        self._model_path = model_path
+        self._store = ModelStore(model_path, f"regulation:{constraints.device_id}", log=_log)
         self._measurement = RegulationMeasurement()
         self._last_save: datetime | None = None
         self._load()
@@ -121,21 +121,10 @@ class RegulationLearner:
         }
 
     def _load(self) -> None:
-        if self._model_path is None or not self._model_path.exists():
-            return
-        try:
-            self._measurement.load(json.loads(self._model_path.read_text()))
-        except Exception as exc:  # noqa: BLE001
-            _log.warning("regulation:%s: could not read %s: %s", self.device_id, self._model_path, exc)
+        self._store.load(self._measurement.load)
 
     def _save(self) -> None:
-        if self._model_path is None:
-            return
-        try:
-            self._model_path.parent.mkdir(parents=True, exist_ok=True)
-            self._model_path.write_text(json.dumps(self._measurement.to_dict()))
-        except OSError as exc:
-            _log.warning("regulation:%s: could not save %s: %s", self.device_id, self._model_path, exc)
+        self._store.save(self._measurement.to_dict())
 
 
 def build_regulation_learners(
@@ -145,8 +134,7 @@ def build_regulation_learners(
     return {
         sc.device_id: RegulationLearner(
             sc,
-            model_path=(data_dir / "learned_models" / f"regulation_{sc.device_id}.json")
-            if data_dir else None,
+            model_path=path_for(data_dir, "regulation", sc.device_id),
         )
         for sc in constraints
     }
