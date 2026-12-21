@@ -80,8 +80,22 @@ _ESCALATE_AFTER_S = 30 * 60.0
 # Local hour by which the day-ahead prices of tomorrow are published
 # (the auction closes at noon CET; the results follow within the hour).
 PRICES_EXPECTED_HOUR = 15
-# Planning runs in a row that must hit the time limit before it is reported.
+# Planning runs in a row that must hit the time limit with a meaningful part
+# of their cost unproven before it is reported.
 _TIME_LIMIT_RUNS = 4
+# "Meaningful": more than both of these is left unproven (the larger counts).
+_TIME_LIMIT_GAP_EUR = 0.25
+_TIME_LIMIT_GAP_SHARE = 0.005
+
+
+def time_limit_counts(gap_eur: float | None, gap: float | None) -> bool:
+    """Whether a plan that stopped at the solver's time limit counts towards
+    the "time limit" alert: *gap_eur* (euros) and *gap* (share of the plan's
+    cost) are what it left unproven. Unknown (None) counts; a few cents open
+    is a good plan."""
+    if gap_eur is None:
+        return True
+    return gap_eur > _TIME_LIMIT_GAP_EUR and (gap is None or gap > _TIME_LIMIT_GAP_SHARE)
 # Planning runs in a row that must fail before it is reported.
 _FAILED_RUNS = 2
 _SOC_JUMP_PCT = 10.0
@@ -202,7 +216,12 @@ class PlanningHealth:
     """Planning runs that failed in a row."""
     last_error: str = ""
     time_limit_runs: int = 0
-    """Planning runs in a row that stopped at the time limit."""
+    """Planning runs in a row that stopped at the time limit with a meaningful
+    part of their cost unproven (:func:`time_limit_counts`)."""
+    time_limit_gap_eur: float | None = None
+    time_limit_gap: float | None = None
+    """What the latest of those runs left unproven (euros, share of its
+    cost); ``None``: the solver could not tell."""
     dropped_car_goals: tuple[str, ...] = ()
     """The cars (names) whose charging goal the last plan left out: with it
     no plan could be made."""
@@ -299,6 +318,14 @@ def catalog(snapshot: HealthSnapshot, settings: HealthSettings) -> list[AlertDef
              for sid, label, _entity in snapshot.unbound_power_sensors
              if sid not in settings.ignore_devices]
     return defs
+
+
+def _unproven_text(p: PlanningHealth) -> str:
+    if p.time_limit_gap_eur is None:
+        return ""
+    share = f" ({p.time_limit_gap * 100:.1f} %)" if p.time_limit_gap is not None else ""
+    return (f"The latest plan left about {p.time_limit_gap_eur:.2f} € of its cost "
+            f"unproven{share}. ")
 
 
 @dataclass
@@ -591,8 +618,9 @@ class HealthChecks:
             findings.append(Finding(
                 PLAN_TIME_LIMIT, Severity.INFO,
                 "Planning keeps hitting its time limit",
-                "The plans are usable, but may not be the best ones. Longer slots or a shorter "
-                "planning horizon under Settings, System make planning faster.",
+                f"{_unproven_text(p)}The plans are usable, but may not be the best ones. Longer "
+                "slots, a shorter planning horizon or a lower precision under Settings, System "
+                "make planning faster.",
                 link="/settings/system",
             ))
         if p.prices_missing_for:
