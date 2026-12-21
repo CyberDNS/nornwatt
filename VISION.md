@@ -72,7 +72,7 @@ spectrum from pure configuration to full Python plugins:
 ```
 Simple ◄────────────────────────────────────────► Complex
 Config-driven                                  Python plugin
-generic_homeassistant  →  + tariff + control   →  battery (MILP)
+homeassistant_sensor   →  + tariff + control   →  battery (MILP)
 differential source    →  + vehicle / session →  EV charger (SoC planning)
 read-only sensor       →  + metered_by        →  Modbus / Tasmota (LAN protocol)
 ```
@@ -83,10 +83,10 @@ SOC tracking and MILP participation writes a Python plugin. Both are
 first-class citizens.
 
 ### Event-Driven Core
-The platform is built around an internal event bus. Devices publish state
-updates (power readings, SoC values, tariff signals), and modules subscribe
-to the events they need. This decouples producers from consumers and makes
-the system reactive to real-time changes without polling.
+Three loops run side by side: devices are polled, a plan is made on the
+slot grid, and a fast control loop follows the plan against the live
+readings. The parts know each other only through small interfaces
+(device, tariff, forecast, optimizer), so any of them can be replaced.
 
 ### Local First, Cloud Optional
 All features must work fully offline. Cloud connectivity — for weather
@@ -179,7 +179,7 @@ code:
 
 | Connector          | Description |
 |--------------------|-------------|
-| `generic_homeassistant` | Reads sensors via the Home Assistant REST API |
+| `homeassistant_sensor` | Reads sensors via the Home Assistant REST API |
 | `tasmota`          | Reads a Tasmota device (IR head, smart plug) on the LAN |
 | `differential`     | Derives power as `minuend − subtrahend` from two named devices |
 | `modbus`           | Reads a device directly over Modbus TCP; the vendor register mapping comes from a profile file (e.g. `sma_sunny_boy_storage`) |

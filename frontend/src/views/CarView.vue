@@ -1,21 +1,24 @@
 <script setup lang="ts">
+import type { LearnedItem } from '../api'
 import { computed, inject, nextTick, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
-import { fetchLearned } from '../api.js'
-import ControllableDeviceCard from '../components/ControllableDeviceCard.vue'
-import DeviceControls from '../components/DeviceControls.vue'
-import DeviceSavings from '../components/DeviceSavings.vue'
-import DeviceTimeline from '../components/DeviceTimeline.vue'
-import DayTypeTargets from '../components/DayTypeTargets.vue'
-import EvCard from '../components/EvCard.vue'
-import JourneyBreakdown from '../components/JourneyBreakdown.vue'
-import LearnedModel from '../components/LearnedModel.vue'
+import { fetchLearned } from '../api'
+import { isDeviceModel } from '../lib/learned/types'
+import ControllableDeviceCard from '../components/devices/ControllableDeviceCard.vue'
+import DeviceControls from '../components/devices/DeviceControls.vue'
+import DeviceSavings from '../components/savings/DeviceSavings.vue'
+import DeviceTimeline from '../components/devices/DeviceTimeline.vue'
+import DayTypeTargets from '../components/cars/DayTypeTargets.vue'
+import EvCard from '../components/cars/EvCard.vue'
+import JourneyBreakdown from '../components/cars/JourneyBreakdown.vue'
+import LearnedModel from '../components/learned/LearnedModel.vue'
 import TimeSection from '../components/TimeSection.vue'
 import { useCars } from '../composables/useCars'
 import { usePageTitle } from '../composables/usePageTitle'
-import { planning } from '../composables/useStatus.js'
+import { planning } from '../stores/status'
 import { chargerOf } from '../stores/inventory'
 import { learnedTitle } from '../lib/learned'
+import { injectRefresh } from '../composables/useStatus'
 
 // One car: #/cars/<vehicle>, matched by vehicle id or label, case-insensitively.
 // The same page as every device: its timeline on top (its charging, measured
@@ -24,7 +27,7 @@ import { learnedTitle } from '../lib/learned'
 // only the car and its charging plan.
 const route = useRoute()
 const embed = inject('embed', computed(() => false))
-const refreshStatus = inject('refresh', async () => {}) as () => Promise<void>
+const refreshStatus = injectRefresh()
 const { cars, chargers, loaded, refresh, planOf } = useCars()
 
 const wanted = computed(() => String(route.params.vehicle ?? '').trim().toLowerCase())
@@ -34,11 +37,7 @@ const plan = computed(() => car.value && planOf(car.value.vehicle_id))
 // The charger of the car: where it is plugged in, else the one it is the
 // default car of.  Its power is the car's charging history, and the savings
 // are kept per charger.
-const charger = computed(() => (car.value
-  ? chargers.value.find(c => c.charger_id === car.value.charger_id)
-    ?? chargers.value.find(c => c.default_vehicle === car.value.vehicle_id)
-    ?? chargerOf(car.value.vehicle_id)
-  : null))
+const charger = computed(() => (car.value ? chargerOf(car.value.vehicle_id) : null))
 // The savings group is the charger this car is the default car of.
 const savingsGroup = computed(() =>
   chargers.value.find(c => c.default_vehicle === car.value?.vehicle_id)?.charger_id ?? null)
@@ -47,13 +46,12 @@ const timelineDevices = computed(() => (car.value
   : []))
 
 // What was learned about the car: its driving habits.
-/* eslint-disable @typescript-eslint/no-explicit-any */
-const learned = ref<any[]>([])
+const learned = ref<LearnedItem[]>([])
 const learnedLoaded = ref(false)
 async function loadLearned(id: string | undefined) {
   if (!id) return
   try {
-    learned.value = (await fetchLearned({ deviceId: id })).filter((i: any) => i.device_id === id)
+    learned.value = (await fetchLearned({ deviceId: id })).filter(isDeviceModel).filter(i => i.device_id === id)
   } catch { /* the section says that nothing is learned */ }
   learnedLoaded.value = true
   // A link from the Learning overview points at this section.
@@ -65,7 +63,7 @@ async function loadLearned(id: string | undefined) {
 watch(() => (embed.value ? undefined : car.value?.vehicle_id), loadLearned, { immediate: true })
 
 // The car's coming journeys, in a card above the day strip.
-const journeys = computed(() => (car.value?.journeys ?? []) as any[])
+const journeys = computed(() => car.value?.journeys ?? [])
 
 usePageTitle(() => car.value?.label ?? (loaded.value ? 'Unknown car' : ''), [{ title: 'Cars', to: '/cars' }])
 </script>
@@ -122,7 +120,7 @@ usePageTitle(() => car.value?.label ?? (loaded.value ? 'Unknown car' : ''), [{ t
           </div>
         </div>
         <p v-else class="section-note">No charging plan yet.</p>
-        <div v-if="(car.next_days ?? []).some((d: any) => d.day_type)"
+        <div v-if="(car.next_days ?? []).some(d => d.day_type)"
              class="full panel" data-testid="day-type-targets-card">
           <h3>Charge target by day type</h3>
           <DayTypeTargets :vehicle-id="car.vehicle_id" @saved="refresh" />
@@ -131,7 +129,7 @@ usePageTitle(() => car.value?.label ?? (loaded.value ? 'Unknown car' : ''), [{ t
 
       <TimeSection when="past" hint="what happened and what was learned from it">
         <DeviceSavings
-          :group="savingsGroup"
+          :group="savingsGroup ?? undefined"
           reason="savings are kept per charger, under its default car. This car is no charger's default car, so its charging counts for the car that is."
         />
         <div v-for="item in learned" id="learned" :key="item.id" class="full panel">

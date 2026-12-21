@@ -1,4 +1,4 @@
-"""Public holidays by country and region name (core/public_holidays).
+"""Public holidays by country and region name (core/ev/public_holidays).
 
 Neutral examples: the codes are only the holiday library's, nothing of one
 installation.
@@ -8,8 +8,8 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime
 
-from nornwatt.core import public_holidays as ph
-from nornwatt.core.day_types import parse_people, public_holiday
+from nornwatt.core.ev import public_holidays as ph
+from nornwatt.core.ev.day_types import parse_people, public_holiday
 from nornwatt.core.health import PUBLIC_HOLIDAYS, HealthChecks, HealthSnapshot, catalog
 
 

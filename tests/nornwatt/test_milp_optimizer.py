@@ -904,7 +904,7 @@ class TestEvSchedulingLogs:
             horizon=timedelta(hours=24),
             ev_charging_goals=[goal],
         )
-        with caplog.at_level("INFO", logger="nornwatt.plugins.milp_highs.optimizer"):
+        with caplog.at_level("INFO", logger="nornwatt.plugins.milp_highs"):
             await MilpHigsOptimizer(step_minutes=60).optimize(ctx)
         assert any("mandatory block" in r.message for r in caplog.records)
         assert any("scheduled" in r.message and "UNDER-SCHEDULED" not in r.message
@@ -931,7 +931,7 @@ class TestEvSchedulingLogs:
             horizon=timedelta(hours=24),
             ev_charging_goals=[goal],
         )
-        with caplog.at_level("INFO", logger="nornwatt.plugins.milp_highs.optimizer"):
+        with caplog.at_level("INFO", logger="nornwatt.plugins.milp_highs"):
             await MilpHigsOptimizer(step_minutes=60).optimize(ctx)
         assert not any("UNDER-SCHEDULED" in r.message for r in caplog.records)
 

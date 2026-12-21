@@ -21,7 +21,7 @@
 ```bash
 uv run pytest              # the fast tests (a bit over a minute): run this while working
 uv run pytest --slow       # all tests, as CI runs them: once before a pull request
-uvx ruff check src tests   # lint (ruff isn't a project dependency)
+uvx ruff check src tests scripts   # lint, as CI runs it (rules: [tool.ruff.lint] in pyproject.toml)
 ```
 New or changed code should pass `ruff check` cleanly.
 

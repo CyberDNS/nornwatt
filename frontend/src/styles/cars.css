@@ -1,0 +1,148 @@
+/* Cars: the EV card (state of charge, actions, the next days, the weekly plan),
+   the charger selector, the rows of the Cars page, the guest car. */
+
+/* ── EV cards ── */
+.ev-card { background:var(--card); border:1px solid var(--border); border-radius:calc(var(--radius) + 2px); padding:14px 16px; display:flex; flex-direction:column; gap:8px; }
+.ev-card-header { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }
+.ev-label { font-size:.95rem; font-weight:650; }
+.ev-label-link:hover { color:var(--primary); text-decoration:underline; }
+.ev-device-id { font-size:.75rem; color:var(--muted-foreground); font-weight:400; margin-left:.3rem; }
+.ev-soc-row { display:flex; align-items:center; gap:8px; }
+.ev-soc-num { font-size:1rem; font-weight:700; min-width:38px; }
+.ev-soc-bar { flex:1; height:10px; background:var(--muted); border-radius:5px; overflow:hidden; }
+.ev-soc-fill { height:100%; border-radius:5px; transition:width .4s; }
+.ev-soc-limit { font-size:.78rem; color:var(--muted-foreground); white-space:nowrap; }
+.ev-soc-range { font-size:.82rem; font-weight:600; white-space:nowrap; }
+.ev-goal { font-size:.82rem; color:var(--muted-foreground); display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+
+/* ── EV action row ── */
+.ev-actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.ev-actions .btn { padding: 5px 10px; font-size: .78rem; white-space: nowrap; }
+.ev-actions .btn-icon { font-size: .9rem; }
+.ev-actions-spacer { flex: 1; }
+
+/* ── EV force charge ── */
+.ev-force-dialog {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px;
+}
+.ev-force-dialog label { font-size: .82rem; color: var(--muted-foreground); }
+.ev-force-dialog input {
+  width: 64px; padding: 6px 8px; border: 1px solid var(--border);
+  border-radius: 6px; font-size: .85rem; background: var(--card);
+}
+
+/* ── EV next-7-days strip ── */
+.ev-days {
+  display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 3px;
+}
+.ev-day-chip {
+  position: relative; min-width: 0; overflow: hidden;
+  display: flex; flex-direction: column; align-items: center; gap: 1px;
+  padding: 5px 1px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--card); cursor: pointer; font: inherit; color: var(--foreground);
+  transition: border-color .15s, background .15s;
+}
+.ev-day-chip:hover { border-color: var(--primary); }
+.ev-day-chip.is-editing { outline: 2px solid var(--primary); outline-offset: -1px; }
+.ev-day-name {
+  font-size: .62rem; font-weight: 700; color: var(--muted-foreground);
+  text-transform: uppercase; letter-spacing: .02em;
+  max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.ev-day-soc  { font-size: .74rem; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ev-day-time { font-size: .66rem; color: var(--muted-foreground); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ev-day-type { font-size: .6rem; line-height: 1.1; color: var(--muted-foreground); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.ev-day-type.dt-home_office, .ev-day-type.dt-public_holiday, .ev-day-type.dt-day_off { color: var(--primary); }
+.ev-day-type.dt-away, .ev-day-type.dt-journey { color: #b45309; }
+.ev-day-none { color: var(--muted-foreground); font-weight: 400; }
+.ev-day-skip { color: var(--warning); text-decoration: line-through; }
+.ev-day-chip.is-today .ev-day-name { color: var(--primary); }
+/* Weekend days get their own background (override tint below wins) */
+.ev-day-chip.is-weekend { background: color-mix(in srgb, var(--muted-foreground) 14%, var(--card)); }
+/* Overridden / skipped days: accent border + corner dot — unmistakable */
+.ev-day-chip.src-override,
+.ev-day-chip.src-skip {
+  border-color: var(--primary); border-width: 2px; padding: 4px 0;
+  background: color-mix(in srgb, var(--primary) 10%, var(--card));
+}
+.ev-day-chip.src-override .ev-day-soc { color: var(--primary); }
+.ev-day-dot {
+  position: absolute; top: 3px; right: 3px;
+  width: 7px; height: 7px; border-radius: 50%; background: var(--primary);
+}
+.ev-day-chip.is-passed { opacity: .55; }
+/* A journey's target: its own accent; the days the car is away are muted */
+.ev-day-chip.src-journey { border-color: #b45309; border-width: 2px; padding: 4px 0; }
+.ev-day-chip.src-journey .ev-day-soc { color: #b45309; }
+.ev-day-chip.is-away .ev-day-soc { color: var(--muted-foreground); }
+.ev-day-dot-warn { background: var(--warning); }
+
+/* ── EV day editor ── */
+.ev-day-editor {
+  border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px;
+  display: flex; flex-direction: column; gap: 8px;
+}
+.ev-day-editor-title {
+  font-size: .78rem; font-weight: 700; display: flex; gap: 8px; align-items: center;
+}
+.ev-day-editor-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+
+.ev-inputs { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+.ev-input-group label { display:block; font-size:.73rem; color:var(--muted-foreground); margin-bottom:3px; }
+.ev-input-group input {
+  width:100%; padding:6px 8px; border:1px solid var(--border);
+  border-radius:6px; font-size:.85rem; background: var(--card);
+}
+.ev-input-group input:focus { outline:2px solid var(--primary); outline-offset:1px; border-color:transparent; }
+
+/* ── EV weekly plan editor ── */
+.ev-weekly { display: flex; flex-direction: column; gap: 8px; }
+.ev-weekly-grid {
+  border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px;
+  display: flex; flex-direction: column; gap: 6px;
+}
+.ev-weekly-row {
+  display: grid; grid-template-columns: 70px 70px 16px 1fr; gap: 8px; align-items: center;
+}
+.ev-weekly-day { font-size: .82rem; font-weight: 600; display: flex; align-items: center; gap: 6px; }
+.ev-weekly-row input[type="number"],
+.ev-weekly-row input[type="time"] {
+  padding: 5px 6px; border: 1px solid var(--border); border-radius: 6px;
+  font-size: .82rem; background: var(--card); width: 100%;
+}
+.ev-weekly-row input:disabled { opacity: .45; }
+.ev-weekly-pct { font-size: .78rem; color: var(--muted-foreground); }
+.ev-weekly-actions { display: flex; justify-content: flex-end; margin-top: 4px; }
+
+.ev-error { font-size:.78rem; color:var(--danger); }
+
+/* Vehicle location / estimated SoC (EvCard) */
+.ev-soc-est { font-size:.65rem; font-weight:500; color:var(--muted-foreground); margin-left:2px; }
+.ev-where { font-size:.75rem; color:var(--muted-foreground); font-weight:400; margin-left:.3rem; }
+
+/* Charger selector on a car (EvCard, GuestCard) */
+.ev-charger { display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:.8rem; }
+.ev-charger-select { font:inherit; font-size:.8rem; font-weight:600; padding:4px 26px 4px 10px; border-radius:16px;
+  border:1px solid var(--border); background:var(--card); color:var(--foreground); min-height:30px; max-width:100%; }
+.ev-charger-select:focus-visible { outline:2px solid var(--primary); outline-offset:1px; }
+.ev-charger.is-plugged .ev-charger-select { border-color:var(--primary); color:var(--primary); background:color-mix(in srgb, var(--primary) 12%, var(--card)); }
+.ev-charger.is-selected .ev-charger-select { border-color:var(--primary); border-style:dashed; color:var(--primary); }
+.ev-charger.is-taken .ev-charger-select { color:var(--muted-foreground); background:var(--muted); text-decoration:line-through; text-decoration-color:color-mix(in srgb, var(--muted-foreground) 50%, transparent); }
+.ev-charger-note { color:var(--muted-foreground); font-size:.74rem; }
+.ev-charger.is-plugged .ev-charger-note { color:var(--primary); font-weight:600; }
+/* a car (and the guest car) on the Cars page: its DeviceNow row, its actions under it */
+.car-row { border-top:1px solid var(--border); padding-bottom:10px; }
+.car-row:first-child { border-top:none; }
+.car-row-actions { padding-left:44px; }
+@media (max-width: 520px) { .car-row-actions { padding-left:4px; } }
+.car-row select { color:var(--foreground); border-color:var(--input); }
+.guest-modes { display:inline-flex; border:1px solid var(--border); border-radius:16px; overflow:hidden; }
+.guest-mode { font:inherit; font-size:.78rem; font-weight:600; padding:4px 11px; border:0; background:var(--card); color:var(--foreground); cursor:pointer; min-height:30px; }
+.guest-mode + .guest-mode { border-left:1px solid var(--border); }
+.guest-mode.is-on { background:var(--primary); color:var(--primary-foreground); cursor:default; }
+.guest-mode:disabled:not(.is-on) { opacity:.5; cursor:default; }
+.guest-mode:focus-visible { outline:2px solid var(--primary); outline-offset:-2px; }
+
+/* Cards of cars inside a panel (Home): no box in a box. */
+.panel .ev-card { background:none; border:none; border-top:1px solid var(--border); border-radius:0; padding:12px 0; }

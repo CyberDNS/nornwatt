@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { applies, selected } from './when.js'
+import { applies, selected } from './when'
 
 // The power binding of a Home Assistant device (plugins/_homeassistant/bindings.py).
 const specs = {

@@ -13,8 +13,8 @@ from nornwatt.core.control import (
     LiveSituation,
     StorageControlContributor,
 )
+from nornwatt.core.control.ledger import BatteryCostLedger
 from nornwatt.core.device_model import DeviceConfigError, parse_devices
-from nornwatt.core.ledger import BatteryCostLedger
 from nornwatt.core.models import (
     Behaviour,
     ControlIntent,
@@ -337,3 +337,27 @@ async def test_modes_share_one_actuator_per_entity() -> None:
         await dev.send_command(_cmd(value, behaviour))
     assert client._states["number.max_dis"] == "0.0"
     assert len({a.entity_id for a in dev.control.actuators}) == len(dev.control.actuators)
+
+
+def _validation_errors(setpoint: dict) -> list[str]:
+    cfg = {"category": "battery", "type": "homeassistant_battery",
+           "capabilities": {**READINGS, "power_setpoint": setpoint}, "params": PARAMS}
+    try:
+        validate_plugins(parse_devices({"bat": cfg}))
+    except DeviceConfigError as exc:
+        return exc.errors
+    return []
+
+
+def test_validation_reports_what_building_the_control_would_refuse() -> None:
+    """A mode table the settings' schema accepts but the control cannot use is a
+    problem when the file is validated (a save), not only when it is built."""
+    # What the schema already refuses is reported once, in the schema's words.
+    unknown = _validation_errors({"control": "modes", "mode": "select.mode",
+                                  "modes": {"turbo": {"option": "x"}}})
+    assert len(unknown) == 1 and "must be one of" in unknown[0]
+    no_release = _validation_errors({"control": "modes", "mode": "select.mode", "release": "hold",
+                                     "modes": {"charge": {"option": "x"}}})
+    assert len(no_release) == 1 and "has no mode" in no_release[0]
+    assert _validation_errors({"control": "modes", "mode": "select.mode",
+                               "modes": {"charge": {"option": "x"}}}) == []

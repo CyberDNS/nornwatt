@@ -2,7 +2,7 @@
 self-consumption.
 
 From the controller's own measurement history (AC power and SoC per
-5 minutes), the energy balance (``core/battery_efficiency``) fits the loss
+5 minutes), the energy balance (``core/learning/battery_efficiency``) fits the loss
 terms of the battery model: one efficiency per direction, a constant
 self-consumption (``self_consumption_w``) and, when the history tells it
 apart from the efficiency, the fixed loss while converting
@@ -11,7 +11,7 @@ stay).
 
 A battery that reports its battery-side power (``battery_power_w``) has its
 efficiency and fixed loss per direction measured directly instead
-(``core/battery_conversion``).  The energy balance then only fits the
+(``core/learning/battery_conversion``).  The energy balance then only fits the
 self-consumption with those as given, and the larger of that and the
 battery-side power measured while idle is used: the real battery's stored
 energy follows its SoC readings in the savings accounting, so the
@@ -46,8 +46,6 @@ must not run on the configured (usually better) values.
 
 from __future__ import annotations
 
-import asyncio
-import json
 import logging
 import math
 from collections.abc import Mapping
@@ -55,16 +53,23 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from ...core.battery_conversion import ConversionEstimate, ConversionMeasurement
-from ...core.battery_efficiency import (
+from ...core.category_schemas import EFFICIENCY_LEARNING
+from ...core.device_model import DeviceSpec
+from ...core.learning.battery_conversion import (
+    ConversionEstimate,
+    ConversionMeasurement,
+)
+from ...core.learning.battery_efficiency import (
     BalanceEstimate,
     BalanceWindow,
     find_balance_windows,
     find_energy_windows,
     fit_balance,
 )
-from ...core.device_model import DeviceSpec
 from ...core.models import StorageConstraints
+from ...core.param_spec import spec_value
+from .refit import PeriodicRefit, RefitSchedule
+from .store import ModelStore, path_for
 
 _log = logging.getLogger(__name__)
 
@@ -73,7 +78,7 @@ ENERGY_HISTORY = timedelta(days=730)
 need many months, and the import reaches two years back."""
 
 
-class EfficiencyLearner:
+class EfficiencyLearner(PeriodicRefit):
     """Keeps the learned efficiency and self-consumption of one battery up to date."""
 
     def __init__(
@@ -92,8 +97,8 @@ class EfficiencyLearner:
         self.mode = mode if mode in ("configured", "learned") else "configured"
         self.label = label or constraints.device_id.replace("_", " ").title()
         self._history = timedelta(days=history_days)
-        self._refit_interval = timedelta(hours=refit_interval_h)
-        self._model_path = model_path
+        self._schedule = RefitSchedule(timedelta(hours=refit_interval_h))
+        self._store = ModelStore(model_path, f"efficiency:{constraints.device_id}", log=_log)
         self._windows: list[BalanceWindow] = []
         self._balance: BalanceEstimate | None = None
         self._soc_check: BalanceEstimate | None = None
@@ -104,10 +109,8 @@ class EfficiencyLearner:
         self._measured: ConversionEstimate | None = None
         self._last_save: datetime | None = None
         self._load()
-        self._last_attempt: datetime | None = None
         self._last_error: str | None = None
         self._series: list[dict[str, Any]] = []
-        self._task: asyncio.Task | None = None
 
     @property
     def device_id(self) -> str:
@@ -218,22 +221,11 @@ class EfficiencyLearner:
 
     # -- fitting -----------------------------------------------------------
 
-    def schedule_refit(self) -> None:
-        """Start a background refit when due (at most one at a time)."""
-        if self._task is None or self._task.done():
-            self._task = asyncio.create_task(self.maybe_refit())
-
-    async def maybe_refit(self, now: datetime | None = None) -> None:
-        now = now or datetime.now(timezone.utc)
-        if self._last_attempt is not None and now - self._last_attempt < self._refit_interval:
-            return
-        await self.refit(now)
-
     async def refit(self, now: datetime | None = None) -> BalanceEstimate | None:
         """Find windows in the measurement history, merge them with the kept
         ones and re-fit.  Keeps the previous estimate on failure."""
         now = now or datetime.now(timezone.utc)
-        self._last_attempt = now
+        self._schedule.attempted(now)
         sc = self.constraints
         try:
             if hasattr(self._storage, "query_learning_history"):
@@ -330,7 +322,7 @@ class EfficiencyLearner:
     async def diagnostics(self, *, detail: bool = True) -> dict[str, Any]:
         """Learning-tab payload; without the windows and the chart series with
         ``detail=False`` (the Learning overview)."""
-        if self._last_attempt is None:
+        if self._schedule.last_attempt is None:
             await self.refit()
         sc = self.constraints
         bal = self._balance
@@ -387,32 +379,22 @@ class EfficiencyLearner:
     # -- persistence -------------------------------------------------------
 
     def _load(self) -> None:
-        if self._model_path is None or not self._model_path.exists():
-            return
-        try:
-            data = json.loads(self._model_path.read_text())
-            self._windows = [BalanceWindow.from_dict(w) for w in data.get("balance_windows", [])]
-            if data.get("balance"):
-                self._balance = BalanceEstimate.from_dict(data["balance"])
-            if data.get("conversion"):
-                self._conversion.load(data["conversion"])
-                self._measured = self._conversion.estimate()
-        except Exception as exc:  # noqa: BLE001
-            _log.warning("%s: could not read %s: %s", self.id, self._model_path, exc)
+        self._store.load(self._restore)
+
+    def _restore(self, data: Mapping[str, Any]) -> None:
+        self._windows = [BalanceWindow.from_dict(w) for w in data.get("balance_windows", [])]
+        if data.get("balance"):
+            self._balance = BalanceEstimate.from_dict(data["balance"])
+        if data.get("conversion"):
+            self._conversion.load(data["conversion"])
+            self._measured = self._conversion.estimate()
 
     def _save(self) -> None:
-        if self._model_path is None:
-            return
-        data = {
+        self._store.save({
             "balance_windows": [w.to_dict() for w in self._windows],
             "balance": self._balance.to_dict() if self._balance else None,
             "conversion": self._conversion.to_dict(),
-        }
-        try:
-            self._model_path.parent.mkdir(parents=True, exist_ok=True)
-            self._model_path.write_text(json.dumps(data))
-        except OSError as exc:
-            _log.warning("%s: could not save %s: %s", self.id, self._model_path, exc)
+        })
 
 
 def _merge_windows(
@@ -496,9 +478,8 @@ def build_efficiency_learners(
             sc, storage,
             mode=mode,
             label=(spec.label or "") if spec is not None else "",
-            history_days=float(opts.get("history_days", 90)),
-            refit_interval_h=float(opts.get("refit_interval_h", 6)),
-            model_path=(data_dir / "learned_models" / f"efficiency_{sc.device_id}.json")
-            if data_dir else None,
+            history_days=float(spec_value(EFFICIENCY_LEARNING, opts, "history_days")),
+            refit_interval_h=float(spec_value(EFFICIENCY_LEARNING, opts, "refit_interval_h")),
+            model_path=path_for(data_dir, "efficiency", sc.device_id),
         )
     return out

@@ -42,12 +42,30 @@ Tariff and forecast plugins declare their ``settings`` the same way
 the ``tariffs:`` / ``forecasts:`` sections and the devices' ``forecast:``
 against them.
 
+``source``      where the plugin's values come from: ``homeassistant``
+                (entities of Home Assistant), ``native`` (the device itself:
+                Modbus, MQTT, HTTP, OCPP, a vendor API), ``virtual`` (no
+                hardware, e.g. a consumer known only by its forecast) or
+                ``derived`` (computed from other devices).  Code outside the
+                plugins asks ``registry.source_of(type)`` instead of looking
+                at the type name.
+
+What a factory does when it cannot build
+----------------------------------------
+A factory returns the built object.  When something it needs is not there (a
+backend that is not configured, a device it builds on that was not built) it
+raises ``PluginUnavailable(reason)``: the registry logs ``<reason> —
+skipping`` and the entry is left out.  A mistake in the entry's own settings
+is a ``DeviceConfigError`` (``core/device_model``), which stops the start.
+
 Shared connections
 ------------------
 Plugins that share one connection between devices (an MQTT bridge per
-broker, an API client per account) keep it in a ``SharedPool``.  When the
-configuration is reloaded at runtime, connections that are still used are
-kept and the others are stopped (``begin_build`` / ``sweep``).
+broker, an API client per account, a Modbus TCP connection per gateway) keep
+it in a ``SharedPool``.  When the configuration is reloaded at runtime,
+connections that are still used are kept and the others are stopped
+(``begin_build`` / ``sweep``); ``stop_all`` stops every one when the
+application stops.
 
 Deferred factories
 ------------------
@@ -59,15 +77,40 @@ in a second pass after the registry has been fully populated.
 from __future__ import annotations
 
 import logging
+import weakref
 from collections.abc import Awaitable, Callable, Hashable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 from .config import BackendsConfig
 from .device_model import Capability, DeviceCategory, ParamSpec, humanize, specs_to_dict
 
+if TYPE_CHECKING:
+    from ..plugins._homeassistant.client import HAClient
+    from ..plugins._modbus.client import ModbusConnectionPool
+    from .registry import DeviceRegistry
+
 _log = logging.getLogger(__name__)
+
+PluginSource = Literal["homeassistant", "native", "virtual", "derived"]
+"""Where a device plugin's values come from (see the module docstring)."""
+
+
+class PluginUnavailable(RuntimeError):  # noqa: N818 — a state, not an error in the code
+    """A factory cannot build its entry: something it needs is not there.
+
+    *reason* is a full sentence for the log (``Device 'x' (type) requires
+    …``).  The registry logs it and leaves the entry out; with ``fatal=True``
+    it is raised on to the caller instead (a charger that silently is not
+    there would be worse than not starting).
+    """
+
+    def __init__(self, reason: str, *, fatal: bool = False) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.fatal = fatal
+
 
 # Factory type aliases:  (entity_id, cfg_dict, ctx) -> built object | None
 DeviceFactory = Callable[[str, dict[str, Any], "BuildContext"], Any]
@@ -93,6 +136,8 @@ class DevicePluginInfo:
     description: str = ""
     legacy: bool = False
     """Old name of another type: still accepted, not offered for new devices."""
+    source: PluginSource = "native"
+    """Where the values come from (see the module docstring)."""
 
     def binding_for(self, capability: Capability) -> Mapping[str, ParamSpec]:
         """The keys a binding of *capability* accepts."""
@@ -162,15 +207,17 @@ class SharedPool[K: Hashable, V]:
     ``get`` returns the existing connection for *key* or creates it.  Around a
     rebuild of all devices call ``begin_build()`` first and ``sweep()``
     afterwards: every connection not asked for in between is stopped.
+    ``stop_all()`` stops every connection (the application stops).  All three
+    act on every pool that exists; a pool nobody holds any more is forgotten.
     """
 
-    _pools: ClassVar[list[SharedPool[Any, Any]]] = []
+    _pools: ClassVar[weakref.WeakSet[SharedPool[Any, Any]]] = weakref.WeakSet()
 
     def __init__(self, stop: Callable[[V], Awaitable[None]]) -> None:
         self._items: dict[K, V] = {}
         self._used: set[K] = set()
         self._stop = stop
-        SharedPool._pools.append(self)
+        SharedPool._pools.add(self)
 
     def get(self, key: K, factory: Callable[[], V]) -> V:
         self._used.add(key)
@@ -179,28 +226,45 @@ class SharedPool[K: Hashable, V]:
             item = self._items[key] = factory()
         return item
 
+    def items(self) -> list[V]:
+        """The connections that exist now."""
+        return list(self._items.values())
+
+    async def _stop_keys(self, keys: list[K]) -> None:
+        for key in keys:
+            item = self._items.pop(key)
+            try:
+                await self._stop(item)
+            except Exception as exc:  # noqa: BLE001
+                _log.warning("Could not stop unused connection %r: %s", key, exc)
+
     @classmethod
     def begin_build(cls) -> None:
-        for pool in cls._pools:
+        for pool in list(cls._pools):
             pool._used.clear()
 
     @classmethod
     async def sweep(cls) -> None:
-        for pool in cls._pools:
-            for key in [k for k in pool._items if k not in pool._used]:
-                item = pool._items.pop(key)
-                try:
-                    await pool._stop(item)
-                except Exception as exc:  # noqa: BLE001
-                    _log.warning("Could not stop unused connection %r: %s", key, exc)
+        """Stop the connections nobody asked for since ``begin_build``."""
+        for pool in list(cls._pools):
+            await pool._stop_keys([k for k in pool._items if k not in pool._used])
+
+    @classmethod
+    async def stop_all(cls) -> None:
+        """Stop every connection of every pool; a later ``get`` makes a new one."""
+        for pool in list(cls._pools):
+            await pool._stop_keys(list(pool._items))
+            pool._used.clear()
+
+
 @dataclass
 class BuildContext:
     """Carries all infrastructure objects into plugin factory functions."""
 
     backends: BackendsConfig
-    ha_client: Any = None        # HAClient | None
-    modbus_pool: Any = None      # ModbusConnectionPool | None (created lazily)
-    device_registry: Any = None  # DeviceRegistry | None  (deferred pass only)
+    ha_client: HAClient | None = None
+    modbus_pool: ModbusConnectionPool | None = None   # created on first use
+    device_registry: DeviceRegistry | None = None     # deferred pass only
     data_dir: Path | None = None  # writable directory for plugin state (or None)
     storage: Any = None          # Nornwatt's own history (SqliteStorageBackend | None)
     tariffs: dict[str, Any] = field(default_factory=dict)
@@ -213,6 +277,7 @@ class PluginRegistry:
     def __init__(self) -> None:
         self._device: dict[str, DevicePluginInfo] = {}
         self._param_defaults: dict[str, Callable[[Mapping[str, Any]], Mapping[str, Any]]] = {}
+        self._checks: dict[str, Callable[[str, dict[str, Any]], list[str]]] = {}
         self._tariff: dict[str, TariffFactory] = {}
         self._forecast: dict[str, ForecastFactory] = {}
         self._tariff_info: dict[str, ServicePluginInfo] = {}
@@ -233,7 +298,9 @@ class PluginRegistry:
         title: str = "",
         description: str = "",
         legacy: bool = False,
+        source: PluginSource = "native",
         param_defaults: Callable[[Mapping[str, Any]], Mapping[str, Any]] | None = None,
+        check: Callable[[str, dict[str, Any]], list[str]] | None = None,
     ) -> None:
         """Register *factory* for devices with ``type: <type_name>``.
 
@@ -247,6 +314,14 @@ class PluginRegistry:
             Plugin metadata, see the module docstring.
         legacy:
             An old type name kept for existing configs.
+        source:
+            Where the plugin's values come from (module docstring).
+        check:
+            ``check(device_id, cfg) -> problems``: what is wrong with a device
+            entry beyond what its settings and bindings declare (a missing
+            binding the control needs, modes that contradict each other).
+            The same problems the factory raises as ``DeviceConfigError``,
+            found without building, so a save reports them (``check_device``).
         param_defaults:
             Model parameters this device's hardware is known for, from its
             flat config (``DeviceSpec.plugin_config()``); used where the
@@ -254,6 +329,8 @@ class PluginRegistry:
         """
         if param_defaults is not None:
             self._param_defaults[type_name] = param_defaults
+        if check is not None:
+            self._checks[type_name] = check
         self._device[type_name] = DevicePluginInfo(
             type_name=type_name,
             factory=factory,
@@ -269,6 +346,7 @@ class PluginRegistry:
             title=title,
             description=description,
             legacy=legacy,
+            source=source,
         )
 
     def device_infos(self) -> list[DevicePluginInfo]:
@@ -278,6 +356,18 @@ class PluginRegistry:
     def device_info(self, type_name: str) -> DevicePluginInfo | None:
         """Metadata of the device plugin *type_name*, or None if unknown."""
         return self._device.get(type_name)
+
+    def source_of(self, type_name: str | None) -> PluginSource | None:
+        """Where the values of devices of *type_name* come from; None for an
+        unknown type."""
+        info = self._device.get(type_name or "")
+        return info.source if info is not None else None
+
+    def check_device(self, device_id: str, cfg: dict[str, Any]) -> list[str]:
+        """The problems the plugin of *cfg* finds in a device entry (see
+        ``register_device(check=…)``); empty when it has no check."""
+        check = self._checks.get(cfg.get("type", ""))
+        return list(check(device_id, cfg)) if check is not None else []
 
     def param_defaults(self, type_name: str, cfg: Mapping[str, Any]) -> Mapping[str, Any]:
         """Model parameters the plugin *type_name* knows for the device
@@ -368,7 +458,7 @@ class PluginRegistry:
                 type_name, device_id,
             )
             return None
-        return entry.factory(device_id, cfg, ctx)
+        return _build(entry.factory, device_id, cfg, ctx)
 
     def build_tariff(
         self, tariff_id: str, cfg: dict[str, Any], ctx: BuildContext
@@ -381,7 +471,7 @@ class PluginRegistry:
                 type_name, tariff_id,
             )
             return None
-        return factory(tariff_id, cfg, ctx)
+        return _build(factory, tariff_id, cfg, ctx)
 
     def build_forecast(
         self, forecast_id: str, cfg: dict[str, Any], ctx: BuildContext
@@ -394,4 +484,16 @@ class PluginRegistry:
                 type_name, forecast_id,
             )
             return None
-        return factory(forecast_id, cfg, ctx)
+        return _build(factory, forecast_id, cfg, ctx)
+
+
+def _build(factory: Callable[[str, dict[str, Any], BuildContext], Any],
+           item_id: str, cfg: dict[str, Any], ctx: BuildContext) -> Any:
+    """Call *factory*; an entry that is unavailable is logged and left out."""
+    try:
+        return factory(item_id, cfg, ctx)
+    except PluginUnavailable as exc:
+        if exc.fatal:
+            raise
+        _log.warning("%s — skipping", exc.reason)
+        return None

@@ -42,11 +42,11 @@ from enum import Enum
 from typing import Any
 
 from ...core.device_model import Capability, DeviceConfigError, ParamSpec, file_keys
+from . import GONE_STATES
 from .client_types import EntityState
 
 _log = logging.getLogger(__name__)
 
-_GONE = frozenset({"unavailable", "unknown", "none", ""})
 
 #: States that count as "on" when a binding does not set ``on``.
 DEFAULT_ON = frozenset({
@@ -100,7 +100,9 @@ BOOL_DOMAINS = (
 )
 
 
-def _convert(value: float, kind: ValueKind, unit: str | None) -> float:
+def convert_unit(value: float, kind: ValueKind, unit: str | None) -> float:
+    """*value* in *unit* as the unit Nornwatt uses for *kind* (W, Wh, °C, …);
+    unchanged without a unit or with one it does not know."""
     if not unit:
         return value
     u = unit.strip().lower()
@@ -185,12 +187,12 @@ class ReadBinding:
             return None
         if attribute:
             return _float(state.attributes.get(attribute))
-        if state.state is None or state.state.lower() in _GONE:
+        if state.state is None or state.state.lower() in GONE_STATES:
             return None
         value = _float(state.state)
         if value is None:
             return None
-        return _convert(value, self.kind, state.attributes.get("unit_of_measurement"))
+        return convert_unit(value, self.kind, state.attributes.get("unit_of_measurement"))
 
     def _bool(self, state: EntityState | None) -> bool | None:
         if state is None:
@@ -201,7 +203,7 @@ class ReadBinding:
         if isinstance(raw, bool):
             return raw
         text = str(raw).strip().lower()
-        if not self.attribute and text in _GONE:
+        if not self.attribute and text in GONE_STATES:
             return None
         return text in self.on
 

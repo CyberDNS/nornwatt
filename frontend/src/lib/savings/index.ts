@@ -2,7 +2,7 @@
 // /api/savings `figures`, /api/savings/timeline): how a figure reads, what
 // each held-for-later lane means and how its open money reads, and the
 // change bars of the timeline.  Every figure comes from the server.
-import { fmtEur } from '../format'
+import { fmtEur, fmtTime, fmtWeekday } from '../format'
 
 /** Within this much of zero (€) a figure reads "about even". */
 export const EVEN_EUR = 0.10
@@ -53,7 +53,19 @@ export function windowName(days: number): string {
 }
 
 /** A group of the savings accounting (`/api/savings` `groups`). */
-export interface Group { id: string, kind?: string, label: string }
+export interface Group {
+  id: string
+  kind?: string
+  label: string
+  /** A car's group (kind 'car'): the car. */
+  vehicle_id?: string | null
+  /** A device's own unit (°C), for the difference it is ahead or behind. */
+  unit?: string | null
+  /** The saving is net of battery wear. */
+  wear?: boolean
+  /** What its devices do in the comparison profile shown. */
+  baseline?: { device_id: string, label: string, text: string }[]
+}
 
 // ── The held-for-later lanes ────────────────────────────────────────────────
 
@@ -132,9 +144,8 @@ const OPEN_EMPTY = 0.005
 export function sinceWords(iso: string | null | undefined, now: Date = new Date()): string {
   if (!iso) return ''
   const t = new Date(iso)
-  const hm = `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`
-  if (t.toDateString() === now.toDateString()) return `since ${hm}`
-  return `since ${t.toLocaleDateString('en-GB', { weekday: 'short' })} ${hm}`
+  if (t.toDateString() === now.toDateString()) return `since ${fmtTime(t)}`
+  return `since ${fmtWeekday(t)} ${fmtTime(t)}`
 }
 
 /** The crosshair's words for one series at step *k*: "Car 1.20 € paid ahead

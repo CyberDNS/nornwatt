@@ -9,7 +9,7 @@ stay as measured.
 
 * ``repeat``  — what was recorded: the last day at half its swing
 * ``weekly``  — the mean of the last week per time of day
-* ``model``   — the learned model (``core/price_model.py``), fitted on the days before the window
+* ``model``   — the learned model (``core/learning/price_model.py``), fitted on the days before the window
 * ``auction`` — the earlier auction where it existed (assumed known from 10:30 on working days,
                 on Fridays for Saturday to Monday), else the model: what the forecast ships
 * ``perfect`` — the prices as they were published later (an upper bound)
@@ -44,15 +44,15 @@ import yaml
 from fetch import DEFAULT_CACHE, DEFAULT_SECRETS
 from study import load_entsoe, load_weather, to_days
 
-from nornwatt.core.models import EnergyPlan, ForecastPoint, ForecastQuantity
-from nornwatt.core.optimizer import OptimizationContext
-from nornwatt.core.price_model import (
+from nornwatt.core.learning.price_model import (
     PowerModel,
     PriceModel,
     day_features,
     fit_tariff_mapping,
     weekly_mean,
 )
+from nornwatt.core.models import EnergyPlan, ForecastPoint, ForecastQuantity
+from nornwatt.core.optimizer import OptimizationContext
 from nornwatt.replay.inputs import load_inputs
 from nornwatt.replay.run import Overrides, simulate
 from nornwatt.replay.source import Measured, Snapshot

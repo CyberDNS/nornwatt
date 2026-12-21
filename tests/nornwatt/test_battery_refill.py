@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from nornwatt.core.models import ForecastPoint, StorageConstraints
-from nornwatt.server import _battery_refill_kwh
+from nornwatt.server.plan_inputs import _battery_refill_kwh
 
 T0 = datetime(2026, 11, 26, 0, 0, tzinfo=UTC)
 

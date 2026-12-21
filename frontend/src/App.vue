@@ -1,11 +1,9 @@
 <script setup lang="ts">
-import type { Ref } from 'vue'
-import type { Status } from './composables/usePowerFlow'
 import { computed, onMounted, provide } from 'vue'
 import { RouterView, useRoute, useRouter } from 'vue-router'
 import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar'
-import { useStatus } from './composables/useStatus.js'
-import { embedFromSearch, isOn } from './deeplink.js'
+import { provideStatus, useStatus } from './composables/useStatus'
+import { embedFromSearch, isOn } from './deeplink'
 import AppSidebar from './layout/AppSidebar.vue'
 import AttentionBanner from './layout/AttentionBanner.vue'
 import PageHeader from './layout/PageHeader.vue'
@@ -14,10 +12,7 @@ import { connectHomeAssistant } from './lib/homeassistant'
 import { syncRouteWithHomeAssistant } from './lib/haRouteSync'
 import { startInventory } from './stores/inventory'
 
-const { status, error, refresh } = useStatus() as { status: Ref<Status | null>, error: Ref<string | null>, refresh: () => Promise<void> }
-provide('status', status)
-provide('statusError', error)
-provide('refresh', refresh)
+provideStatus(useStatus())
 
 // Embed mode (?embed=1): content only, for iframes in Home Assistant dashboards.
 const route = useRoute()

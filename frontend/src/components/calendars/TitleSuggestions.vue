@@ -2,19 +2,19 @@
 // The titles that occur often in the selected calendars, with their count:
 // the user says what each means (a simple rule) or that it means nothing.
 import { computed, ref } from 'vue'
-import type { CalendarSetup } from './useCalendarSetup'
+import type { CalendarSuggestion } from '../../api'
+import type { CalendarSetup } from '../../composables/useCalendarSetup'
 
-/* eslint-disable @typescript-eslint/no-explicit-any */
 const props = defineProps<{ setup: CalendarSetup }>()
 const s = props.setup
 const showIgnored = ref(false)
 
 const rows = computed(() => s.suggestions.value
-  .filter((x: any) => showIgnored.value || s.suggestionChoice(x) !== '-' || !x.ignored)
+  .filter(x => showIgnored.value || s.suggestionChoice(x) !== '-' || !x.ignored)
   .slice(0, 40))
-const hidden = computed(() => s.suggestions.value.filter((x: any) => x.ignored).length)
-const where = (x: any) => Object.keys(x.calendars).map(e => s.names.value[e] ?? e).join(', ')
-function choose(x: any, value: string) {
+const hidden = computed(() => s.suggestions.value.filter(x => x.ignored).length)
+const where = (x: CalendarSuggestion) => Object.keys(x.calendars).map(e => s.names.value[e] ?? e).join(', ')
+function choose(x: CalendarSuggestion, value: string) {
   s.mapSuggestion(x, value === '' ? null : value)
 }
 </script>

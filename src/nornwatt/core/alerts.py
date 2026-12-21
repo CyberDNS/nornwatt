@@ -49,9 +49,6 @@ class Severity(str, Enum):
 
 _RANK = {Severity.INFO: 0, Severity.WARNING: 1, Severity.CRITICAL: 2}
 
-SEVERITY_LABELS = {"info": "Info", "warning": "Warning", "critical": "Critical"}
-
-
 def alert_key(kind: str, device_id: str | None = None) -> str:
     """Stable id of an alert: its kind, and the device it is about."""
     return f"{kind}.{device_id}" if device_id else kind

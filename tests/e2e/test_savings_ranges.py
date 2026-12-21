@@ -29,7 +29,7 @@ import pytest
 
 from nornwatt.core.appearance import appearance_state, palette_payload
 from nornwatt.core.savings import window_start
-from nornwatt.core.savings_profiles import (
+from nornwatt.core.savings.profiles import (
     NEEDS_PV,
     NEEDS_PV_REASON,
     Site,
@@ -586,6 +586,24 @@ def test_on_a_phone_titles_and_labels_keep_clear_of_each_other(server, phone) ->
     assert page.errors == []
 
 
+def _label_fill(page, hover) -> list[str]:
+    """``[fill, fill opacity, opacity]`` of the hover label's box, once the
+    chart has finished drawing it (it replaces the label while it draws, and a
+    box that is being replaced has no style yet)."""
+    fill = ["", "", ""]
+    for _ in range(40):
+        try:
+            fill = hover.first.locator("path").first.evaluate(
+                "e => [getComputedStyle(e).fill, getComputedStyle(e).fillOpacity, getComputedStyle(e).opacity]",
+                timeout=1000)
+        except Exception:  # noqa: BLE001 — replaced while it was read
+            fill = ["", "", ""]
+        if fill[0]:
+            break
+        page.wait_for_timeout(50)
+    return fill
+
+
 @pytest.mark.parametrize("server", [288], indirect=True, ids=["three_days"])
 def test_on_a_phone_a_tap_reads_a_rounded_value_on_an_opaque_label(server, phone) -> None:
     page = phone
@@ -596,7 +614,16 @@ def test_on_a_phone_a_tap_reads_a_rounded_value_on_an_opaque_label(server, phone
     lane = timeline.locator(".nsewdrag").nth(2)
     lane.evaluate("e => e.scrollIntoView({block: 'center'})")
     box = lane.bounding_box()
-    page.touchscreen.tap(box["x"] + box["width"] * 0.5, box["y"] + box["height"] * 0.5)
+    # Where "now" is on the screen: the chart's own line.  Its place in the
+    # chart depends on the time of day, so the taps are placed from it.
+    now_x = timeline.locator(".js-plotly-plot").first.evaluate(
+        """gd => {
+            const xa = gd._fullLayout.xaxis
+            return gd.getBoundingClientRect().left + xa._offset + xa.d2p(gd.layout.shapes[0].x0)
+        }""")
+    past = now_x - box["x"]
+    assert 0 < past <= box["width"] + 1, (now_x, box)
+    page.touchscreen.tap(now_x - 2, box["y"] + box["height"] * 0.5)
     hover = timeline.locator(".hoverlayer .hovertext")
     hover.first.wait_for(timeout=5000)
     assert hover.count() == 1                            # the nearest point, not a list of all lanes
@@ -604,8 +631,7 @@ def test_on_a_phone_a_tap_reads_a_rounded_value_on_an_opaque_label(server, phone
     import re
     assert re.fullmatch(r"Batteries \d+\.\d\d € paid ahead( without Nornwatt)? · [+−]\d+\.\d kWh · since .+", text), text
     assert not re.search(r"\d\.\d{3,}", text), text     # nothing with three decimals or more
-    fill = hover.first.locator("path").first.evaluate(
-        "e => [getComputedStyle(e).fill, getComputedStyle(e).fillOpacity]")
+    fill = _label_fill(page, hover)
     assert fill[0] in ("rgb(255, 255, 255)", "rgb(31, 36, 48)") and float(fill[1]) == 1.0, fill
 
     # Opaque too on a car's line (in front of the lane's total area) and on a
@@ -614,14 +640,13 @@ def test_on_a_phone_a_tap_reads_a_rounded_value_on_an_opaque_label(server, phone
         lane = timeline.locator(".nsewdrag").nth(nth)
         lane.evaluate("e => e.scrollIntoView({block: 'center'})")
         box = lane.bounding_box()
-        for fx, fy in ((0.62, 0.35), (0.62, 0.75), (0.4, 0.6), (0.62, 0.55)):
-            page.touchscreen.tap(box["x"] + box["width"] * fx, box["y"] + box["height"] * fy)
+        for fx, fy in ((0.9, 0.35), (0.9, 0.75), (0.6, 0.6), (0.9, 0.55), (0.75, 0.45), (0.4, 0.5)):
+            page.touchscreen.tap(box["x"] + past * fx, box["y"] + box["height"] * fy)
             page.wait_for_timeout(150)
             if hover.count() and re.search(words, hover.first.text_content() or ""):
                 break
         assert re.search(words, hover.first.text_content()), hover.first.text_content()
-        fill = hover.first.locator("path").first.evaluate(
-            "e => [getComputedStyle(e).fill, getComputedStyle(e).fillOpacity, getComputedStyle(e).opacity]")
+        fill = _label_fill(page, hover)
         assert fill[0] in ("rgb(255, 255, 255)", "rgb(31, 36, 48)") and float(fill[1]) == 1.0 == float(fill[2]), fill
     assert page.errors == []
 

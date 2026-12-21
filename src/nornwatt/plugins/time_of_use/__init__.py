@@ -45,15 +45,12 @@ See ``schedule`` for how windows, days and seasons are read.
 
 from __future__ import annotations
 
-import logging
 from collections.abc import Mapping
 from typing import Any
 
 from ...core.device_model import ParamSpec
-from ...core.plugin_registry import BuildContext, PluginRegistry
+from ...core.plugin_registry import BuildContext, PluginRegistry, PluginUnavailable
 from .schedule import parse_schedule
-
-_log = logging.getLogger(__name__)
 
 _WINDOW = ParamSpec(dict, fields={
     "days": ParamSpec(list, items=ParamSpec(str), label="Days", widget="weekdays",
@@ -109,6 +106,27 @@ def validate(cfg: Mapping[str, Any]) -> list[str]:
     return parse_schedule(cfg)[1]
 
 
+SETTINGS = {
+    "periods": ParamSpec(list, required=True, items=_PERIOD, label="Periods",
+                         item_label="period", widget="tou_periods",
+                         initial=_EXAMPLE_PERIODS,
+                         description="The prices of the tariff, each with a name and "
+                                     "the times it applies"),
+    "seasons": ParamSpec(list, items=_SEASON, label="Seasons", advanced=True,
+                         item_label="season",
+                         description="Other prices for some periods during a part of "
+                                     "the year, e.g. a winter price"),
+    "timezone": ParamSpec(str, default="Europe/Berlin", label="Time zone",
+                          description="Time zone the times of the windows are in"),
+    "base": ParamSpec(str, tariff=True, widget="base_tariff", label="Added to tariff",
+                      description="These prices are added to the prices of this "
+                                  "tariff, e.g. time-dependent grid fees on a spot "
+                                  "price. It must be a tariff of the same kind "
+                                  "(purchase or feed-in). Left empty, the tariff "
+                                  "stands alone"),
+}
+
+
 def register(registry: PluginRegistry) -> None:
     registry.register_tariff(
         "time_of_use", _build_tariff,
@@ -116,25 +134,7 @@ def register(registry: PluginRegistry) -> None:
         description="Fixed prices by time window, weekday and season (e.g. day/night); "
                     "optionally added on top of another tariff.",
         directions=("import", "export"),
-        settings={
-            "periods": ParamSpec(list, required=True, items=_PERIOD, label="Periods",
-                                 item_label="period", widget="tou_periods",
-                                 initial=_EXAMPLE_PERIODS,
-                                 description="The prices of the tariff, each with a name and "
-                                             "the times it applies"),
-            "seasons": ParamSpec(list, items=_SEASON, label="Seasons", advanced=True,
-                                 item_label="season",
-                                 description="Other prices for some periods during a part of "
-                                             "the year, e.g. a winter price"),
-            "timezone": ParamSpec(str, default="Europe/Berlin", label="Time zone",
-                                  description="Time zone the times of the windows are in"),
-            "base": ParamSpec(str, tariff=True, widget="base_tariff", label="Added to tariff",
-                              description="These prices are added to the prices of this "
-                                          "tariff, e.g. time-dependent grid fees on a spot "
-                                          "price. It must be a tariff of the same kind "
-                                          "(purchase or feed-in). Left empty, the tariff "
-                                          "stands alone"),
-        },
+        settings=SETTINGS,
         validator=validate,
     )
 
@@ -144,16 +144,14 @@ def _build_tariff(tariff_id: str, cfg: dict[str, Any], ctx: BuildContext) -> obj
 
     schedule, errors = parse_schedule(cfg)
     if schedule is None:
-        _log.warning("Tariff %r (time_of_use): %s — skipping", tariff_id, "; ".join(errors))
-        return None
+        raise PluginUnavailable(f"Tariff {tariff_id!r} (time_of_use): {'; '.join(errors)}")
     base = None
     base_id = cfg.get("base")
     if base_id:
         base = ctx.tariffs.get(base_id)
         if base is None:
-            _log.warning("Tariff %r (time_of_use): base tariff %r is not available — skipping",
-                         tariff_id, base_id)
-            return None
+            raise PluginUnavailable(
+                f"Tariff {tariff_id!r} (time_of_use): base tariff {base_id!r} is not available")
     return TimeOfUseTariff(
         tariff_id=tariff_id,
         schedule=schedule,

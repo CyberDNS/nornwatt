@@ -1,6 +1,6 @@
 """User profile options per device type: a battery on a night timer or
 discharging in peak hours, a charger in a time window, a thermostat in
-allowed hours (core/savings_profiles, core/savings UncontrolledHouse)."""
+allowed hours (core/savings/profiles, core/savings UncontrolledHouse)."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ from nornwatt.core.savings import (
     UncontrolledHouse,
     Window,
 )
-from nornwatt.core.savings_profiles import (
+from nornwatt.core.savings.profiles import (
     ALLOWED_HOURS,
     NIGHT_CHARGE,
     PEAK_DISCHARGE,
@@ -33,7 +33,7 @@ from nornwatt.core.savings_profiles import (
     options_json,
     resolve,
 )
-from nornwatt.core.savings_rebuild import HistoryBucket, RebuildSession, rebuild_slots
+from nornwatt.core.savings.rebuild import HistoryBucket, RebuildSession, rebuild_slots
 
 T0 = datetime(2026, 11, 15, 12, 0, tzinfo=UTC)
 BAT = StorageConstraints(

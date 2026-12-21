@@ -74,7 +74,7 @@ This repository is the source code of Nornwatt. To install and use it, go to [no
 
 | Part | Technology |
 |---|---|
-| Core | Python 3.14, `asyncio`, Pydantic. One process: an event bus, a planner and a control loop. |
+| Core | Python 3.14, `asyncio`, Pydantic. One process: a polling loop, a planner and a control loop. |
 | Optimizer | A mixed-integer linear program (PuLP with the HiGHS solver) over the coming hours and days |
 | Devices, tariffs, forecasts | Plugins in `src/nornwatt/plugins/`, each with a schema that also drives the config UI; presets for Home Assistant integrations in `src/nornwatt/presets/` |
 | Web UI and API | FastAPI serving a Vue 3 app (Vite, Tailwind CSS, Plotly), a REST API and a read-only MCP endpoint |

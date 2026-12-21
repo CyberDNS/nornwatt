@@ -17,10 +17,7 @@ import httpx
 import numpy as np
 import pytest
 
-from nornwatt.core.models import ForecastQuantity, TariffPoint
-from nornwatt.core.plugin_registry import BuildContext
-from nornwatt.core.price_history import TariffPriceHistory, weekly_mean_estimates
-from nornwatt.core.price_model import (
+from nornwatt.core.learning.price_model import (
     SLOTS,
     PowerModel,
     PriceModel,
@@ -30,6 +27,9 @@ from nornwatt.core.price_model import (
     weekly_mean,
     wind_power_share,
 )
+from nornwatt.core.models import ForecastQuantity, TariffPoint
+from nornwatt.core.plugin_registry import BuildContext
+from nornwatt.core.price_history import TariffPriceHistory, weekly_mean_estimates
 from nornwatt.plugins import registry
 from nornwatt.plugins.entsoe.api import parse_a44, parse_a44_sequences, parse_quantities
 from nornwatt.plugins.entsoe.history import ZoneMarketHistory
@@ -42,7 +42,8 @@ from nornwatt.plugins.learned_price.forecast import (
 )
 from nornwatt.plugins.learned_price.weather import ZoneWeather
 from nornwatt.plugins.learned_price.zones import ZONE_SPECS, german_holidays
-from nornwatt.server import Application, _extend_tariff_schedule_with_spot_forecast
+from nornwatt.server import Application
+from nornwatt.server.plan_inputs import _extend_tariff_schedule_with_spot_forecast
 
 BERLIN = ZoneInfo("Europe/Berlin")
 QUARTER = timedelta(minutes=15)

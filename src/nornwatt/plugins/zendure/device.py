@@ -55,7 +55,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from ...core.change_gate import ChangeGate
+from ...core.control.change_gate import ChangeGate
 from ...core.device_model import DeviceCategory
 from ...core.models import DeviceCommand, DeviceState, StorageConstraints
 from .bridge import ZendureBridge

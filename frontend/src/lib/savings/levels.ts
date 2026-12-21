@@ -2,6 +2,7 @@
 // levels as the server gives them (/api/savings/levels).  Every figure comes
 // from there; this only splits them for drawing and words them.
 import { signed } from './index'
+import { fmtDateTime } from '../format'
 
 /** One step between neighbouring built-in levels. */
 export interface LevelStep {
@@ -70,6 +71,6 @@ export function startNote(d: Levels | null): string | null {
   if (d.pending.length) return `${d.pending.join(', ')}: being recomputed from the history; the figures follow once that is done.`
   if (!d.since) return 'Not every level has data yet.'
   if (new Date(d.since).getTime() <= new Date(d.window_start).getTime()) return null
-  const at = new Date(d.since).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+  const at = fmtDateTime(d.since)
   return `Every level has data from ${at} on: the figures start there.`
 }

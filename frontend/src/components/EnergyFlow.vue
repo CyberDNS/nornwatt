@@ -6,7 +6,7 @@ import { useMediaQuery } from '@vueuse/core'
 import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
 import { IDLE_W } from '../composables/usePowerFlow'
-import { groupVariables } from '../lib/colors'
+import { groupVariables } from '../stores/appearance'
 import { fmt, fmtPower } from '../lib/format'
 
 // The house's power flow as a picture: every source and sink around a hub,

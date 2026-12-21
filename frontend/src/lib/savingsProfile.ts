@@ -1,9 +1,7 @@
-// The comparison profile the savings figures are shown against (server:
+// The comparison profiles the savings figures are shown against (server:
 // core/savings_profiles).  Every profile is recorded all the time; which one
-// the pages show is only a view, kept in this browser.  Home, the Savings page
-// and the device pages all show the same one.
-import { computed, ref } from 'vue'
-import { fetchSavingsProfiles } from '../api.js'
+// the pages show is only a view (stores/savingsProfile).
+import type { ParamSpec } from '../api'
 
 export interface ProfileDevice {
   device_id: string
@@ -21,14 +19,7 @@ export interface ProfileDevice {
 
 /** A field of a device's options, in the config UI's spec form (server:
  *  ``core/savings_profiles.options_json``); the first one is the choice. */
-export type OptionSpec = Record<string, any> & {
-  label?: string
-  choices?: string[]
-  choice_labels?: Record<string, string>
-  choice_help?: Record<string, string>
-  default?: unknown
-  when?: Record<string, unknown>
-}
+export type OptionSpec = ParamSpec
 
 /** A device a new user profile can choose an option for. */
 export interface ProfileOptionDevice {
@@ -62,28 +53,6 @@ export interface ProfilesResponse {
   devices: ProfileOptionDevice[]
 }
 
-const KEY = 'nornwatt.savingsProfile'
-
-function stored(): number | null {
-  try {
-    const v = Number(localStorage.getItem(KEY))
-    return Number.isInteger(v) && v > 0 ? v : null
-  } catch {
-    return null
-  }
-}
-
-/** The profile chosen in this browser (null: the default one). */
-export const chosenProfile = ref<number | null>(stored())
-
-export function chooseProfile(id: number | null): void {
-  chosenProfile.value = id
-  try {
-    if (id == null) localStorage.removeItem(KEY)
-    else localStorage.setItem(KEY, String(id))
-  } catch { /* private mode: for this page only */ }
-}
-
 /** The profile to show: the chosen one while it exists, else the default. */
 export function shownProfile(list: ProfilesResponse | null, chosen: number | null): SavingsProfile | null {
   if (!list) return null
@@ -94,7 +63,7 @@ export function shownProfile(list: ProfilesResponse | null, chosen: number | nul
 }
 
 /** `profile=<id>` for the savings API, '' for the default. */
-export function profileQuery(chosen: number | null = chosenProfile.value): string {
+export function profileQuery(chosen: number | null): string {
   return chosen != null ? `profile=${chosen}` : ''
 }
 
@@ -105,26 +74,4 @@ export function hasDataOn(profile: SavingsProfile | null, day: Date): boolean {
   const end = new Date(day)
   end.setHours(24, 0, 0, 0)
   return end > since
-}
-
-// The list, loaded once and shared; reload() after a change.
-const list = ref<ProfilesResponse | null>(null)
-let loading: Promise<void> | null = null
-
-async function fetchList(): Promise<void> {
-  list.value = await fetchSavingsProfiles()
-  // A chosen profile that is gone (deleted elsewhere): back to the default.
-  if (chosenProfile.value != null && !list.value?.profiles.some(p => p.id === chosenProfile.value)) {
-    chooseProfile(null)
-  }
-}
-
-export function useSavingsProfiles() {
-  if (!list.value && !loading) loading = fetchList().catch(() => {}).finally(() => { loading = null })
-  const shown = computed(() => shownProfile(list.value, chosenProfile.value))
-  async function reload() {
-    loading = fetchList().finally(() => { loading = null })
-    await loading
-  }
-  return { list, shown, chosen: chosenProfile, choose: chooseProfile, reload }
 }

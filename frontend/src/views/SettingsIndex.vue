@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ChevronRight } from '@lucide/vue'
 import { RouterLink } from 'vue-router'
-import { useConfig } from '../config/useConfig.js'
+import { useConfig } from '../config/useConfig'
 import { SETTINGS_PAGES } from '../settings'
 
 // The list of settings categories; each opens its own page.

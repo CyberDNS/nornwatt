@@ -10,8 +10,12 @@ from nornwatt.core.control import (
     LiveSituation,
     StorageControlContributor,
 )
+from nornwatt.core.control.ledger import BatteryCostLedger
+from nornwatt.core.control.realtime_slice_optimizer import (
+    StorageSliceInput,
+    optimize_storage_slice,
+)
 from nornwatt.core.device_model import DeviceCategory
-from nornwatt.core.ledger import BatteryCostLedger
 from nornwatt.core.models import (
     ControlIntent,
     DeviceCommand,
@@ -19,10 +23,6 @@ from nornwatt.core.models import (
     EnergyPlan,
     StorageConstraints,
     ThresholdConstraints,
-)
-from nornwatt.core.realtime_slice_optimizer import (
-    StorageSliceInput,
-    optimize_storage_slice,
 )
 from nornwatt.core.registry import DeviceRegistry
 

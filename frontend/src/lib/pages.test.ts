@@ -1,3 +1,4 @@
+import type { LearnedConsumption, LevelModel } from './learned/types'
 import { describe, expect, it } from 'vitest'
 import { isPart } from '../composables/useLiveDevices'
 import { deviceLink, deviceNav, savingsLink } from './deviceLinks'
@@ -71,7 +72,8 @@ describe('links from the savings', () => {
 })
 
 describe('learned models', () => {
-  const fitted = (model: object) => ({ id: 'x_forecast', status: 'fitted', model })
+  const fitted = (model: Pick<LevelModel, 'mode' | 'level_kwh' | 'mae_kwh'>): LearnedConsumption =>
+    ({ id: 'x_forecast', status: 'fitted', model: { r2: 0, n_days: 30, rho: 0, ...model } })
 
   it('does not call a model active that only ever saw zero', () => {
     const empty = fitted({ mode: 'level', level_kwh: { all: 0, weekday: 0, weekend: 0 }, mae_kwh: 0 })

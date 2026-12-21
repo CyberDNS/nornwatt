@@ -63,7 +63,6 @@ from ..config.store import (
     revision_of,
     unmask_secrets,
 )
-from ..config.yaml import colour_problems, holiday_problems
 from ..core.appearance import palette_payload
 from ..core.config_schema import (
     COLLECTIONS,
@@ -87,6 +86,7 @@ from ..core.device_model import (
 )
 from ..core.history_import import FIELDS as HISTORY_FIELD_LABELS
 from ..core.presets import presets_json
+from ..loader.checks import soft_problems
 from ..loader.config_validation import learning_options
 from ..plugins import registry as plugin_registry
 
@@ -266,12 +266,9 @@ def mount_config_api(api: FastAPI, app: Application) -> None:
         Unknown colour names, and unknown public holiday countries and
         regions, count only when the text adds them to *before* (the file as
         it was), so an old one does not block other changes."""
-        def soft(t: str) -> list[str]:
-            return colour_problems(t) + holiday_problems(t)
-
-        colours = soft(text)
+        colours = soft_problems(text)
         if before is not None and colours:
-            old = set(soft(before))
+            old = set(soft_problems(before))
             colours = [p for p in colours if p not in old]
         try:
             await app.check_config_text(text)

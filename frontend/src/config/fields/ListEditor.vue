@@ -1,41 +1,38 @@
-<script>
-import { defineComponent, ref, watch } from 'vue'
+<script setup lang="ts">
+import type { ParamSpec } from '../../api'
+import { ref, watch } from 'vue'
 
 // An ordered list of simple values (texts, numbers, devices, entities): one
 // row per item with move and remove buttons.  `item` is the spec of an item.
-export default defineComponent({
-  name: 'ListEditor',
-  props: {
-    item:       { type: Object, default: () => ({ kind: 'str' }) },
-    modelValue: { default: undefined },
-    selfId:     { type: String, default: '' },
-    itemLabel:  { type: String, default: 'item' },   // names one item in the buttons
-  },
-  emits: ['update:modelValue'],
-  setup(props, { emit }) {
-    // Rows are kept locally so an added row can stay empty until it is filled.
-    const rows = ref([])
-    const filled = (list) => list.filter(v => v !== undefined && v !== '')
-    watch(() => props.modelValue, (v) => {
-      const incoming = Array.isArray(v) ? v : []
-      if (JSON.stringify(filled(rows.value)) !== JSON.stringify(incoming)) rows.value = [...incoming]
-    }, { immediate: true })
-    function push() {
-      const list = filled(rows.value)
-      emit('update:modelValue', list.length ? list : undefined)
-    }
-    const setRow = (i, v) => { rows.value[i] = v; push() }
-    const remove = (i) => { rows.value.splice(i, 1); push() }
-    const add = () => rows.value.push(undefined)
-    function move(i, by) {
-      const j = i + by
-      if (j < 0 || j >= rows.value.length) return
-      ;[rows.value[i], rows.value[j]] = [rows.value[j], rows.value[i]]
-      push()
-    }
-    return { rows, setRow, remove, add, move }
-  },
-})
+const props = withDefaults(defineProps<{
+  item?: ParamSpec
+  modelValue?: unknown
+  selfId?: string
+  /** Names one item in the buttons. */
+  itemLabel?: string
+}>(), { item: () => ({ kind: 'str' }), modelValue: undefined, selfId: '', itemLabel: 'item' })
+const emit = defineEmits<{ 'update:modelValue': [value: unknown[] | undefined] }>()
+
+// Rows are kept locally so an added row can stay empty until it is filled.
+const rows = ref<unknown[]>([])
+const filled = (list: unknown[]) => list.filter(v => v !== undefined && v !== '')
+watch(() => props.modelValue, (v) => {
+  const incoming = Array.isArray(v) ? v : []
+  if (JSON.stringify(filled(rows.value)) !== JSON.stringify(incoming)) rows.value = [...incoming]
+}, { immediate: true })
+function push() {
+  const list = filled(rows.value)
+  emit('update:modelValue', list.length ? list : undefined)
+}
+const setRow = (i: number, v: unknown) => { rows.value[i] = v; push() }
+const remove = (i: number) => { rows.value.splice(i, 1); push() }
+const add = () => rows.value.push(undefined)
+function move(i: number, by: number) {
+  const j = i + by
+  if (j < 0 || j >= rows.value.length) return
+  ;[rows.value[i], rows.value[j]] = [rows.value[j], rows.value[i]]
+  push()
+}
 </script>
 
 <template>

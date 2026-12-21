@@ -1,9 +1,9 @@
-"""Write ``src/nornwatt/core/place_names.json``: the names of the countries and
+"""Write ``src/nornwatt/core/ev/place_names.json``: the names of the countries and
 regions the public holiday calendars (the ``holidays`` library) know, from the
 Unicode CLDR.
 
 The holidays library has codes only (and local-language aliases for some
-regions), so the settings show names from this file (``core/public_holidays``).
+regions), so the settings show names from this file (``core/ev/public_holidays``).
 Run it again after updating the holidays library or for another UI language.
 
 The CLDR data comes from two npm packages; unpack them anywhere::
@@ -26,7 +26,7 @@ from pathlib import Path
 
 import holidays
 
-OUT = Path(__file__).resolve().parent.parent / "src" / "nornwatt" / "core" / "place_names.json"
+OUT = Path(__file__).resolve().parent.parent / "src" / "nornwatt" / "core" / "ev" / "place_names.json"
 
 
 def _load(path: Path) -> dict:

@@ -1,5 +1,5 @@
 """Learned battery efficiency and self-consumption: the energy balance (#158)
-(core/battery_efficiency, plugins/learned/efficiency)."""
+(core/learning/battery_efficiency, plugins/learned/efficiency)."""
 
 from __future__ import annotations
 
@@ -8,17 +8,17 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from nornwatt.core.battery_efficiency import (
-    BalanceEstimate,
-    find_balance_windows,
-    find_energy_windows,
-    fit_balance,
-)
 from nornwatt.core.device_model import (
     DeviceCategory,
     DeviceConfigError,
     DeviceSpec,
     parse_devices,
+)
+from nornwatt.core.learning.battery_efficiency import (
+    BalanceEstimate,
+    find_balance_windows,
+    find_energy_windows,
+    fit_balance,
 )
 from nornwatt.core.models import StorageConstraints
 from nornwatt.loader.device_loader import validate_plugins

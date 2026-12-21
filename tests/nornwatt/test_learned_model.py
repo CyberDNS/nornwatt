@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from nornwatt.core.learned_model import (
+from nornwatt.core.learning.learned_model import (
     DaySample,
     LearnedModel,
     aggregate_days,

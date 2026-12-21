@@ -1,7 +1,7 @@
 """Browser test: Settings → Calendars, from selecting a calendar to working rules.
 
 Serves the real frontend (the house of test_time_sections) and answers the
-calendar setup API from the real matching code (core/calendar_source) over
+calendar setup API from the real matching code (core/ev/calendar_source) over
 neutral example events: a work calendar of Alex with recurring "Remote day"
 and "Vacation" entries and a weekly "Team sync" that says nothing about the
 day, and a shared family calendar.  The user selects the work calendar,
@@ -28,7 +28,7 @@ sync_api = pytest.importorskip("playwright.sync_api")
 from test_savings_ranges import page  # noqa: F401
 from test_time_sections import server  # noqa: F401
 
-from nornwatt.core.calendar_source import (
+from nornwatt.core.ev.calendar_source import (
     RULE_KIND_LABELS,
     RULE_KINDS,
     CalendarEvent,
@@ -36,7 +36,7 @@ from nornwatt.core.calendar_source import (
     preview,
     title_suggestions,
 )
-from nornwatt.core.day_types import DAY_TYPE_LABELS, DAY_TYPES
+from nornwatt.core.ev.day_types import DAY_TYPE_LABELS, DAY_TYPES
 
 TZ = ZoneInfo("Europe/Berlin")
 TODAY = date.today()
@@ -110,7 +110,7 @@ def _setup_api(page, section: dict | None = None) -> list[dict]:  # noqa: F811
             route.fulfill(json={"calendars": cals, "errors": {}, "events": len(events), "suggestions": found})
         elif path.startswith("calendar/preview"):
             body = json.loads(req.post_data or "{}")
-            from nornwatt.core.calendar_source import rule_problem
+            from nornwatt.core.ev.calendar_source import rule_problem
             problem = rule_problem(body["rule"])
             route.fulfill(json={"problem": problem, "errors": {},
                                 "matches": [] if problem else preview(body["rule"], events, TZ),

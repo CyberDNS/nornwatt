@@ -3,7 +3,7 @@
 Reads the history of the bidding zone (ENTSO-E prices and load, wind and solar
 forecasts) from the zone's shared ``entsoe.history.ZoneMarketHistory``, keeps
 its own of Open-Meteo weather forecasts of several ages, refits the model of
-``core/price_model.py`` every ``refit_interval_h`` and estimates the next
+``core/learning/price_model.py`` every ``refit_interval_h`` and estimates the next
 ``max_lead`` days after the last published one from the current weather
 forecast.
 
@@ -41,7 +41,6 @@ to what repeating the last published day at half its swing would have given.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -51,8 +50,7 @@ from typing import Any
 
 import numpy as np
 
-from ...core.models import ForecastPoint, ForecastQuantity
-from ...core.price_model import (
+from ...core.learning.price_model import (
     BAND,
     MIN_LEVEL,
     MONTH,
@@ -62,8 +60,11 @@ from ...core.price_model import (
     day_features,
     weekly_mean,
 )
+from ...core.models import ForecastPoint, ForecastQuantity
 from ..entsoe.api import MARKET_TZ
 from ..entsoe.history import ZoneMarketHistory
+from ..learned.refit import RefitSchedule
+from ..learned.store import ModelStore
 from .data import HOUR, SERIES, DayIndex, ZoneHistory
 from .weather import ZoneWeather
 from .zones import ZoneSpec
@@ -139,12 +140,18 @@ class LearnedPriceForecast:
         self._weather = weather if spec is not None else None
         self._history_span = timedelta(days=history_days)
         self._max_lead = max_lead
-        self._refit_interval = timedelta(hours=refit_interval_h)
+        self._schedule = RefitSchedule(timedelta(hours=refit_interval_h), retry_after=_RETRY)
         self._min_days = min_days
         self._clock = clock or (lambda: datetime.now(UTC))
         self._history_path = data_dir / f"{forecast_id}_history.npz" if data_dir else None
-        self._model_path = data_dir / f"{forecast_id}.json" if data_dir else None
-        self._accuracy_path = data_dir / f"{forecast_id}_accuracy.json" if data_dir else None
+        self._model_store = ModelStore(
+            data_dir / f"{forecast_id}.json" if data_dir else None, forecast_id, log=_log,
+            load_error="could not load persisted model", save_error="could not persist model",
+        )
+        self._accuracy_store = ModelStore(
+            data_dir / f"{forecast_id}_accuracy.json" if data_dir else None, forecast_id, log=_log,
+            load_error="could not load the accuracy", save_error="could not save the accuracy",
+        )
         # Weather forecasts as old as the ones each lead gets, plus a fresh one
         # (a day old) the published days are seen with.
         self._leads = tuple(range(1, max_lead + 2))
@@ -158,8 +165,6 @@ class LearnedPriceForecast:
         self._origin: date | None = None
         self._curve: SpotCurve | None = None
         self._loaded = False
-        self._task: asyncio.Task[None] | None = None
-        self._next_refresh: datetime | None = None
         self._last_error: str | None = None
         self._last_error_source: str | None = None   # "entsoe" | "weather" | None
         self._attempts = 0                            # refreshes finished since the start
@@ -171,6 +176,15 @@ class LearnedPriceForecast:
         self._issued: dict[str, dict[str, dict[str, Any]]] = {}
         self._scores: list[dict[str, Any]] = []
         self._recent: dict[str, dict[str, Any]] = {}
+
+    @property
+    def _task(self) -> asyncio.Task[Any] | None:
+        """The refresh running in the background (or the last one)."""
+        return self._schedule.task
+
+    @property
+    def _next_refresh(self) -> datetime | None:
+        return self._schedule.not_before
 
     # ------------------------------------------------------------------ API
 
@@ -247,9 +261,8 @@ class LearnedPriceForecast:
         """What is known now; starts a refresh in the background when it is due."""
         now = self._clock()
         self._ensure_loaded(now)
-        due = self._next_refresh is None or now >= self._next_refresh
-        if due and (self._task is None or self._task.done()):
-            self._task = asyncio.create_task(self._guarded_refresh(), name=f"refresh-{self._id}")
+        if not self._schedule.waiting(now):
+            self._schedule.start(self._guarded_refresh, name=f"refresh-{self._id}")
         return self._curve
 
     async def refresh(self) -> None:
@@ -286,7 +299,7 @@ class LearnedPriceForecast:
 
         fitted_at = (datetime.fromisoformat(self._model.fitted_at)
                      if self._model and self._model.fitted_at else None)
-        stale = fitted_at is None or now - fitted_at >= self._refit_interval
+        stale = self._schedule.stale(now, fitted_at)
         # Fitted on complete inputs only; the model there is kept meanwhile.
         if self._spec is not None and failed is None and (stale or self._force_fit):
             self._force_fit = False
@@ -298,12 +311,12 @@ class LearnedPriceForecast:
 
     async def refit(self) -> PriceModel | None:
         """Fetch what is new and fit now; None when no model could be fitted."""
-        if self._task is not None and not self._task.done():
-            await self._task
+        if self._schedule.running:
+            await self._schedule.task
         before = self._model.fitted_at if self._model else None
         self._force_fit = True
         await self.refresh()
-        self._next_refresh = self._clock() + _REFRESH
+        self._schedule.wait(self._clock() + _REFRESH)
         model = self._model
         return model if model is not None and model.fitted_at != before else None
 
@@ -323,8 +336,8 @@ class LearnedPriceForecast:
             "status": ("no_data" if curve is None else "fitted" if model is not None
                        else "learning" if self._spec is not None else "weekly_mean"),
             "has_weather_model": self._spec is not None,
-            "refitting": self._task is not None and not self._task.done(),
-            "refit_interval_h": self._refit_interval.total_seconds() / 3600.0,
+            "refitting": self._schedule.running,
+            "refit_interval_h": self._schedule.interval.total_seconds() / 3600.0,
             "last_error": self._last_error,
             "last_error_source": self._last_error_source,
             # When the weather forecast the estimates were made from was fetched, and why
@@ -573,15 +586,9 @@ class LearnedPriceForecast:
             self._scores = sorted(self._scores, key=lambda r: r["date"])[-_SCORED_DAYS:]
             for day_s in sorted(self._recent)[:-_RECENT_DAYS]:
                 del self._recent[day_s]
-        if changed and self._accuracy_path is not None:
-            try:
-                self._accuracy_path.parent.mkdir(parents=True, exist_ok=True)
-                tmp = self._accuracy_path.with_suffix(".tmp")
-                tmp.write_text(json.dumps({"issued": self._issued, "scores": self._scores,
-                                           "recent": self._recent}))
-                tmp.replace(self._accuracy_path)
-            except OSError as exc:
-                _log.warning("%s: could not save the accuracy: %s", self._id, exc)
+        if changed:
+            self._accuracy_store.save({"issued": self._issued, "scores": self._scores,
+                                       "recent": self._recent})
 
     def _accuracy(self) -> list[dict[str, Any]]:
         """Per lead over the last scored days: mean error, the repeat's, the mean price (EUR/MWh)."""
@@ -609,14 +616,14 @@ class LearnedPriceForecast:
             await self.refresh()
             self._last_error = self._last_error_source = None
             self._succeeded = True
-            self._next_refresh = self._clock() + _REFRESH
+            self._schedule.wait(self._clock() + _REFRESH)
         except Exception as exc:  # noqa: BLE001 — forecasting must never break planning
             source = exc.source if isinstance(exc, _SourceError) else None
             cause = exc.cause if isinstance(exc, _SourceError) else exc
             _log.warning("%s: refresh failed (%s) — retrying in %d min", self._id, exc,
                          _RETRY.seconds // 60)
             self._last_error, self._last_error_source = str(cause), source
-            self._next_refresh = self._clock() + _RETRY
+            self._schedule.failed(self._clock())
             if self._history is not None:
                 self._copy_series()                     # keep what was fetched so far
                 if self._history_path is not None:
@@ -645,39 +652,30 @@ class LearnedPriceForecast:
             self._history = ZoneHistory.load(self._history_path, self._n_features, self._leads)
         if self._history is not None:
             self._copy_series()
-        if self._accuracy_path is not None and self._accuracy_path.exists():
-            try:
-                data = json.loads(self._accuracy_path.read_text())
-                self._issued, self._scores = data["issued"], data["scores"]
-                self._recent = data["recent"]
-            except Exception as exc:  # noqa: BLE001
-                _log.warning("%s: could not load the accuracy: %s", self._id, exc)
-        if self._model_path is None or not self._model_path.exists() or self._spec is None:
+        self._accuracy_store.load(self._restore_accuracy)
+        if self._spec is None:
             return
-        try:
-            data = json.loads(self._model_path.read_text())
-            if data.get("zone") != self._zone or data.get("features") != self._n_features:
-                return
-            self._power = PowerModel.from_dict(data["power"])
-            self._model = PriceModel.from_dict(data["price"])
-            self._origin = date.fromisoformat(data["origin"])
+        loaded = self._model_store.load(self._parse_model)
+        if loaded is not None:
+            self._power, self._model, self._origin = loaded
             _log.info("%s: loaded persisted model fitted at %s", self._id, self._model.fitted_at)
-        except Exception as exc:  # noqa: BLE001
-            _log.warning("%s: could not load persisted model: %s", self._id, exc)
-            self._power = self._model = self._origin = None
+
+    def _restore_accuracy(self, data: Any) -> None:
+        self._issued, self._scores = data["issued"], data["scores"]
+        self._recent = data["recent"]
+
+    def _parse_model(self, data: Any) -> tuple[PowerModel, PriceModel, date] | None:
+        """The saved model, None when it is of another zone or other inputs."""
+        if data.get("zone") != self._zone or data.get("features") != self._n_features:
+            return None
+        return (PowerModel.from_dict(data["power"]), PriceModel.from_dict(data["price"]),
+                date.fromisoformat(data["origin"]))
 
     def _save_model(self) -> None:
-        if self._model_path is None or self._model is None or self._power is None \
-                or self._origin is None:
+        if self._model is None or self._power is None or self._origin is None:
             return
-        try:
-            self._model_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self._model_path.with_suffix(".tmp")
-            tmp.write_text(json.dumps({
-                "zone": self._zone, "features": self._n_features,
-                "origin": self._origin.isoformat(), "power": self._power.to_dict(),
-                "price": self._model.to_dict(),
-            }))
-            tmp.replace(self._model_path)
-        except OSError as exc:
-            _log.warning("%s: could not persist model: %s", self._id, exc)
+        self._model_store.save({
+            "zone": self._zone, "features": self._n_features,
+            "origin": self._origin.isoformat(), "power": self._power.to_dict(),
+            "price": self._model.to_dict(),
+        })

@@ -4,10 +4,11 @@
 // user downloads the bundle and submits the pre-filled issue on GitHub.
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { Download, ExternalLink, Eye, Lock, LockOpen } from '@lucide/vue'
-import { downloadSupportBundle, fetchSupport, previewSupportBundle } from '../api.js'
+import { downloadSupportBundle, fetchSupport, previewSupportBundle, readableError } from '../api'
 import {
   CATEGORIES, type CategoryId, fileNameOf, formatSize, formatWindow, issueUrl,
 } from '../lib/support'
+import { fmtStamp } from '../lib/format'
 
 interface Section { id: string, title: string, description: string }
 interface SupportInfo {
@@ -77,7 +78,7 @@ const logsMissing = computed(() => {
   if (!form.sections.includes('logs') || windowProblem.value) return null
   if (!since) return 'Nornwatt has no log lines in memory yet.'
   return new Date(since) > start.value
-    ? `Log lines are kept in memory since ${new Date(since).toLocaleString()} (the last restart): earlier ones are not in the bundle.`
+    ? `Log lines are kept in memory since ${fmtStamp(since)} (the last restart): earlier ones are not in the bundle.`
     : null
 })
 
@@ -109,7 +110,7 @@ async function showPreview() {
     preview.value = await previewSupportBundle(body())
     previewFor.value = key
   } catch (e) {
-    error.value = String((e as Error).message ?? e)
+    error.value = readableError(e)
   } finally {
     busy.value = null
   }
@@ -132,7 +133,7 @@ async function download() {
     setTimeout(() => URL.revokeObjectURL(url), 60_000)
     bundleName.value = name
   } catch (e) {
-    error.value = String((e as Error).message ?? e)
+    error.value = readableError(e)
   } finally {
     busy.value = null
   }
@@ -165,7 +166,7 @@ onMounted(async () => {
     info.value = await fetchSupport()
     form.sections = info.value!.sections.map(s => s.id)
   } catch (e) {
-    loadError.value = String((e as Error).message ?? e)
+    loadError.value = readableError(e)
   }
 })
 </script>

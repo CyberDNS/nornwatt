@@ -1,5 +1,5 @@
 """Browser test: a thermal device whose drift depends on its value (the
-"equilibrium" form of core/thermal_model) shows what it drifts towards and
+"equilibrium" form of core/learning/thermal_model) shows what it drifts towards and
 how fast on its Learning panel.  Status and learned data are mocked; the
 rest is the real app.
 

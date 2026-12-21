@@ -88,7 +88,7 @@ from ...core.device_model import (
 )
 from ...core.device_model import Capability as Cap
 from ...core.device_model import DeviceCategory as C
-from ...core.plugin_registry import BuildContext, PluginRegistry
+from ...core.plugin_registry import BuildContext, PluginRegistry, PluginUnavailable
 
 _log = logging.getLogger(__name__)
 
@@ -130,6 +130,7 @@ SETTINGS = {
 def register(registry: PluginRegistry) -> None:
     registry.register_device(
         "tasmota", _build_device,
+        source="native",
         title="Tasmota (meter reader or plug)",
         description="A Tasmota device on the LAN: IR reading head on a meter, or a metering plug.",
         categories={C.METER, C.PV, C.CONSUMER},
@@ -159,8 +160,7 @@ def _build_device(device_id: str, cfg: dict[str, Any], ctx: BuildContext) -> obj
 
     host = str(cfg.get("host") or "").strip()
     if not host:
-        _log.warning("Device %r (tasmota): 'host' is required — skipping", device_id)
-        return None
+        raise PluginUnavailable(f"Device {device_id!r} (tasmota): 'host' is required")
     try:
         profile = load_profile(cfg["profile"]) if cfg.get("profile") else None
         sensor = cfg.get("sensor") or (profile.sensor if profile else None)
@@ -173,8 +173,7 @@ def _build_device(device_id: str, cfg: dict[str, Any], ctx: BuildContext) -> obj
             invert_sign=bool(cfg.get("invert_sign", profile.invert_sign if profile else False)),
         )
     except (ProfileError, MappingError) as exc:
-        _log.warning("Device %r (tasmota): %s — skipping", device_id, exc)
-        return None
+        raise PluginUnavailable(f"Device {device_id!r} (tasmota): {exc}") from exc
 
     category = DeviceCategory(cfg["category"])
     poll_default = 2.0 if category.is_meter else 10.0

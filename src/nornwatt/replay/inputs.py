@@ -24,13 +24,9 @@ from typing import Any
 
 from pydantic import TypeAdapter
 
-from ..assets.ev import EvChargingGoal
-from ..core.constraint import Constraint
 from ..core.models import TariffPoint
 from ..core.optimizer import OptimizationContext
-from ..core.power_charge import PowerChargeContext
 from ..core.tariff import TariffModel, direction_of
-from ..core.thermal_model import ThermalModel
 
 __all__ = [
     "FORMAT_VERSION",
@@ -48,23 +44,13 @@ FORMAT_VERSION = 1
 #: feed-in tariffs were separate: ``<tariff id>`` + this.
 LEGACY_FEED_IN_SUFFIX = ":feed_in"
 
-_NAMESPACE = {
-    "EvChargingGoal": EvChargingGoal,
-    "Constraint": Constraint,
-    "PowerChargeContext": PowerChargeContext,
-    "TariffModel": TariffModel,
-    "ThermalModel": ThermalModel,
-}
 _SKIP = {"tariffs"}
 
 
 def _adapters() -> dict[str, TypeAdapter[Any]]:
     import typing
 
-    hints = typing.get_type_hints(
-        OptimizationContext,
-        globalns={**vars(__import__("nornwatt.core.optimizer", fromlist=["x"])), **_NAMESPACE},
-    )
+    hints = typing.get_type_hints(OptimizationContext)
     return {
         f.name: TypeAdapter(hints[f.name])
         for f in dataclasses.fields(OptimizationContext)

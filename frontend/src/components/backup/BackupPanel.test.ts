@@ -10,7 +10,7 @@ const pending = {
 let overrides: Record<string, unknown> = {}
 const applyBackupImport = vi.fn(async () => ({ ok: true, errors: [] }))
 
-vi.mock('../../api.js', () => ({
+vi.mock('../../api', () => ({
   fetchBackup: async () => ({
     version: '0.3.0', schema_version: 1, install_type: 'addon', min_passphrase: 8,
     extension: '.nwbackup', pending, last_import: null, restart_requested: false, ...overrides,

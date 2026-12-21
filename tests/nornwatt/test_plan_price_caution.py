@@ -17,7 +17,7 @@ from nornwatt.core.models import (
 )
 from nornwatt.core.optimizer import OptimizationContext
 from nornwatt.plugins.milp_highs import MilpHigsOptimizer
-from nornwatt.plugins.milp_highs.optimizer import _edge_distance
+from nornwatt.plugins.milp_highs.slots import _edge_distance
 
 NOW = datetime(2026, 12, 15, 12, 0, tzinfo=UTC)
 HOURS = 12

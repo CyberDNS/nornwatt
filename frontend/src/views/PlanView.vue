@@ -1,55 +1,53 @@
 <script setup lang="ts">
-import type { Ref } from 'vue'
-import type { Status } from '../composables/usePowerFlow'
 import type { PlanGroup } from '../lib/timeline/series'
-import { computed, inject, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
-import { fetchControllable, fetchPlan, fetchSavingsDays, triggerPlanRefresh } from '../api.js'
-import { chosenProfile } from '../lib/savingsProfile'
-import ComingNextList from '../components/ComingNextList.vue'
-import DeviceTimeline from '../components/DeviceTimeline.vue'
+import type { Plan, SavingsDay } from '../api'
+import { fetchPlan, fetchSavingsDays, triggerPlanRefresh } from '../api'
+import { chosenProfile } from '../stores/savingsProfile'
+import ComingNextList from '../components/devices/ComingNextList.vue'
+import DeviceTimeline from '../components/devices/DeviceTimeline.vue'
+import { useControllable } from '../composables/useControllable'
 import { useLiveDevices } from '../composables/useLiveDevices'
-import { planning, planVersion } from '../composables/useStatus.js'
+import { usePolling } from '../composables/usePolling'
+import { planning, planVersion } from '../stores/status'
 import { COMING_HOURS, comingNext } from '../lib/comingNext'
-import { fmtDateTime } from '../lib/format'
+import { fmtDateTime, fmtDayDate } from '../lib/format'
+import { localDay, startOfToday } from '../lib/plotTime'
 import { purposeOf } from '../lib/purposes'
 import { savedWords, toneClass } from '../lib/savings'
+import { injectStatus } from '../composables/useStatus'
 
 // The plan: what Nornwatt will do, and why.  The house on one timeline (a
 // lane per group, the price below), what changes next across all devices,
 // and what the active plan expects to save.  The details are on each
 // group's and device's page.
-/* eslint-disable @typescript-eslint/no-explicit-any */
-const status = inject('status') as Ref<Status | null>
-const plan = ref<any | null>(null)
-const controllable = ref<any[]>([])
-const savingDays = ref<any[]>([])
-const loaded = ref(false)
+const status = injectStatus()
+const plan = ref<Plan | null>(null)
+const { devices: controllable, loaded: planLoaded, now, refresh: refreshControllable } = useControllable()
+const savingDays = ref<SavingsDay[]>([])
+const ownLoaded = ref(false)
+const loaded = computed(() => ownLoaded.value && planLoaded.value)
 const refreshing = ref(false)
-const now = ref(new Date())
-let timer: ReturnType<typeof setInterval> | undefined
 
 async function refresh() {
   try {
-    const [p, c, s] = await Promise.all([fetchPlan(), fetchControllable(), fetchSavingsDays(1).catch(() => null)])
+    const [p, s] = await Promise.all([fetchPlan(), fetchSavingsDays(1, chosenProfile.value).catch(() => null)])
     plan.value = p
-    controllable.value = c?.devices ?? []
     savingDays.value = s?.days ?? []
   } catch (e) {
     console.error('PlanView refresh failed', e)
   } finally {
-    now.value = new Date()
-    loaded.value = true
+    ownLoaded.value = true
   }
 }
 async function triggerRefresh() {
   refreshing.value = true
   try { await triggerPlanRefresh() } catch (e) { console.error(e) }
-  await refresh()
+  await Promise.all([refresh(), refreshControllable()])
   refreshing.value = false
 }
-onMounted(() => { refresh(); timer = setInterval(refresh, 60_000) })
-onUnmounted(() => clearInterval(timer))
+usePolling(refresh, 60_000)
 // Refetch the moment the server publishes a new plan.
 watch(planVersion, refresh)
 watch(chosenProfile, refresh)
@@ -73,19 +71,16 @@ const groups = computed<PlanGroup[]>(() => {
 const coming = computed(() => comingNext(controllable.value, now.value))
 
 // ── planned saving: the active plan's expectation per day to come ──
-const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
 function dayName(iso: string): string {
-  const [y, m, d] = iso.split('-').map(Number)
-  const day = new Date(y, m - 1, d)
-  const today = new Date(now.value.getFullYear(), now.value.getMonth(), now.value.getDate())
-  const diff = Math.round((day.getTime() - today.getTime()) / 86_400_000)
+  const day = localDay(iso)
+  const diff = Math.round((day.getTime() - startOfToday(now.value).getTime()) / 86_400_000)
   if (diff === 0) return 'Rest of today'
   if (diff === 1) return 'Tomorrow'
-  return `${WEEKDAYS[day.getDay()]} ${String(d).padStart(2, '0')}.${String(m).padStart(2, '0')}.`
+  return fmtDayDate(day, true)
 }
 const planned = computed(() => savingDays.value
   .filter(d => d.planned != null)
-  .map(d => ({ date: d.date as string, name: dayName(d.date), words: savedWords(d.planned) })))
+  .map(d => ({ date: d.date, name: dayName(d.date), words: savedWords(d.planned) })))
 </script>
 
 <template>

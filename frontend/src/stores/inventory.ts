@@ -1,27 +1,9 @@
 // What the house has, for parts of the shell that depend on it (navigation,
 // status bar, device lists).  One shared copy, refreshed with every new plan.
 import { ref, watch } from 'vue'
-import { fetchChargers, fetchVehicles } from '../api.js'
-import { planVersion } from '../composables/useStatus.js'
-
-export interface Vehicle {
-  vehicle_id: string
-  label: string
-  /** The charger the car is plugged in at right now. */
-  charger_id?: string | null
-  /** Its charger's measured power (W) while it has its session there; null while away. */
-  power_w?: number | null
-  [key: string]: unknown
-}
-
-export interface Charger {
-  charger_id: string
-  label: string
-  plugged?: boolean
-  default_vehicle?: string | null
-  session?: { vehicle_id?: string | null, guest?: boolean } | null
-  [key: string]: unknown
-}
+import type { Charger, Vehicle } from '../api'
+import { fetchChargers, fetchVehicles } from '../api'
+import { planVersion } from './status'
 
 export const vehicles = ref<Vehicle[]>([])
 export const chargers = ref<Charger[]>([])

@@ -1,7 +1,7 @@
 import type { ProfilesResponse } from '../../lib/savingsProfile'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createApp, nextTick } from 'vue'
-import { registerFieldComponents } from '../../config/fields/index.js'
+import { registerFieldComponents } from '../../config/fields/index'
 
 // The options as the server sends them (core/savings_profiles.options_json),
 // cut down to what the editor reads.
@@ -57,7 +57,7 @@ const LIST: ProfilesResponse = {
 }
 
 const createSavingsProfile = vi.fn(async (_body: unknown) => ({ id: 7 }))
-vi.mock('../../api.js', () => ({
+vi.mock('../../api', () => ({
   fetchSavingsProfiles: async () => LIST,
   createSavingsProfile: (body: unknown) => createSavingsProfile(body),
   deleteSavingsProfile: async () => ({}),

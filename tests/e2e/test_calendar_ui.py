@@ -1,7 +1,7 @@
 """Browser test: the Calendar page sets and removes day types.
 
 Serves the real frontend (the house of test_time_sections) and answers
-``/api/calendar`` from the real resolver (core/day_types) with entries kept
+``/api/calendar`` from the real resolver (core/ev/day_types) with entries kept
 in memory: two people, Alex (Monday to Friday) and Robin (Tuesday to
 Saturday), who share one car.  A type is set for one date, for a range and
 for a past date, and removed again; the car's row follows its people.
@@ -22,7 +22,7 @@ sync_api = pytest.importorskip("playwright.sync_api")
 from test_savings_ranges import page  # noqa: F401
 from test_time_sections import server  # noqa: F401
 
-from nornwatt.core.day_types import (
+from nornwatt.core.ev.day_types import (
     DAY_TYPE_LABELS,
     DAY_TYPES,
     DayTypeResolver,

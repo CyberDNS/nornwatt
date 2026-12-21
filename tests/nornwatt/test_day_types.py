@@ -1,4 +1,4 @@
-"""Day types (core/day_types): people, public holidays, cars, habits and targets per day type.
+"""Day types (core/ev/day_types): people, public holidays, cars, habits and targets per day type.
 
 A neutral example household: Alex works Monday to Friday with the holidays of
 Bavaria (DE-BY), Robin works Tuesday to Saturday with those of Zurich (CH-ZH),
@@ -20,7 +20,7 @@ from nornwatt.assets.loader import (
     effective_day_target,
     upcoming_days,
 )
-from nornwatt.core.day_types import (
+from nornwatt.core.ev.day_types import (
     AWAY,
     DAY_OFF,
     HOME_OFFICE,
@@ -37,7 +37,7 @@ from nornwatt.core.day_types import (
     parse_weekdays,
     person_owner,
 )
-from nornwatt.core.driving_habits import DayRecord, DrivingHabits, fit_habits
+from nornwatt.core.ev.driving_habits import DayRecord, DrivingHabits, fit_habits
 
 TZ = ZoneInfo("Europe/Berlin")
 NOW = datetime(2026, 12, 20, 12, tzinfo=UTC)

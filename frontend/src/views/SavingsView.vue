@@ -1,17 +1,19 @@
-<script setup>
+<script setup lang="ts">
 import { ChevronRight } from '@lucide/vue'
 import { computed, onMounted } from 'vue'
 import { RouterLink } from 'vue-router'
 import InfoHint from '../components/InfoHint.vue'
-import LevelsHelp from '../components/LevelsHelp.vue'
+import LevelsHelp from '../components/savings/LevelsHelp.vue'
 import ProfileSummary from '../components/profiles/ProfileSummary.vue'
-import SavingsLevels from '../components/SavingsLevels.vue'
-import SavingsTimeline from '../components/SavingsTimeline.vue'
+import SavingsLevels from '../components/savings/SavingsLevels.vue'
+import SavingsTimeline from '../components/savings/SavingsTimeline.vue'
 import { savingsLink } from '../lib/deviceLinks'
-import { fmtEur, fmtKwh } from '../lib/format'
+import type { Open } from '../lib/savings'
+import { fmt, fmtDateTime, fmtEur, fmtKwh } from '../lib/format'
 import { figureWords, sinceWords, toneClass, windowName } from '../lib/savings'
-import { rangeWords, savedHeader, savingsRange } from '../lib/savingsRange'
-import { useSavings } from '../composables/useSavings.js'
+import { rangeWords, savedHeader } from '../lib/savingsRange'
+import { savingsRange } from '../stores/savingsRange'
+import { useSavings } from '../composables/useSavings'
 
 // What Nornwatt saved against a simulated house without it, on the same
 // load, PV and prices.  Saved is what is settled: a saving counts once both
@@ -38,10 +40,10 @@ const byGroup = computed(() => groups.value.map(g => ({
 })))
 /** What the open money waits for: kWh, for heating & cooling also the
  *  device's own difference, and since when. */
-function heldText(held, unit) {
+function heldText(held: Open | null, unit: string | null | undefined): string {
   if (!held || (Math.abs(held.kwh ?? 0) < 0.005 && Math.abs(held.eur ?? 0) < 0.005)) return ''
   const parts = [fmtKwh(held.kwh)]
-  if (held.delta != null && unit) parts.push(`${held.delta > 0 ? '+' : ''}${held.delta.toFixed(1)} ${unit}`)
+  if (held.delta != null && unit) parts.push(`${held.delta > 0 ? '+' : ''}${fmt(held.delta, 1)} ${unit}`)
   const since = sinceWords(held.since)
   if (since) parts.push(since)
   return parts.join(' · ')
@@ -50,8 +52,7 @@ function heldText(held, unit) {
 // Within 10 cents of zero the amount is shown plainly in the neutral colour
 // ("0.04 €"), not as words: a phrase does not fit the narrow table columns.
 const words = figureWords
-const money = v => (v == null ? '—' : words(v).text)
-const dateTime = iso => new Date(iso).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+const money = (v: number | null | undefined) => (v == null ? '—' : words(v).text)
 </script>
 
 <template>
@@ -115,7 +116,7 @@ const dateTime = iso => new Date(iso).toLocaleString(undefined, { day: 'numeric'
 
       <ProfileSummary />
       <p v-if="recomputed" class="panel-hint" style="margin:-4px 0 14px" data-testid="savings-recomputed">
-        Savings from {{ dateTime(recomputed.from) }} to {{ dateTime(recomputed.to) }} were recomputed for this profile
+        Savings from {{ fmtDateTime(recomputed.from) }} to {{ fmtDateTime(recomputed.to) }} were recomputed for this profile
         from the 5-minute measurements.
       </p>
   </div>

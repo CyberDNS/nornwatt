@@ -1,5 +1,5 @@
 """Comparison profiles: uncontrolled houses with fewer devices or other
-charger behaviours (core/savings_profiles, core/savings UncontrolledHouse)."""
+charger behaviours (core/savings/profiles, core/savings UncontrolledHouse)."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from nornwatt.core.savings import (
     SavingsTracker,
     UncontrolledHouse,
 )
-from nornwatt.core.savings_profiles import (
+from nornwatt.core.savings.profiles import (
     BUILTIN,
     USER,
     Profile,
@@ -216,7 +216,7 @@ def test_entity_ids() -> None:
 
 
 def test_profile_one_keeps_its_entities_others_get_their_own() -> None:
-    from nornwatt.plugins.mqtt_publisher import (
+    from nornwatt.mqtt.savings_entities import (
         _savings_discovery_configs,
         savings_entities,
     )
@@ -247,7 +247,7 @@ async def _app(tmp_path):
     from test_savings import TestServerWiring
 
     app = await TestServerWiring()._app(tmp_path)
-    app._optimizer = SimpleNamespace(_step_min=15)
+    app._optimizer = SimpleNamespace(step_minutes=15)
     app._power_charges = None
     app._pv_device_id = "pv"
     assert app._storage_constraints == [SERVER_BAT]
@@ -306,7 +306,7 @@ async def test_create_and_delete_a_profile(tmp_path) -> None:
     import httpx
 
     from nornwatt.core.savings import BASELINE_VERSION
-    from nornwatt.core.savings_profiles import MAX_USER_PROFILES
+    from nornwatt.core.savings.profiles import MAX_USER_PROFILES
 
     app = await _app(tmp_path)
     try:

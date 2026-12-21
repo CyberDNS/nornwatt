@@ -206,7 +206,7 @@ class SolarMarketValueTariff:
     async def price_at(self, dt: datetime) -> float:
         price = await self._flat()
         if self._no_negative:
-            spot = await self._spot._spot_at(dt)
+            spot = await self._spot.spot_at(dt)
             if spot is not None and spot < 0:
                 return 0.0
         return price
@@ -216,7 +216,7 @@ class SolarMarketValueTariff:
         negative, with the switch on), then hourly to the end of *horizon*."""
         price = await self._flat()
         now = self._clock()
-        points = await self._spot._spot()
+        points = await self._spot.spot_points()
         out = [TariffPoint(timestamp=p.timestamp,
                            price_eur_per_kwh=0.0 if self._no_negative and p.price_eur_per_kwh < 0
                            else price)

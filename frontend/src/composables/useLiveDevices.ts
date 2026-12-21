@@ -1,7 +1,7 @@
 // The devices of the live status, each merged with its active setpoint and
 // sorted by what they are for, for the device cards and the device pages.
 import type { Ref } from 'vue'
-import type { Status, StatusDevice } from './usePowerFlow'
+import type { Status, StatusDevice } from '../api'
 import { computed } from 'vue'
 import { PURPOSE_ORDER, purposeOf } from '../lib/purposes'
 

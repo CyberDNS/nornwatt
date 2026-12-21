@@ -1,40 +1,31 @@
 // Cars, chargers and the planned charging per car, kept fresh: every minute
-// and the moment the server publishes a new plan.
-import { onMounted, onUnmounted, ref, watch } from 'vue'
-import { fetchChargers, fetchControllable, fetchVehicles } from '../api.js'
-import { vehicles as sharedVehicles } from '../stores/inventory'
-import { planVersion } from './useStatus.js'
+// and the moment the server publishes a new plan.  The cars and chargers are
+// the shared ones (stores/inventory), the plan the shared one (useControllable).
+import type { ControllableDevice } from '../api'
+import { ref } from 'vue'
+import { chargers, refreshInventory, vehicles } from '../stores/inventory'
+import { useControllable } from './useControllable'
+import { usePolling } from './usePolling'
 
-/* eslint-disable @typescript-eslint/no-explicit-any */
 export function useCars() {
-  const cars = ref<any[]>([])
-  const chargers = ref<any[]>([])
-  const controllable = ref<any[]>([])
+  const { devices: controllable, refresh: refreshPlan } = useControllable()
+  /** False until the cars were asked for once (also when that failed). */
   const loaded = ref(false)
-  let timer: ReturnType<typeof setInterval> | undefined
 
+  async function refreshCars() {
+    await refreshInventory()
+    loaded.value = true
+  }
+  /** After a change: the cars, the chargers and the plan again. */
   async function refresh() {
-    try {
-      const [evs, chs, ctrl] = await Promise.all([
-        fetchVehicles(), fetchChargers().catch(() => []), fetchControllable().catch(() => null),
-      ])
-      cars.value = Array.isArray(evs) ? evs : []
-      sharedVehicles.value = cars.value
-      chargers.value = Array.isArray(chs) ? chs : []
-      controllable.value = ctrl?.devices ?? []
-    } catch (e) {
-      console.error('cars refresh failed', e)
-    } finally {
-      loaded.value = true
-    }
+    await Promise.all([refreshCars(), refreshPlan()])
   }
 
   /** The planned charging of a car (its entry in /api/controllable). */
-  const planOf = (vehicleId: string) => controllable.value.find(d => d.vehicle_id === vehicleId) ?? null
+  const planOf = (vehicleId: string): ControllableDevice | null =>
+    controllable.value.find(d => d.vehicle_id === vehicleId) ?? null
 
-  onMounted(() => { refresh(); timer = setInterval(refresh, 60_000) })
-  onUnmounted(() => clearInterval(timer))
-  watch(planVersion, refresh)
+  usePolling(refreshCars, 60_000)
 
-  return { cars, chargers, controllable, loaded, refresh, planOf }
+  return { cars: vehicles, chargers, controllable, loaded, refresh, planOf }
 }

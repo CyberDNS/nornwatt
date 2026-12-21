@@ -12,7 +12,7 @@ Python 3.14 with [uv](https://docs.astral.sh/uv/):
 uv sync --extra dev        # the project and pytest
 uv run pytest              # the fast tests (a bit over a minute)
 uv run pytest --slow       # all tests, as CI runs them
-uvx ruff check src tests   # lint
+uvx ruff check src tests scripts   # lint, as CI runs it
 uv run nornwatt config.yaml --db data/history.db
 ```
 
@@ -28,7 +28,9 @@ The suite stays fast by two rules, both enforced in `tests/conftest.py`:
   longer than 3 s (`NORNWATT_TEST_BUDGET_S`; CI allows more, `0` turns it
   off). That is the hard limit on a busy machine: a test should take well
   under a second. A test that trips it is made fast, or marked `slow` when it has to be
-  slow (an external tool, a real wait).
+  slow (an external tool, a real wait). A test over the budget is run once more
+  and fails only when it is over it again, so a machine that is busy for a
+  moment does not fail the run.
 
 Writing tests:
 
@@ -59,7 +61,7 @@ uv run pytest --durations=15                                                    
 
 ### Comparison profiles and the tick time
 
-Every savings comparison profile (`core/savings_profiles`) runs its own tracker on every control tick, and
+Every savings comparison profile (`core/savings/profiles`) runs its own tracker on every control tick, and
 the log says how long they took once per slot ("Savings: N comparison profiles booked in … ms"). Measured
 on the development VM with two batteries: 8 trackers take about 0.6 ms per tick (0.075 ms each), the
 slot rows of all of them go to the database in one commit (`storage.batch()`). A new profile is filled
@@ -130,7 +132,7 @@ uv run nornwatt replay plans bundle-encrypted.zip -i support-identity.txt --from
   control loop's rules (`StorageControlContributor`) within their limits and
   efficiencies; cars and threshold devices do what they did. Both houses, the
   real and the simulated one, are scored by the savings accounting
-  (`core/savings_rebuild`), with the same battery limits (those of `--config`
+  (`core/savings/rebuild`), with the same battery limits (those of `--config`
   if given). Run it once without `--config` first: the difference between the
   real and the simulated house then is the noise of the simplified control.
 * **`--config alt.yaml`** replaces the optimizer settings (step, precision,

@@ -324,3 +324,10 @@ async def test_an_entity_that_is_not_the_consumption_is_refused(storage, tmp_pat
     status = await importer.run(NOW)
     assert status.state == "refused"
     assert not [r for r in await storage.query_history("baseline", T0, NOW, hourly=True) if r.imported]
+
+
+def test_the_baselines_learning_keys_are_options_of_the_learned_forecast() -> None:
+    from nornwatt.loader.baseline import BASELINE_LEARNING_KEYS
+    from nornwatt.plugins.learned import LEARNING_OPTIONS
+
+    assert set(BASELINE_LEARNING_KEYS) <= set(LEARNING_OPTIONS)

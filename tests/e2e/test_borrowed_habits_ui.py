@@ -24,8 +24,8 @@ sync_api = pytest.importorskip("playwright.sync_api")
 from test_savings_ranges import page  # noqa: F401
 from test_time_sections import server  # noqa: F401
 
-from nornwatt.core.day_types import HOME_OFFICE, WORKING_AWAY
-from nornwatt.core.driving_habits import DayRecord, fit_habits
+from nornwatt.core.ev.day_types import HOME_OFFICE, WORKING_AWAY
+from nornwatt.core.ev.driving_habits import DayRecord, fit_habits
 
 TZ = ZoneInfo("Europe/Berlin")
 SHOTS = os.environ.get("BORROWED_SCREENSHOTS")

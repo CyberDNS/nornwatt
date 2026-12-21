@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { useSavingsProfiles } from '../../lib/savingsProfile'
+import { useSavingsProfiles } from '../../stores/savingsProfile'
 
 // Which comparison profile the savings figures are shown against.  Only a
 // view: every profile is recorded all the time.  Kept in this browser.

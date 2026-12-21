@@ -31,10 +31,10 @@ from __future__ import annotations
 
 import logging
 import time
-from dataclasses import dataclass, field
+from collections.abc import Mapping
 from typing import Any
 
-from ...core.device_model import DeviceConfigError, ParamSpec
+from ...core.device_model import ParamSpec
 from ...core.models import BEHAVIOUR_LABELS, Behaviour
 from .._homeassistant.actuators import (
     NUMBER_DOMAINS,
@@ -42,9 +42,16 @@ from .._homeassistant.actuators import (
     SWITCH_DOMAINS,
     ActionActuator,
     NumberActuator,
-    SelectActuator,
     SwitchActuator,
 )
+from .._homeassistant.modes import (
+    ActuatorCache,
+    Mode,
+    ModeTable,
+    parse_control_kind,
+    unique_actuators,
+)
+from .._homeassistant.modes import control_when as _when
 
 _log = logging.getLogger(__name__)
 
@@ -59,10 +66,6 @@ CONTROL_LABELS = {
 _MODE_LABELS = {**BEHAVIOUR_LABELS, "charge": "Charge (instant)",
                 "absorb_surplus": "PV surplus only"}
 _BEHAVIOURS = (Behaviour.CHARGE.value, Behaviour.ABSORB_SURPLUS.value, Behaviour.STOP.value)
-
-
-def _when(*controls: str) -> dict[str, Any]:
-    return {"control": controls if len(controls) > 1 else controls[0]}
 
 
 _MODE_ENTRY = ParamSpec(dict, fields={
@@ -142,14 +145,6 @@ POWER_SETPOINT_BINDING: dict[str, ParamSpec] = {
 }
 
 
-@dataclass
-class _Mode:
-    option: str
-    current: NumberActuator | None = None
-    power: NumberActuator | None = None
-    fixed: list[tuple[Any, Any]] = field(default_factory=list)
-
-
 class ChargerControl:
     """Turns charger commands (watt value + behaviour) into writes."""
 
@@ -167,9 +162,7 @@ class ChargerControl:
         power: NumberActuator | None = None,
         enable: SwitchActuator | None = None,
         action: ActionActuator | None = None,
-        mode: SelectActuator | None = None,
-        modes: dict[Behaviour, _Mode] | None = None,
-        release: Behaviour | None = None,
+        modes: ModeTable | None = None,
         soc_limit: NumberActuator | None = None,
     ) -> None:
         self.where = where
@@ -183,9 +176,9 @@ class ChargerControl:
         self._power = power
         self._enable = enable
         self._action = action
-        self._mode = mode
-        self._modes = modes or {}
-        self._release = release
+        self._modes = modes or ModeTable(None)
+        # A charger never writes a current or power of 0 with a mode.
+        self._modes.write_values = self._write_mode_values
         self._soc_limit = soc_limit
         self._target_soc: float | None = None
         self._charging = False
@@ -195,19 +188,18 @@ class ChargerControl:
 
     @property
     def supported_behaviours(self) -> frozenset[Behaviour] | None:
-        return frozenset(self._modes) if self.control == "modes" else None
+        return self._modes.behaviours if self.control == "modes" else None
+
+    @property
+    def _release(self) -> Behaviour | None:
+        """The behaviour set when the charger is released."""
+        return self._modes.release_behaviour
 
     @property
     def actuators(self) -> list[Any]:
         out: list[Any] = [a for a in (self._current, self._power, self._enable, self._action,
-                                      self._mode, self._soc_limit) if a is not None]
-        for m in self._modes.values():
-            out.extend(a for a in (m.current, m.power) if a is not None)
-            out.extend(a for a, _v in m.fixed)
-        unique: dict[str, Any] = {}
-        for a in out:
-            unique.setdefault(a.entity_id, a)
-        return list(unique.values())
+                                      self._modes.select, self._soc_limit) if a is not None]
+        return unique_actuators([*out, *self._modes.actuators])
 
     def update_target_soc(self, soc_pct: float | None) -> None:
         self._target_soc = soc_pct
@@ -270,120 +262,72 @@ class ChargerControl:
                 self._warned.add(behaviour)
                 _log.warning("%s: no mode for %s — commands skipped", self.where, behaviour.value)
             return
-        await self._set_mode(mode, power_w)
+        await self._modes.set(mode, power_w)
 
-    async def _set_mode(self, mode: _Mode, power_w: float | None) -> None:
-        # Values first, then the mode: the charger never starts with stale ones.
-        if power_w is not None and power_w > 0:
-            if mode.current is not None:
-                amps = max(self.min_current_a, min(self.max_current_a, self._amps(power_w)))
-                await mode.current.apply(round(amps))
-            if mode.power is not None:
-                await mode.power.apply(power_w)
-        for actuator, value in mode.fixed:
-            await actuator.apply(value)
-        assert self._mode is not None
-        await self._mode.apply(mode.option)
+    async def _write_mode_values(self, mode: Mode, power_w: float) -> None:
+        """The current (within the charger's limits) and the power of a mode;
+        nothing at 0 W: the mode itself stops, the numbers keep their value."""
+        if power_w <= 0:
+            return
+        if mode.current is not None:
+            amps = max(self.min_current_a, min(self.max_current_a, self._amps(power_w)))
+            await mode.current.apply(round(amps))
+        if mode.power is not None:
+            await mode.power.apply(power_w)
 
     async def _write_soc_limit(self) -> None:
         if self._soc_limit is not None and self._target_soc is not None:
             await self._soc_limit.apply(float(round(self._target_soc)))
 
     async def release(self) -> None:
-        if self.control == "modes" and self._release is not None:
-            mode = self._modes.get(self._release)
-            if mode is not None:
-                await self._set_mode(mode, None)
+        if self.control == "modes":
+            await self._modes.release()
 
 
 # ---------------------------------------------------------------------------
 # Parsing
 # ---------------------------------------------------------------------------
 
+def _mode_numbers(
+    entry: Mapping[str, Any], cache: ActuatorCache,
+) -> tuple[NumberActuator | None, NumberActuator | None]:
+    current = cache.number(str(entry["current"])) if entry.get("current") else None
+    power = (cache.number(str(entry["power"]), power=True, tolerance=50.0)
+             if entry.get("power") else None)
+    return current, power
+
+
 def parse_control(
     where: str, client: Any, raw: Any, *, phases: int = 3, voltage_v: float = 230.0,
 ) -> ChargerControl:
     """A ``ChargerControl`` from the ``power_setpoint`` binding."""
-    if not isinstance(raw, dict):
-        raise DeviceConfigError([f"{where}: must be a mapping with 'control: …'"])
-    control = raw.get("control")
-    if control not in CONTROLS:
-        raise DeviceConfigError([(f"{where}: control must be one of {', '.join(CONTROLS)}, "
-                                  f"got {control!r}")])
-    actuators: dict[str, Any] = {}
-
-    def need(key: str) -> str:
-        value = raw.get(key)
-        if not isinstance(value, str) or not value:
-            raise DeviceConfigError([f"{where}: control {control} needs '{key}'"])
-        return value
-
-    def number(entity: str, *, power: bool = False, tolerance: float = 0.5) -> NumberActuator:
-        if entity not in actuators:
-            actuators[entity] = NumberActuator(where, client, entity, power=power,
-                                               tolerance=tolerance)
-        return actuators[entity]
-
-    def select(entity: str) -> SelectActuator:
-        if entity not in actuators:
-            actuators[entity] = SelectActuator(where, client, entity)
-        return actuators[entity]
+    control, need = parse_control_kind(where, raw, CONTROLS)
+    cache = ActuatorCache(where, client, power=False, tolerance=0.5)
 
     common: dict[str, Any] = {
         "phases": phases, "voltage_v": voltage_v,
         "min_current_a": float(raw.get("min_current_a", 6.0)),
         "max_current_a": float(raw.get("max_current_a", 16.0)),
         "stop_delay_s": float(raw.get("stop_delay_s", 60.0)),
-        "soc_limit": number(str(raw["soc_limit"])) if raw.get("soc_limit") else None,
+        "soc_limit": cache.number(str(raw["soc_limit"])) if raw.get("soc_limit") else None,
     }
     enable = SwitchActuator(where, client, str(raw["enable"])) if raw.get("enable") else None
     if control == "current":
-        return ChargerControl(where, control, current=number(need("current")), enable=enable,
-                              **common)
+        return ChargerControl(where, control, current=cache.number(need("current")),
+                              enable=enable, **common)
     if control == "power":
-        return ChargerControl(where, control, power=number(need("power"), power=True,
-                                                           tolerance=50.0),
+        return ChargerControl(where, control,
+                              power=cache.number(need("power"), power=True, tolerance=50.0),
                               enable=enable, **common)
     if control == "action":
         return ChargerControl(where, control, action=ActionActuator(
             where, client, need("action"), data=raw.get("data") or {},
             value_key=str(raw.get("power_key") or "power_w"), tolerance=50.0), **common)
-    mode_select = select(need("mode"))
-    modes_raw = raw.get("modes")
-    if not isinstance(modes_raw, dict) or not modes_raw:
-        raise DeviceConfigError([(f"{where}: control modes needs "
-                                  "'modes: {<behaviour>: {option: …}}'")])
-    errors: list[str] = []
-    modes: dict[Behaviour, _Mode] = {}
-    for name, entry in modes_raw.items():
-        if name not in _BEHAVIOURS:
-            errors.append(f"{where}: modes.{name}: must be one of {', '.join(_BEHAVIOURS)}")
-            continue
-        if not isinstance(entry, dict) or not entry.get("option"):
-            errors.append(f"{where}: modes.{name}: needs 'option: <select option>'")
-            continue
-        fixed: list[tuple[Any, Any]] = []
-        for entity, value in (entry.get("set") or {}).items():
-            domain = str(entity).split(".", 1)[0]
-            if domain in SELECT_DOMAINS:
-                fixed.append((select(str(entity)), str(value)))
-            elif domain in NUMBER_DOMAINS and isinstance(value, (int, float)):
-                fixed.append((number(str(entity)), float(value)))
-            else:
-                errors.append(f"{where}: modes.{name}.set: {entity}: needs a number or "
-                              "select entity with a number / option")
-        modes[Behaviour(name)] = _Mode(
-            str(entry["option"]),
-            current=number(str(entry["current"])) if entry.get("current") else None,
-            power=(number(str(entry["power"]), power=True, tolerance=50.0)
-                   if entry.get("power") else None),
-            fixed=fixed,
-        )
-    release = Behaviour(raw["release"]) if raw.get("release") else (
-        Behaviour.ABSORB_SURPLUS if Behaviour.ABSORB_SURPLUS in modes else None)
-    if release is not None and release not in modes:
-        errors.append(f"{where}: release {release.value!r} has no mode in 'modes'")
-    if errors:
-        raise DeviceConfigError(errors)
-    return ChargerControl(where, control, mode=mode_select, modes=modes, release=release,
-                          **common)
+    table = ModeTable.parse(
+        where, raw, cache.select(need("mode")), cache,
+        behaviours=_BEHAVIOURS,
+        unknown=f"must be one of {', '.join(_BEHAVIOURS)}",
+        numbers=_mode_numbers,
+        default_release=Behaviour.ABSORB_SURPLUS,
+    )
+    return ChargerControl(where, control, modes=table, **common)

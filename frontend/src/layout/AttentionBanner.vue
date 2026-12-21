@@ -1,20 +1,20 @@
 <script setup lang="ts">
-import type { Ref } from 'vue'
-import type { Status } from '@/composables/usePowerFlow'
 import { ArrowRight, CircleAlert, TriangleAlert, X } from '@lucide/vue'
-import { computed, inject, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
-import { fetchConfigState, reloadConfig } from '@/api.js'
+import { fetchConfigState, reloadConfig } from '@/api'
 import { Button } from '@/components/ui/button'
 import type { Alert } from '@/lib/alerts'
 import { bannerAlerts } from '@/lib/alerts'
 import { fmtWhen } from '@/lib/format'
 import { configRevision } from '@/stores/configState'
+import { injectStatus, injectStatusError, injectRefresh } from '@/composables/useStatus'
+import { usePolling } from '@/composables/usePolling'
 
 // Things that need the user's attention, on every page, with a way to fix them.
-const status = inject('status') as Ref<Status | null>
-const statusError = inject('statusError') as Ref<string | null>
-const refresh = inject('refresh') as () => Promise<void>
+const status = injectStatus()
+const statusError = injectStatusError()
+const refresh = injectRefresh()
 const route = useRoute()
 
 interface Notice {
@@ -39,7 +39,6 @@ const alertId = (a: Alert) => `alert:${a.key}:${a.since}`
 const pendingReload = ref(false)
 const applying = ref(false)
 const applyErrors = ref<string[]>([])
-let timer: ReturnType<typeof setInterval> | undefined
 
 async function checkConfig() {
   try {
@@ -57,8 +56,7 @@ async function applyConfig() {
   await checkConfig()
   refresh()
 }
-onMounted(() => { checkConfig(); timer = setInterval(checkConfig, 60_000) })
-onUnmounted(() => clearInterval(timer))
+usePolling(checkConfig, 60_000)
 // Saving in Settings and coming back to the tab are the moments it changes.
 watch(configRevision, checkConfig)
 watch(() => route.path, checkConfig)

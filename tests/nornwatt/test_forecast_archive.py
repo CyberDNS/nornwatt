@@ -214,7 +214,7 @@ async def app(tmp_path: Path):
     app._threshold_constraints = [ThresholdConstraints(
         device_id="aq", unit="°C", direction="reduces", rated_power_kw=0.5,
         bottom_threshold=18.0, top_threshold=20.5, active_rate_per_h=4.0, drift_rate_per_h=2.0)]
-    app._savings = SimpleNamespace(_step_minutes=15)
+    app._savings = SimpleNamespace(step_minutes=15)
     yield app
     await app._storage.stop()
 

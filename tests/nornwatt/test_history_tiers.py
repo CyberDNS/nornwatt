@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from nornwatt.core.battery_efficiency import find_balance_windows
+from nornwatt.core.learning.battery_efficiency import find_balance_windows
 from nornwatt.core.models import Measurement
 from nornwatt.storage.sqlite import HISTORY_5M_RETENTION, SqliteStorageBackend
 

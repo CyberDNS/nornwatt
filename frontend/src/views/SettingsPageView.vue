@@ -3,6 +3,7 @@ import type { Ref } from 'vue'
 import { computed, inject, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { usePageTitle } from '../composables/usePageTitle'
+import { injectRefresh, injectStatus } from '../composables/useStatus'
 import BackupPanel from '../components/backup/BackupPanel.vue'
 import ProfileEditor from '../components/profiles/ProfileEditor.vue'
 import CalendarsPanel from '../config/CalendarsPanel.vue'
@@ -12,7 +13,6 @@ import InterfacePanel from '../config/InterfacePanel.vue'
 import SecretsPanel from '../config/SecretsPanel.vue'
 import SectionForm from '../config/SectionForm.vue'
 import TextPanel from '../config/TextPanel.vue'
-import type { Status } from '../composables/usePowerFlow'
 import { settingsPage } from '../settings'
 import { configRevision } from '../stores/configState'
 
@@ -27,10 +27,10 @@ watch(page, (p) => { if (!p) router.replace('/settings') }, { immediate: true })
 usePageTitle(() => page.value?.title, [{ title: 'Settings', to: '/settings' }])
 
 const notice = inject('settingsNotice') as Ref<string | null>
-const refreshStatus = inject<() => Promise<void> | void>('refresh', () => {})
-const status = inject<Ref<Status | null> | null>('status', null)
+const refreshStatus = injectRefresh()
+const status = injectStatus()
 // Saved, but not running yet: config.yaml still has problems (listed in the banner).
-const waiting = computed(() => status?.value?.configuration?.state === 'configuration_needed')
+const waiting = computed(() => status.value?.configuration?.state === 'configuration_needed')
 
 async function onNotice(message: string | null) {
   notice.value = message
@@ -52,7 +52,7 @@ const noticeText = computed(() => {
     </div>
 
     <DevicesPanel v-if="page.panel === 'devices'" @notice="onNotice" />
-    <CollectionPanel v-else-if="page.panel === 'collection'" :key="page.id" :name="page.id" @notice="onNotice" />
+    <CollectionPanel v-else-if="page.panel === 'collection'" :key="page.id" :name="page.id as 'tariffs' | 'forecasts'" @notice="onNotice" />
     <SecretsPanel v-else-if="page.panel === 'secrets'" @notice="onNotice" />
     <InterfacePanel v-else-if="page.panel === 'interface'" />
     <TextPanel v-else-if="page.panel === 'text'" @notice="onNotice" />

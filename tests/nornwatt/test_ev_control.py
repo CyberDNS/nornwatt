@@ -18,7 +18,7 @@ from nornwatt.core.control import (
     LiveSituation,
     StorageControlContributor,
 )
-from nornwatt.core.ledger import BatteryCostLedger
+from nornwatt.core.control.ledger import BatteryCostLedger
 from nornwatt.core.models import (
     Behaviour,
     ControlIntent,
@@ -238,7 +238,7 @@ def test_both_planned_evs_stay_in_pv_mode() -> None:
         ControlIntent(device_id="wallbox_b", timestep=now, power_kw=3.0, grid_allowed=False),
     ])
 
-    setpoints = {d: w for d, w, _m in loop.describe_setpoints(_two_ev_live(now))}
+    loop.describe_setpoints(_two_ev_live(now))
     assert loop.last_behaviours["wallbox_a"] is Behaviour.ABSORB_SURPLUS
     assert loop.last_behaviours["wallbox_b"] is Behaviour.ABSORB_SURPLUS
 
@@ -472,7 +472,7 @@ def test_grid_correction_excludes_ev_consumption() -> None:
 def _flat_asset(max_kw: float = 11.0) -> EvChargingAsset:
     from dataclasses import replace
 
-    from nornwatt.core.power_curve import N_BINS, PowerCurve
+    from nornwatt.core.learning.power_curve import N_BINS, PowerCurve
     curve = PowerCurve(rated_kw=max_kw, limits=(10.4,) * N_BINS, any_limit=True)
     return replace(_asset(), max_charge_kw=max_kw,
                    power_curve=curve if curve.limited and max_kw > 10.4 else None)

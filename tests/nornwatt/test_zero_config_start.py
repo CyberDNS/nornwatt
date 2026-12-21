@@ -230,7 +230,7 @@ async def test_unknown_plugin_type_is_listed(start) -> None:
 
 
 async def test_a_build_failure_starts_waiting_for_a_configuration(start, monkeypatch) -> None:
-    from nornwatt import server
+    from nornwatt.server.app import runtime as server
 
     real_build = server.build
 

@@ -34,7 +34,8 @@ import logging
 from typing import Any
 
 from ...core.device_model import ParamSpec
-from ...core.plugin_registry import BuildContext, PluginRegistry
+from ...core.param_spec import spec_value
+from ...core.plugin_registry import BuildContext, PluginRegistry, PluginUnavailable
 
 _log = logging.getLogger(__name__)
 
@@ -53,47 +54,50 @@ _PLANE = {
 }
 
 
+SETTINGS = {
+    "latitude": ParamSpec(float, required=True, minimum=-90, maximum=90,
+                          description="Latitude of the PV system in degrees, e.g. "
+                                      "49.61. North is positive"),
+    "longitude": ParamSpec(float, required=True, minimum=-180, maximum=180,
+                           description="Longitude of the PV system in degrees, e.g. "
+                                       "6.13. East is positive"),
+    "planes": ParamSpec(list, label="Roof planes", item_label="roof plane",
+                        description="One entry for every roof side or group of "
+                                    "modules that faces its own way. Their forecasts "
+                                    "are added up",
+                        items=ParamSpec(dict, fields=_PLANE)),
+    # A single plane may be written at the top level instead of 'planes'.
+    **{name: dataclasses.replace(spec, required=False, legacy=True,
+                                 description=f"Single plane: {spec.description}")
+       for name, spec in _PLANE.items()},
+    "damping_morning": ParamSpec(float, minimum=0, maximum=1, default=0, advanced=True,
+                                 label="Morning damping",
+                                 description="Lowers the forecast for the morning, "
+                                             "e.g. when the modules are shaded then: 0 "
+                                             "leaves it as it is, 1 damps it most"),
+    "damping_evening": ParamSpec(float, minimum=0, maximum=1, default=0, advanced=True,
+                                 label="Evening damping",
+                                 description="Lowers the forecast for the evening: 0 "
+                                             "leaves it as it is, 1 damps it most"),
+    "refresh_minutes": ParamSpec(float, minimum=_MIN_REFRESH_MIN, default=60, advanced=True,
+                                 label="Fetch every (min)",
+                                 description="Minutes between two requests for each "
+                                             "plane. The free plan of Forecast.Solar "
+                                             "allows 12 requests an hour"),
+    "api_key": ParamSpec(str, secret=True, advanced=True,
+                         description="Only with a paid plan of Forecast.Solar: its API "
+                                     "key"),
+    "api_url": ParamSpec(str, advanced=True, description="Tests only"),
+}
+
+
 def register(registry: PluginRegistry) -> None:
     registry.register_forecast(
         "forecast_solar", _build,
         title="Forecast.Solar",
         description="PV generation forecast from forecast.solar.",
         scopes=("system",),
-        settings={
-            "latitude": ParamSpec(float, required=True, minimum=-90, maximum=90,
-                                  description="Latitude of the PV system in degrees, e.g. "
-                                              "49.61. North is positive"),
-            "longitude": ParamSpec(float, required=True, minimum=-180, maximum=180,
-                                   description="Longitude of the PV system in degrees, e.g. "
-                                               "6.13. East is positive"),
-            "planes": ParamSpec(list, label="Roof planes", item_label="roof plane",
-                                description="One entry for every roof side or group of "
-                                            "modules that faces its own way. Their forecasts "
-                                            "are added up",
-                                items=ParamSpec(dict, fields=_PLANE)),
-            # A single plane may be written at the top level instead of 'planes'.
-            **{name: dataclasses.replace(spec, required=False, legacy=True,
-                                         description=f"Single plane: {spec.description}")
-               for name, spec in _PLANE.items()},
-            "damping_morning": ParamSpec(float, minimum=0, maximum=1, default=0, advanced=True,
-                                         label="Morning damping",
-                                         description="Lowers the forecast for the morning, "
-                                                     "e.g. when the modules are shaded then: 0 "
-                                                     "leaves it as it is, 1 damps it most"),
-            "damping_evening": ParamSpec(float, minimum=0, maximum=1, default=0, advanced=True,
-                                         label="Evening damping",
-                                         description="Lowers the forecast for the evening: 0 "
-                                                     "leaves it as it is, 1 damps it most"),
-            "refresh_minutes": ParamSpec(float, minimum=_MIN_REFRESH_MIN, default=60, advanced=True,
-                                         label="Fetch every (min)",
-                                         description="Minutes between two requests for each "
-                                                     "plane. The free plan of Forecast.Solar "
-                                                     "allows 12 requests an hour"),
-            "api_key": ParamSpec(str, secret=True, advanced=True,
-                                 description="Only with a paid plan of Forecast.Solar: its API "
-                                             "key"),
-            "api_url": ParamSpec(str, advanced=True, description="Tests only"),
-        },
+        settings=SETTINGS,
     )
 
 
@@ -111,19 +115,16 @@ def _build(forecast_id: str, cfg: dict[str, Any], ctx: BuildContext) -> object |
         latitude = _num(cfg["latitude"])
         longitude = _num(cfg["longitude"])
     except (KeyError, TypeError, ValueError):
-        _log.warning(
-            "Forecast %r (forecast_solar): 'latitude' and 'longitude' are required — skipping",
-            forecast_id,
-        )
-        return None
+        raise PluginUnavailable(
+            f"Forecast {forecast_id!r} (forecast_solar): 'latitude' and 'longitude' are required"
+        ) from None
 
     raw_planes = cfg.get("planes")
     if raw_planes is None:
         raw_planes = [cfg]
     if not isinstance(raw_planes, list) or not raw_planes:
-        _log.warning("Forecast %r (forecast_solar): 'planes' must be a non-empty list — skipping",
-                     forecast_id)
-        return None
+        raise PluginUnavailable(
+            f"Forecast {forecast_id!r} (forecast_solar): 'planes' must be a non-empty list")
 
     planes: list[Plane] = []
     for i, p in enumerate(raw_planes):
@@ -134,14 +135,12 @@ def _build(forecast_id: str, cfg: dict[str, Any], ctx: BuildContext) -> object |
                 kwp=_num(p["kwp"]),
             ))
         except (KeyError, TypeError, ValueError):
-            _log.warning(
-                "Forecast %r (forecast_solar): plane %d needs numeric 'declination', "
-                "'azimuth' and 'kwp' — skipping forecast",
-                forecast_id, i,
-            )
-            return None
+            raise PluginUnavailable(
+                f"Forecast {forecast_id!r} (forecast_solar): plane {i} needs numeric "
+                "'declination', 'azimuth' and 'kwp'"
+            ) from None
 
-    refresh_min = _num(cfg.get("refresh_minutes", 60))
+    refresh_min = _num(spec_value(SETTINGS, cfg, "refresh_minutes"))
     if refresh_min < _MIN_REFRESH_MIN:
         _log.warning("Forecast %r (forecast_solar): refresh_minutes %.0f too low — using %.0f",
                      forecast_id, refresh_min, _MIN_REFRESH_MIN)
@@ -152,8 +151,8 @@ def _build(forecast_id: str, cfg: dict[str, Any], ctx: BuildContext) -> object |
         latitude=latitude,
         longitude=longitude,
         planes=planes,
-        damping_morning=_num(cfg.get("damping_morning", 0)),
-        damping_evening=_num(cfg.get("damping_evening", 0)),
+        damping_morning=_num(spec_value(SETTINGS, cfg, "damping_morning")),
+        damping_evening=_num(spec_value(SETTINGS, cfg, "damping_evening")),
         api_key=str(cfg.get("api_key") or "").strip() or None,
         api_url=str(cfg.get("api_url") or "").strip() or None,
         refresh_s=refresh_min * 60.0,

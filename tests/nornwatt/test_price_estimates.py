@@ -9,7 +9,10 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from nornwatt.core.models import TariffPoint
-from nornwatt.server import ESTIMATED_PRICE_WEIGHT, _extend_tariff_schedule_with_daily_repeat
+from nornwatt.server.plan_inputs import (
+    ESTIMATED_PRICE_WEIGHT,
+    _extend_tariff_schedule_with_daily_repeat,
+)
 
 BERLIN = ZoneInfo("Europe/Berlin")
 STEP = timedelta(minutes=15)

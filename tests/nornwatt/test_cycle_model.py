@@ -7,8 +7,13 @@ from itertools import pairwise
 
 import pytest
 
-from nornwatt.core.cycle_model import CycleModel, fit_cycles, recent_rows, short_term
 from nornwatt.core.forecast import sum_forecasts
+from nornwatt.core.learning.cycle_model import (
+    CycleModel,
+    fit_cycles,
+    recent_rows,
+    short_term,
+)
 from nornwatt.core.models import ForecastPoint
 
 STEP = timedelta(minutes=5)

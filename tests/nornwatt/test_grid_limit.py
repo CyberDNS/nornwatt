@@ -12,9 +12,9 @@ from nornwatt.core.control import (
     LiveSituation,
     StorageControlContributor,
 )
+from nornwatt.core.control.grid_limit import GridLimit
+from nornwatt.core.control.ledger import BatteryCostLedger
 from nornwatt.core.device_model import DeviceConfigError, parse_devices
-from nornwatt.core.grid_limit import GridLimit
-from nornwatt.core.ledger import BatteryCostLedger
 from nornwatt.core.models import (
     Behaviour,
     ControlIntent,
@@ -42,7 +42,7 @@ def _storage(did: str) -> StorageControlContributor:
 class _FakeEv:
     """Minimal EV-like contributor: instant charging at a fixed setpoint."""
 
-    is_ev = True
+    kind = "ev"
 
     def __init__(self, device_id: str, setpoint_w: float, min_w: float = 4140.0) -> None:
         self._id = device_id

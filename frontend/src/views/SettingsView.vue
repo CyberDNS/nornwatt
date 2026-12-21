@@ -2,7 +2,7 @@
 import { inject, onMounted, provide, ref, watch } from 'vue'
 import { RouterView, useRoute } from 'vue-router'
 import TextPanel from '../config/TextPanel.vue'
-import { provideConfig } from '../config/useConfig.js'
+import { provideConfig } from '../config/useConfig'
 import { configRevision } from '../stores/configState'
 
 // The Settings area: loads config.yaml and its schemas once and shares them

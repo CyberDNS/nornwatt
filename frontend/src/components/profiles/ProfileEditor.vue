@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import type { OptionSpec, ProfileOptionDevice, SavingsProfile } from '../../lib/savingsProfile'
 import { computed, reactive, ref } from 'vue'
-import { createSavingsProfile, deleteSavingsProfile } from '../../api.js'
-import { applies } from '../../config/fields/when.js'
-import { useSavingsProfiles } from '../../lib/savingsProfile'
+import { createSavingsProfile, deleteSavingsProfile, readableError } from '../../api'
+import { applies } from '../../config/fields/when'
+import { useSavingsProfiles } from '../../stores/savingsProfile'
+import { fmtDateYear } from '../../lib/format'
 
 // Creating and deleting comparison profiles.  A profile cannot be changed
 // once saved (its figures would no longer mean what they meant): "changing"
@@ -19,7 +20,7 @@ const { list, chosen, choose, reload } = useSavingsProfiles()
 const users = computed(() => list.value?.profiles.filter(p => p.kind === 'user') ?? [])
 const builtins = computed(() => list.value?.profiles.filter(p => p.kind === 'builtin') ?? [])
 const full = computed(() => list.value != null && users.value.length >= list.value.max_user_profiles)
-const day = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '—')
+const day = (iso: string | null) => (iso ? fmtDateYear(iso) : '—')
 
 // ── The form of a new profile ────────────────────────────────────────────────
 const open = ref(false)
@@ -114,9 +115,7 @@ async function save() {
     choose(made.id)
     open.value = false
   } catch (e) {
-    const text = String((e as Error).message ?? e)
-    const detail = text.match(/"detail":\s*"([^"]+)"/)?.[1]
-    error.value = detail ?? text
+    error.value = readableError(e)
   } finally {
     busy.value = false
   }
@@ -130,7 +129,7 @@ async function remove(p: SavingsProfile) {
     if (chosen.value === p.id) choose(null)
     await reload()
   } catch (e) {
-    error.value = String((e as Error).message ?? e)
+    error.value = readableError(e)
   } finally {
     busy.value = false
   }

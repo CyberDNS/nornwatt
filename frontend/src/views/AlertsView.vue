@@ -1,21 +1,21 @@
 <script setup lang="ts">
-import type { Ref } from 'vue'
-import type { Status } from '../composables/usePowerFlow'
 import type { Alert, AlertsPayload } from '../lib/alerts'
 import { ChevronRight, CircleAlert, CircleCheck, Info, TriangleAlert } from '@lucide/vue'
-import { computed, inject, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
-import { fetchAlerts } from '../api.js'
+import { fetchAlerts, readableError } from '../api'
 import RangeButtons from '../components/RangeButtons.vue'
-import { labelOf } from '../composables/useStatus.js'
+import { labelOf } from '../stores/status'
 import { alertDuration, deviceHealth, SEVERITY_FROM, SEVERITY_LABEL, SEVERITY_PILL } from '../lib/alerts'
 import { deviceLink } from '../lib/deviceLinks'
 import { fmtDateTime, fmtWhen } from '../lib/format'
+import { injectStatus } from '../composables/useStatus'
+import { usePolling } from '../composables/usePolling'
 
 // What needs attention: the alerts of the health checks.  Now: the active
 // ones; where they are sent; the state of every device that is watched; and
 // the past: the alerts that are over.
-const status = inject('status') as Ref<Status | null>
+const status = injectStatus()
 
 const RANGES = [{ h: 24, label: '24 h' }, { h: 168, label: '7 days' }, { h: 720, label: '30 days' }]
 const range = ref(RANGES[1])
@@ -28,7 +28,7 @@ async function load() {
     data.value = await fetchAlerts(hours.value)
     error.value = ''
   } catch (e) {
-    error.value = String((e as Error).message ?? e)
+    error.value = readableError(e)
   }
 }
 onMounted(load)
@@ -40,8 +40,7 @@ const active = computed<Alert[]>(() => status.value?.alerts?.active ?? data.valu
 watch(() => active.value.map(a => a.key + a.severity).join('|'), load)
 
 const now = ref(Date.now())
-const timer = setInterval(() => { now.value = Date.now() }, 30_000)
-onUnmounted(() => clearInterval(timer))
+usePolling(() => { now.value = Date.now() }, 30_000, { immediate: false })
 
 const ICON = { critical: CircleAlert, warning: TriangleAlert, info: Info }
 const TONE = { critical: 'text-danger', warning: 'text-warning', info: 'text-muted-foreground' }

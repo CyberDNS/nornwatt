@@ -18,6 +18,8 @@ import asyncio
 import logging
 from typing import Any, Protocol
 
+from ...core.plugin_registry import SharedPool
+
 _log = logging.getLogger(__name__)
 
 TABLE_INPUT = "input"
@@ -133,29 +135,14 @@ class ModbusConnectionPool:
 
     Devices behind the same gateway differ only in their unit id and must
     share a connection — many inverters accept only a few parallel ones.
+    The connections are kept in a ``SharedPool``: after a reload of the
+    configuration those no device asked for are closed, and all of them when
+    the application stops (``SharedPool.sweep`` / ``stop_all``).
     """
 
     def __init__(self) -> None:
-        self._pool: dict[tuple[str, int], ModbusTcpClient] = {}
-        self._used: set[tuple[str, int]] = set()
-
-    def begin_build(self) -> None:
-        """Start a rebuild of all devices; see ``sweep``."""
-        self._used.clear()
-
-    async def sweep(self) -> None:
-        """Close the connections no device asked for since ``begin_build``."""
-        for key in [k for k in self._pool if k not in self._used]:
-            await self._pool.pop(key).close()
+        self._pool: SharedPool[tuple[str, int], ModbusTcpClient] = SharedPool(
+            stop=lambda client: client.close())
 
     def get(self, host: str, port: int = 502, timeout: float = 3.0) -> ModbusTcpClient:
-        key = (host, port)
-        self._used.add(key)
-        if key not in self._pool:
-            self._pool[key] = ModbusTcpClient(host, port, timeout)
-        return self._pool[key]
-
-    async def close_all(self) -> None:
-        for client in self._pool.values():
-            await client.close()
-        self._pool.clear()
+        return self._pool.get((host, port), lambda: ModbusTcpClient(host, port, timeout))

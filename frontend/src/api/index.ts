@@ -1,0 +1,13 @@
+// The server's API, one module per area; `import … from '../api'`.
+export { ApiError, call, configCall, parseDetail, readableError } from './client'
+export type { ConfigResult } from './client'
+export * from './backup'
+export * from './calendar'
+export * from './config'
+export * from './learned'
+export * from './plan'
+export * from './savings'
+export * from './status'
+export * from './support'
+export * from './vehicles'
+export type * from './types'

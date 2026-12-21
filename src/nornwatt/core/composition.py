@@ -24,8 +24,10 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from .category_schemas import BATTERY_PARAMS
 from .device_model import DeviceCategory, DeviceSpec
 from .models import StorageConstraints, ThresholdConstraints
+from .param_spec import spec_value
 from .topology import TopologyNode, build_topology
 
 
@@ -83,10 +85,10 @@ def _storage_constraint(
         capacity_kwh=float(p["capacity_kwh"]),
         max_charge_kw=float(p["max_charge_kw"]),
         max_discharge_kw=float(p["max_discharge_kw"]),
-        charge_efficiency=float(p.get("charge_efficiency", 0.95)),
-        discharge_efficiency=float(p.get("discharge_efficiency", 0.95)),
-        min_soc_pct=float(p.get("min_soc_pct", 0.0)),
-        max_soc_pct=float(p.get("max_soc_pct", 100.0)),
+        charge_efficiency=float(spec_value(BATTERY_PARAMS, p, "charge_efficiency")),
+        discharge_efficiency=float(spec_value(BATTERY_PARAMS, p, "discharge_efficiency")),
+        min_soc_pct=float(spec_value(BATTERY_PARAMS, p, "min_soc_pct")),
+        max_soc_pct=float(spec_value(BATTERY_PARAMS, p, "max_soc_pct")),
         purchase_price_eur=float(purchase_price) if purchase_price is not None else None,
         cycle_life=int(cycle_life) if cycle_life is not None else None,
         capacity_left_pct=float(p.get("capacity_left_pct", 70.0)),

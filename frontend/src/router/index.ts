@@ -1,6 +1,6 @@
 import type { RouteRecordRaw } from 'vue-router'
 import { createRouter, createWebHashHistory } from 'vue-router'
-import { embedFromSearch, isOn, rememberPage } from '../deeplink.js'
+import { embedFromSearch, isOn, rememberPage } from '../deeplink'
 
 declare module 'vue-router' {
   interface RouteMeta {
@@ -73,7 +73,7 @@ export function createAppRouter() {
     return true
   })
 
-  // Remember the page used last for hosts that cannot deep-link (see deeplink.js).
+  // Remember the page used last for hosts that cannot deep-link (see deeplink.ts).
   // Embedded views are one-off windows into the app and never change it.
   router.afterEach((to) => {
     if (!embedFromSearch && !isOn(to.query.embed)) rememberPage(to.path)

@@ -1,4 +1,5 @@
 import type { CycleNow } from '../cycle'
+import type { PlotTrace } from '../plotly'
 import type { ExpectedSession, NotExpected } from '../expected'
 // The timeline of one device (/api/devices/{id}/timeline): what was measured,
 // what the plan does next and what its outlook expects, in segments whose
@@ -139,8 +140,7 @@ export interface GroupTimeline {
   devices: TimelineData[]
 }
 
-/* eslint-disable @typescript-eslint/no-explicit-any */
-export type Trace = Record<string, any>
+export type Trace = PlotTrace
 
 /** A device of a group, with the one colour it has in every lane. */
 export interface Part {
