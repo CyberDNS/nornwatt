@@ -109,3 +109,13 @@ def _no_poll_warm_up(monkeypatch: pytest.MonkeyPatch) -> None:
     from nornwatt.server.app import history as server
 
     monkeypatch.setattr(server, "_POLL_WARM_UP_S", 0.0)
+
+
+@pytest.fixture(autouse=True)
+def _site_settings_reset():
+    """Every test starts with the fallback regional settings (``core/regional``):
+    an application a test started may have made other ones current."""
+    from nornwatt.core import regional
+
+    yield
+    regional.use(regional.resolve(None))

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from datetime import datetime, time
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from ..assets.ev import (
     EvChargingAsset,
@@ -12,6 +11,7 @@ from ..assets.ev import (
     EvWeeklyTarget,
     default_weekly_target,
 )
+from ..core import regional
 from ..core.models import EV_DISPLAY_MODES, Behaviour, DeviceState
 from .topics import _BASE, _DISC, _SITE_DEVICE, _STATUS_TOPIC
 
@@ -453,7 +453,7 @@ def _build_state_messages(
         soc, deadline_utc = staged
         msgs.append((f"{base}/staged_soc/state", f"{soc:.0f}", True))
         try:
-            tz = ZoneInfo(asset.timezone)
+            tz = regional.site_zone()
             local_dt = deadline_utc.astimezone(tz)
         except Exception:
             local_dt = deadline_utc

@@ -385,6 +385,15 @@ CREATE TABLE IF NOT EXISTS self_tests (
 )
 """
 
+# Values about the installation kept between starts (storage/sqlite/site.py),
+# e.g. what Home Assistant reported last for the home.
+_CREATE_SITE_VALUES_TABLE = """
+CREATE TABLE IF NOT EXISTS site_values (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL            -- JSON
+)
+"""
+
 
 # ── What start() ensures, in this order ──────────────────────────────────────
 # Every step is safe to repeat: ("create", sql) is CREATE … IF NOT EXISTS,
@@ -413,6 +422,7 @@ TABLES_BEFORE_PROFILES: tuple[tuple, ...] = (
     ("create", _CREATE_CHARGER_NEXT_VEHICLE_TABLE),
     ("create", _CREATE_CHARGER_GUEST_MODE_TABLE),
     ("create", _CREATE_SELF_TESTS_TABLE),
+    ("create", _CREATE_SITE_VALUES_TABLE),
     # The accounting before #82; its rows were only kept for debugging.
     ("drop", "savings_actual"),
     ("drop", "savings_predicted"),

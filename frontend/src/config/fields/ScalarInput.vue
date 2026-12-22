@@ -2,6 +2,7 @@
 import type { ParamSpec } from '../../api'
 import { computed } from 'vue'
 import { checkedOf, valueOf } from './dom'
+import { defaultMark, inheritedPlaceholder } from './inherited'
 
 // A single value: text, number, yes/no or one of a few choices, depending on
 // the spec (`choice_disabled`: choices shown but not offered, with the reason).  Emits undefined when empty or when the default is chosen (the
@@ -22,7 +23,8 @@ const kind = computed(() => {
   if (s.kind === 'float' || s.kind === 'int') return 'number'
   return 'text'
 })
-const placeholder = computed(() => (props.spec.default != null ? `default: ${props.spec.default}` : ''))
+const placeholder = computed(() => inheritedPlaceholder(props.spec))
+const mark = computed(() => defaultMark(props.spec))
 const label = computed(() => props.ariaLabel ?? undefined)
 /** Choices shown but not offered, each with the reason. */
 const disabled = computed(() => (props.spec.choice_disabled ?? {}) as Record<string, string>)
@@ -62,7 +64,7 @@ function setText(t: string) {
   <select v-else-if="kind === 'choice'" :value="modelValue ?? spec.default ?? ''" :aria-label="label"
           @change="pick(valueOf($event))">
     <option v-if="spec.default == null" value="">{{ spec.required ? '— choose' : '— not set' }}</option>
-    <option v-for="c in spec.choices" :key="c" :value="c" :disabled="!!disabled[c]">{{ spec.choice_labels?.[c] ?? c }}{{ c === spec.default ? ' (default)' : '' }}{{ disabled[c] ? ` (${disabled[c]})` : '' }}</option>
+    <option v-for="c in spec.choices" :key="c" :value="c" :disabled="!!disabled[c]">{{ spec.choice_labels?.[c] ?? c }}{{ c === spec.default ? mark : '' }}{{ disabled[c] ? ` (${disabled[c]})` : '' }}</option>
     <option v-if="modelValue != null && !spec.choices?.includes(String(modelValue))" :value="modelValue">{{ modelValue }} (invalid)</option>
   </select>
   <input v-else-if="kind === 'checkbox'" type="checkbox" class="cfg-check" :checked="!!(modelValue ?? spec.default)" :aria-label="label"
@@ -70,8 +72,8 @@ function setText(t: string) {
   <select v-else-if="kind === 'bool'" :value="String(modelValue ?? spec.default ?? '')" :aria-label="label"
           @change="pick(valueOf($event) === '' ? '' : valueOf($event) === 'true')">
     <option v-if="spec.default == null" value="">— not set</option>
-    <option value="true">yes{{ spec.default === true ? ' (default)' : '' }}</option>
-    <option value="false">no{{ spec.default === false ? ' (default)' : '' }}</option>
+    <option value="true">yes{{ spec.default === true ? mark : '' }}</option>
+    <option value="false">no{{ spec.default === false ? mark : '' }}</option>
   </select>
   <input v-else-if="kind === 'number'" type="number" step="any" inputmode="decimal" :aria-label="label"
          :value="modelValue ?? ''" :placeholder="placeholder" :min="spec.minimum ?? undefined" :max="spec.maximum ?? undefined"

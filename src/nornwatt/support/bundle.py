@@ -27,6 +27,7 @@ from typing import Any
 
 import yaml
 
+from ..core.regional import site_zone
 from . import age
 from .anonymise import Anonymiser
 from .logbuffer import LogLine
@@ -213,7 +214,7 @@ async def collect(
         files["savings.json"] = _json(a.data(await fetch("/api/savings/slots", window)))
         # The savings timeline as the Savings page draws it, over the local
         # days from the window's start to today.
-        days = (datetime.now(UTC).astimezone().date() - start.astimezone().date()).days + 1
+        days = (datetime.now(UTC).astimezone(site_zone()).date() - start.astimezone(site_zone()).date()).days + 1
         timeline = await fetch("/api/savings/timeline", {"days": str(max(1, min(days, 366)))})
         if timeline is not None:
             files["savings_timeline.json"] = _json(a.data(timeline))
@@ -280,8 +281,8 @@ async def _scenario(
             series[f"{name}.soc_pct"] = soc
 
     plans: dict[str, Any] = {}
-    day = start.astimezone().date()
-    while day <= (end.astimezone() + timedelta(days=1)).date():
+    day = start.astimezone(site_zone()).date()
+    while day <= (end.astimezone(site_zone()) + timedelta(days=1)).date():
         body = await fetch("/api/plan/snapshot", {"day_ahead_date": day.isoformat(), "detail": "true"})
         if body is not None:
             plans[day.isoformat()] = {
@@ -305,8 +306,8 @@ async def _scenario(
             last[k] = row
         ledger[a.device_id(battery)] = [last[k] for k in sorted(last)]
     meta = {
-        "day": start.astimezone().date().isoformat(),
-        "timezone": str(start.astimezone().tzinfo),
+        "day": start.astimezone(site_zone()).date().isoformat(),
+        "timezone": str(start.astimezone(site_zone()).tzinfo),
         "step_s": int(step.total_seconds()),
         "start": _iso(first),
         "end": _iso(first + n * step),

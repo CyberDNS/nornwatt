@@ -25,6 +25,19 @@ backends:
     password: !secret mqtt_password
 
 # ---------------------------------------------------------------------------
+# Region & language — optional: every key left out takes Home Assistant's
+# value (without Home Assistant: Europe/Berlin, EUR, km, °C, English)
+# ---------------------------------------------------------------------------
+
+# regional:
+#   time_zone: Europe/Zurich     # days, weekly plans, tariff schedules, calendars
+#   currency: CHF                # ISO 4217; nothing is converted
+#   distance_unit: km            # km | mi
+#   temperature_unit: °C         # °C | °F
+#   language: en                 # the web UI's language
+#   country: CH                  # ISO 3166
+
+# ---------------------------------------------------------------------------
 # Forecasts — system-wide forecasts (device forecasts live on the devices)
 # ---------------------------------------------------------------------------
 
@@ -101,7 +114,6 @@ tariffs:
   # period, are config errors.
   # daynight:
   #   type: time_of_use
-  #   timezone: Europe/Berlin
   #   periods:
   #     - name: night
   #       price_eur_per_kwh: 0.24
@@ -439,7 +451,6 @@ devices:
         - { soc_pct: 90, efficiency: 0.90 }
         - { soc_pct: 100, efficiency: 0.55 }
       # max_charge_kw: 7.4           # on-board charger limit (default: the charger's)
-      # timezone: Europe/Berlin      # of the weekly plan
       # charger_ids: { openwb_mqtt: 1 }   # this car's id in openWB …
       # push_soc_to_charger: true         # … and push its SoC to openWB's MQTT SoC module
       # refresh_after_min: 30

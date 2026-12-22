@@ -102,6 +102,9 @@ class AppConfig:
     """Where alerts go and when they are raised (``core/health.py``,
     ``server/alert_channels.py``)."""
     appearance: dict[str, str] = field(default_factory=dict)
+    regional: dict[str, Any] = field(default_factory=dict)
+    """Time zone, currency, units, language and country as configured; what
+    applies comes from ``core/regional`` (which also asks Home Assistant)."""
     household: dict[str, Any] = field(default_factory=dict)
     """The people of the household (``core/ev/day_types.parse_people``)."""
     calendars: dict[str, Any] = field(default_factory=dict)

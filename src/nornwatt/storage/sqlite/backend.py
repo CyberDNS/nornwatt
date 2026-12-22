@@ -80,6 +80,7 @@ from .schema import (
     TABLES_BEFORE_PROFILES,
 )
 from .self_tests import SelfTestStore
+from .site import SiteStore
 from .vehicles import VehicleStore
 
 _log = logging.getLogger(__name__)
@@ -113,6 +114,7 @@ class SqliteStorageBackend(
     PlanStore,
     SavingsStore,
     SelfTestStore,
+    SiteStore,
     VehicleStore,
 ):
     """The SQLite database (``aiosqlite``), composed of one store per kind of data."""

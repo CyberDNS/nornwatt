@@ -85,7 +85,6 @@ class EvChargingAsset:
     min_charge_kw: float = 1.38   # 6 A × 230 V single-phase; override per charger
     charge_limit_soc_pct: float = 100.0
     charge_curve: list[ChargeCurvePoint] = field(default_factory=list)
-    timezone: str = "Europe/Berlin"
     # The car's learned charge power by SoC (#203), when the plan uses it:
     # the top-off takes as long as it says, and ``charge_curve`` then only
     # carries the efficiency (see learned_charge_curve).

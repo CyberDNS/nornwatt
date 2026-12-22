@@ -49,6 +49,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from ..device_model import ParamSpec
+from ..regional import site_zone
 from . import (
     CHARGER_BASELINES,
     LAST_MOMENT,
@@ -510,7 +511,7 @@ def _levels(site: Site) -> list[tuple[BuiltinSpec, str]]:
     which have no PV surplus to take)."""
     out: list[tuple[BuiltinSpec, str]] = []
     seen: set[tuple] = set()
-    now = datetime.now().astimezone()
+    now = datetime.now(site_zone())
     for spec in BUILTINS:
         if spec.needs == "chargers" and (not site.chargers or site.pv is None):
             out.append((spec, "folded" if site.chargers else "same"))
@@ -777,7 +778,7 @@ def level_figures(
     if hourly:
         last: dict[datetime, int] = {}
         for i, t in enumerate(order):
-            last[t.astimezone().replace(minute=0, second=0, microsecond=0)] = i
+            last[t.astimezone(site_zone()).replace(minute=0, second=0, microsecond=0)] = i
         keep = sorted(last.values())
 
     def values(spec: BuiltinSpec | None) -> list[float]:

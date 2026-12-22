@@ -10,7 +10,7 @@ import bisect
 import logging
 import time
 from collections import defaultdict
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from ...core.device_model import DeviceCategory
@@ -18,6 +18,7 @@ from ...core.forecast import sum_forecasts
 from ...core.models import ForecastPoint, ForecastQuantity, TariffPoint
 from ...core.optimizer import SecondaryTariffLoad
 from ...core.price_history import TariffPriceHistory, weekly_mean_estimates
+from ...core.regional import site_zone
 from ...core.tariff import direction_of, feed_in_schedule
 from ...core.tariff_resolution import IMPORT, tariff_direction
 from ...loader.forecast_config import effective_forecast_configs
@@ -320,7 +321,7 @@ class PricesMixin:
             # The same slots as the repeat would fill, from the week instead of one day.
             weekly = weekly_mean_estimates(
                 schedule, history, max(repeat[1]),
-                datetime.now().astimezone().tzinfo or UTC)
+                site_zone())
             if weekly is not None:
                 sources[key] = "weekly_mean"
                 return weekly

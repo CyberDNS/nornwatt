@@ -42,6 +42,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta, tzinfo
 
 from ...core.models import TariffPoint
+from ...core.regional import site_zone
 from .tariff import EntsoeTariff
 
 _log = logging.getLogger(__name__)
@@ -135,7 +136,7 @@ class SolarMarketValueTariff:
         return self._tariff_id
 
     def _local_tz(self) -> tzinfo:
-        return self._tz or datetime.now().astimezone().tzinfo or UTC
+        return self._tz or site_zone()
 
     # ------------------------------------------------------------------ value
 

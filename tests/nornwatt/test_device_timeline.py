@@ -14,6 +14,7 @@ import httpx
 import pytest
 
 from nornwatt.assets.ev import EvDayOverride, EvWeeklyTarget
+from nornwatt.core import regional
 from nornwatt.core.config import AppConfig
 from nornwatt.core.device_model import DeviceCategory, DeviceSpec
 from nornwatt.core.execution_log import DeviceTick, ExecutionLog
@@ -28,6 +29,7 @@ from nornwatt.core.models import (
     ThresholdConstraints,
 )
 from nornwatt.core.reason_time import render_reason, time_marker
+from nornwatt.core.regional import site_zone
 from nornwatt.core.registry import DeviceRegistry
 from nornwatt.server import Application
 from nornwatt.server.timeline import (
@@ -102,7 +104,9 @@ async def app(tmp_path: Path):
     app._threshold_constraints = [ThresholdConstraints(
         device_id="aq", unit="°C", direction="reduces", rated_power_kw=0.15,
         bottom_threshold=18.0, top_threshold=20.5, active_rate_per_h=4.0, drift_rate_per_h=2.0)]
-    app._ev_assets = [SimpleNamespace(device_id="cp", asset_id="car", timezone="UTC", charge_limit_soc_pct=90.0)]
+    # The house is in UTC: the weekly targets and the local days below are UTC.
+    regional.use(regional.resolve({"time_zone": "UTC"}))
+    app._ev_assets = [SimpleNamespace(device_id="cp", asset_id="car", charge_limit_soc_pct=90.0)]
     # Every day: 80 % by 07:00.
     app._ev_weekly_plans = {"car": {wd: EvWeeklyTarget(wd, True, 80.0, "07:00") for wd in range(1, 8)}}
     app._ev_day_overrides = {}
@@ -272,9 +276,9 @@ async def test_older_past_comes_from_the_hourly_rows(app) -> None:
 
 
 async def test_long_view_is_energy_per_local_day_without_a_plan(app) -> None:
-    today = NOW.astimezone().date()
+    today = NOW.astimezone(site_zone()).date()
     old_day = today - timedelta(days=40)
-    old = datetime(old_day.year, old_day.month, old_day.day, 10).astimezone(UTC)
+    old = datetime(old_day.year, old_day.month, old_day.day, 10, tzinfo=site_zone()).astimezone(UTC)
     await app._storage.import_history("bat", [
         HistoryRow(old, 1000.0, 0.0, None), HistoryRow(old + timedelta(hours=1), 0.0, 500.0, None)])
     await _measure(app, "bat", NOW - timedelta(hours=1), 60, 600.0)
@@ -288,10 +292,10 @@ async def test_long_view_is_energy_per_local_day_without_a_plan(app) -> None:
     assert t["columns"] == ["in_kwh", "out_kwh"]
     # Which tariff, also without prices: the chips start the same in every view.
     assert (t["tariff"]["id"], t["tariff"]["variable"]) == ("spot", True)
-    assert datetime.fromisoformat(t["start"]).astimezone().date() == today - timedelta(days=364)
-    by_day = {datetime.fromisoformat(r["t"]).astimezone().date(): r for r in past["rows"]}
+    assert datetime.fromisoformat(t["start"]).astimezone(site_zone()).date() == today - timedelta(days=364)
+    by_day = {datetime.fromisoformat(r["t"]).astimezone(site_zone()).date(): r for r in past["rows"]}
     assert (by_day[old_day]["in_kwh"], by_day[old_day]["out_kwh"]) == (1.0, 0.5)
-    assert by_day[(NOW - timedelta(hours=1)).astimezone().date()]["in_kwh"] == pytest.approx(0.6)
+    assert by_day[(NOW - timedelta(hours=1)).astimezone(site_zone()).date()]["in_kwh"] == pytest.approx(0.6)
     assert by_day[old_day - timedelta(days=1)]["in_kwh"] is None
 
 
@@ -348,7 +352,7 @@ async def test_the_cars_power_comes_from_its_charger_and_its_soc_stays_its_own(a
 
 
 async def test_a_car_at_no_charger_takes_the_power_of_the_charger_it_is_the_default_car_of(app) -> None:
-    app._ev_assets = [SimpleNamespace(device_id="", asset_id="car", timezone="UTC")]
+    app._ev_assets = [SimpleNamespace(device_id="", asset_id="car")]
     app._cfg = AppConfig(tariffs={"spot": {"type": "tibber"}}, default_tariff_id="spot", devices={
         "cp": DeviceSpec(id="cp", category=DeviceCategory.CHARGER, type="x", params={"default_vehicle": "car"}),
         "car": DeviceSpec(id="car", category=DeviceCategory.VEHICLE, type="x"),
@@ -361,7 +365,7 @@ async def test_a_car_at_no_charger_takes_the_power_of_the_charger_it_is_the_defa
     # Away from the charger the plan has no charge level for it.
     assert all(r.get("car_soc_pct") is None for r in seg(t, "plan")["rows"])
     # Another car at its default charger: that charging is not this car's.
-    app._ev_assets.append(SimpleNamespace(device_id="cp", asset_id="other", timezone="UTC"))
+    app._ev_assets.append(SimpleNamespace(device_id="cp", asset_id="other"))
     at = row(await build_timeline(app, "car", "short", NOW), "past", PLAN_START)
     assert (at["kw"], at["car_soc_pct"]) == (0.0, 61.0)
     app._ev_assets.pop()
@@ -373,7 +377,7 @@ async def test_a_car_at_no_charger_takes_the_power_of_the_charger_it_is_the_defa
 
 async def test_a_car_that_is_away_shows_its_expected_session_or_why_not(app) -> None:
     from nornwatt.assets.ev import build_goal_from_parts
-    app._ev_assets = [SimpleNamespace(device_id="", asset_id="car", timezone="UTC", label="Car")]
+    app._ev_assets = [SimpleNamespace(device_id="", asset_id="car", label="Car")]
     arrival = PLAN_START + 4 * Q
     goal = build_goal_from_parts(
         asset_id="car", device_id="cp", capacity_kwh=80.0, max_charge_kw=11.0, min_charge_kw=4.0,
@@ -472,8 +476,8 @@ async def test_a_flat_tariff_is_not_variable(app) -> None:
 # ── PV forecast ────────────────────────────────────────────────────────────
 
 async def test_the_solar_forecast_only_with_one_pv_system(app) -> None:
-    yesterday = NOW.astimezone().date() - timedelta(days=1)
-    midnight = datetime(yesterday.year, yesterday.month, yesterday.day).astimezone(UTC)
+    yesterday = NOW.astimezone(site_zone()).date() - timedelta(days=1)
+    midnight = datetime(yesterday.year, yesterday.month, yesterday.day, tzinfo=site_zone()).astimezone(UTC)
     day_ahead = EnergyPlan(created_at=midnight - timedelta(minutes=20), step_minutes=60, flows=[
         PlanFlow(timestep=midnight + timedelta(hours=h), pv_kw=float(h), grid_import_kw=0.0,
                  grid_export_kw=0.0, hours=1.0) for h in range(24)])

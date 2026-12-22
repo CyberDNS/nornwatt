@@ -28,6 +28,7 @@ from nornwatt.core.learning.learned_model import (
     LearnedModel,
     fit,
 )
+from nornwatt.core.regional import site_zone
 from nornwatt.plugins.learned.forecast import LearnedConsumptionForecast
 
 START = date(2026, 3, 2)  # a Monday
@@ -221,7 +222,7 @@ def test_household_class_function_without_people_or_entries():
 # The learned forecast
 # ---------------------------------------------------------------------------
 
-NOW = datetime.combine(START + timedelta(days=N_DAYS), datetime.min.time()).astimezone(
+NOW = datetime.combine(START + timedelta(days=N_DAYS), datetime.min.time(), site_zone()).astimezone(
     UTC) + timedelta(hours=10)
 
 
@@ -229,7 +230,7 @@ def _source(days: list[DaySample]):
     hours = {}
     for d in days:
         for h in range(24):
-            ts = datetime(d.day.year, d.day.month, d.day.day, h).astimezone(UTC)
+            ts = datetime(d.day.year, d.day.month, d.day.day, h, tzinfo=site_zone()).astimezone(UTC)
             hours[ts] = d.hourly_w[h]
 
     async def source(start, end):
@@ -261,7 +262,7 @@ async def test_forecast_without_day_types_is_unchanged():
 async def test_forecast_uses_the_day_class_and_names_it():
     home = _home_days(10)
     labels = _labels(home)
-    today = NOW.astimezone().date()
+    today = NOW.astimezone(site_zone()).date()
     tomorrow = today + timedelta(days=1)
     labels[tomorrow] = CLASS_HOME
     provider = _forecast(_appliance(home))

@@ -1,7 +1,7 @@
 // The categories of the Settings area.  `sections` are config.yaml sections
 // shown as forms; `panel` picks a dedicated editor.
 import type { Component } from 'vue'
-import { ArchiveRestore, BellRing, Cable, CalendarDays, CloudSun, Cpu, FileCode, KeyRound, Palette, PiggyBank, PlugZap, ReceiptEuro, SwatchBook, Users } from '@lucide/vue'
+import { ArchiveRestore, BellRing, Cable, CalendarDays, CloudSun, Cpu, FileCode, Globe, KeyRound, Palette, PiggyBank, PlugZap, ReceiptEuro, SwatchBook, Users } from '@lucide/vue'
 
 export interface SettingsPage {
   id: string
@@ -28,6 +28,9 @@ export const SETTINGS_PAGES: SettingsPage[] = [
     description: 'Who lives here: working weekdays, public holidays and cars of each person' },
   { id: 'calendars', title: 'Calendars', icon: CalendarDays, tone: 'bg-blue-600', panel: 'calendars',
     description: 'Home Assistant calendars that set the day types: home office, leave, journeys' },
+  { id: 'region', title: 'Region & language', icon: Globe, tone: 'bg-cyan-600', panel: 'sections',
+    sections: ['regional'],
+    description: 'Time zone, currency, units, language and country; by default those of Home Assistant' },
   { id: 'connections', title: 'Connections', icon: Cable, tone: 'bg-violet-600', panel: 'sections',
     sections: ['backends'],
     description: 'Home Assistant, MQTT and other systems the devices are reached through' },

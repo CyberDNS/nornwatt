@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import ssl
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any, Protocol, Self, runtime_checkable
 
@@ -174,6 +175,39 @@ class HAClient:
             name for item in resp.json() if item.get("domain") == domain
             for name in (item.get("services") or {})
         )
+
+    @property
+    def core_config(self) -> dict[str, Any] | None:
+        """Home Assistant's ``get_config`` as read on the last connect (None
+        before the first)."""
+        return self._ws.core_config if self._ws is not None else None
+
+    async def fetch_core_config(self, timeout: float | None = None) -> dict[str, Any] | None:
+        """Home Assistant's configuration (time zone, currency, unit system,
+        language, country) over REST (``/api/config``), for a start before
+        the websocket has read it.  None when Home Assistant does not answer."""
+        try:
+            resp = await self._client.get("/api/config", timeout=timeout or self._timeout)
+            resp.raise_for_status()
+            data = resp.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            _log.debug("Home Assistant /api/config not read: %s", exc)
+            return None
+        return data if isinstance(data, dict) else None
+
+    def on_core_config(self, listener: Callable[[dict[str, Any]], Any]) -> Callable[[], None]:
+        """Call *listener* with Home Assistant's ``get_config`` on every
+        connect (and now, when it has been read already).  Returns a function
+        that removes it."""
+        ws = self._websocket()
+        ws.config_listeners.append(listener)
+        if ws.core_config is not None:
+            listener(ws.core_config)
+
+        def remove() -> None:
+            if listener in ws.config_listeners:
+                ws.config_listeners.remove(listener)
+        return remove
 
     @property
     def ha_version(self) -> str | None:

@@ -20,6 +20,7 @@ from ..assets.ev import (
     default_weekly_target,
 )
 from ..assets.loader import asset_zoneinfo, resolve_active_goals, upcoming_days
+from ..core import regional
 from ..core.ev.day_types import (
     DAY_TYPE_LABELS,
     DAY_TYPES,
@@ -227,7 +228,7 @@ def mount_vehicles_api(api: FastAPI, app: Application) -> None:
         overrides = app._ev_day_overrides.get(vehicle_id, {})
         return {
             "vehicle_id": vehicle_id,
-            "timezone": asset.timezone,
+            "timezone": regional.current().time_zone,
             "weekly": [
                 {
                     "weekday": wd,

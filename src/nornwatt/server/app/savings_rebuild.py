@@ -11,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from ...core.power_charge import POWER_COMPONENT
+from ...core.regional import site_zone
 from ...core.savings import (
     BASELINE_VERSION,
     PROFILE_REPAIR,
@@ -53,7 +54,6 @@ class SavingsRebuildMixin:
 
         Whatever happens, it is not tried again in this run or after: a
         failure leaves the recorded slots untouched."""
-        from zoneinfo import ZoneInfo
 
         from ...core.savings import DeviceLive
         from ...core.savings.bridge import PastSession, dropped_positions
@@ -111,7 +111,7 @@ class SavingsRebuildMixin:
                     _log.info(
                         "Savings: %.2f kWh a car held ahead at %s were dropped by an earlier "
                         "recompute: booked there now (%+.2f €)", corr.uncontrolled_ev_kwh,
-                        corr.start.astimezone().strftime("%Y-%m-%d %H:%M"), corr.ev_saving)
+                        corr.start.astimezone(site_zone()).strftime("%Y-%m-%d %H:%M"), corr.ev_saving)
 
             batteries = self._savings.batteries
             chargers = list(self._fleet.contributors)
@@ -215,7 +215,7 @@ class SavingsRebuildMixin:
                 plugged = as_utc(datetime.fromisoformat(row["plugged_at"] or row["started_at"]))
                 ended = as_utc(datetime.fromisoformat(row["ended_at"])) if row["ended_at"] else None
                 deadlines[len(sessions)] = self._session_deadline(
-                    row["vehicle_id"], plugged, ended, ZoneInfo)
+                    row["vehicle_id"], plugged, ended)
                 sessions.append(RebuildSession(row["charger_id"], plugged, ended))
             sessions = session_goals(sessions, energy, deadlines)
             goals = await self._recorded_ev_goals(sessions, begin, end)
@@ -341,7 +341,7 @@ class SavingsRebuildMixin:
                 "(from the 5-minute history, starting from %s): %+.2f € before, %+.2f € now; "
                 "residual of the bill bridge %+.2f € (all time: saving %+.2f €, bill difference %+.2f €, "
                 "held %+.2f €, wear %+.2f €, residual %+.2f €)",
-                profile.name, len(slots), slots[0].start.astimezone().strftime("%Y-%m-%d %H:%M"),
+                profile.name, len(slots), slots[0].start.astimezone(site_zone()).strftime("%Y-%m-%d %H:%M"),
                 started_from, before, after, window.residual,
                 all_time.saving, all_time.bill_difference, all_time.held_change,
                 all_time.wear_difference, all_time.residual,

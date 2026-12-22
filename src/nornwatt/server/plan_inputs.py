@@ -24,6 +24,7 @@ from ..core.models import (
     StorageConstraints,
     TariffPoint,
 )
+from ..core.regional import site_zone
 from ..plugins import registry as plugin_registry
 
 _log = logging.getLogger(__name__)
@@ -264,7 +265,7 @@ def _extend_tariff_schedule_with_daily_repeat(
     if pts[-1].timestamp >= target_end:
         return pts, set()
 
-    local = tz or datetime.now().astimezone().tzinfo or UTC
+    local = tz or site_zone()
     by_day: dict[date, list[TariffPoint]] = defaultdict(list)
     for p in pts:
         by_day[p.timestamp.astimezone(local).date()].append(p)
@@ -342,7 +343,7 @@ def _extend_tariff_schedule_with_spot_forecast(
     quarter = timedelta(minutes=15)
     if step < quarter or step % quarter:
         return None
-    local = tz or datetime.now().astimezone().tzinfo or UTC
+    local = tz or site_zone()
     spot_by_ts: dict[datetime, float] = {e.timestamp: e.price for e in curve.estimates}
     spot_by_ts.update(curve.published)       # a published spot price wins over its estimate
     band_by_ts = {e.timestamp: (e.low, e.high) for e in curve.estimates

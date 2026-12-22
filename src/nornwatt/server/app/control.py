@@ -27,6 +27,7 @@ from ...core.power_charge import (
     parse_power_charges,
     peak_from_history,
 )
+from ...core.regional import site_zone
 from ...core.tariff_resolution import IMPORT, tariff_ids
 
 _log = logging.getLogger(__name__)
@@ -109,7 +110,7 @@ class ControlMixin:
             if saved:
                 self._power_meter = PowerChargeMeter.from_dict(saved)
             if self._power_meter.month != month_key(now) and self._grid_meter_id:
-                local = now.astimezone()
+                local = now.astimezone(site_zone())
                 month_start = local.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
                 rows = await self._storage.query_history(self._grid_meter_id, month_start, now)
                 peak, at = peak_from_history([(r.timestamp, r.pos_w) for r in rows], now)
@@ -148,7 +149,7 @@ class ControlMixin:
             if iv.new_peak_kw > iv.old_peak_kw + 1e-6:
                 _log.info(
                     "Power charges: new month peak %.2f kW (was %.2f kW) at %s",
-                    iv.new_peak_kw, iv.old_peak_kw, iv.start.astimezone().strftime("%d.%m. %H:%M"),
+                    iv.new_peak_kw, iv.old_peak_kw, iv.start.astimezone(site_zone()).strftime("%d.%m. %H:%M"),
                 )
         if closed:
             await self._save_power_meter()

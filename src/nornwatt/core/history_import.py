@@ -61,6 +61,8 @@ from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
+from .regional import site_zone
+
 _log = logging.getLogger(__name__)
 
 IMPORT_DAYS = 730
@@ -392,7 +394,7 @@ class HistoryImporter:
                 status.inverted, status.hours = inverted, n
                 status.first = first.isoformat() if first else None
                 status.last = last.isoformat() if last else None
-                since = raw[0].timestamp.astimezone().strftime("%d.%m.%Y")
+                since = raw[0].timestamp.astimezone(site_zone()).strftime("%d.%m.%Y")
                 if n == 0:
                     # Everything Home Assistant has is from when Nornwatt
                     # measured the device already (e.g. the entities Nornwatt
@@ -403,7 +405,7 @@ class HistoryImporter:
                                       "with older history.")
                 else:
                     status.state = "imported"
-                    status.message = (f"{n / 24:.0f} days imported (from {first.astimezone():%d.%m.%Y}) — "
+                    status.message = (f"{n / 24:.0f} days imported (from {first.astimezone(site_zone()):%d.%m.%Y}) — "
                                       f"{check.message}"
                                       + (" (sign inverted)" if inverted and "inverted" not in check.message
                                          else ""))

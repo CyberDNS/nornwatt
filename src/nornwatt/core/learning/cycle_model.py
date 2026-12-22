@@ -37,6 +37,8 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, tzinfo
 from typing import Any
 
+from ..regional import site_zone
+
 STEP_MIN = 5
 """Resolution of the history and of the expected power (minutes)."""
 _STEP = timedelta(minutes=STEP_MIN)
@@ -430,8 +432,10 @@ def fit_cycles(
     oldest first) and the known energy of each local day (*day_kwh*).
 
     *previous* contributes its record of older runs and pauses.  Returns
-    ``(model, None)`` or ``(None, why not)``.
+    ``(model, None)`` or ``(None, why not)``.  *tz*: the zone of the local
+    days (None: the site's, ``core/regional``).
     """
+    tz = tz or site_zone()
     rows = sorted((ts, w) for ts, w in rows if w is not None)
     if len(rows) < _MIN_ROWS:
         if previous is not None:

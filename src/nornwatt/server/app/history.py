@@ -13,6 +13,7 @@ from typing import Any
 
 from ...core.forecast_archive import FORECAST_ARCHIVE_KEEP_DAYS
 from ...core.models import Measurement
+from ...core.regional import site_zone
 from ...core.savings.rebuild import CHECKPOINT_KEEP
 from ...plugins import registry as plugin_registry
 from ...storage.sqlite import HISTORY_5M_RETENTION
@@ -42,7 +43,7 @@ class HistoryMixin:
         deleted += await self._storage.purge_savings_checkpoints(
             datetime.now(UTC) - CHECKPOINT_KEEP)
         deleted += await self._storage.purge_forecast_archive(
-            datetime.now().astimezone().date() - timedelta(days=FORECAST_ARCHIVE_KEEP_DAYS))
+            datetime.now(site_zone()).date() - timedelta(days=FORECAST_ARCHIVE_KEEP_DAYS))
         deleted += await self._storage.maintain_history()
         if deleted:
             _log.info("Purged %d history rows older than %s", deleted, cutoff.isoformat())

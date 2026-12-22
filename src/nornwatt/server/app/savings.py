@@ -17,6 +17,7 @@ from ...core.device_model import DeviceCategory
 from ...core.models import ForecastQuantity
 from ...core.power_charge import POWER_COMPONENT
 from ...core.price_curve import build_price_slots
+from ...core.regional import site_zone
 from ...core.savings import (
     BASELINE_VERSION,
     SAVED_WINDOWS,
@@ -236,7 +237,7 @@ class SavingsMixin:
                     if pid == primary:
                         _log.info(
                             "Savings %s: %+.3f € (uncontrolled %.3f €, real %.3f €, of which cars "
-                            "%+.3f €)", slot.start.astimezone().strftime("%H:%M"), slot.saving,
+                            "%+.3f €)", slot.start.astimezone(site_zone()).strftime("%H:%M"), slot.saving,
                             slot.uncontrolled_cost, slot.real_cost, slot.ev_saving,
                         )
                 if finished:
@@ -283,7 +284,7 @@ class SavingsMixin:
             await self._save_projected_state()
             _log.info(
                 "Projected savings %s (observed devices controlled): %+.3f €",
-                finished[-1].start.astimezone().strftime("%H:%M"),
+                finished[-1].start.astimezone(site_zone()).strftime("%H:%M"),
                 sum(slot.saving for slot in finished),
             )
 
@@ -419,7 +420,7 @@ class SavingsMixin:
         Home Assistant, whatever the UI shows."""
         if self._mqtt_publisher is None:
             return
-        today = datetime.now(UTC).astimezone().date()
+        today = datetime.now(UTC).astimezone(site_zone()).date()
         profiles = self.__dict__.get("_profiles") or {FIRST_PROFILE: self._profile(FIRST_PROFILE)}
         for pid, profile in profiles.items():
             if pid == FIRST_PROFILE:

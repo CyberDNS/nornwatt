@@ -23,6 +23,7 @@ from ...core.models import (
 )
 from ...core.optimizer import OptimizationContext
 from ...core.plan_schedule import aligned_plan_period, next_plan_run
+from ...core.regional import site_zone
 from ...core.savings import day_ahead_window_end
 from ...core.tariff import direction_of, feed_in_price_now
 from ...core.tariff_resolution import IMPORT
@@ -564,8 +565,8 @@ class PlanningMixin:
         lead = aligned_plan_period(self._plan_interval_s, plan.step_minutes) + timedelta(
             minutes=plan.step_minutes
         )
-        coming = (day_ahead_window_end(now, lead) - timedelta(hours=12)).astimezone().date()
-        if coming <= now.astimezone().date() or coming == self._day_ahead_flagged:
+        coming = (day_ahead_window_end(now, lead) - timedelta(hours=12)).astimezone(site_zone()).date()
+        if coming <= now.astimezone(site_zone()).date() or coming == self._day_ahead_flagged:
             return False
         self._day_ahead_flagged = coming
         return True

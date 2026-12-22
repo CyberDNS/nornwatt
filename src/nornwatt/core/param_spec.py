@@ -39,6 +39,9 @@ class ParamSpec:
     choices: tuple[str, ...] = ()
     choice_labels: Mapping[str, str] | None = None
     """Readable name per choice for the config UI (default: the value)."""
+    open_choices: bool = False
+    """The choices are only what the config UI offers by name: any value the
+    ``validator`` accepts is valid too (e.g. any ISO 4217 currency code)."""
     minimum: float | None = None
     exclusive_minimum: bool = False
     maximum: float | None = None
@@ -198,6 +201,8 @@ class ParamSpec:
             out["choices"] = list(self.choices)
         if self.choice_labels:
             out["choice_labels"] = dict(self.choice_labels)
+        if self.open_choices:
+            out["open_choices"] = True
         if self.minimum is not None:
             out["minimum"] = self.minimum
             out["exclusive_minimum"] = self.exclusive_minimum
@@ -279,7 +284,7 @@ class ParamSpec:
             return f"must be a {self.kind.__name__}, got {value!r}"
         if (problem := self._check_nested(value)) is not None:
             return problem
-        if self.choices and value not in self.choices:
+        if self.choices and not self.open_choices and value not in self.choices:
             return f"must be one of {', '.join(self.choices)}, got {value!r}"
         if (self.entity and self.domains and isinstance(value, str)
                 and (problem := self._check_entity(value))):

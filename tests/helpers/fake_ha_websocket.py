@@ -23,6 +23,11 @@ class FakeHAWebSocketServer:
         self.service_calls: list[dict[str, Any]] = []
         self.service_error: dict[str, str] | None = None
         self.energy_prefs: dict[str, Any] = {}
+        # get_config: where the home is (core/regional).
+        self.core_config: dict[str, Any] = {
+            "time_zone": "Europe/Berlin", "currency": "EUR", "language": "en", "country": "DE",
+            "unit_system": {"length": "km", "temperature": "°C"},
+        }
         # Registries (config/*_registry/*): None → the command fails (non-admin token).
         self.entity_registry: list[dict[str, Any]] | None = None
         self.device_registry: list[dict[str, Any]] = []
@@ -95,6 +100,9 @@ class FakeHAWebSocketServer:
         elif kind == "config/area_registry/list" and self.entity_registry is not None:
             await ws.send(json.dumps({"id": msg_id, "type": "result", "success": True,
                                       "result": self.area_registry}))
+        elif kind == "get_config":
+            await ws.send(json.dumps({"id": msg_id, "type": "result", "success": True,
+                                      "result": self.core_config}))
         elif kind == "energy/get_prefs":
             await ws.send(json.dumps({"id": msg_id, "type": "result", "success": True,
                                       "result": self.energy_prefs}))

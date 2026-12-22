@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from nornwatt.core.models import StorageConstraints, ThresholdConstraints
+from nornwatt.core.regional import site_zone
 from nornwatt.core.savings import (
     PLUG_IN,
     WINDOW,
@@ -49,7 +50,7 @@ COOLER = ThresholdConstraints(
 
 def _minute(at: datetime) -> int:
     """Minute of the local day (the windows are local time)."""
-    local = at.astimezone()
+    local = at.astimezone(site_zone())
     return local.hour * 60 + local.minute
 
 
@@ -80,7 +81,7 @@ def _run(tracker: SavingsTracker, samples: list[LiveSample]) -> list[SavingsSlot
 # ── Windows ──────────────────────────────────────────────────────────────────
 
 def _local(hour: int, minute: int, second: int = 0) -> datetime:
-    return datetime(2026, 11, 20, hour, minute, second).astimezone()
+    return datetime(2026, 11, 20, hour, minute, second, tzinfo=site_zone())
 
 
 def test_a_window_across_midnight() -> None:

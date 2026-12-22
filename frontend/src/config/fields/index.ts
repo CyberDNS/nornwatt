@@ -8,6 +8,7 @@
 //   NotifyTargetPicker a notification service of Home Assistant (push target)
 //   SwatchPicker       a colour of the palette (a group's or a device's)
 //   HolidayPlaceEditor a person's public holidays: country and region by name
+//   SearchPicker       one of many choices found by typing (time zone, currency)
 //   SecretPicker       reference to (and creation of) a secret in secrets.yaml
 //   ListEditor         ordered list of simple values
 //   TableEditor        list of records, one column per field
@@ -36,6 +37,7 @@ import EntityValueInput from './EntityValueInput.vue'
 import NotifyTargetPicker from './NotifyTargetPicker.vue'
 import SwatchPicker from './SwatchPicker.vue'
 import HolidayPlaceEditor from './HolidayPlaceEditor.vue'
+import SearchPicker from './SearchPicker.vue'
 import SecretPicker from './SecretPicker.vue'
 import ListEditor from './ListEditor.vue'
 import TableEditor from './TableEditor.vue'
@@ -54,7 +56,7 @@ import SchemaField from './SchemaField.vue'
 import SchemaForm from './SchemaForm.vue'
 
 const COMPONENTS: Record<string, Component> = {
-  ScalarInput, OptionSelect, Combobox, EntityPicker, EntityValueInput, NotifyTargetPicker, SwatchPicker, HolidayPlaceEditor, SecretPicker, ListEditor, TableEditor, MapEditor,
+  ScalarInput, OptionSelect, Combobox, EntityPicker, EntityValueInput, NotifyTargetPicker, SwatchPicker, HolidayPlaceEditor, SearchPicker, SecretPicker, ListEditor, TableEditor, MapEditor,
   JsonEditor, LoadProfileEditor, PluginEditor, LearningEditor, WeekdaysEditor, TimeInput, MonthDayInput, CardListEditor,
   TouPeriodsEditor, FieldInput, SchemaField, SchemaForm,
 }

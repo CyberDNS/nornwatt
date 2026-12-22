@@ -53,6 +53,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from ..regional import site_zone
 from . import (
     BATTERIES,
     MAX_GAP_S,
@@ -80,7 +81,7 @@ CHECKPOINT_KEEP = timedelta(days=17)
 def is_checkpoint(at: datetime) -> bool:
     """Whether the accounting's state at *at* (a slot end) is kept as a
     checkpoint: each local midnight."""
-    local = at.astimezone()
+    local = at.astimezone(site_zone())
     return local.hour == 0 and local.minute == 0 and local.second == 0
 
 OWN_CHARGE_POWER_SHARE = 0.5

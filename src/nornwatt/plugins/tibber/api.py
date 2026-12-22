@@ -33,11 +33,12 @@ from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from importlib.metadata import PackageNotFoundError, version
 from typing import Any
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import certifi
 import httpx
 
+from ...core import regional
 from ...core.models import TariffPoint
 from ...core.plugin_registry import SharedPool
 
@@ -263,7 +264,11 @@ class TibberApi:
                 continue
             home_ids.append(hid)
             self._realtime[hid] = bool((home.get("features") or {}).get("realTimeConsumptionEnabled"))
-            tz = ZoneInfo(home.get("timeZone") or "Europe/Berlin")
+            # The home's own zone, else the installation's (core/regional).
+            try:
+                tz = ZoneInfo(home["timeZone"]) if home.get("timeZone") else regional.site_zone()
+            except (ZoneInfoNotFoundError, ValueError):
+                tz = regional.site_zone()
             info = (home.get("currentSubscription") or {}).get("priceInfo") or {}
             tomorrow = _parse_points(info.get("tomorrow"))
             points = sorted(_parse_points(info.get("today")) + tomorrow, key=lambda p: p.timestamp)

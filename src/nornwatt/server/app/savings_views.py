@@ -12,6 +12,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from ...core.models import EnergyPlan
+from ...core.regional import site_zone
 from ...core.savings import (
     BASELINE_VERSION,
     KINDS,
@@ -198,7 +199,7 @@ class SavingsViewsMixin:
         day-ahead one also where it was kept before components were recorded.
         A past day without any record is left out.  ``planned`` and
         ``day_ahead`` are forecasts: never added to a total."""
-        today = now.astimezone().date()
+        today = now.astimezone(site_zone()).date()
         first = today - timedelta(days=7)
         start = window_start(8, now)
         recent = [r for r in rows if r["slot_start"] >= start]
@@ -253,7 +254,7 @@ class SavingsViewsMixin:
         await self._publish_savings()
         if not day_ahead:
             return
-        coming = (plan.created_at.astimezone() + timedelta(hours=12)).date()
+        coming = (plan.created_at.astimezone(site_zone()) + timedelta(hours=12)).date()
         async with self._storage.batch():
             for pid, planned in self._planned_savings.items():
                 for day in (planned or {}).get("days", []):

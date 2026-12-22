@@ -27,6 +27,7 @@ from ...assets.loader import (
     journey_soc_pct,
     with_day_type,
 )
+from ...core import regional
 from ...core.ev.vehicles import MANUAL, SessionChange
 from ...core.models import Behaviour, DeviceState, ev_current_mode
 from ...core.savings import SavingsTracker
@@ -316,7 +317,7 @@ class EvSessionsMixin:
         return out
 
     def _session_deadline(
-        self, vehicle_id: str | None, plugged: datetime, ended: datetime | None, zone: Any,
+        self, vehicle_id: str | None, plugged: datetime, ended: datetime | None,
     ) -> datetime | None:
         """The planned time a past session was charged for: the first enabled
         target of the car's weekly plan after the plug-in — or the unplug,
@@ -325,7 +326,7 @@ class EvSessionsMixin:
         spec = self._fleet.vehicles.get(vehicle_id or "")
         if not plan or spec is None:
             return None
-        tz = zone(str(spec.params.get("timezone", "Europe/Berlin")))
+        tz = regional.site_zone()
         local = plugged.astimezone(tz)
         days = self._car_days(vehicle_id or "")
         for offset in range(8):

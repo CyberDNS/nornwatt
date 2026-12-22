@@ -51,6 +51,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from .device_model import ParamSpec
+from .regional import site_zone
 
 INTERVAL = timedelta(minutes=15)
 """Metering interval of the power charges."""
@@ -233,7 +234,7 @@ def interval_start(ts: datetime) -> datetime:
 
 def month_key(ts: datetime) -> str:
     """Calendar month of *ts* in local time, ``YYYY-MM``."""
-    local = ts.astimezone()
+    local = ts.astimezone(site_zone())
     return f"{local.year:04d}-{local.month:02d}"
 
 
