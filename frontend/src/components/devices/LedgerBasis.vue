@@ -5,28 +5,31 @@
 import type { LedgerEntry } from '../../api'
 import { computed, ref } from 'vue'
 import { setLedgerBasis } from '../../api'
-import { fmt } from '../../lib/format'
 import { fmtPricePerKwh, priceScale } from '../../lib/money'
+import NumberInput from '../NumberInput.vue'
 
 const props = defineProps<{ entry: LedgerEntry, label: string }>()
 const emit = defineEmits<{ saved: [] }>()
 
-const editing = ref<string | null>(null)
+const editing = ref(false)
+const value = ref<number | null>(null)
 const scale = computed(() => priceScale())
 const busy = ref(false)
 const error = ref<string | null>(null)
 
 function start() {
   error.value = null
-  editing.value = fmt(props.entry.cost_basis_per_kwh * scale.value.factor, scale.value.decimals)
+  const { factor, decimals } = scale.value
+  value.value = Math.round(props.entry.cost_basis_per_kwh * factor * 10 ** decimals) / 10 ** decimals
+  editing.value = true
 }
 async function save() {
-  const value = Number.parseFloat(String(editing.value ?? ''))
-  if (Number.isNaN(value) || value < 0) return
+  const shown = value.value
+  if (shown == null || shown < 0) return
   busy.value = true
   try {
-    await setLedgerBasis(props.entry.device_id, value / scale.value.factor)
-    editing.value = null
+    await setLedgerBasis(props.entry.device_id, shown / scale.value.factor)
+    editing.value = false
     emit('saved')
   } catch (e) {
     error.value = `Could not save the cost basis: ${(e as Error).message}`
@@ -38,14 +41,14 @@ async function save() {
 
 <template>
   <span class="ledger-basis" data-testid="ledger-basis">
-    <span v-if="editing !== null" class="basis-edit">
-      <input
-        v-model="editing" :step="10 ** -scale.short" type="number" inputmode="decimal" min="0"
+    <span v-if="editing" class="basis-edit">
+      <NumberInput
+        v-model="value" :decimals="scale.decimals" :min-decimals="scale.decimals"
         :aria-label="'Value for planning of ' + label"
-      >
+      />
       <span class="link-row-sub">{{ scale.perKwh }}</span>
       <button class="btn btn-primary" :disabled="busy" @click="save">Save</button>
-      <button class="btn btn-neutral" aria-label="Cancel" @click="editing = null">×</button>
+      <button class="btn btn-neutral" aria-label="Cancel" @click="editing = false">×</button>
     </span>
     <template v-else>
       <span class="basis-value">{{ fmtPricePerKwh(entry.cost_basis_per_kwh) }}</span>

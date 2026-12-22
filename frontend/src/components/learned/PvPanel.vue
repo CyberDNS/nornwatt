@@ -33,7 +33,7 @@ const shadedBins = computed(() => Object.values(model.value?.shading ?? {}).filt
   <div v-if="showForecast" class="row2">
     <div class="subpanel">
       <h3>Forecast for the next days</h3>
-      <PlotlyChart :traces="forecastTraces" :layout="PV_FORECAST_LAYOUT" height="260px" />
+      <PlotlyChart :traces="forecastTraces" :layout="PV_FORECAST_LAYOUT()" height="260px" />
       <div v-if="item.intraday" class="footnote">
         Last hour: measured {{ fmt(item.intraday.measured_kw, 2) }} kW, model {{ fmt(item.intraday.model_kw, 2) }} kW.
         The coming hours are corrected by {{ item.intraday.delta_kw >= 0 ? '+' : '−' }}{{ fmt(Math.abs(item.intraday.delta_kw), 2) }} kW,

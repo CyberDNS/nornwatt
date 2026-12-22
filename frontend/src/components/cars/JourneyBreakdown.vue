@@ -5,8 +5,9 @@
 import { computed, ref, watch } from 'vue'
 import { clearEvJourney, readableError, setEvJourney } from '../../api'
 import { dayNote, distanceText, journeyLines, reachText, type Journey } from '../../lib/journey'
-import { fmtDayDate } from '../../lib/format'
+import { distanceUnit, fmtDayDate, fmtDistance, fmtHhmm } from '../../lib/format'
 import { localDay } from '../../lib/plotTime'
+import NumberInput from '../NumberInput.vue'
 
 const props = defineProps<{ vehicleId: string, journey: Journey }>()
 const emit = defineEmits<{ saved: [] }>()
@@ -81,7 +82,7 @@ async function forget() {
       <span v-if="journey.title" class="journey-title">{{ journey.title }}</span>
       <span v-if="!journey.complete" class="pill pill-warn" data-testid="journey-incomplete">distance missing</span>
       <span v-else-if="journey.target_soc_pct != null" class="journey-target">
-        {{ journey.target_soc_pct }} % by {{ journey.departure_hhmm }}
+        {{ journey.target_soc_pct }} % by {{ fmtHhmm(journey.departure_hhmm) }}
       </span>
     </div>
 
@@ -106,8 +107,8 @@ async function forget() {
     <div class="journey-edit">
       <label class="journey-field">
         <span>Distance</span>
-        <input v-model.number="distance" type="number" min="1" step="1" placeholder="km"
-               :disabled="busy" data-testid="journey-distance" /> km
+        <NumberInput v-model="distance" quantity="distance" :decimals="1" :placeholder="distanceUnit()"
+                     :disabled="busy" data-testid="journey-distance" /> {{ distanceUnit() }}
       </label>
       <div class="journey-switch" role="group" aria-label="Distance covered">
         <button type="button" :class="['btn', roundTrip ? 'btn-neutral' : 'btn-primary']" :disabled="busy"
@@ -124,7 +125,7 @@ async function forget() {
       <button v-if="entered" class="btn btn-neutral" :disabled="busy" @click="forget">Use the event's</button>
     </div>
     <p v-if="distanceText(journey) == null && distance" class="journey-note">
-      {{ roundTrip ? `${distance} km there and back = ${distance * 2} km` : `${distance} km one way` }}
+      {{ roundTrip ? `${fmtDistance(distance, 1)} there and back = ${fmtDistance(distance * 2, 1)}` : `${fmtDistance(distance, 1)} one way` }}
     </p>
     <p v-if="error" class="ev-error">{{ error }}</p>
   </div>

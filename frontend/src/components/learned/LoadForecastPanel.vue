@@ -8,7 +8,7 @@ import DailyChartPanel from './DailyChartPanel.vue'
 import DayClassesPanel from './DayClassesPanel.vue'
 import LoadCyclePanel from './LoadCyclePanel.vue'
 import { cycleTimesText } from '../../lib/cycle'
-import { fmt, fmtDayDate, fmtTime } from '../../lib/format'
+import { fmt, fmtDayDate, fmtDayDateYear, fmtTemp, fmtTime, fromShown, temperatureUnit } from '../../lib/format'
 import { localDay } from '../../lib/plotTime'
 import { fitColours } from '../../lib/learned/colours'
 import {
@@ -40,7 +40,7 @@ const formula = computed(() => {
   if (!m) return '—'
   if (m.mode === 'temperature') {
     const side = m.direction === 'cooling' ? 'above' : 'below'
-    return `${fmt(m.floor_kwh, 1)} kWh/day + ${fmt(m.slope_kwh_per_k, 2)} kWh per °C ${side} ${fmt(m.base_temp, 1)} °C`
+    return `${fmt(m.floor_kwh, 1)} kWh/day + ${fmt(fromShown('temperatureDelta', m.slope_kwh_per_k), 2)} kWh per ${temperatureUnit()} ${side} ${fmtTemp(m.base_temp, 1)}`
   }
   const l = m.level_kwh ?? {}
   if (l.weekday != null && l.weekend != null) {
@@ -92,7 +92,7 @@ const excludedDays = computed(() =>
               <span v-if="d.day_class_label" class="day-class-tag" data-testid="forecast-day-class"
                     :title="dayClassTitle(d)">{{ d.day_class_label }}</span>
             </td>
-            <td v-if="isTemp">{{ fmt(d.temp, 1) }} °C</td>
+            <td v-if="isTemp">{{ fmtTemp(d.temp, 1) }}</td>
             <td>{{ fmt(d.kwh, 1) }} kWh</td>
           </tr>
         </tbody>
@@ -107,7 +107,7 @@ const excludedDays = computed(() =>
   <div class="row2">
     <div class="subpanel">
       <h3>A typical day: share of the day's energy per hour</h3>
-      <PlotlyChart :traces="shapeTraces" :layout="SHAPE_LAYOUT" height="300px" />
+      <PlotlyChart :traces="shapeTraces" :layout="SHAPE_LAYOUT()" height="300px" />
     </div>
     <div v-if="model" class="subpanel">
       <h3>How accurate it is</h3>
@@ -150,7 +150,7 @@ const excludedDays = computed(() =>
     </div>
     <div class="subpanel" v-if="isTemp">
       <h3>Daily energy against outdoor temperature</h3>
-      <PlotlyChart :traces="scatterTraces" :layout="SCATTER_LAYOUT" height="340px" />
+      <PlotlyChart :traces="scatterTraces" :layout="SCATTER_LAYOUT()" height="340px" />
     </div>
     <div class="footnote">
       The forecast line per day is the fitted curve for each day's measured temperature, without the
@@ -174,11 +174,11 @@ const excludedDays = computed(() =>
           <thead><tr><th>Day</th><th>Reason</th><th>Measured</th><th>Model</th><th v-if="isTemp">Temp.</th></tr></thead>
           <tbody>
             <tr v-for="d in excludedDays" :key="d.date">
-              <td>{{ d.date }}</td>
+              <td>{{ fmtDayDateYear(localDay(d.date)) }}</td>
               <td>{{ d.status === 'excluded' ? 'Excluded by rule' : 'Outlier' }}</td>
               <td>{{ fmt(d.kwh, 1) }} kWh</td>
               <td>{{ d.model_kwh == null ? '—' : fmt(d.model_kwh, 1) + ' kWh' }}</td>
-              <td v-if="isTemp">{{ d.temp == null ? '—' : fmt(d.temp, 1) + ' °C' }}</td>
+              <td v-if="isTemp">{{ fmtTemp(d.temp, 1) }}</td>
             </tr>
           </tbody>
         </table>

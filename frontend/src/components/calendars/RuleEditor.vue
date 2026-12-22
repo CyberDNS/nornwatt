@@ -7,7 +7,7 @@ import { previewCalendarRule, readableError } from '../../api'
 import type { CalendarRule } from '../../lib/calendarRules'
 import { MAX_PATTERN_LENGTH, RULE_KINDS, cleanRule, ruleProblem } from '../../lib/calendarRules'
 import type { CalendarSetup } from '../../composables/useCalendarSetup'
-import { fmtDayDateYear } from '../../lib/format'
+import { dayKey, fmtDayDateYear } from '../../lib/format'
 import { localDay } from '../../lib/plotTime'
 
 const props = defineProps<{ setup: CalendarSetup, rule: CalendarRule }>()
@@ -41,7 +41,7 @@ watch(edit, () => { clearTimeout(timer); timer = setTimeout(refresh, 400) }, { d
 onUnmounted(() => clearTimeout(timer))
 
 const fmt = (d: string) => fmtDayDateYear(localDay(d))
-const today = new Date().toISOString().slice(0, 10)
+const today = dayKey(new Date())
 </script>
 
 <template>

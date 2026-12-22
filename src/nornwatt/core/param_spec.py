@@ -71,6 +71,14 @@ class ParamSpec:
     unit_free_domains: tuple[str, ...] = ()
     """``entity`` with ``units``: domains suggested whatever their unit (e.g.
     a climate entity whose temperature is an attribute)."""
+    unit: str = ""
+    """A number's unit in config.yaml (``°C``, ``°C/h``, ``km``, ``kWh/100 km``).
+    The config UI shows and takes the value in the installation's units
+    (miles, °F) and writes it in this one.  Keys ending in ``_c`` and ``_km``
+    have it without being told."""
+    unit_key: str = ""
+    """The sibling setting that holds the unit instead of ``°C`` (a thermal
+    device's ``unit``): with another unit set there, nothing is converted."""
     domains: tuple[str, ...] = ()
     """``entity``: the entity domains it may be (``sensor``, ``switch``, …;
     empty = any, and the value is not checked).  Set: the value must be an
@@ -225,6 +233,11 @@ class ParamSpec:
             out["units"] = list(self.units)
         if self.unit_free_domains:
             out["unit_free_domains"] = list(self.unit_free_domains)
+        unit = self.unit or (_unit_of_key(key) if self.kind in (int, float) else "")
+        if unit:
+            out["unit"] = unit
+        if self.unit_key:
+            out["unit_key"] = self.unit_key
         if self.options_from:
             out["options_from"] = {"entity": self.options_from[0], "attribute": self.options_from[1]}
         if self.attribute_of:
@@ -319,6 +332,15 @@ _UNITS = (
 )
 _WORDS = {"soc": "SoC", "ha": "Home Assistant", "id": "ID", "ids": "IDs", "url": "URL",
           "api": "API", "pv": "PV", "ev": "EV", "mqtt": "MQTT", "kwp": "kWp"}
+
+
+def _unit_of_key(key: str) -> str:
+    """The unit the config UI converts for a key by its suffix (``_c``, ``_km``)."""
+    if key.endswith("_c") and len(key) > 2:
+        return "°C"
+    if key.endswith("_km") and len(key) > 3:
+        return "km"
+    return ""
 
 
 #: Key suffixes of an amount of money, kept in the label: ``purchase_price`` →

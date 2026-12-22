@@ -8,7 +8,7 @@ import { downloadSupportBundle, fetchSupport, previewSupportBundle, readableErro
 import {
   CATEGORIES, type CategoryId, fileNameOf, formatSize, formatWindow, issueUrl,
 } from '../lib/support'
-import { fmtStamp } from '../lib/format'
+import { fmtStamp, fromWallInput, toWallInput } from '../lib/format'
 
 interface Section { id: string, title: string, description: string }
 interface SupportInfo {
@@ -50,11 +50,9 @@ const busy = ref<'preview' | 'download' | null>(null)
 const error = ref<string | null>(null)
 const bundleName = ref<string | null>(null)
 
-// <input type="datetime-local"> works in local time without a zone.
-function toLocalInput(d: Date): string {
-  const off = d.getTimezoneOffset() * 60_000
-  return new Date(d.getTime() - off).toISOString().slice(0, 16)
-}
+// <input type="datetime-local"> works in wall-clock time without a zone:
+// the installation's.
+const toLocalInput = toWallInput
 // "Last N h": the window ends when the bundle is made, not when the button was pressed.
 const endsNow = ref(true)
 function setRange(hours: number) {
@@ -64,8 +62,8 @@ function setRange(hours: number) {
   form.start = toLocalInput(new Date(end.getTime() - hours * 3_600_000))
 }
 
-const start = computed(() => new Date(form.start))
-const end = computed(() => new Date(form.end))
+const start = computed(() => fromWallInput(form.start))
+const end = computed(() => fromWallInput(form.end))
 const windowProblem = computed(() => {
   if (!form.start || !form.end || isNaN(start.value.getTime()) || isNaN(end.value.getTime())) return 'Choose a start and an end.'
   if (end.value <= start.value) return 'The end must be after the start.'

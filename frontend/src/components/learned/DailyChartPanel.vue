@@ -21,7 +21,7 @@ const traces = computed(() => dailyTraces(props.days, range.value.days, fitColou
       <span class="learn-spacer"></span>
       <RangeButtons :ranges="DAY_RANGES" :active="range" @pick="(r: DayRange) => (range = r)" />
     </div>
-    <PlotlyChart :traces="traces" :layout="DAILY_LAYOUT" height="300px" />
+    <PlotlyChart :traces="traces" :layout="DAILY_LAYOUT()" height="300px" />
     <slot />
   </div>
 </template>

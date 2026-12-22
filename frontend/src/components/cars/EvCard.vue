@@ -11,7 +11,7 @@ import ChargerSelect from './ChargerSelect.vue'
 import EvDayEditor from './EvDayEditor.vue'
 import EvDayStrip, { dayLabel } from './EvDayStrip.vue'
 import EvWeeklyPlanEditor from './EvWeeklyPlanEditor.vue'
-import { fmt, fmtDateTime, fmtDayTime } from '../../lib/format'
+import { fmt, fmtDateTime, fmtDayTime, fmtDistance, fmtHhmm } from '../../lib/format'
 
 // A car: where it charges, its charge level, its goal, its next days
 // (EvDayStrip, a day's own target in EvDayEditor), charging now and the
@@ -143,7 +143,7 @@ const onEnable  = () => withBusy(() => enableChargepoint(props.ev.vehicle_id))
         </div>
       </div>
       <span v-if="ev.range_km != null" class="ev-soc-range" title="Range reported by the vehicle">
-        {{ fmt(ev.range_km) }} km
+        {{ fmtDistance(ev.range_km) }}
       </span>
       <span class="ev-soc-limit">limit {{ fmt(ev.charge_limit_soc_pct) }}%</span>
     </div>
@@ -156,7 +156,7 @@ const onEnable  = () => withBusy(() => enableChargepoint(props.ev.vehicle_id))
       <template v-else-if="!ev.charger_id">
         <template v-if="nextTarget">
           Next <strong>{{ fmt(nextTarget.target_soc_pct) }}%</strong>
-          by <strong>{{ dayLabel(nextTarget.date) }}, {{ nextTarget.target_by }}</strong>
+          by <strong>{{ dayLabel(nextTarget.date) }}, {{ fmtHhmm(nextTarget.target_by) }}</strong>
         </template>
         <template v-else>No target this week</template>
         <span v-if="expected" class="ev-where" data-testid="ev-expected">

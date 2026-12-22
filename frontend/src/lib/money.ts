@@ -1,10 +1,12 @@
 // Money and prices in the installation's currency (ISO 4217, `currency` of
 // /api/status and /api/config/schema; set by composables/useStatus and the
 // config UI).  Nothing is converted: every amount the server sends is in that
-// currency.  The layout is the one the UI always had ("1.23 €", "28.40 ct",
-// a "." as decimal separator); Intl only supplies the currency's symbol and
+// currency.  The layout is the one the UI always had ("1.23 €", "28.40 ct");
+// the numbers go through lib/format, so they have the region's separators
+// ("1,23 €" in Germany), and lib/format supplies the currency's symbol and
 // its number of decimals.
 import { ref } from 'vue'
+import { currencyInfo, fmt } from './format'
 
 const DASH = '—'
 
@@ -21,17 +23,9 @@ export function setCurrency(code: string | null | undefined): void {
 interface Info { symbol: string, decimals: number }
 const INFO = new Map<string, Info | null>()
 
-/** The currency's narrow symbol and decimals as Intl knows them (null: not a currency). */
+/** The currency's narrow symbol and decimals (lib/format currencyInfo) (null: not a currency). */
 function info(code: string): Info | null {
-  if (!INFO.has(code)) {
-    try {
-      const f = new Intl.NumberFormat('en', { style: 'currency', currency: code, currencyDisplay: 'narrowSymbol' })
-      const symbol = f.formatToParts(1).find(p => p.type === 'currency')?.value ?? code
-      INFO.set(code, { symbol, decimals: f.resolvedOptions().maximumFractionDigits ?? 2 })
-    } catch {
-      INFO.set(code, null)
-    }
-  }
+  if (!INFO.has(code)) INFO.set(code, currencyInfo(code))
   return INFO.get(code) ?? null
 }
 const infoOf = (code: string): Info => info(code) ?? { symbol: code, decimals: 2 }
@@ -53,7 +47,7 @@ export function minorUnit(code = currency.value): number {
 
 /** Whether *v* rounds to zero at the currency's decimals (less than half a minor unit). */
 export function roundsToZero(v: number, code = currency.value): boolean {
-  return Number(Math.abs(v).toFixed(moneyDecimals(code))) === 0
+  return Math.round(Math.abs(v) * 10 ** moneyDecimals(code)) === 0
 }
 
 /** An amount: "−0.54 €", "12 Ft"; *signed* adds "+" to gains.  What rounds
@@ -61,7 +55,7 @@ export function roundsToZero(v: number, code = currency.value): boolean {
 export function fmtMoney(v: number | null | undefined, signed = false, code = currency.value): string {
   if (v == null) return DASH
   const { symbol, decimals } = infoOf(code)
-  const s = `${Math.abs(v).toFixed(decimals)} ${symbol}`
+  const s = `${fmt(Math.abs(v), decimals)} ${symbol}`
   if (roundsToZero(v, code)) return s
   return (v < 0 ? '−' : signed ? '+' : '') + s
 }
@@ -120,14 +114,14 @@ export function priceValueMwh(perMwh: number | null | undefined, code = currency
 export function fmtPrice(perKwh: number | null | undefined, decimals?: number, code = currency.value): string {
   if (perKwh == null) return DASH
   const s = priceScale(code)
-  return `${(Number(perKwh) * s.factor).toFixed(decimals ?? s.decimals)} ${s.unit}`
+  return `${fmt(Number(perKwh) * s.factor, decimals ?? s.decimals)} ${s.unit}`
 }
 
 /** A price with its unit per kWh: 0.284 → "28.4 ct/kWh" (*decimals*: the scale's short ones). */
 export function fmtPricePerKwh(perKwh: number | null | undefined, decimals?: number, code = currency.value): string {
   if (perKwh == null) return DASH
   const s = priceScale(code)
-  return `${(Number(perKwh) * s.factor).toFixed(decimals ?? s.short)} ${s.perKwh}`
+  return `${fmt(Number(perKwh) * s.factor, decimals ?? s.short)} ${s.perKwh}`
 }
 
 /** A plotly hover format of a scaled price: "%{y:.1f} ct/kWh". */

@@ -1,6 +1,7 @@
 // The price lane: paid, day-ahead and estimated prices, and the range of an estimate.
 import type { PriceEstimate, PriceSource, Row, SeriesDescriptor, TimelineData } from '../types'
 import { withAlpha } from '../../chartTheme'
+import { fmt } from '../../format'
 import { plotTime } from '../../plotTime'
 import { fmtPricePerKwh, priceHover, priceScale, priceValue } from '../../money'
 import { PRICE_LOOK, TINT, has, isLong, rowMs, when } from './primitives'
@@ -60,7 +61,7 @@ const ranged = (r: Row) => r.price_low != null && r.price_high != null
 
 /** A price's range for its tooltip: "<br>range 54.5–65.4 ct/kWh" (empty without one). */
 export const priceRangeText = (r: Row) =>
-  ranged(r) ? `<br>range ${priceValue(r.price_low!).toFixed(priceScale().short)}–${fmtPricePerKwh(r.price_high!)}` : ''
+  ranged(r) ? `<br>range ${fmt(priceValue(r.price_low!), priceScale().short)}–${fmtPricePerKwh(r.price_high!)}` : ''
 
 /** The range 8 of 10 real prices landed in, where the learned price
  *  forecast estimated the price: shaded under the price line, per run of

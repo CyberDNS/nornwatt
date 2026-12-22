@@ -5,7 +5,7 @@ import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
 import PlotlyChart from '../PlotlyChart'
 import BorrowedValue from './BorrowedValue.vue'
-import { fmt, fmtPct } from '../../lib/format'
+import { distanceUnit, fmt, fmtPct, toShown } from '../../lib/format'
 import { fitColours } from '../../lib/learned/colours'
 import {
   anyBorrowed, dayTypeRows as buildDayTypeRows, HABIT_LAYOUT, habitTraces as buildHabitTraces,
@@ -51,8 +51,8 @@ const habitTraces = computed(() => buildHabitTraces(props.item.days ?? [], fitCo
       <div class="savings-sub" v-if="!model?.plug_slope">not enough evenings yet to tell by the charge level</div>
     </div>
     <div class="card" v-if="model?.kwh_per_km != null">
-      <div class="k">Energy per 100 km</div>
-      <div class="v">{{ fmt(model.kwh_per_km * 100, 1) }} kWh</div>
+      <div class="k">Energy per 100 {{ distanceUnit() }}</div>
+      <div class="v">{{ fmt(toShown('consumption', model.kwh_per_km * 100), 1) }} kWh</div>
       <div class="savings-sub">from the SoC and the odometer<template
         v-if="model.odometer_days"> · {{ model.odometer_days }} {{ model.odometer_days === 1 ? 'day' : 'days' }} from the odometer alone</template></div>
     </div>
@@ -130,7 +130,7 @@ const habitTraces = computed(() => buildHabitTraces(props.item.days ?? [], fitCo
 
   <div class="subpanel">
     <h3>Energy used per day</h3>
-    <PlotlyChart v-if="habitTraces.length" :traces="habitTraces" :layout="HABIT_LAYOUT" height="300px" />
+    <PlotlyChart v-if="habitTraces.length" :traces="habitTraces" :layout="HABIT_LAYOUT()" height="300px" />
     <p v-else class="panel-hint">No complete day of the car's SoC yet.</p>
   </div>
 

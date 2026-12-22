@@ -3,6 +3,7 @@
 
 import type { LearnedCategory, LearnedEntry, LearnedOnPower, LearnedPrice } from './types'
 import { curveSubline } from '../powerCurve'
+import { fmt, fmtPct, shownUnit, toShownDiff } from '../format'
 import { fmtPricePerKwh } from '../money'
 
 type Entry = LearnedEntry | null | undefined
@@ -61,7 +62,7 @@ export function learnedStatus(item: Entry): { cls: string, text: string } {
   if (item?.kind === 'efficiency') {
     if (s === 'learned') return { cls: 'pill-ok', text: 'Learned value in plan' }
     if (s === 'observing') return { cls: 'pill-warn', text: 'Learned, plan uses configured' }
-    if (s === 'collecting') return { cls: 'pill-warn', text: `Collecting (${item.balance?.windows ?? 0} windows, ${(item.balance?.days ?? 0).toFixed(1)} days)` }
+    if (s === 'collecting') return { cls: 'pill-warn', text: `Collecting (${item.balance?.windows ?? 0} windows, ${fmt(item.balance?.days ?? 0, 1)} days)` }
     return { cls: 'pill-off', text: 'Not enough data yet' }
   }
   if (item?.kind === 'habits') {
@@ -133,20 +134,20 @@ export function learnedHasForecast(item: LearnedEntry): boolean {
   return learnedKind(item) === 'pv' || learnedKind(item) === 'consumption'
 }
 
-const num = (v: number | null | undefined, decimals = 1) => (v == null ? null : Number(v).toFixed(decimals))
+const num = (v: number | null | undefined, decimals = 1) => (v == null ? null : fmt(v, decimals))
 
 /** One figure that says how good the model is, for the overview. */
 export function learnedHeadline(item: LearnedEntry): string {
   if (item.kind === 'efficiency') {
     const b = item.balance
-    return b ? `${(b.round_trip * 100).toFixed(1)} % round trip · ${Math.round(b.self_consumption_w)} W` : 'no estimate yet'
+    return b ? `${fmtPct(b.round_trip, 1)} round trip · ${fmt(Math.round(b.self_consumption_w))} W` : 'no estimate yet'
   }
   if (item.kind === 'habits') {
     const w = item.model?.weekdays
     if (!w) return 'no complete day yet'
     const workdays = [1, 2, 3, 4, 5].map(d => w[String(d)]?.p50_kwh ?? 0)
     const typical = workdays.reduce((a, b) => a + b, 0) / workdays.length
-    return `~${typical.toFixed(0)} kWh per workday · ${item.model?.days} days`
+    return `~${fmt(typical, 0)} kWh per workday · ${item.model?.days} days`
   }
   if (item.kind === 'power_curve') {
     if (item.device_kind === 'vehicle') {
@@ -171,10 +172,11 @@ export function learnedHeadline(item: LearnedEntry): string {
   if (item.kind === 'thermal') {
     // What a prediction is off by, not the error of one 15-minute rate
     // (that one is mostly the sensor's resolution).
-    const ahead = num(item.model?.horizon_error, 2)
-    if (ahead != null) return `±${ahead} ${item.unit ?? ''} ${num(item.model?.horizon_h, 0)} h ahead`
-    const rmse = num(item.model?.rmse, 3)
-    return rmse == null ? 'no model yet' : `±${rmse} ${item.unit ?? ''}/h per step`
+    const unit = shownUnit(item.unit)
+    const err = item.model?.horizon_error
+    if (err != null) return `±${fmt(toShownDiff(item.unit, err), 2)} ${unit} ${num(item.model?.horizon_h, 0)} h ahead`
+    const rmse = item.model?.rmse
+    return rmse == null ? 'no model yet' : `±${fmt(toShownDiff(item.unit, rmse), 3)} ${unit}/h per step`
   }
   const mae = num(item.model?.mae_kwh)
   if (mae == null) return 'no model yet'
@@ -182,10 +184,10 @@ export function learnedHeadline(item: LearnedEntry): string {
 }
 
 function fmtHours(h: number | null | undefined): string {
-  return (h ?? 0).toFixed(1)
+  return fmt(h ?? 0, 1)
 }
 
-const watts = (w: number | null | undefined): string => (w == null ? '—' : `${Math.round(w)} W`)
+const watts = (w: number | null | undefined): string => (w == null ? '—' : `${fmt(Math.round(w))} W`)
 
 /** The words for a switch's power while on (an ``on_power`` entry of
  *  /api/learned, or its summary): learned, configured and what the plan uses. */

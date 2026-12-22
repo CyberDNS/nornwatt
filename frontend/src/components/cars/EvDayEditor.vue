@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { EvDay } from '../../api'
 import { ref } from 'vue'
+import NumberInput from '../NumberInput.vue'
 
 // One day of a car's charge plan: another target for that day, skipping it,
 // or back to the weekly plan.  The card saves what is chosen here.
@@ -29,7 +30,7 @@ const time = ref(props.day.target_by ?? '06:00')
     <div class="ev-inputs">
       <div class="ev-input-group">
         <label>SoC %</label>
-        <input type="number" min="0" max="100" step="5" v-model.number="soc" :disabled="busy" />
+        <NumberInput v-model="soc" :decimals="0" :disabled="busy" />
       </div>
       <div class="ev-input-group">
         <label>Time</label>

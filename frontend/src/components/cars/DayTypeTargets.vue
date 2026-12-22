@@ -5,6 +5,7 @@
 import { onMounted, ref } from 'vue'
 import type { EvDayTypeTarget } from '../../api'
 import { fetchEvPlan, readableError, saveEvDayTypeTargets } from '../../api'
+import NumberInput from '../NumberInput.vue'
 
 const props = defineProps<{ vehicleId: string }>()
 const emit = defineEmits<{ saved: [] }>()
@@ -67,8 +68,8 @@ async function save() {
           <option v-for="m in MODES" :key="m.mode" :value="m.mode">{{ m.label }}</option>
         </select>
         <template v-if="row.mode === 'target'">
-          <input v-model.number="row.target_soc_pct" type="number" min="0" max="100" step="5"
-                 :disabled="busy" :aria-label="row.label + ': SoC'" @input="dirty = true">
+          <NumberInput v-model="row.target_soc_pct" :decimals="0"
+                 :disabled="busy" :aria-label="row.label + ': SoC'" @input="dirty = true" />
           <span class="dt-pct">%</span>
           <input v-model="row.target_by" type="time" :disabled="busy" :aria-label="row.label + ': by'"
                  @input="dirty = true">

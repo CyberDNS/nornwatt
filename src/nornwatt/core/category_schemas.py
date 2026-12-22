@@ -353,7 +353,7 @@ _VEHICLE_PARAMS = {
                                                      "plan charges for it before the trip, "
                                                      "also beyond the target"),
             "journey_kwh_per_100km": ParamSpec(
-                float, minimum=1, maximum=100, default=20,
+                float, minimum=1, maximum=100, default=20, unit="kWh/100 km",
                 label="Consumption for journeys (kWh/100 km)",
                 description="What the car uses per 100 km on a planned journey, as long as "
                             "Nornwatt has not learned it. Nornwatt learns it from the car's "
@@ -431,11 +431,11 @@ _CHARGER_PARAMS = {
 
 _THERMAL_PARAMS = {
     "bottom_threshold": ParamSpec(
-        float, label="Lower threshold", required=True,
+        float, label="Lower threshold", required=True, unit="°C", unit_key="unit",
         description="Lower end of the range the value is kept in, e.g. 18 for an aquarium "
                     "kept at 18 to 20.5 °C"),
     "top_threshold": ParamSpec(
-        float, label="Upper threshold", required=True,
+        float, label="Upper threshold", required=True, unit="°C", unit_key="unit",
         description="Upper end of the range the value is kept in"),
     "direction": ParamSpec(
         str, default="reduces", label="Running the device", choices=("reduces", "increases"),
@@ -447,11 +447,12 @@ _THERMAL_PARAMS = {
         description="Unit shown with the value and the thresholds"),
     "active_rate_per_h": ParamSpec(
         float, label="Change per hour while running", required=True, minimum=0,
-        exclusive_minimum=True,
+        exclusive_minimum=True, unit="°C/h", unit_key="unit",
         description="How fast the value changes while the device runs, e.g. 0.4 for 0.4 °C "
                     "per hour. A first estimate: Nornwatt learns the real rate"),
     "drift_rate_per_h": ParamSpec(
         float, label="Drift per hour while off", required=True, minimum=0,
+        unit="°C/h", unit_key="unit",
         description="How fast the value drifts back while the device is off. A first "
                     "estimate: Nornwatt learns the real rate"),
     "min_runtime_h": ParamSpec(

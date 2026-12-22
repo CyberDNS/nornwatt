@@ -1,6 +1,6 @@
 // A car that is not plugged in: the session the plan expects (server
 // ``_expected_sessions``) or why there is none, as one note next to its chart.
-import { fmtWhen } from './format'
+import { daysFrom, fmtPct, fmtWhen } from './format'
 
 export interface ExpectedEvening { at: string, soc_pct: number, probability: number }
 
@@ -30,12 +30,12 @@ export interface NotExpected {
   back?: string | null
 }
 
-const pct = (p: number) => `${Math.round(p * 100)} %`
+const pct = (p: number) => fmtPct(p, 0)
 
 /** "tonight" for an evening of today, else its day and time. */
 function evening(at: string, now: Date): string {
   const d = new Date(at)
-  return d.toDateString() === now.toDateString() ? 'tonight' : fmtWhen(d, now)
+  return daysFrom(d, now) === 0 ? 'tonight' : fmtWhen(d, now)
 }
 
 /** The note for a car that is not plugged in; null for a car that is. */
