@@ -316,7 +316,7 @@ def test_storage_constraints_from_battery_params() -> None:
         "grid": GRID,
         "bat": {**BATTERY, "metered_by": "grid", "params": {
             **BATTERY["params"], "min_soc_pct": 5, "charge_efficiency": 0.9,
-            "discharge_efficiency": 0.9, "purchase_price_eur": 2700, "cycle_life": 6000,
+            "discharge_efficiency": 0.9, "purchase_price": 2700, "cycle_life": 6000,
             "no_grid_charge": True, "standby_w": 20,
         }},
     })
@@ -345,7 +345,7 @@ def test_storage_constraint_defaults() -> None:
 def test_wear_counts_only_the_capacity_lost() -> None:
     # 2700 € over 6000 cycles of 7.6 kWh: 5.9 ct per stored kWh for the whole price.
     (sc,) = storage_constraints(parse_devices({"bat": {**BATTERY, "params": {
-        **BATTERY["params"], "purchase_price_eur": 2700, "cycle_life": 6000}}}))
+        **BATTERY["params"], "purchase_price": 2700, "cycle_life": 6000}}}))
     whole = 2700 / (6000 * 7.6)
     assert sc.capacity_left_pct == 70.0   # the default: a config without the key
     assert sc.degradation_cost_per_kwh == pytest.approx(0.3 * whole)
@@ -368,14 +368,14 @@ def test_planning_margin_defaults() -> None:
     (plain,) = storage_constraints(parse_devices({"bat": BATTERY}))
     assert plain.trade_margin_eur_per_kwh is None and plain.planning_margin_per_kwh == 0.0
     (worn,) = storage_constraints(parse_devices({"bat": {**BATTERY, "params": {
-        **BATTERY["params"], "purchase_price_eur": 2700, "cycle_life": 6000}}}))
+        **BATTERY["params"], "purchase_price": 2700, "cycle_life": 6000}}}))
     assert worn.planning_margin_per_kwh == pytest.approx(0.05)
     # Set: it applies as given, also 0 and on a battery without wear.
     (zero, given) = storage_constraints(parse_devices({
-        "a": {**BATTERY, "params": {**BATTERY["params"], "purchase_price_eur": 2700,
-                                    "cycle_life": 6000, "trade_margin_eur_per_kwh": 0,
+        "a": {**BATTERY, "params": {**BATTERY["params"], "purchase_price": 2700,
+                                    "cycle_life": 6000, "trade_margin_per_kwh": 0,
                                     "capacity_left_pct": 80}},
-        "b": {**BATTERY, "params": {**BATTERY["params"], "trade_margin_eur_per_kwh": 0.03}},
+        "b": {**BATTERY, "params": {**BATTERY["params"], "trade_margin_per_kwh": 0.03}},
     }))
     assert zero.planning_margin_per_kwh == 0.0 and zero.capacity_left_pct == 80.0
     assert given.planning_margin_per_kwh == pytest.approx(0.03)
@@ -383,9 +383,9 @@ def test_planning_margin_defaults() -> None:
 
 def test_wear_settings_are_validated() -> None:
     errors = _errors({"bat": {**BATTERY, "params": {
-        **BATTERY["params"], "capacity_left_pct": 120, "trade_margin_eur_per_kwh": -0.01}}})
+        **BATTERY["params"], "capacity_left_pct": 120, "trade_margin_per_kwh": -0.01}}})
     assert "device 'bat': params.capacity_left_pct must be <= 100, got 120" in errors
-    assert any(e.startswith("device 'bat': params.trade_margin_eur_per_kwh must be >= 0")
+    assert any(e.startswith("device 'bat': params.trade_margin_per_kwh must be >= 0")
                for e in errors)
 
 
@@ -393,7 +393,10 @@ def test_labels_are_derived_from_keys() -> None:
     from nornwatt.core.device_model import ParamSpec, humanize
 
     assert humanize("max_charge_kw") == "Max charge (kW)"
-    assert humanize("import_price_eur_per_kwh") == "Import price (€/kWh)"
+    assert humanize("markup_per_kwh") == "Markup ({currency}/kWh)"
+    assert humanize("price_per_kw_month") == "Price ({currency}/kW/month)"
+    assert humanize("purchase_price") == "Purchase price ({currency})"
+    assert humanize("price") == "Price"
     assert humanize("charge_limit_soc_pct") == "Charge limit SoC (%)"
     assert humanize("api_url") == "API URL"
     assert humanize("host") == "Host"

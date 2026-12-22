@@ -3,7 +3,8 @@
 Where older forms are handled, all in one list:
 
 * here: removed sections and plugin types (the file is refused with what to write instead);
-* ``config/migrate.py``: the tariff split, rewritten in the file once at the start;
+* ``config/migrate.py``: the tariff split and the money keys named for the euro, rewritten
+  in the file once at the start;
 * ``config/yaml.py``: ``source:`` blocks and habit excludes, read in the old form;
 * ``loader/baseline.py``: a baseline written as a device before it was built in;
 * ``plugins/openwb_homeassistant``: its settings translated to the generic charger's;

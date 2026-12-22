@@ -171,9 +171,9 @@ def _build(device_id: str, cfg: dict[str, Any], ctx: BuildContext) -> ZendureDev
         )
 
     release_auto_model = cfg.get("release_auto_model")
-    purchase_price = cfg.get("purchase_price_eur")
+    purchase_price = cfg.get("purchase_price")
     cycle_life = cfg.get("cycle_life")
-    margin = cfg.get("trade_margin_eur_per_kwh")
+    margin = cfg.get("trade_margin_per_kwh")
     return ZendureDevice(
         device_id=device_id,
         bridge=bridge,

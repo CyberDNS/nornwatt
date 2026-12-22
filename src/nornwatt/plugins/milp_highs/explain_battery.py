@@ -6,6 +6,7 @@ from datetime import timedelta
 
 import pulp
 
+from ...core import money
 from .explain_common import (
     _EPS_DUAL,
     _EPS_WH,
@@ -301,8 +302,8 @@ def _margin_reason(sc, buy: float, best_later: float | None, f_c: float, export_
     if gain <= 0.0005 or gain >= margin - 0.0005:
         return None
     return (
-        f"Not charging from grid at {_price(buy, estimated)}: it would gain only €{gain:.3f}/kWh "
-        f"stored after losses and wear, less than the €{margin:.3f}/kWh a battery trade "
+        f"Not charging from grid at {_price(buy, estimated)}: it would gain only {money.amount(gain, 3)}/kWh "
+        f"stored after losses and wear, less than the {money.amount(margin, 3)}/kWh a battery trade "
         "must earn before it is planned."
     )
 
@@ -334,11 +335,12 @@ def _caution_reason(sc, buy: float, up: float, best_later: float | None,
     if best_later - best_later_counted > 0.0005:
         parts.append(f"the later price of up to {_eur(best_later)}/kWh counted at its lower "
                      f"edge {_eur(best_later_counted)}/kWh")
-    result = (f"would gain only €{counted:.3f}/kWh" if counted > 0.0005
-              else f"would lose €{max(-counted, 0.0):.3f}/kWh")
+    result = (f"would gain only {money.amount(counted, 3)}/kWh" if counted > 0.0005
+              else f"would lose {money.amount(max(-counted, 0.0), 3)}/kWh")
     return (
         f"Not charging from grid at {_eur(buy)}/kWh: the trade pays only if the estimated "
         f"prices are right ({' and '.join(parts)}). A kWh stored {result} after losses and wear "
-        f"at the edges of the range, against €{gain:.3f}/kWh at the estimates"
-        + (f"; a battery trade must earn €{margin:.3f}/kWh." if margin > 0 else ".")
+        f"at the edges of the range, against {money.amount(gain, 3)}/kWh at the estimates"
+        + (f"; a battery trade must earn {money.amount(margin, 3)}/kWh." if margin > 0
+           else ".")
     )

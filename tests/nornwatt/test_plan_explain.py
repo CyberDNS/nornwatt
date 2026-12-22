@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from helpers.tariffs import site_tariffs
 
+from nornwatt.core import regional
 from nornwatt.core.models import (
     DeviceState,
     ForecastPoint,
@@ -92,6 +93,17 @@ async def test_charge_reason_names_the_price_and_the_later_use() -> None:
     assert "gain €0.26/kWh after losses and wear" in first.reason
     # Published prices: nothing says "estimated".
     assert "estimated" not in first.reason
+
+
+async def test_reasons_name_the_installations_currency() -> None:
+    regional.use(regional.resolve({"currency": "SEK"}))
+    now = _now()
+    plan = await MilpHigsOptimizer(step_minutes=60).optimize(_ctx(now))
+    first = _by_slot(plan, "bat")[0]
+    reason = render_reason(first.reason, now)
+    assert reason.startswith("Charging from grid at SEK 0.10/kWh for use from ")
+    assert "gain SEK 0.26/kWh after losses and wear" in reason
+    assert "€" not in reason
 
 
 @pytest.mark.parametrize("estimated_from_h", [3, 4], ids=["whole use block", "part of the use block"])

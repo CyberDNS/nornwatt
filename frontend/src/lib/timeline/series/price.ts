@@ -2,6 +2,7 @@
 import type { PriceEstimate, PriceSource, Row, SeriesDescriptor, TimelineData } from '../types'
 import { withAlpha } from '../../chartTheme'
 import { plotTime } from '../../plotTime'
+import { fmtPricePerKwh, priceHover, priceScale, priceValue } from '../../money'
 import { PRICE_LOOK, TINT, has, isLong, rowMs, when } from './primitives'
 
 const PRICE_NAME: Record<PriceSource, string> = {
@@ -36,7 +37,7 @@ export const price: SeriesDescriptor = {
           l.x.push(plotTime(new Date(l.end).toISOString())); l.y.push(null); l.range.push('')
         }
         l.x.push(plotTime(r.t), plotTime(new Date(to).toISOString()))
-        l.y.push(r.price * 100, r.price * 100)
+        l.y.push(priceValue(r.price), priceValue(r.price))
         const range = priceRangeText(r)
         l.range.push(range, range)
         l.end = to
@@ -48,7 +49,7 @@ export const price: SeriesDescriptor = {
       line: { color: withAlpha(color, TINT[PRICE_LOOK[k]]), width: 1.6, ...(k === 'estimated' ? { dash: 'dot' } : {}) },
       // An estimate with a range names both its edges.
       ...(k === 'estimated' && lines[k].range.some(Boolean) ? { customdata: lines[k].range } : {}),
-      hovertemplate: `%{x|${when(d)}}  %{y:.1f} ct/kWh${k === 'estimated' && lines[k].range.some(Boolean) ? '%{customdata}' : ''}`
+      hovertemplate: `%{x|${when(d)}}  ${priceHover()}${k === 'estimated' && lines[k].range.some(Boolean) ? '%{customdata}' : ''}`
         + `<extra>${PRICE_NAME[k]}${tariff}</extra>`,
     }))
   },
@@ -59,7 +60,7 @@ const ranged = (r: Row) => r.price_low != null && r.price_high != null
 
 /** A price's range for its tooltip: "<br>range 54.5–65.4 ct/kWh" (empty without one). */
 export const priceRangeText = (r: Row) =>
-  ranged(r) ? `<br>range ${(r.price_low! * 100).toFixed(1)}–${(r.price_high! * 100).toFixed(1)} ct/kWh` : ''
+  ranged(r) ? `<br>range ${priceValue(r.price_low!).toFixed(priceScale().short)}–${fmtPricePerKwh(r.price_high!)}` : ''
 
 /** The range 8 of 10 real prices landed in, where the learned price
  *  forecast estimated the price: shaded under the price line, per run of
@@ -81,8 +82,8 @@ export const priceRange: SeriesDescriptor = {
         if (end == null || end !== from) runs.push({ x: [], low: [], high: [] })
         const run = runs.at(-1)!
         run.x.push(plotTime(r.t), plotTime(new Date(to).toISOString()))
-        run.low.push(r.price_low! * 100, r.price_low! * 100)
-        run.high.push(r.price_high! * 100, r.price_high! * 100)
+        run.low.push(priceValue(r.price_low!), priceValue(r.price_low!))
+        run.high.push(priceValue(r.price_high!), priceValue(r.price_high!))
         end = to
       }
     }

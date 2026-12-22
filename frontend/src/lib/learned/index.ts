@@ -3,6 +3,7 @@
 
 import type { LearnedCategory, LearnedEntry, LearnedOnPower, LearnedPrice } from './types'
 import { curveSubline } from '../powerCurve'
+import { fmtPricePerKwh } from '../money'
 
 type Entry = LearnedEntry | null | undefined
 
@@ -163,9 +164,9 @@ export function learnedHeadline(item: LearnedEntry): string {
   if (item.kind === 'price') {
     // Measured on published days once there is a week of them, else on the days it learned from.
     const measured = (item.accuracy ?? []).find(a => a.lead === 1)
-    if (measured && measured.days >= 7) return `±${(measured.mae / 10).toFixed(1)} ct/kWh one day ahead, measured`
+    if (measured && measured.days >= 7) return `±${fmtPricePerKwh(measured.mae / 1000)} one day ahead, measured`
     const trained = (item.model?.leads ?? []).find(l => l.lead === 1)
-    return trained ? `±${(trained.mae / 10).toFixed(1)} ct/kWh one day ahead` : 'no model yet'
+    return trained ? `±${fmtPricePerKwh(trained.mae / 1000)} one day ahead` : 'no model yet'
   }
   if (item.kind === 'thermal') {
     // What a prediction is off by, not the error of one 15-minute rate

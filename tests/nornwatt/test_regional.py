@@ -100,7 +100,7 @@ def test_tariff_schedules_and_cars_follow_the_site_zone() -> None:
     from nornwatt.assets.loader import asset_zoneinfo
     from nornwatt.plugins.time_of_use.schedule import parse_schedule
 
-    periods = {"periods": [{"name": "std", "price_eur_per_kwh": 0.3, "default": True}]}
+    periods = {"periods": [{"name": "std", "price_per_kwh": 0.3, "default": True}]}
     assert str(parse_schedule(periods)[0].tz) == "Europe/Berlin"
     assert str(asset_zoneinfo()) == "Europe/Berlin"
     regional.use(regional.resolve({}, {"time_zone": "Europe/London"}))
@@ -176,7 +176,7 @@ def _config(cars: list[str | None], tariff: str | None = None, site: str | None 
             lines.append(f"      timezone: {zone}")
     if tariff:
         lines += ["tariffs:", "  daynight:", "    type: time_of_use", f"    timezone: {tariff}",
-                  "    periods: [{name: std, price_eur_per_kwh: 0.3, default: true}]"]
+                  "    periods: [{name: std, price_per_kwh: 0.3, default: true}]"]
     return "\n".join(lines) + "\n"
 
 
@@ -313,6 +313,29 @@ async def test_a_configured_value_overrides_home_assistant(tmp_path, monkeypatch
             body = (await client.get("/api/regional")).json()
             assert body["settings"]["currency"]["inherited"] == {"value": "GBP",
                                                                  "source": "homeassistant"}
+        finally:
+            await client.aclose()
+            await app.stop()
+
+
+async def test_a_new_currency_from_home_assistant_rebuilds_the_runtime(tmp_path, monkeypatch) -> None:
+    async with FakeHAWebSocketServer({}) as server:
+        server.core_config = LONDON
+        app, client = await _start(tmp_path, monkeypatch, server.url)
+        try:
+            await until(lambda: regional.current().currency == "GBP")
+            # The new time zone's reload.
+            await until(lambda: not app._reloading)
+            reloads: list[str] = []
+
+            async def reload_config() -> None:
+                reloads.append(regional.current().currency)
+
+            monkeypatch.setattr(app, "reload_config", reload_config)
+            await app._apply_ha_regional(dict(app._regional_ha or {}))
+            assert reloads == []
+            await app._apply_ha_regional({**(app._regional_ha or {}), "currency": "SEK"})
+            assert reloads == ["SEK"]
         finally:
             await client.aclose()
             await app.stop()

@@ -2,7 +2,8 @@ import type { LearnedConsumption, LevelModel } from './learned/types'
 import { describe, expect, it } from 'vitest'
 import { isPart } from '../composables/useLiveDevices'
 import { deviceLink, deviceNav, savingsLink } from './deviceLinks'
-import { fmtDateTime, fmtEur, fmtTime, fmtWhen, gainClass } from './format'
+import { fmtDateTime, fmtTime, fmtWhen } from './format'
+import { fmtMoney, gainClass } from './money'
 import { learnedNothing, learnedStatus } from './learned'
 import { controlLevel, purposeOf } from './purposes'
 
@@ -21,11 +22,11 @@ describe('times and money', () => {
   })
 
   it('gives an amount that rounds to zero neither a sign nor a colour', () => {
-    expect(fmtEur(-0.001, true)).toBe('0.00 €')
+    expect(fmtMoney(-0.001, true)).toBe('0.00 €')
     expect(gainClass(-0.001)).toBe('')
-    expect(fmtEur(0.4, true)).toBe('+0.40 €')
+    expect(fmtMoney(0.4, true)).toBe('+0.40 €')
     expect(gainClass(0.4)).toBe('ok')
-    expect(fmtEur(-0.54)).toBe('−0.54 €')
+    expect(fmtMoney(-0.54)).toBe('−0.54 €')
     expect(gainClass(-0.54)).toBe('bad')
   })
 })

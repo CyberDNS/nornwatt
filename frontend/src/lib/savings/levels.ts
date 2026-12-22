@@ -1,7 +1,7 @@
 // "What each level brought": the steps between the built-in comparison
 // levels as the server gives them (/api/savings/levels).  Every figure comes
 // from there; this only splits them for drawing and words them.
-import { signed } from './index'
+import { fmtMoney } from '../money'
 import { fmtDateTime } from '../format'
 
 /** One step between neighbouring built-in levels. */
@@ -49,10 +49,10 @@ export function splitSigns(values: number[]): { up: number[], down: number[] } {
   return { up: values.map(v => Math.max(0, v)), down: values.map(v => Math.min(0, v)) }
 }
 
-/** The crosshair of point *k*: each step's cumulative euros, then the total. */
+/** The crosshair of point *k*: each step's cumulative money, then the total. */
 export function hoverText(steps: LevelStep[], total: number[], k: number): string {
-  const lines = steps.map(s => `${s.label} ${signed(s.saved[k] ?? 0, 2)} €`)
-  lines.push(`<b>Total ${signed(total[k] ?? 0, 2)} €</b>`)
+  const lines = steps.map(s => `${s.label} ${fmtMoney(s.saved[k] ?? 0, true)}`)
+  lines.push(`<b>Total ${fmtMoney(total[k] ?? 0, true)}</b>`)
   return lines.reverse().join('<br>')
 }
 

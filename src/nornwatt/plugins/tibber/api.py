@@ -67,8 +67,8 @@ _HOMES_QUERY = """
       features { realTimeConsumptionEnabled }
       currentSubscription {
         priceInfo(resolution: %s) {
-          today { total startsAt }
-          tomorrow { total startsAt }
+          today { total startsAt currency }
+          tomorrow { total startsAt currency }
         }
       }
     }
@@ -112,6 +112,9 @@ class HomePrices:
     points: list[TariffPoint]
     has_tomorrow: bool
     tz: ZoneInfo
+    currency: str | None = None
+    """ISO 4217 code of the prices (``currency`` of the entries); None when
+    Tibber did not say."""
 
 
 @dataclass
@@ -135,6 +138,15 @@ def _parse_points(entries: list[dict[str, Any]] | None) -> list[TariffPoint]:
         ts = ts.astimezone(timezone.utc) if ts.tzinfo else ts.replace(tzinfo=timezone.utc)
         points.append(TariffPoint(timestamp=ts, price_eur_per_kwh=float(total)))
     return points
+
+
+def _currency(entries: list[dict[str, Any]]) -> str | None:
+    """The currency of the price entries (the first one named)."""
+    for entry in entries:
+        currency = entry.get("currency")
+        if isinstance(currency, str) and currency.strip():
+            return currency.strip().upper()
+    return None
 
 
 def _parse_live(data: dict[str, Any]) -> LiveMeasurement | None:
@@ -272,7 +284,9 @@ class TibberApi:
             info = (home.get("currentSubscription") or {}).get("priceInfo") or {}
             tomorrow = _parse_points(info.get("tomorrow"))
             points = sorted(_parse_points(info.get("today")) + tomorrow, key=lambda p: p.timestamp)
-            prices[hid] = HomePrices(points=points, has_tomorrow=bool(tomorrow), tz=tz)
+            currency = _currency([*(info.get("today") or []), *(info.get("tomorrow") or [])])
+            prices[hid] = HomePrices(points=points, has_tomorrow=bool(tomorrow), tz=tz,
+                                     currency=currency)
 
         self._prices = prices
         self._home_ids = home_ids

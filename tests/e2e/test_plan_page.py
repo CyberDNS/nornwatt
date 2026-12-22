@@ -51,7 +51,7 @@ def _device(device_id: str, label: str, category: str, purpose: str, **extra) ->
 STATUS = {
     "configuration": {"state": "running", "problems": [], "devices": 5, "homeassistant": None},
     "timestamp": NOW.isoformat(), "planning": False,
-    "grid_power_w": 420.0, "current_price_eur_per_kwh": 0.3, "pv_opportunity_price_eur_per_kwh": 0.08,
+    "grid_power_w": 420.0, "current_price_per_kwh": 0.3, "pv_opportunity_price_per_kwh": 0.08,
     "control": {"bat": "active", "car": "active", "hp": "active"}, "setpoints": [], "ledger": [],
     "devices": [
         _device("grid", "Grid meter", "meter", "metering", control=None, control_targets=[]),

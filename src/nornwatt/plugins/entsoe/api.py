@@ -18,6 +18,10 @@ Request
 ``Period`` elements with a ``timeInterval``, a ``resolution`` (``PT15M``,
 ``PT30M``, ``PT60M``) and ``Point``\\ s (``position``, ``price.amount`` in
 EUR/MWh).  Positions left out repeat the previous price (curve type A03).
+A series names its currency and unit (``currency_Unit.name``,
+``price_Measure_Unit.name``); one in anything but EUR per MWh makes the whole
+answer an error: prices are never converted (a series without them is read
+as EUR/MWh).
 Where a zone publishes the same day in several resolutions, the finest one
 wins.  No data for the period comes back as an ``Acknowledgement_MarketDocument``.
 
@@ -65,6 +69,11 @@ from ...core.plugin_registry import SharedPool
 _log = logging.getLogger(__name__)
 
 API_URL = "https://web-api.tp.entsoe.eu/api"
+
+#: The currency ENTSO-E publishes the day-ahead prices of every zone in.
+CURRENCY = "EUR"
+#: The energy unit its prices are per.
+_PRICE_UNIT = "MWH"
 
 #: The day-ahead market day (SDAC) is a CET day for every zone.
 MARKET_TZ = ZoneInfo("Europe/Brussels")
@@ -220,6 +229,7 @@ def parse_a44_sequences(xml: str | bytes) -> dict[int, list[TariffPoint]]:
 
     found: dict[int, list[_Segment]] = {}
     for ts in _children(root, "TimeSeries"):
+        _check_units(ts)
         seq = _sequence(ts)
         for period in _children(ts, "Period"):
             interval = _child(period, "timeInterval")
@@ -236,6 +246,17 @@ def parse_a44_sequences(xml: str | bytes) -> dict[int, list[TariffPoint]]:
                 found.setdefault(seq, []).append(_Segment(
                     _parse_time(start_s), _parse_time(end_s), _parse_resolution(res_s), prices))
     return {seq: _points(segments) for seq, segments in found.items()}
+
+
+def _check_units(ts: ET.Element) -> None:
+    """Raise when the series is not in EUR per MWh (a missing name counts as
+    that)."""
+    currency = (_text(ts, "currency_Unit.name") or CURRENCY).upper()
+    unit = (_text(ts, "price_Measure_Unit.name") or _PRICE_UNIT).upper()
+    if currency != CURRENCY or unit != _PRICE_UNIT:
+        raise EntsoeApiError(
+            f"ENTSO-E sent prices in {currency} per {unit}, expected {CURRENCY} per "
+            f"{_PRICE_UNIT}; they are not used")
 
 
 def _points(segments: list[_Segment]) -> list[TariffPoint]:

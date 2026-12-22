@@ -45,8 +45,8 @@ from nornwatt.plugins.milp_highs import MilpHigsOptimizer
 
 def test_parse_both_kinds() -> None:
     charges, errors = parse_power_charges([
-        {"type": "power_threshold", "threshold_kw": 7, "excess_eur_per_kwh": 0.11},
-        {"type": "monthly_peak", "eur_per_kw_month": 4.2, "minimum_kw": 2.5},
+        {"type": "power_threshold", "threshold_kw": 7, "excess_per_kwh": 0.11},
+        {"type": "monthly_peak", "price_per_kw_month": 4.2, "minimum_kw": 2.5},
     ])
     assert errors == []
     assert charges.thresholds == (PowerThreshold(7.0, 0.11),)
@@ -56,9 +56,9 @@ def test_parse_both_kinds() -> None:
 @pytest.mark.parametrize(("raw", "fragment"), [
     ("x", "must be a list"),
     ([{"type": "other"}], "type must be"),
-    ([{"type": "power_threshold", "threshold_kw": 7}], "excess_eur_per_kwh is required"),
-    ([{"type": "power_threshold", "threshold_kw": 0, "excess_eur_per_kwh": 0.1}], "> 0"),
-    ([{"type": "monthly_peak", "eur_per_kw_month": "a lot"}], "numbers"),
+    ([{"type": "power_threshold", "threshold_kw": 7}], "excess_per_kwh is required"),
+    ([{"type": "power_threshold", "threshold_kw": 0, "excess_per_kwh": 0.1}], "> 0"),
+    ([{"type": "monthly_peak", "price_per_kw_month": "a lot"}], "numbers"),
 ])
 def test_parse_errors(raw, fragment: str) -> None:
     _, errors = parse_power_charges(raw)
@@ -66,7 +66,7 @@ def test_parse_errors(raw, fragment: str) -> None:
 
 
 def test_only_the_default_tariff_may_have_power_charges() -> None:
-    pc = [{"type": "monthly_peak", "eur_per_kw_month": 4.2}]
+    pc = [{"type": "monthly_peak", "price_per_kw_month": 4.2}]
     tariffs = {"grid": {"type": "flat_rate", "power_charges": pc},
                "heat": {"type": "flat_rate", "power_charges": pc}}
     errors = validate_tariffs(tariffs, "grid")
@@ -299,10 +299,10 @@ def test_control_loop_curtails_to_the_power_charge_limit() -> None:
 
 def test_config_validation() -> None:
     ok = {"tariffs": {"grid": {
-        "type": "flat_rate", "price_eur_per_kwh": 0.3,
+        "type": "flat_rate", "price_per_kwh": 0.3,
         "power_charges": [
-            {"type": "power_threshold", "threshold_kw": 7.0, "excess_eur_per_kwh": 0.11},
-            {"type": "monthly_peak", "eur_per_kw_month": 4.2, "minimum_kw": 2.5},
+            {"type": "power_threshold", "threshold_kw": 7.0, "excess_per_kwh": 0.11},
+            {"type": "monthly_peak", "price_per_kw_month": 4.2, "minimum_kw": 2.5},
         ],
     }}}
     assert validate_sections(ok) == []
@@ -310,10 +310,10 @@ def test_config_validation() -> None:
         "type": "flat_rate",
         "power_charges": [{"type": "power_threshold", "threshold_kw": 7.0}],
     }}}
-    assert any("excess_eur_per_kwh" in e for e in validate_sections(bad))
+    assert any("excess_per_kwh" in e for e in validate_sections(bad))
     feed_in = {"tariffs": {"feed_in": {
         "type": "flat_rate", "direction": "export",
-        "power_charges": [{"type": "monthly_peak", "eur_per_kw_month": 4.2}],
+        "power_charges": [{"type": "monthly_peak", "price_per_kw_month": 4.2}],
     }}}
     assert "tariffs: feed_in: power_charges is only for purchase tariffs" \
         in validate_sections(feed_in)

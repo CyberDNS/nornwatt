@@ -5,7 +5,8 @@ import { ArrowDownToLine, ArrowUpFromLine, Bell, BatteryCharging, BatteryMedium,
 import { computed, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import { usePowerFlow } from '@/composables/usePowerFlow'
-import { fmt, fmtAgo, fmtPower, fmtPrice } from '@/lib/format'
+import { fmt, fmtAgo, fmtPower } from '@/lib/format'
+import { fmtPrice } from '@/lib/money'
 import { injectStatus, injectStatusError } from '@/composables/useStatus'
 import { usePolling } from '@/composables/usePolling'
 
@@ -58,8 +59,8 @@ const items = computed<Item[]>(() => tiles.value.map((t): Item => {
 // Active alerts of the health checks: how many, and how serious.
 const alerts = computed(() => status.value?.alerts)
 
-const importPrice = computed(() => status.value?.current_price_eur_per_kwh)
-const exportPrice = computed(() => status.value?.pv_opportunity_price_eur_per_kwh)
+const importPrice = computed(() => status.value?.current_price_per_kwh)
+const exportPrice = computed(() => status.value?.pv_opportunity_price_per_kwh)
 
 // Freshness of the live data.
 const now = ref(Date.now())

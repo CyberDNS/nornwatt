@@ -9,7 +9,7 @@ average import over a 15-minute interval at the grid connection point:
 
 ``monthly_peak`` (Flanders "capaciteitstarief", similar demand charges)
     The highest 15-minute average import of the calendar month (local time)
-    costs ``eur_per_kw_month`` per kW, billed at least on ``minimum_kw``.
+    costs ``price_per_kw_month`` per kW, billed at least on ``minimum_kw``.
     Once the month has a peak, drawing up to it costs nothing more.
 
 They are configured on the default tariff (the one at the grid connection)
@@ -22,9 +22,9 @@ and apply to the import at the grid connection point, all tariffs together::
         power_charges:
           - type: power_threshold
             threshold_kw: 7.0
-            excess_eur_per_kwh: 0.11
+            excess_per_kwh: 0.11
           - type: monthly_peak
-            eur_per_kw_month: 4.2
+            price_per_kw_month: 4.2
             minimum_kw: 2.5
 
 Where they are used
@@ -86,16 +86,16 @@ POWER_CHARGES_SPEC = ParamSpec(
                                   when={"type": POWER_THRESHOLD},
                                   description="The power you subscribed to. What a 15-minute "
                                               "interval draws above it costs extra"),
-        "excess_eur_per_kwh": ParamSpec(float, required=True, minimum=0,
-                                        label="Extra price (€/kWh)",
-                                        when={"type": POWER_THRESHOLD},
-                                        description="Added to the price of every kWh drawn "
-                                                    "above the threshold"),
-        "eur_per_kw_month": ParamSpec(float, required=True, minimum=0,
-                                      label="Price (€/kW per month)",
-                                      when={"type": MONTHLY_PEAK},
-                                      description="Charged for every kW of the month's "
-                                                  "highest 15-minute average import"),
+        "excess_per_kwh": ParamSpec(float, required=True, minimum=0,
+                                    label="Extra price ({currency}/kWh)",
+                                    when={"type": POWER_THRESHOLD},
+                                    description="Added to the price of every kWh drawn "
+                                                "above the threshold"),
+        "price_per_kw_month": ParamSpec(float, required=True, minimum=0,
+                                        label="Price ({currency}/kW per month)",
+                                        when={"type": MONTHLY_PEAK},
+                                        description="Charged for every kW of the month's "
+                                                    "highest 15-minute average import"),
         "minimum_kw": ParamSpec(float, minimum=0, default=0.0, label="Minimum (kW)",
                                 when={"type": MONTHLY_PEAK},
                                 description="The peak that is billed is never lower than "
@@ -184,20 +184,20 @@ def parse_power_charges(raw: Any) -> tuple[PowerCharges, list[str]]:
             if kind == POWER_THRESHOLD:
                 th = PowerThreshold(
                     threshold_kw=float(item["threshold_kw"]),
-                    excess_eur_per_kwh=float(item["excess_eur_per_kwh"]),
+                    excess_eur_per_kwh=float(item["excess_per_kwh"]),
                 )
                 if th.threshold_kw <= 0 or th.excess_eur_per_kwh < 0:
                     errors.append(f"{where}: threshold_kw must be > 0, "
-                                  "excess_eur_per_kwh ≥ 0")
+                                  "excess_per_kwh ≥ 0")
                     continue
                 thresholds.append(th)
             elif kind == MONTHLY_PEAK:
                 pk = MonthlyPeak(
-                    eur_per_kw_month=float(item["eur_per_kw_month"]),
+                    eur_per_kw_month=float(item["price_per_kw_month"]),
                     minimum_kw=float(item.get("minimum_kw") or 0.0),
                 )
                 if pk.eur_per_kw_month < 0 or pk.minimum_kw < 0:
-                    errors.append(f"{where}: eur_per_kw_month and minimum_kw must be ≥ 0")
+                    errors.append(f"{where}: price_per_kw_month and minimum_kw must be ≥ 0")
                     continue
                 peaks.append(pk)
             else:

@@ -57,12 +57,13 @@ class _WarmHiGHS(pulp.HiGHS):
         model.run()
 
 
-def _refine_starts(prob: pulp.LpProblem, variables: dict) -> bool:
+def _refine_starts(prob: pulp.LpProblem, variables: dict, money_scale: float = 1.0) -> bool:
     """Solve *prob* again with every integer fixed as solved except the
     on/off steps of the threshold devices that have start variables, to a
     tight gap, starting from the plan as solved.  Keeps the new values when
     they cost less; otherwise (or on any failure) the plan stays as it was.
-    Returns whether it changed the plan."""
+    Returns whether it changed the plan.  *money_scale*: factor on the
+    euro-calibrated gap (``core/money_scale``)."""
     if "HiGHS" not in pulp.listSolvers(onlyAvailable=True):
         return False
     devices = {d for d, _t in variables["start"]}
@@ -73,17 +74,18 @@ def _refine_starts(prob: pulp.LpProblem, variables: dict) -> bool:
     fixed = [(v, v.lowBound, v.upBound) for v in all_vars
              if v.cat == pulp.LpInteger and v.name not in free]
     start = {name: float(round(values[name] or 0.0)) for name in free}
+    gap_abs = money_scale * _STARTS_GAP_ABS_EUR
     keep = False
     try:
         for v, _lo, _hi in fixed:
             v.lowBound = v.upBound = float(round(v.varValue or 0.0))
-        solver = _WarmHiGHS(msg=False, gapAbs=_STARTS_GAP_ABS_EUR, gapRel=1e-9,
+        solver = _WarmHiGHS(msg=False, gapAbs=gap_abs, gapRel=1e-9,
                             timeLimit=_STARTS_TIME_LIMIT_S, start=start)
         status = prob.solve(solver)
         after = pulp.value(prob.objective)
         keep = (
             pulp.LpStatus[status] == "Optimal" and before is not None and after is not None
-            and after < before - _STARTS_GAP_ABS_EUR
+            and after < before - gap_abs
         )
         return keep
     except Exception:  # noqa: BLE001 — a refinement, never fail a plan

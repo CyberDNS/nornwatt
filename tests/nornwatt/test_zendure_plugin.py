@@ -277,13 +277,13 @@ def test_build_cloud_accepts_hub_id_and_device_serial() -> None:
 def test_build_takes_the_wear_settings() -> None:
     ctx = BuildContext(backends=BackendsConfig())
     base = {"cloud_key": _key(), "hub_id": PK, "device_serial": DK, "capacity_kwh": 7.6,
-            "max_charge_kw": 1.2, "max_discharge_kw": 0.8, "purchase_price_eur": 2700,
+            "max_charge_kw": 1.2, "max_discharge_kw": 0.8, "purchase_price": 2700,
             "cycle_life": 6000}
     sc = zendure_plugin._build("z", base, ctx).storage_constraints
     assert (sc.capacity_left_pct, sc.trade_margin_eur_per_kwh) == (70.0, None)
     assert sc.planning_margin_per_kwh == pytest.approx(0.05)
     sc = zendure_plugin._build("z2", {**base, "capacity_left_pct": 80,
-                                      "trade_margin_eur_per_kwh": 0.02}, ctx).storage_constraints
+                                      "trade_margin_per_kwh": 0.02}, ctx).storage_constraints
     assert (sc.capacity_left_pct, sc.trade_margin_eur_per_kwh) == (80.0, 0.02)
 
 

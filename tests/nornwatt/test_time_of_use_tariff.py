@@ -24,11 +24,11 @@ BERLIN = ZoneInfo("Europe/Berlin")
 DAY_NIGHT = {
     "type": "time_of_use",
     "periods": [
-        {"name": "night", "price_eur_per_kwh": 0.24, "windows": [
+        {"name": "night", "price_per_kwh": 0.24, "windows": [
             {"days": ["mon-fri"], "from": "22:00", "to": "06:00"},
             {"days": ["sat", "sun"], "all_day": True},
         ]},
-        {"name": "day", "price_eur_per_kwh": 0.32, "default": True},
+        {"name": "day", "price_per_kwh": 0.32, "default": True},
     ],
     "seasons": [{"from": "11-01", "to": "02-28", "periods": {"day": 0.34}}],
 }
@@ -107,8 +107,8 @@ class TestDst:
 
     def test_window_over_the_changed_hour(self) -> None:
         cfg = {"periods": [
-            {"name": "x", "price_eur_per_kwh": 0.1, "windows": [{"from": "01:00", "to": "04:00"}]},
-            {"name": "rest", "price_eur_per_kwh": 0.3, "default": True},
+            {"name": "x", "price_per_kwh": 0.1, "windows": [{"from": "01:00", "to": "04:00"}]},
+            {"name": "rest", "price_per_kwh": 0.3, "default": True},
         ]}
         s = _schedule(cfg)
         hours = {day: sum(s.period_at(t) == "x" for t in _quarters(day)) / 4
@@ -128,10 +128,10 @@ def _errors(cfg: dict) -> list[str]:
 
 def test_overlapping_windows_are_rejected() -> None:
     cfg = {"periods": [
-        {"name": "night", "price_eur_per_kwh": 0.24, "windows": [{"from": "22:00", "to": "06:00"}]},
-        {"name": "peak", "price_eur_per_kwh": 0.40,
+        {"name": "night", "price_per_kwh": 0.24, "windows": [{"from": "22:00", "to": "06:00"}]},
+        {"name": "peak", "price_per_kwh": 0.40,
          "windows": [{"days": ["mon"], "from": "05:00", "to": "08:00"}]},
-        {"name": "day", "price_eur_per_kwh": 0.32, "default": True},
+        {"name": "day", "price_per_kwh": 0.32, "default": True},
     ]}
     [msg] = _errors(cfg)
     assert "'night' and 'peak' overlap" in msg and "mon 05:00" in msg
@@ -139,9 +139,9 @@ def test_overlapping_windows_are_rejected() -> None:
 
 def test_uncovered_times_are_rejected_without_a_default() -> None:
     cfg = {"periods": [
-        {"name": "night", "price_eur_per_kwh": 0.24,
+        {"name": "night", "price_per_kwh": 0.24,
          "windows": [{"days": ["mon-fri"], "from": "22:00", "to": "06:00"}]},
-        {"name": "day", "price_eur_per_kwh": 0.32,
+        {"name": "day", "price_per_kwh": 0.32,
          "windows": [{"days": ["mon-fri"], "from": "06:00", "to": "22:00"}]},
     ]}
     [msg] = _errors(cfg)
@@ -150,8 +150,8 @@ def test_uncovered_times_are_rejected_without_a_default() -> None:
 
 def test_full_coverage_without_a_default_is_fine() -> None:
     cfg = {"periods": [
-        {"name": "night", "price_eur_per_kwh": 0.24, "windows": [{"from": "22:00", "to": "06:00"}]},
-        {"name": "day", "price_eur_per_kwh": 0.32, "windows": [{"from": "06:00", "to": "24:00"}]},
+        {"name": "night", "price_per_kwh": 0.24, "windows": [{"from": "22:00", "to": "06:00"}]},
+        {"name": "day", "price_per_kwh": 0.32, "windows": [{"from": "06:00", "to": "24:00"}]},
     ]}
     # 22:00-24:00 is in both windows.
     assert "'night' and 'day' overlap" in _errors(cfg)[0]
@@ -169,8 +169,8 @@ def test_full_coverage_without_a_default_is_fine() -> None:
 def test_bad_windows(change: dict, expected: str) -> None:
     win = {"days": ["mon"], "from": "22:00", "to": "06:00", **change}
     cfg = {"periods": [
-        {"name": "night", "price_eur_per_kwh": 0.24, "windows": [win]},
-        {"name": "day", "price_eur_per_kwh": 0.32, "default": True},
+        {"name": "night", "price_per_kwh": 0.24, "windows": [win]},
+        {"name": "day", "price_per_kwh": 0.32, "default": True},
     ]}
     errors = _errors(cfg)
     assert any(expected in e for e in errors), errors
@@ -190,7 +190,7 @@ def test_bad_seasons() -> None:
 
 def test_config_loader_reports_schedule_and_base_problems() -> None:
     raw = {"tariffs": {
-        "bad": {**DAY_NIGHT, "periods": [{"name": "day", "price_eur_per_kwh": 0.3,
+        "bad": {**DAY_NIGHT, "periods": [{"name": "day", "price_per_kwh": 0.3,
                                           "windows": [{"from": "06:00", "to": "22:00"}]}]},
         "fees": {"type": "time_of_use", "base": "missing", "periods": DAY_NIGHT["periods"]},
         "a": {"type": "time_of_use", "base": "b", "periods": DAY_NIGHT["periods"]},
@@ -204,9 +204,9 @@ def test_config_loader_reports_schedule_and_base_problems() -> None:
 
 def test_base_must_have_the_same_direction() -> None:
     raw = {"tariffs": {
-        "spot": {"type": "flat_rate", "price_eur_per_kwh": 0.3},
+        "spot": {"type": "flat_rate", "price_per_kwh": 0.3},
         "bonus": {"type": "time_of_use", "direction": "export", "base": "spot",
-                  "periods": [{"name": "b", "price_eur_per_kwh": 0.01, "default": True}]},
+                  "periods": [{"name": "b", "price_per_kwh": 0.01, "default": True}]},
     }}
     errors = validate_sections(raw)
     assert any(e.startswith("tariffs: bonus: base tariff 'spot' is a purchase tariff") for e in errors)
@@ -243,8 +243,8 @@ def test_loader_rejects_overlaps(tmp_path) -> None:
           household:
             type: time_of_use
             periods:
-              - { name: a, price_eur_per_kwh: 0.2, windows: [{ from: "00:00", to: "12:00" }] }
-              - { name: b, price_eur_per_kwh: 0.3, windows: [{ from: "11:00", to: "24:00" }] }
+              - { name: a, price_per_kwh: 0.2, windows: [{ from: "00:00", to: "12:00" }] }
+              - { name: b, price_per_kwh: 0.3, windows: [{ from: "11:00", to: "24:00" }] }
     """))
     with pytest.raises(DeviceConfigError) as exc:
         YamlConfigLoader(config).load()
@@ -277,9 +277,9 @@ class _SpotTariff:
 
 
 GRID_FEES = {"periods": [  # §14a Modul 3 style: low / standard / high
-    {"name": "low", "price_eur_per_kwh": -0.05, "windows": [{"from": "00:00", "to": "05:30"}]},
-    {"name": "high", "price_eur_per_kwh": 0.04, "windows": [{"from": "17:00", "to": "20:00"}]},
-    {"name": "standard", "price_eur_per_kwh": 0.0, "default": True},
+    {"name": "low", "price_per_kwh": -0.05, "windows": [{"from": "00:00", "to": "05:30"}]},
+    {"name": "high", "price_per_kwh": 0.04, "windows": [{"from": "17:00", "to": "20:00"}]},
+    {"name": "standard", "price_per_kwh": 0.0, "default": True},
 ]}
 
 
@@ -310,7 +310,7 @@ async def test_component_passes_on_a_base_without_prices() -> None:
 
 async def test_feed_in_component_adds_to_a_feed_in_base() -> None:
     base = FlatRateTariff("feed_in", 0.08, direction="export")
-    bonus = {"periods": [{"name": "bonus", "price_eur_per_kwh": 0.01, "default": True}]}
+    bonus = {"periods": [{"name": "bonus", "price_per_kwh": 0.01, "default": True}]}
     tariff = TimeOfUseTariff("feed_in_bonus", _schedule(bonus), base=base, direction="export")
     assert await tariff.price_at(_local("2026-06-01T12:00")) == pytest.approx(0.09)
     export = await tariff.price_schedule(timedelta(hours=2))
@@ -320,7 +320,7 @@ async def test_feed_in_component_adds_to_a_feed_in_base() -> None:
 async def test_feed_in_component_on_a_base_paying_nothing_still_adds() -> None:
     """A feed-in base at 0 is a price, not missing prices (unlike a purchase base)."""
     base = FlatRateTariff("feed_in", 0.0, direction="export")
-    bonus = {"periods": [{"name": "bonus", "price_eur_per_kwh": 0.05, "default": True}]}
+    bonus = {"periods": [{"name": "bonus", "price_per_kwh": 0.05, "default": True}]}
     tariff = TimeOfUseTariff("feed_in_bonus", _schedule(bonus), base=base, direction="export")
     export = await tariff.price_schedule(timedelta(hours=2))
     assert {round(p.price_eur_per_kwh, 6) for p in export} == {0.05}
@@ -344,11 +344,11 @@ async def test_build_composes_in_dependency_order(tmp_path) -> None:
             type: time_of_use
             base: energy
             periods:
-              - { name: low, price_eur_per_kwh: -0.05, windows: [{ from: "00:00", to: "06:00" }] }
-              - { name: standard, price_eur_per_kwh: 0.0, default: true }
+              - { name: low, price_per_kwh: -0.05, windows: [{ from: "00:00", to: "06:00" }] }
+              - { name: standard, price_per_kwh: 0.0, default: true }
           energy:
             type: flat_rate
-            price_eur_per_kwh: 0.30
+            price_per_kwh: 0.30
     """))
     cfg = YamlConfigLoader(config).load()
     _, tariffs, _ = build(cfg)
@@ -367,8 +367,8 @@ def test_unquoted_times_are_clock_times(tmp_path) -> None:
           fees:
             type: time_of_use
             periods:
-              - { name: high, price_eur_per_kwh: 0.04, windows: [{ from: 17:00, to: 21:00 }] }
-              - { name: standard, price_eur_per_kwh: 0.0, default: true }
+              - { name: high, price_per_kwh: 0.04, windows: [{ from: 17:00, to: 21:00 }] }
+              - { name: standard, price_per_kwh: 0.0, default: true }
     """))
     cfg = YamlConfigLoader(config).load()
     window = cfg.tariffs["fees"]["periods"][0]["windows"][0]

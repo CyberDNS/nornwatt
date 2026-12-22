@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from ..core import regional
 from .topics import _DISC, _FIRST_ENTITY, _SITE_DEVICE, _STATUS_TOPIC
 
 _KPI_BASE = "nornwatt/kpi"
@@ -56,6 +57,8 @@ def _savings_discovery_configs(entity_id: str = _FIRST_ENTITY, profile: str = ""
     device = _SITE_DEVICE
     first = entity_id == _FIRST_ENTITY
 
+    currency = regional.current().currency
+
     def named(name: str, uid: str) -> dict[str, str]:
         if first:
             return {"name": name}
@@ -72,7 +75,7 @@ def _savings_discovery_configs(entity_id: str = _FIRST_ENTITY, profile: str = ""
                 "state_topic": _savings_topic(entity_id),
                 "value_template": f"{{{{ value_json.{key} }}}}",
                 "availability_topic": _STATUS_TOPIC,
-                "unit_of_measurement": "EUR",
+                "unit_of_measurement": currency,
                 "device_class": "monetary",
                 "state_class": "total",
                 "suggested_display_precision": 2,
@@ -90,7 +93,7 @@ def _savings_discovery_configs(entity_id: str = _FIRST_ENTITY, profile: str = ""
                 # A plan without economics: "None", which Home Assistant reads as unknown.
                 "value_template": f"{{{{ value_json.{key} }}}}",
                 "availability_topic": _STATUS_TOPIC,
-                "unit_of_measurement": "EUR",
+                "unit_of_measurement": currency,
                 "device_class": "monetary",
                 "suggested_display_precision": 2,
             },

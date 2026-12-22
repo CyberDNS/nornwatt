@@ -443,6 +443,8 @@ class SavingsMixin:
         what the energy in it cost to store, its wear included (see
         ``/api/ledger``)."""
         paid = self._savings.state.real
+        loop = getattr(self, "_control_loop", None)
+        scale = loop.money_scale if loop is not None else 1.0
         return [
             {
                 "device_id": sc.device_id,
@@ -454,8 +456,10 @@ class SavingsMixin:
                 "stored_energy_kwh": self._ledger.stored_energy(sc.device_id),
                 "capacity_kwh": sc.capacity_kwh,
                 "wear_eur_per_kwh": sc.degradation_cost_per_kwh,
-                # A setting of the plan, not a cost: booked nowhere.
-                "trade_margin_eur_per_kwh": sc.planning_margin_per_kwh,
+                # A setting of the plan, not a cost: booked nowhere.  The
+                # default (none set) follows the price level as in the plan.
+                "trade_margin_eur_per_kwh": sc.planning_margin_per_kwh * (
+                    1.0 if sc.trade_margin_eur_per_kwh is not None else scale),
             }
             for sc in self._storage_constraints
         ]

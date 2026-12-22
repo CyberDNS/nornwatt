@@ -8,11 +8,11 @@ from ...core.device_model import ParamSpec
 from ...core.plugin_registry import BuildContext, PluginRegistry
 
 SETTINGS = {
-    "price_eur_per_kwh": ParamSpec(float, minimum=0, default=0.0, label="Price (€/kWh)",
-                                   description="Purchase tariff: what you pay for every "
-                                               "kWh drawn from the grid, all included. "
-                                               "Feed-in tariff: what you receive for "
-                                               "every kWh fed in"),
+    "price_per_kwh": ParamSpec(float, minimum=0, default=0.0, label="Price ({currency}/kWh)",
+                               description="Purchase tariff: what you pay for every "
+                                           "kWh drawn from the grid, all included. "
+                                           "Feed-in tariff: what you receive for "
+                                           "every kWh fed in"),
 }
 
 
@@ -30,6 +30,6 @@ def _build_tariff(tariff_id: str, cfg: dict[str, Any], ctx: BuildContext) -> obj
     from .tariff import FlatRateTariff
     return FlatRateTariff(
         tariff_id=tariff_id,
-        price_eur_per_kwh=float(cfg.get("price_eur_per_kwh") or 0.0),
+        price_eur_per_kwh=float(cfg.get("price_per_kwh") or 0.0),
         direction=str(cfg.get("direction") or "import"),
     )

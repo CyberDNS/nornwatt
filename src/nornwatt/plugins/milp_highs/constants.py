@@ -1,9 +1,16 @@
-"""Units, penalties and tolerances of the model."""
+"""Units, penalties and tolerances of the model.
+
+The amounts (€) are calibrated in euros; a plan in another currency multiplies
+them by its money scale (``core/money_scale``), which is exactly 1.0 for the
+euro.
+"""
 
 from __future__ import annotations
 
+from ...core.money_scale import EUR_REFERENCE_PRICE
+
 # Default electricity price used when no tariff or forecast is available.
-_DEFAULT_PRICE_EUR_KWH = 0.30
+_DEFAULT_PRICE_EUR_KWH = EUR_REFERENCE_PRICE
 
 # Internal LP unit scale: all energy variables are in Wh, not kWh.
 # Prices are divided by this factor (€/kWh → €/Wh); energies are multiplied

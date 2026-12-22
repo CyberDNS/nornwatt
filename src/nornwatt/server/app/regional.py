@@ -71,7 +71,9 @@ class RegionalMixin:
 
     async def _apply_ha_regional(self, values: dict[str, str]) -> None:
         """Home Assistant reported other values: keep them and apply them; a
-        new time zone rebuilds the runtime (config reload)."""
+        new time zone or currency rebuilds the runtime (config reload: the
+        tariffs check their currency again, the Home Assistant sensors get
+        the new unit)."""
         before = regional.current()
         await self._keep_regional(values)
         after = regional.resolve(self._cfg.regional, values)
@@ -80,12 +82,12 @@ class RegionalMixin:
         if changed:
             _log.info("Home Assistant's regional settings applied: %s",
                       ", ".join(f"{k} {after.value(k)}" for k in changed))
-        if before.time_zone != after.time_zone and not self._config_problems \
-                and not self._reloading:
+        rebuild = before.time_zone != after.time_zone or before.currency != after.currency
+        if rebuild and not self._config_problems and not self._reloading:
             try:
                 await self.reload_config()
             except Exception as exc:  # noqa: BLE001 — the next start picks it up
-                _log.warning("Reload for Home Assistant's new time zone failed: %s", exc)
+                _log.warning("Reload for Home Assistant's new regional settings failed: %s", exc)
 
     async def _keep_regional(self, values: dict[str, str]) -> None:
         self._regional_ha = dict(values)

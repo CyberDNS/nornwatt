@@ -48,7 +48,7 @@ def _device(device_id: str, label: str, category: str, purpose: str, **extra) ->
 STATUS = {
     "configuration": {"state": "running", "problems": [], "devices": 7, "homeassistant": None},
     "timestamp": datetime.now().astimezone().isoformat(),
-    "grid_power_w": 420.0, "current_price_eur_per_kwh": 0.3, "pv_opportunity_price_eur_per_kwh": 0.08,
+    "grid_power_w": 420.0, "current_price_per_kwh": 0.3, "pv_opportunity_price_per_kwh": 0.08,
     "control": {"aq": "active", "cp": "active", "bat": "active"},
     "setpoints": [], "ledger": [],
     "devices": [
@@ -700,12 +700,12 @@ def test_without_a_battery_the_batteries_page_says_how_to_add_one(server, page) 
 def test_the_value_for_planning_is_set_on_the_batterys_page(server, page) -> None:  # noqa: F811
     expect = sync_api.expect
     ledger = {"device_id": "bat", "stored_energy_kwh": 5.5, "capacity_kwh": 10.0,
-              "paid_eur_per_kwh": 0.1, "cost_basis_eur_per_kwh": 0.12}
+              "paid_per_kwh": 0.1, "cost_basis_per_kwh": 0.12}
     sent: list[dict] = []
 
     def status(route) -> None:
-        basis = sent[-1]["cost_basis_eur_per_kwh"] if sent else 0.12
-        route.fulfill(json={**STATUS, "ledger": [{**ledger, "cost_basis_eur_per_kwh": basis}]})
+        basis = sent[-1]["cost_basis_per_kwh"] if sent else 0.12
+        route.fulfill(json={**STATUS, "ledger": [{**ledger, "cost_basis_per_kwh": basis}]})
 
     def set_basis(route) -> None:
         query = parse_qs(urlparse(route.request.url).query)
@@ -730,17 +730,17 @@ def test_the_value_for_planning_is_set_on_the_batterys_page(server, page) -> Non
     field.fill("8.5")
     basis.get_by_role("button", name="Save").click()
     expect(basis).to_contain_text("8.5 ct/kWh")
-    assert sent == [{"device_id": "bat", "cost_basis_eur_per_kwh": 0.085}]
+    assert sent == [{"device_id": "bat", "cost_basis_per_kwh": 0.085}]
     assert page.errors == []
 
 
 def test_a_rejected_value_for_planning_says_why(server, page) -> None:  # noqa: F811
     expect = sync_api.expect
     ledger = {"device_id": "bat", "stored_energy_kwh": 5.5, "capacity_kwh": 10.0,
-              "paid_eur_per_kwh": 0.1, "cost_basis_eur_per_kwh": 0.12}
+              "paid_per_kwh": 0.1, "cost_basis_per_kwh": 0.12}
     page.route("**/api/status", lambda route: route.fulfill(json={**STATUS, "ledger": [ledger]}))
     page.route("**/api/ledger/set_basis*", lambda route: route.fulfill(
-        status=400, json={"detail": "cost_basis_eur_per_kwh must be >= 0"}))
+        status=400, json={"detail": "cost_basis_per_kwh must be >= 0"}))
     page.goto(f"{server}/#/devices/bat")
     basis = page.get_by_test_id("ledger-basis")
     basis.get_by_role("button", name="Edit the value for planning of Battery").click()

@@ -40,11 +40,6 @@ export function fmtKwh(kwh: number | null | undefined): string {
   return `${kwh.toFixed(abs < 10 ? 2 : abs < 100 ? 1 : 0)} kWh`
 }
 
-/** 0.2840 €/kWh → "28.40 ct". */
-export function fmtPrice(eurPerKwh: number | null | undefined): string {
-  return eurPerKwh == null ? DASH : `${(Number(eurPerKwh) * 100).toFixed(2)} ct`
-}
-
 /** Seconds since an ISO timestamp as "12s ago" / "3 min ago". */
 export function fmtAgo(iso: string | null | undefined, now = Date.now()): string | null {
   if (!iso) return null
@@ -139,18 +134,4 @@ export function fmtWhen(at: Date | string | number, now: Date = new Date()): str
 export function fmtDayTime(at: Date | string | number): string {
   const d = new Date(at)
   return `${WEEKDAYS[d.getDay()]} ${fmtDateTime(d)}`
-}
-
-/** An amount of money: "−0.54 €"; *signed* adds "+" to gains.  Less than half a cent is "0.00 €". */
-export function fmtEur(v: number | null | undefined, signed = false): string {
-  if (v == null) return DASH
-  const s = `${Math.abs(v).toFixed(2)} €`
-  if (v < -0.005) return `−${s}`
-  return (signed && v > 0.005 ? '+' : '') + s
-}
-
-/** The colour class of a gain or loss: nothing when it rounds to zero. */
-export function gainClass(v: number | null | undefined): string {
-  if (v == null || Math.abs(v) < 0.005) return ''
-  return v > 0 ? 'ok' : 'bad'
 }

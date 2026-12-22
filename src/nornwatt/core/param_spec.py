@@ -104,7 +104,8 @@ class ParamSpec:
     config UI ("period" → "+ Add period", "Remove period")."""
     summary: str = ""
     """``dict`` item of a list: the title of its card in the config UI, with
-    ``{field}`` placeholders (e.g. ``"{name} · {price_eur_per_kwh} €/kWh"``)."""
+    ``{field}`` placeholders (e.g. ``"{name} · {price_per_kwh} {currency}/kWh"``;
+    ``{currency}`` is the installation's currency, never a field)."""
     choices_from: tuple[str, str] | None = None
     """``(list key, field)``: the config UI offers the *field* values of the
     items of the nearest list named *list key* (e.g. the names of the
@@ -302,9 +303,17 @@ class ParamSpec:
         return None
 
 
+#: ``{currency}`` in a label, description or summary is the installation's
+#: currency (``regional.currency``); the web UI puts in its symbol or code, the
+#: documentation export a generic word (``scripts/export_docs_schema.py``).
+CURRENCY = "{currency}"
+
+#: Key suffix → unit; the suffix is taken off the label.  Every config key that
+#: ends in ``_per_kwh`` is a price (money per kWh): name an energy ratio otherwise.
 _UNITS = (
-    ("_eur_per_kwh", "€/kWh"), ("_per_h", "per h"), ("_kwh", "kWh"), ("_kwp", "kWp"),
-    ("_kw", "kW"), ("_pct", "%"), ("_eur", "€"), ("_min", "min"), ("_minutes", "min"),
+    ("_per_kwh", f"{CURRENCY}/kWh"), ("_per_kw_month", f"{CURRENCY}/kW/month"),
+    ("_per_h", "per h"), ("_kwh", "kWh"), ("_kwp", "kWp"),
+    ("_kw", "kW"), ("_pct", "%"), ("_min", "min"), ("_minutes", "min"),
     ("_hours", "h"), ("_days", "days"), ("_w", "W"), ("_v", "V"), ("_a", "A"), ("_s", "s"),
     ("_h", "h"), ("_c", "°C"), ("_km", "km"),
 )
@@ -312,13 +321,22 @@ _WORDS = {"soc": "SoC", "ha": "Home Assistant", "id": "ID", "ids": "IDs", "url":
           "api": "API", "pv": "PV", "ev": "EV", "mqtt": "MQTT", "kwp": "kWp"}
 
 
+#: Key suffixes of an amount of money, kept in the label: ``purchase_price`` →
+#: "Purchase price ({currency})".
+_MONEY = ("_price", "_cost")
+
+
 def humanize(key: str) -> str:
-    """A readable label for a config key: ``max_charge_kw`` → "Max charge (kW)"."""
+    """A readable label for a config key: ``max_charge_kw`` → "Max charge (kW)",
+    ``markup_per_kwh`` → "Markup ({currency}/kWh)"."""
     unit = ""
     for suffix, text in _UNITS:
         if key.endswith(suffix) and len(key) > len(suffix):
             key, unit = key[: -len(suffix)], f" ({text})"
             break
+    else:
+        if key.endswith(_MONEY):
+            unit = f" ({CURRENCY})"
     words = [_WORDS.get(w, w) for w in key.split("_") if w]
     if words and words[0].islower():
         words[0] = words[0].capitalize()

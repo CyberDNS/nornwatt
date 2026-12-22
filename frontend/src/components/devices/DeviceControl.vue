@@ -4,7 +4,8 @@ import type { ControlMode } from '../../api'
 import { fetchSelfTest, setDeviceControl } from '../../api'
 import { Switch } from '@/components/ui/switch'
 import { useProjectedSavings } from '../../composables/useProjectedSavings'
-import { fmtDate, fmtEur } from '../../lib/format'
+import { fmtDate } from '../../lib/format'
+import { fmtMoney } from '../../lib/money'
 import { handOverNote } from '../../lib/selfTest'
 
 // Observe mode (issue #134): whether Nornwatt controls this device or
@@ -32,10 +33,10 @@ const errors = ref<string[]>([])
 // Handing over: what the last self-test says (untested, failed).
 const testNote = ref<string | null>(null)
 
-const saving_eur = computed(() => ofGroup(props.group))
+const projectedSaving = computed(() => ofGroup(props.group))
 const since = computed(() => projected.value?.since
   ? fmtDate(projected.value.since) : null)
-const eur = (v: number) => fmtEur(v, true)
+const money = (v: number) => fmtMoney(v, true)
 
 async function ask(on: boolean) {
   errors.value = []
@@ -81,8 +82,8 @@ async function confirm() {
     <p v-if="observing" class="panel-hint">
       Nornwatt plans this device and logs what it would send, but sends it nothing:
       it keeps running on its own logic.
-      <template v-if="saving_eur != null">
-        With control it would have saved <b data-testid="projected-saving">{{ eur(saving_eur) }}</b>
+      <template v-if="projectedSaving != null">
+        With control it would have saved <b data-testid="projected-saving">{{ money(projectedSaving) }}</b>
         since {{ since }} (simulated).
       </template>
     </p>

@@ -344,6 +344,8 @@ def mount_config_api(api: FastAPI, app: Application) -> None:
                     spec = section["fields"][key]
                     spec.pop("default", None)
                     spec.update({k: v for k, v in hint.items() if v is not None})
+        # Labels name money as ``{currency}`` (the UI fills it in).
+        schema["currency"] = regional.current().currency
         return schema
 
     @api.get("/api/regional")

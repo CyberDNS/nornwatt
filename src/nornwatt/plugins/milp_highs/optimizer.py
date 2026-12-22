@@ -151,6 +151,7 @@ from ...core.models import (
     TariffPoint,
     ThresholdConstraints,
 )
+from ...core.money_scale import money_scale
 from ...core.optimizer import OptimizationContext
 from ...core.tariff import direction_of, feed_in_schedule
 from .constants import (
@@ -233,6 +234,9 @@ class _PlanInputs:
     value the plan shows (``_shown_threshold_values``)."""
     threshold_devices: Any
     timestamps: Any
+    money_scale: float = 1.0
+    """Factor on the euro-calibrated amounts (``core/money_scale``): 1.0 for
+    the euro."""
 
 
 @dataclass
@@ -374,8 +378,16 @@ class MilpHigsOptimizer:
             return _interpolate_kw(points, timestamps, samples, step_td)
 
         # ── Prices ────────────────────────────────────────────────────
-        prices = await self._resolve_prices(context, timestamps, samples, span)
         export_prices = await self._resolve_export_prices(context, timestamps, samples, span)
+        secondary_prices = [series(sl.prices) for sl in context.secondary_loads]
+        # Money scale (core/money_scale): from the import prices of the plan;
+        # without any, the default price takes the magnitude of the other
+        # prices there are (feed-in, separately billed loads).
+        fallback_scale = money_scale(
+            export_prices[:n_fine] + [p for sp in secondary_prices for p in sp[:n_fine]])
+        prices = await self._resolve_prices(
+            context, timestamps, samples, span, default=_DEFAULT_PRICE_EUR_KWH * fallback_scale)
+        scale = money_scale(prices[:n_fine])
         # Caution with estimated prices: per slot, the share of the distance
         # from the estimate up to its range's upper edge (charging from the
         # grid) and down to its lower edge (grid-bought energy used).
@@ -441,7 +453,6 @@ class MilpHigsOptimizer:
         # CONSUMPTION is the site total; carve these loads out of it so the
         # primary zone only carries what is billed at the primary price.
         secondary_kw = [series(sl.load) for sl in context.secondary_loads]
-        secondary_prices = [series(sl.prices) for sl in context.secondary_loads]
         if secondary_kw:
             consumption_kw = [
                 max(0.0, c - sum(kw[t] for kw in secondary_kw))
@@ -463,6 +474,14 @@ class MilpHigsOptimizer:
 
         # ── Storage devices ────────────────────────────────────────────
         batteries = context.storage_constraints
+        if scale != 1.0:
+            # The default minimum gain of a trade (DEFAULT_TRADE_MARGIN_EUR_PER_KWH)
+            # is in euros too; a margin the user set is in the currency already.
+            batteries = [
+                sc.model_copy(update={"trade_margin_eur_per_kwh": scale * sc.planning_margin_per_kwh})
+                if sc.trade_margin_eur_per_kwh is None and sc.planning_margin_per_kwh > 0 else sc
+                for sc in batteries
+            ]
         if not batteries:
             _log.info("MilpHigsOptimizer: no storage constraints — returning empty plan")
             return EnergyPlan(horizon_hours=horizon_h, step_minutes=self._step_min)
@@ -556,7 +575,7 @@ class MilpHigsOptimizer:
             secondary_kw=secondary_kw, secondary_load=secondary_load, secondary_prices=secondary_prices, slot_starts=slot_starts,
             solver_terminal_value=solver_terminal_value, step_h=step_h, step_td=step_td, terminal_split=terminal_split,
             terminal_value_basis=terminal_value_basis, thermal_models=thermal_models, threshold_devices=threshold_devices, timestamps=timestamps,
-            learned_models=learned_models,
+            learned_models=learned_models, money_scale=scale,
         )
 
     async def _solve(self, context: OptimizationContext, inputs: _PlanInputs) -> _Solved | EnergyPlan:
@@ -598,6 +617,7 @@ class MilpHigsOptimizer:
                 },
                 relax_direction=self._relax_direction,
                 price_caution=price_caution,
+                money_scale=inputs.money_scale,
             )
             stats = _model_stats(prob)
             stats.steps = n_steps
@@ -616,7 +636,7 @@ class MilpHigsOptimizer:
             # making those steps binary again and solving once more; the second
             # repair makes every step binary (the exact model).
             for repair in range(_MAX_REPAIR_ROUNDS + 1):
-                solver = self._get_solver(gap_scale, start=start)
+                solver = self._get_solver(gap_scale, start=start, money_scale=inputs.money_scale)
                 stats.time_limit_s = solver.timeLimit
                 # Solve in a worker thread: prob.solve() blocks for up to the full
                 # time limit, and running it on the event loop would freeze every
@@ -700,7 +720,7 @@ class MilpHigsOptimizer:
         # Deciding those devices' on/off steps once more, everything else as
         # solved, at a tight gap makes each start count.
         if variables.get("start"):
-            await asyncio.to_thread(_refine_starts, prob, variables)
+            await asyncio.to_thread(_refine_starts, prob, variables, inputs.money_scale)
 
         # The next plan starts from this one's decisions.
         self._last_binaries = (devices, _solution_values(binaries, variables))
@@ -1067,13 +1087,14 @@ class MilpHigsOptimizer:
         timestamps: list[datetime],
         samples: list[int] | None = None,
         span: timedelta | None = None,
+        default: float = _DEFAULT_PRICE_EUR_KWH,
     ) -> list[float]:
         """Return a price (€/kWh) for every timestamp.
 
         Priority:
         1. ``ForecastQuantity.PRICE`` forecast points in the context.
         2. First purchase tariff in ``context.tariffs`` via ``price_schedule``.
-        3. Hard-coded default (``_DEFAULT_PRICE_EUR_KWH``).
+        3. *default* (``_DEFAULT_PRICE_EUR_KWH`` times the money scale).
         """
         price_fc = context.forecasts.get(ForecastQuantity.PRICE, [])
         if price_fc:
@@ -1104,10 +1125,10 @@ class MilpHigsOptimizer:
                 )
 
         _log.warning(
-            "MilpHigsOptimizer: no price data available — using default %.2f €/kWh",
-            _DEFAULT_PRICE_EUR_KWH,
+            "MilpHigsOptimizer: no price data available — using default %.2f per kWh",
+            default,
         )
-        return [_DEFAULT_PRICE_EUR_KWH] * len(timestamps)
+        return [default] * len(timestamps)
 
     # ------------------------------------------------------------------
     # Helpers
@@ -1264,7 +1285,9 @@ class MilpHigsOptimizer:
         """The configured precision, 0 (fast) to 1 (exact)."""
         return self._precision
 
-    def _get_solver(self, gap_scale: float = 1.0, start: dict[str, float] | None = None) -> pulp.LpSolver:
+    def _get_solver(
+        self, gap_scale: float = 1.0, start: dict[str, float] | None = None, money_scale: float = 1.0,
+    ) -> pulp.LpSolver:
         """Return the HiGHS solver; fall back to CBC if unavailable.
 
         Both the MIP gap and the time limit follow ``precision`` (see class
@@ -1273,15 +1296,16 @@ class MilpHigsOptimizer:
         plan degrades to "best found in N seconds" instead of going empty.
         The limit is only omitted at precision 1.0 (legacy exact mode).
         Below 1.0 the absolute gap is at least ``gap_abs_eur`` (default
-        ``_GAP_ABS_EUR``).  *start*: values of integer variables by name
-        (warm start, ``_WarmHiGHS``).
+        ``_GAP_ABS_EUR``) times *money_scale* (``core/money_scale``).
+        *start*: values of integer variables by name (warm start,
+        ``_WarmHiGHS``).
         """
         p = self._precision
         gap = 10.0 ** -(2.0 + 7.0 * p) * gap_scale
         time_limit = None if p >= 1.0 else 5.0 + 55.0 * p
         gap_abs = gap
         if p < 1.0:
-            gap_abs = max(gap, self._gap_abs_eur)
+            gap_abs = max(gap, money_scale * self._gap_abs_eur)
         if "HiGHS" in pulp.listSolvers(onlyAvailable=True):
             return _WarmHiGHS(msg=False, gapAbs=gap_abs, gapRel=gap, timeLimit=time_limit, start=start)
         _log.warning("MilpHigsOptimizer: HiGHS not available — falling back to CBC")

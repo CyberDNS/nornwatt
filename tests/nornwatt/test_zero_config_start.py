@@ -32,8 +32,7 @@ GOOD = """\
 tariffs:
   grid:
     type: flat_rate
-    import_price_eur_per_kwh: 0.30
-    default: true
+    price_per_kwh: 0.30
 
 devices:
   - id: baseline
