@@ -189,35 +189,22 @@ const noLearned = computed(() => {
             </div>
             <template v-if="ledger">
               <div>
-<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
-                <dt title="What the energy in the battery cost to store, including the battery's wear for each stored kWh">Paid for the stored energy, incl. wear</dt>
-                <dd data-testid="ledger-paid">{{ fmtPricePerKwh(ledger.paid_per_kwh) }}</dd>
-=======
                 <dt>{{ $t('devices.page.stored') }}</dt>
                 <dd>{{ $t('devices.page.storedOf', { stored: fmt(ledger.stored_energy_kwh, 1), capacity: fmt(ledger.capacity_kwh, 1) }) }}</dd>
->>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
               </div>
               <div>
                 <dt :title="$t('devices.page.paidHint')">{{ $t('devices.page.paid') }}</dt>
-                <dd data-testid="ledger-paid">{{ ledger.paid_eur_per_kwh == null ? '—' : $t('devices.unit.ct', { ct: fmt(ledger.paid_eur_per_kwh * 100, 1) }) }}</dd>
+                <dd data-testid="ledger-paid">{{ fmtPricePerKwh(ledger.paid_per_kwh) }}</dd>
               </div>
               <div>
                 <dt :title="$t('devices.page.valueHint')">{{ $t('devices.page.value') }}</dt>
                 <dd><LedgerBasis :entry="ledger" :label="device.label ?? id" @saved="refresh" /></dd>
               </div>
-<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
               <div v-if="ledger.wear_per_kwh != null" data-testid="device-wear">
-                <dt title="The share of the purchase price that the capacity lost over the rated cycles stands for, per kWh stored">Wear per stored kWh</dt>
-                <dd>{{ fmtPricePerKwh(ledger.wear_per_kwh) }}
-                  <span v-if="ledger.trade_margin_per_kwh" class="link-row-sub">· trades must gain {{ fmtPricePerKwh(ledger.trade_margin_per_kwh) }} more</span>
-                  <span class="link-row-sub block">Only the capacity lost counts as wear. The margin keeps thin grid trades out of the plan; it is no cost.</span></dd>
-=======
-              <div v-if="ledger.wear_eur_per_kwh != null" data-testid="device-wear">
                 <dt :title="$t('devices.page.wearHint')">{{ $t('devices.page.wear') }}</dt>
-                <dd>{{ $t('devices.unit.ct', { ct: fmt(ledger.wear_eur_per_kwh * 100, 1) }) }}
-                  <span v-if="ledger.trade_margin_eur_per_kwh" class="link-row-sub">· {{ $t('devices.page.tradeMargin', { ct: fmt(ledger.trade_margin_eur_per_kwh * 100, 1) }) }}</span>
+                <dd>{{ fmtPricePerKwh(ledger.wear_per_kwh) }}
+                  <span v-if="ledger.trade_margin_per_kwh" class="link-row-sub">· {{ $t('devices.page.tradeMargin', { price: fmtPricePerKwh(ledger.trade_margin_per_kwh) }) }}</span>
                   <span class="link-row-sub block">{{ $t('devices.page.wearNote') }}</span></dd>
->>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
               </div>
             </template>
             <div v-if="defaultCar">

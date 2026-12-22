@@ -191,7 +191,7 @@
       "unused": "not used",
       "unusedHint": "No meter or device names it",
       "powerThreshold": "Power charge above {kw} kW",
-      "monthlyPeak": "Month peak {eur} €/kW",
+      "monthlyPeak": "Month peak {price} {currency}/kW",
       "use": {
         "paysFeedIn": "pays the feed-in",
         "defaultMeter": "default meter",

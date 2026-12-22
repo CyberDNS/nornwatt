@@ -117,7 +117,7 @@
       "free": "Without charge up to",
       "planned": "plan for this slot {power}",
       "threshold": "Threshold",
-      "excess": "+{price} ct per kWh above",
+      "excess": "+{price} per kWh above",
       "peak": "Peak this month",
       "billedAtLeast": "billed at least {power}",
       "curtailed": "Held back to stay below it: {devices}"

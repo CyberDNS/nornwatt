@@ -2,11 +2,8 @@
 import type { PowerChargeStatus } from '../api'
 import { computed } from 'vue'
 import { fmt, fmtDateTime, fmtTime } from '../lib/format'
-<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
 import { fmtPrice, priceScale } from '../lib/money'
-=======
 import { t } from '../i18n'
->>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
 
 // Power-dependent grid charges (threshold / month peak): the energy drawn in
 // the running 15-minute interval against what it may draw without a charge,
@@ -55,17 +52,10 @@ const peakNote = computed(() => [
         <dd>{{ kw(pc.free_kw) }}</dd>
         <span v-if="pc.planned_import_kw != null" class="link-row-sub">{{ $t('home.powerCharges.planned', { power: kw(pc.planned_import_kw) }) }}</span>
       </div>
-<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
-      <div v-for="(t, i) in pc.thresholds" :key="'t' + i">
-        <dt>Threshold</dt>
-        <dd>{{ kw(t.threshold_kw) }}</dd>
-        <span class="link-row-sub">+{{ fmtPrice(t.excess_per_kwh, priceScale().short) }} per kWh above</span>
-=======
       <div v-for="(th, i) in pc.thresholds" :key="'t' + i">
         <dt>{{ $t('home.powerCharges.threshold') }}</dt>
         <dd>{{ kw(th.threshold_kw) }}</dd>
-        <span class="link-row-sub">{{ $t('home.powerCharges.excess', { price: fmt(th.excess_eur_per_kwh * 100, 1) }) }}</span>
->>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
+        <span class="link-row-sub">{{ $t('home.powerCharges.excess', { price: fmtPrice(th.excess_per_kwh, priceScale().short) }) }}</span>
       </div>
       <div v-if="pc.peaks.length">
         <dt>{{ $t('home.powerCharges.peak') }}</dt>

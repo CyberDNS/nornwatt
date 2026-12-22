@@ -125,15 +125,9 @@ const legend = computed(() => {
             <td class="muted">{{ fmtMoney(s.open ?? 0, true) }}</td>
           </tr>
           <tr class="total-row" data-testid="savings-level-total">
-<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
-            <td>Total, against "{{ data.total.against }}"</td>
+            <td>{{ $t('savings.levels.totalAgainst', { against: backendText(data.total.against) }) }}</td>
             <td>{{ fmtMoney(data.total.final ?? 0, true) }}</td>
             <td class="muted">{{ fmtMoney(data.total.open ?? 0, true) }}</td>
-=======
-            <td>{{ $t('savings.levels.totalAgainst', { against: backendText(data.total.against) }) }}</td>
-            <td>{{ fmtEur(data.total.final ?? 0, true) }}</td>
-            <td class="muted">{{ fmtEur(data.total.open ?? 0, true) }}</td>
->>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
           </tr>
         </tbody>
       </table>

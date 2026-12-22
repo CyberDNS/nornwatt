@@ -4,7 +4,7 @@
 // change bars of the timeline.  Every figure comes from the server.
 import { t } from '../../i18n'
 import { addDays, startOfDay, zoneOffset } from '../regional'
-import { daysFrom, fmtSigned, fmtTime, fmtWeekday, shownUnit, toShownDiff } from '../format'
+import { daysFrom, fmt, fmtSigned, fmtTime, fmtWeekday, shownUnit, toShownDiff } from '../format'
 import { fmtMoney, minorUnit, roundsToZero } from '../money'
 
 /** Within this much of zero (ten minor units: 0.10 €, 10 Ft) a figure reads "about even". */
@@ -15,13 +15,8 @@ export type Tone = 'gain' | 'loss' | 'even'
 /** A saved figure in words: "+3.20 €", "−1.10 €" or "about even". */
 export function savedWords(v: number | null | undefined): { text: string, tone: Tone | null } {
   if (v == null) return { text: '—', tone: null }
-<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
-  if (Math.abs(v) <= evenWithin()) return { text: 'about even', tone: 'even' }
+  if (Math.abs(v) <= evenWithin()) return { text: t('savings.figure.aboutEven'), tone: 'even' }
   return { text: fmtMoney(v, true), tone: v > 0 ? 'gain' : 'loss' }
-=======
-  if (Math.abs(v) <= EVEN_EUR) return { text: t('savings.figure.aboutEven'), tone: 'even' }
-  return { text: fmtEur(v, true), tone: v > 0 ? 'gain' : 'loss' }
->>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
 }
 
 /** A saved figure for a figure or a table cell: within ten minor units of zero the
@@ -136,14 +131,7 @@ export function nowLabel(lane: Lane): string {
   return fmtMoney(lane.open.at(-1) ?? 0, true)
 }
 
-<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
-/** Who paid first, in the crosshair's words (> 0: the real house). */
-export const PAID_FIRST = { real: 'paid ahead', uncontrolled: 'paid ahead without Nornwatt' }
-
 /** Below this (kWh) nothing is open; money: what rounds to zero. */
-=======
-/** Below this (€ and kWh) nothing is open. */
->>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
 const OPEN_EMPTY = 0.005
 
 /** Since when, briefly: "since 13:15" today, "since Mon 13:15" before. */
@@ -160,17 +148,11 @@ export function sinceWords(iso: string | null | undefined, now: Date = new Date(
 export function openWords(s: LaneSeries, k: number, name: string = s.label, now?: Date): string {
   const open = s.open[k] ?? 0
   const kwh = s.kwh[k] ?? 0
-<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
-  if (roundsToZero(open) && Math.abs(kwh) < OPEN_EMPTY) return `${name} nothing open`
-  const who = open >= 0 ? PAID_FIRST.real : PAID_FIRST.uncontrolled
-  const parts = [`${name} ${fmtMoney(Math.abs(open))} ${who}`, `${signed(kwh, 1)} kWh`]
-=======
-  if (Math.abs(eur) < OPEN_EMPTY && Math.abs(kwh) < OPEN_EMPTY) return t('savings.held.nothingOpen', { name })
+  if (roundsToZero(open) && Math.abs(kwh) < OPEN_EMPTY) return t('savings.held.nothingOpen', { name })
   // Who paid first (> 0: the real house).
-  const amount = fmt(Math.abs(eur), 2)
-  const paid = eur >= 0 ? t('savings.held.paidAhead', { name, amount }) : t('savings.held.paidAheadWithout', { name, amount })
+  const amount = fmtMoney(Math.abs(open))
+  const paid = open >= 0 ? t('savings.held.paidAhead', { name, amount }) : t('savings.held.paidAheadWithout', { name, amount })
   const parts = [paid, `${signed(kwh, 1)} kWh`]
->>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
   const delta = s.delta?.[k]
   if (delta != null) parts.push(`${signed(toShownDiff(s.unit, delta), 1)} ${shownUnit(s.unit)}`.trim())
   const since = sinceWords(s.since?.[k], now)

@@ -1,13 +1,9 @@
 // "What each level brought": the steps between the built-in comparison
 // levels as the server gives them (/api/savings/levels).  Every figure comes
 // from there; this only splits them for drawing and words them.
-<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
 import { fmtMoney } from '../money'
-=======
 import { t } from '../../i18n'
 import { backendText } from '../../i18n/backend'
-import { signed } from './index'
->>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
 import { fmtDateTime } from '../format'
 
 /** One step between neighbouring built-in levels. */
@@ -57,13 +53,8 @@ export function splitSigns(values: number[]): { up: number[], down: number[] } {
 
 /** The crosshair of point *k*: each step's cumulative money, then the total. */
 export function hoverText(steps: LevelStep[], total: number[], k: number): string {
-<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
-  const lines = steps.map(s => `${s.label} ${fmtMoney(s.saved[k] ?? 0, true)}`)
-  lines.push(`<b>Total ${fmtMoney(total[k] ?? 0, true)}</b>`)
-=======
-  const lines = steps.map(s => `${backendText(s.label)} ${signed(s.saved[k] ?? 0, 2)} €`)
-  lines.push(`<b>${t('savings.levels.totalHover', { amount: signed(total[k] ?? 0, 2) })}</b>`)
->>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
+  const lines = steps.map(s => `${backendText(s.label)} ${fmtMoney(s.saved[k] ?? 0, true)}`)
+  lines.push(`<b>${t('savings.levels.totalHover', { amount: fmtMoney(total[k] ?? 0, true) })}</b>`)
   return lines.reverse().join('<br>')
 }
 

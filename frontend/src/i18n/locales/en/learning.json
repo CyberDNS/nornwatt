@@ -94,8 +94,8 @@
       "noSlowing": "no slowing down seen",
       "onPower": "{power} W while on · {hours} h in {runs} runs",
       "nothingMeasured": "nothing measured yet",
-      "priceMeasured": "±{error} ct/kWh one day ahead, measured",
-      "price": "±{error} ct/kWh one day ahead",
+      "priceMeasured": "±{error} one day ahead, measured",
+      "price": "±{error} one day ahead",
       "noModel": "no model yet",
       "thermalAhead": "±{error} {unit} {hours} h ahead",
       "thermalStep": "±{error} {unit}/h per step",
@@ -460,7 +460,7 @@
       "forecastSameDay": "Forecast made the same day",
       "forecastDaysAhead": "Forecast made {n} day ahead | Forecast made {n} days ahead",
       "notEnough": "Not enough recorded yet",
-      "offPrice": "Off by {value} ct/kWh on average · {n} day | Off by {value} ct/kWh on average · {n} days",
+      "offPrice": "Off by {price} on average · {n} day | Off by {price} on average · {n} days",
       "offEnergy": "Off by {value} kWh per day on average · {n} day | Off by {value} kWh per day on average · {n} days",
       "insideRange": "Inside the expected range {share} % of the hours (8 of 10 expected)",
       "chart": {
@@ -626,10 +626,10 @@
         "repeating": "Repeating the last day",
         "trained": "On the days learned from"
       },
-      "measured": "± {error} ct ({pct} %) · {n} day | ± {error} ct ({pct} %) · {n} days",
+      "measured": "± {error} ({pct} %) · {n} day | ± {error} ({pct} %) · {n} days",
       "notYet": "not yet",
-      "error": "± {error} ct",
-      "accuracyFootnote": "Mean error per quarter hour in ct/kWh. Measured: the first estimate made for a day against the prices published for it later, over the last 90 days. Repeating the last day: what the estimate without this forecast would have been off by on the same days.",
+      "error": "± {error}",
+      "accuracyFootnote": "Mean error per quarter hour in {unit}. Measured: the first estimate made for a day against the prices published for it later, over the last 90 days. Repeating the last day: what the estimate without this forecast would have been off by on the same days.",
       "recentTitle": "The last days: published and what was estimated before"
     }
   }

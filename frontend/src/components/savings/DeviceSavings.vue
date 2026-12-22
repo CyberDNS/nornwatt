@@ -4,15 +4,11 @@ import { computed, nextTick, onMounted, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import SavingsTimeline from './SavingsTimeline.vue'
 import { useSavings } from '../../composables/useSavings'
-<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
+import { fmt } from '../../lib/format'
 import { fmtMoney } from '../../lib/money'
-import { figureWords, toneClass, windowName } from '../../lib/savings'
-=======
-import { fmt, fmtEur } from '../../lib/format'
 import { figureWords, toneClass, windowTitle } from '../../lib/savings'
 import { t } from '../../i18n'
 import { backendText } from '../../i18n/backend'
->>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
 import { useSavingsProfiles } from '../../stores/savingsProfile'
 import { savingsRange } from '../../stores/savingsRange'
 
@@ -112,21 +108,14 @@ watch([loaded, ids], async () => {
     <p v-if="group === 'batteries'" class="footnote">
       {{ $t('savings.device.batteriesTogether') }}
       <span v-if="wear != null" data-testid="device-savings-wear">
-<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
-        Of which battery wear {{ rangeWords(savingsRange) === 'today' ? 'today' : 'over the ' + rangeWords(savingsRange) }}: <b :class="wear > 0 ? 'ok' : wear < 0 ? 'bad' : ''">{{ fmtMoney(wear, true) }}</b>
-        (each kWh stored costs the share of the purchase price that the capacity lost over the rated cycles
-        stands for, in both houses; the plan's minimum gain for a trade is no cost and not in it;
-        − = the real batteries were cycled more than those without Nornwatt).
-=======
         <i18n-t v-if="savingsRange.days === 1" keypath="savings.device.wearToday" scope="global">
-          <template #amount><b :class="wear > 0 ? 'ok' : wear < 0 ? 'bad' : ''">{{ fmtEur(wear, true) }}</b></template>
+          <template #amount><b :class="wear > 0 ? 'ok' : wear < 0 ? 'bad' : ''">{{ fmtMoney(wear, true) }}</b></template>
         </i18n-t>
         <i18n-t v-else keypath="savings.device.wearOver" :plural="savingsRange.days" scope="global">
           <template #n>{{ fmt(savingsRange.days) }}</template>
-          <template #amount><b :class="wear > 0 ? 'ok' : wear < 0 ? 'bad' : ''">{{ fmtEur(wear, true) }}</b></template>
+          <template #amount><b :class="wear > 0 ? 'ok' : wear < 0 ? 'bad' : ''">{{ fmtMoney(wear, true) }}</b></template>
         </i18n-t>
         {{ $t('savings.device.wearExplain') }}
->>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
       </span>
     </p>
   </div>

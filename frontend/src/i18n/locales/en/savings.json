@@ -16,8 +16,8 @@
       "sinceTime": "since {time}",
       "sinceDayTime": "since {weekday} {time}",
       "nothingOpen": "{name} nothing open",
-      "paidAhead": "{name} {amount} € paid ahead",
-      "paidAheadWithout": "{name} {amount} € paid ahead without Nornwatt"
+      "paidAhead": "{name} {amount} paid ahead",
+      "paidAheadWithout": "{name} {amount} paid ahead without Nornwatt"
     },
     "lanes": {
       "batteries": {
@@ -38,19 +38,19 @@
       "changePerHour": "Change per hour",
       "changePerDay": "Change per day",
       "change": "Change",
-      "changeThisHour": "{amount} € this hour",
-      "changeThisDay": "{amount} € this day",
-      "savedHover": "Saved {amount} €",
+      "changeThisHour": "{amount} this hour",
+      "changeThisDay": "{amount} this day",
+      "savedHover": "Saved {amount}",
       "laneTotal": "{lane} (total)",
       "batteries": "Batteries",
       "importPrice": "Import price",
-      "priceHover": "Price {price} ct/kWh",
+      "priceHover": "Price {price}",
       "noData": "No data for this profile yet.",
       "noDataBefore": "No data for this profile before {at}."
     },
     "levels": {
       "total": "Total",
-      "totalHover": "Total {amount} €",
+      "totalHover": "Total {amount}",
       "spanTo": "What {to} saved over \"{from}\", summed from the start of the range.",
       "spanToQuoted": "What \"{to}\" saved over \"{from}\", summed from the start of the range.",
       "folded": "Includes {levels}, left out here because there is no PV surplus to charge from.",

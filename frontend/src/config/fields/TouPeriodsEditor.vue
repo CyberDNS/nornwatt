@@ -2,13 +2,9 @@
 import type { ParamSpec } from '../../api'
 import type { Cell, Run } from './tou'
 import { computed } from 'vue'
-<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
-import { buildWeek, runs, weekProblems, formatQuarter, DAY_NAMES } from './tou'
-import { currencySymbol } from '../../lib/money'
-=======
 import { t } from '../../i18n'
 import { buildWeek, runs, weekProblems, formatQuarter, dayName } from './tou'
->>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
+import { currencySymbol } from '../../lib/money'
 
 // The periods of a time-of-use tariff: a card per period (CardListEditor)
 // and below them the resulting week, one bar per weekday coloured by period,
@@ -29,13 +25,8 @@ const days = computed(() => week.value.table.map((day, d) => ({
   runs: runs(day).map(r => ({ ...r, left: (r.start / 96) * 100, width: ((r.end - r.start) / 96) * 100 })),
 })))
 const priceOf = (i: number) => {
-<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
   const p = periods.value[i]?.price_per_kwh
-  return typeof p === 'number' ? `${p} ${currencySymbol()}/kWh` : 'no price'
-=======
-  const p = periods.value[i]?.price_eur_per_kwh
-  return typeof p === 'number' ? `${p} €/kWh` : t('settings.tou.noPrice')
->>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
+  return typeof p === 'number' ? `${p} ${currencySymbol()}/kWh` : t('settings.tou.noPrice')
 }
 // Categorical slots in fixed order (see styles: --tou-1 … --tou-8); a 9th
 // period and beyond repeat nothing: they are shown in neutral grey.

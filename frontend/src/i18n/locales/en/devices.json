@@ -279,7 +279,7 @@
       "valueHint": "What the planner holds a stored kWh to be worth: it starts from what was paid and follows the cheapest price the battery could be refilled at; the plan only discharges when that pays off",
       "wear": "Wear per stored kWh",
       "wearHint": "The share of the purchase price that the capacity lost over the rated cycles stands for, per kWh stored",
-      "tradeMargin": "trades must gain {ct} ct/kWh more",
+      "tradeMargin": "trades must gain {price} more",
       "wearNote": "Only the capacity lost counts as wear. The margin keeps thin grid trades out of the plan; it is no cost.",
       "defaultCar": "Default car",
       "state": "State",

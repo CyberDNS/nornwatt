@@ -38,14 +38,10 @@ const testNote = ref<string | null>(null)
 const projectedSaving = computed(() => ofGroup(props.group))
 const since = computed(() => projected.value?.since
   ? fmtDate(projected.value.since) : null)
-<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
 const money = (v: number) => fmtMoney(v, true)
-=======
-const eur = (v: number) => fmtEur(v, true)
 const switchLabel = computed(() => (props.via
   ? t('devices.controlPanel.letControlVia', { device: props.via })
   : t('devices.controlPanel.letControl')))
->>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
 
 async function ask(on: boolean) {
   errors.value = []
@@ -89,20 +85,11 @@ async function confirm() {
 
     <p v-if="via" class="panel-hint">{{ $t('devices.controlPanel.through', { device: via }) }}</p>
     <p v-if="observing" class="panel-hint">
-<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
-      Nornwatt plans this device and logs what it would send, but sends it nothing:
-      it keeps running on its own logic.
-      <template v-if="projectedSaving != null">
-        With control it would have saved <b data-testid="projected-saving">{{ money(projectedSaving) }}</b>
-        since {{ since }} (simulated).
-      </template>
-=======
       {{ $t('devices.controlPanel.observingHint') }}
-      <i18n-t v-if="saving_eur != null" keypath="devices.controlPanel.wouldHaveSaved" scope="global">
-        <template #amount><b data-testid="projected-saving">{{ eur(saving_eur) }}</b></template>
+      <i18n-t v-if="projectedSaving != null" keypath="devices.controlPanel.wouldHaveSaved" scope="global">
+        <template #amount><b data-testid="projected-saving">{{ money(projectedSaving) }}</b></template>
         <template #since>{{ since }}</template>
       </i18n-t>
->>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
     </p>
     <p v-else class="panel-hint">{{ $t('devices.controlPanel.controllingHint') }}</p>
 

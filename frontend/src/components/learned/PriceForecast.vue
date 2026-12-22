@@ -49,6 +49,8 @@ async function refit() {
 
 const ct = (perMwh: number | null | undefined) => priceValueMwh(perMwh)
 const scale = computed(() => priceScale())
+/** A price error in the price unit: "1.2 ct". */
+const priceError = (v: number | null) => `${fmt(v, scale.value.short)} ${scale.value.unit}`
 const status = computed(() => learnedStatus(item.value))
 // Whether the last plan used the estimates drawn here.
 const planUse = computed(() => pricePlanUse(item.value))
@@ -66,13 +68,8 @@ const forecastTraces = computed(() => {
   const x = est.map(e => plotTime(e.t))
   const banded = est.some(e => e.low != null)
   return [
-<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
-    { name: 'Published', mode: 'lines', x: (f.published ?? []).map(p => plotTime(p.t)),
-      y: (f.published ?? []).map(p => ct(p.price)), line: { color: c.import, shape: 'hv' }, hovertemplate: HOVER },
-=======
     { name: t('learning.price.chart.published'), mode: 'lines', x: (f.published ?? []).map(p => plotTime(p.t)),
-      y: (f.published ?? []).map(p => ct(p.price)), line: { color: c.import, shape: 'hv' }, hovertemplate: hover() },
->>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
+      y: (f.published ?? []).map(p => ct(p.price)), line: { color: c.import, shape: 'hv' }, hovertemplate: HOVER },
     ...(banded && !dimmed.value
       ? [
           { name: 'low', mode: 'lines', x, y: est.map(e => ct(e.low)), line: { width: 0, shape: 'hv' },
@@ -130,19 +127,11 @@ const recentTraces = computed(() => {
     })
   }
   return [
-<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
-    { name: 'Published', mode: 'lines', x, y: real, line: { color: c.import, shape: 'hv' }, hovertemplate: HOVER },
-    { name: 'Estimated 1 day ahead', mode: 'lines', x, y: lead1, connectgaps: false,
-      line: { color: c.export, dash: 'dot', shape: 'hv' }, hovertemplate: HOVER },
-    { name: 'Estimated 2 days ahead', mode: 'lines', x, y: lead2, connectgaps: false,
-      line: { color: c.solar, dash: 'dot', shape: 'hv' }, hovertemplate: HOVER },
-=======
-    { name: t('learning.price.chart.published'), mode: 'lines', x, y: real, line: { color: c.import, shape: 'hv' }, hovertemplate: hover() },
+    { name: t('learning.price.chart.published'), mode: 'lines', x, y: real, line: { color: c.import, shape: 'hv' }, hovertemplate: HOVER },
     { name: t('learning.price.chart.estimated1'), mode: 'lines', x, y: lead1, connectgaps: false,
-      line: { color: c.export, dash: 'dot', shape: 'hv' }, hovertemplate: hover() },
+      line: { color: c.export, dash: 'dot', shape: 'hv' }, hovertemplate: HOVER },
     { name: t('learning.price.chart.estimated2'), mode: 'lines', x, y: lead2, connectgaps: false,
-      line: { color: c.solar, dash: 'dot', shape: 'hv' }, hovertemplate: hover() },
->>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
+      line: { color: c.solar, dash: 'dot', shape: 'hv' }, hovertemplate: HOVER },
   ]
 })
 const xaxis = () => ({ type: 'date', tickformat: plotFormat('dayTime') })
@@ -179,13 +168,8 @@ const chartNote = computed(() => {
 
       <div class="row2">
         <div class="subpanel">
-<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
-          <h3>Spot price, published and estimated ({{ item.zone }})</h3>
-          <PlotlyChart :traces="forecastTraces" :layout="{ yaxis: { title: scale.perKwh }, xaxis: xaxis() }" height="260px" data-testid="price-forecast-chart" />
-=======
           <h3>{{ $t('learning.price.chartTitle', { zone: item.zone }) }}</h3>
-          <PlotlyChart :traces="forecastTraces" :layout="{ yaxis: { title: 'ct/kWh' }, xaxis: xaxis() }" height="260px" data-testid="price-forecast-chart" />
->>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
+          <PlotlyChart :traces="forecastTraces" :layout="{ yaxis: { title: scale.perKwh }, xaxis: xaxis() }" height="260px" data-testid="price-forecast-chart" />
           <div class="footnote">
             {{ chartNote }}
           </div>
@@ -203,42 +187,23 @@ const chartNote = computed(() => {
               <tr v-for="r in rows" :key="r.lead">
                 <td>{{ leadName(r.lead) }}</td>
                 <td>
-<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
-                  <template v-if="r.days">± {{ fmt(r.mae, scale.short) }} {{ scale.unit }} ({{ fmt(r.pct, 0) }} %) · {{ r.days }} {{ r.days === 1 ? 'day' : 'days' }}</template>
-                  <template v-else>not yet</template>
-                </td>
-                <td>{{ r.repeat == null ? '—' : `± ${fmt(r.repeat, scale.short)} ${scale.unit}` }}</td>
-                <td>{{ r.trained == null ? '—' : `± ${fmt(r.trained, scale.short)} ${scale.unit}` }}</td>
-=======
-                  <template v-if="r.days">{{ $t('learning.price.measured', { error: fmt(r.mae, 1), pct: fmt(r.pct, 0), n: r.days }, r.days) }}</template>
+                  <template v-if="r.days">{{ $t('learning.price.measured', { error: priceError(r.mae), pct: fmt(r.pct, 0), n: r.days }, r.days) }}</template>
                   <template v-else>{{ $t('learning.price.notYet') }}</template>
                 </td>
-                <td>{{ r.repeat == null ? '—' : $t('learning.price.error', { error: fmt(r.repeat, 1) }) }}</td>
-                <td>{{ r.trained == null ? '—' : $t('learning.price.error', { error: fmt(r.trained, 1) }) }}</td>
->>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
+                <td>{{ r.repeat == null ? '—' : $t('learning.price.error', { error: priceError(r.repeat) }) }}</td>
+                <td>{{ r.trained == null ? '—' : $t('learning.price.error', { error: priceError(r.trained) }) }}</td>
               </tr>
             </tbody>
           </table>
           <div class="footnote">
-<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
-            Mean error per quarter hour in {{ scale.perKwh }}. Measured: the first estimate made for a day against the
-            prices published for it later, over the last 90 days. Repeating the last day: what the estimate
-            without this forecast would have been off by on the same days.
-=======
-            {{ $t('learning.price.accuracyFootnote') }}
->>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
+            {{ $t('learning.price.accuracyFootnote', { unit: scale.perKwh }) }}
           </div>
         </div>
       </div>
 
       <div v-if="recentTraces.length" class="subpanel">
-<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
-        <h3>The last days: published and what was estimated before</h3>
-        <PlotlyChart :traces="recentTraces" :layout="{ yaxis: { title: scale.perKwh }, xaxis: { type: 'date', tickformat: plotFormat('date') } }" height="260px" />
-=======
         <h3>{{ $t('learning.price.recentTitle') }}</h3>
-        <PlotlyChart :traces="recentTraces" :layout="{ yaxis: { title: 'ct/kWh' }, xaxis: { type: 'date', tickformat: plotFormat('date') } }" height="260px" />
->>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
+        <PlotlyChart :traces="recentTraces" :layout="{ yaxis: { title: scale.perKwh }, xaxis: { type: 'date', tickformat: plotFormat('date') } }" height="260px" />
       </div>
     </template>
   </div>

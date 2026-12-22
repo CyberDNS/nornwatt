@@ -111,14 +111,9 @@ export function timelineTraces(
   // The label's words are made here, per point, rounded as the page rounds:
   // money to its minor unit, kWh to one decimal, prices as everywhere.
   const hover = (texts: (string | null)[]) =>
-<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
-    ({ hovertext: texts.map(t => t ?? ''), hovertemplate: '%{hovertext}<extra></extra>' })
-  const money = (name: string, ys: (number | null)[]) => ys.map(v => (v == null ? null : `${name} ${fmtMoney(v, true)}`))
-=======
     ({ hovertext: texts.map(x => x ?? ''), hovertemplate: '%{hovertext}<extra></extra>' })
   const savedHover = (ys: (number | null)[]) =>
-    ys.map(v => (v == null ? null : t('savings.timeline.savedHover', { amount: signed(v, 2) })))
->>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
+    ys.map(v => (v == null ? null : t('savings.timeline.savedHover', { amount: fmtMoney(v, true) })))
   // Change bars: per day, per hour when the span shown is short, in their own lane.
   if (bars.length) {
     const mine = bars
@@ -129,13 +124,9 @@ export function timelineTraces(
       width: mine.map(b => (b.end.getTime() - b.start.getTime()) * 0.86),
       y: mine.map(b => b.change),
       marker: { color: mine.map(b => withAlpha(colour(b.change), 0.28)) },
-<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
-      ...hover(mine.map(b => `${fmtMoney(b.change, true)} ${hourly ? 'this hour' : 'this day'}`)),
-=======
       ...hover(mine.map(b => (hourly
-        ? t('savings.timeline.changeThisHour', { amount: signed(b.change, 2) })
-        : t('savings.timeline.changeThisDay', { amount: signed(b.change, 2) })))),
->>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
+        ? t('savings.timeline.changeThisHour', { amount: fmtMoney(b.change, true) })
+        : t('savings.timeline.changeThisDay', { amount: fmtMoney(b.change, true) })))),
     })
   }
   // The saved line: green above zero, red below; up to now only.
@@ -146,15 +137,6 @@ export function timelineTraces(
     out.push({
       type: 'scatter', mode: 'lines', name: t('savings.timeline.saved'), yaxis: 'y', x: sx, y: ys,
       line: { color: colour, width: 2.5 }, connectgaps: false, showlegend: false,
-<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
-      ...hover(money('Saved', ys)),
-    })
-  }
-  // A line at zero for a window without any change keeps the axis.
-  if (!out.some(t => t.type === 'scatter')) {
-    out.push({ type: 'scatter', mode: 'lines', name: 'Saved', yaxis: 'y', x: d.t.map(plotTime), y: d.t.map(() => 0),
-               line: { color: c.neutral, width: 2 }, ...hover(d.t.map(() => `Saved ${fmtMoney(0)}`)) })
-=======
       ...hover(savedHover(ys)),
     })
   }
@@ -162,7 +144,6 @@ export function timelineTraces(
   if (!out.some(x => x.type === 'scatter')) {
     out.push({ type: 'scatter', mode: 'lines', name: t('savings.timeline.saved'), yaxis: 'y', x: d.t.map(plotTime), y: d.t.map(() => 0),
                line: { color: c.neutral, width: 2 }, ...hover(savedHover(d.t.map(() => 0))) })
->>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
   }
   // Held for later: one lane per kind, in money.  Its crosshair: per battery
   // group, car or device the money, who paid first, the kWh, a device's
@@ -175,11 +156,7 @@ export function timelineTraces(
     const lane = row.lane
     const yaxis = yRef(i)
     out.push({
-<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
-      type: 'scatter', mode: 'lines', name: `${laneTitle(lane.kind)} (total)`, yaxis, x, y: lane.open,
-=======
-      type: 'scatter', mode: 'lines', name: t('savings.timeline.laneTotal', { lane: laneTitle(lane.kind) }), yaxis, x, y: lane.eur,
->>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
+      type: 'scatter', mode: 'lines', name: t('savings.timeline.laneTotal', { lane: laneTitle(lane.kind) }), yaxis, x, y: lane.open,
       line: { width: 0, shape: 'hv' }, fill: 'tozeroy', fillcolor: withAlpha(c.neutral, 0.16),
       showlegend: false, hoverinfo: 'skip',
     })
@@ -199,11 +176,7 @@ export function timelineTraces(
     x: [...d.t, ...d.plan.t].map(plotTime),
     y: prices,
     line: { color: withAlpha(c.neutral, 0.9), width: 1.2, shape: 'hv' }, showlegend: false,
-<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
-    ...hover(raw.map(v => (v == null ? null : `Price ${fmtPricePerKwh(v)}`))),
-=======
-    ...hover(prices.map(v => (v == null ? null : t('savings.timeline.priceHover', { price: fmt(v, 1) })))),
->>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
+    ...hover(raw.map(v => (v == null ? null : t('savings.timeline.priceHover', { price: fmtPricePerKwh(v) })))),
   })
   return out
 }

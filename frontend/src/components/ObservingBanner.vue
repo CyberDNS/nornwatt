@@ -24,13 +24,9 @@ const saving = computed(() => projected.value?.all_time.real ?? null)
       <span class="font-medium">{{ $t('shell.observing.title') }}</span>
       {{ $t('shell.observing.body') }}
       <template v-if="saving != null">
-<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
-        Projected saving so far: <b data-testid="observing-saving">{{ fmtMoney(saving) }}</b> (simulated).
-=======
         <i18n-t keypath="shell.observing.projected" scope="global">
-          <template #amount><b data-testid="observing-saving">{{ fmtEur(saving) }}</b></template>
+          <template #amount><b data-testid="observing-saving">{{ fmtMoney(saving) }}</b></template>
         </i18n-t>
->>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
       </template>
       <template v-else>{{ $t('shell.observing.waiting') }}</template>
     </div>

@@ -2,13 +2,10 @@
 // → "+ Add period", "Remove period") and the title of an item's card.
 
 import type { ParamSpec, Specs } from '../../api'
-<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
 import { withCurrency } from '../../lib/money'
-=======
 import { t } from '../../i18n'
 import { backendText } from '../../i18n/backend'
 import { monthName } from './monthDay'
->>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
 
 type Spec = ParamSpec | null | undefined
 

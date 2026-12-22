@@ -70,13 +70,8 @@ export function deviationText(data: AccuracyData | null, metric: Metric, lead: n
   const d = lead == null ? undefined : data?.[metric]?.deviation?.[String(lead)]
   if (!d || d.value == null || !d.days) return t('learning.accuracy.notEnough')
   return metric === 'price'
-<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
-    ? `Off by ${fmtPricePerKwh(d.value)} on average · ${days}`
-    : `Off by ${fmt(d.value, 1)} kWh per day on average · ${days}`
-=======
-    ? t('learning.accuracy.offPrice', { value: fmt(d.value * 100, 1), n: d.days }, d.days)
+    ? t('learning.accuracy.offPrice', { price: fmtPricePerKwh(d.value), n: d.days }, d.days)
     : t('learning.accuracy.offEnergy', { value: fmt(d.value, 1), n: d.days }, d.days)
->>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
 }
 
 /** How often the price landed in the range it was expected in (empty without a range). */

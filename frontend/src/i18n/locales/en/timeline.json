@@ -134,7 +134,7 @@
       "batteries": "Batteries"
     },
     "tariff": {
-      "fixed": "{tariff} {price} ct, fixed",
+      "fixed": "{tariff} {price}, fixed",
       "dotted": "{tariff} (dotted)"
     },
     "price": {
@@ -142,7 +142,7 @@
       "dayAhead": "Day-ahead price",
       "estimated": "Estimated price",
       "ofTariff": "{price} · {tariff}",
-      "range": "range {low}–{high} ct/kWh",
+      "range": "range {low}–{high}",
       "rangeName": "Where 8 of 10 prices landed"
     },
     "estimate": {

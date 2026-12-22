@@ -1,10 +1,6 @@
 import { describe, expect, it } from 'vitest'
-<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
-import { changeBars, figureWords, hourlyFor, LANES, nowLabel, openWords, savedWords, sinceWords, splitAtZero } from './index'
+import { changeBars, figureWords, hourlyFor, LANES, nowLabel, openWords, savedWords, sinceWords, splitAtZero, windowName, windowTitle } from './index'
 import { moneyTickFormat } from '../money'
-=======
-import { changeBars, eurTickFormat, figureWords, hourlyFor, LANES, nowLabel, openWords, savedWords, sinceWords, splitAtZero, windowName, windowTitle } from './index'
->>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
 
 describe('the saved figure in words', () => {
   it('reads about even within 10 cents', () => {

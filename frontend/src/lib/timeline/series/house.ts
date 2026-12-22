@@ -171,13 +171,8 @@ export const housePrice: SeriesDescriptor = {
           y.push(v == null ? null : priceValue(v), v == null ? null : priceValue(v))
         }
       }
-<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
-      out.push({ name: t.label, mode: 'lines', x, y, line: { color, width: 1.4, dash: 'dot' },
-        hovertemplate: `%{x|${when(d)}}  ${priceHover()}<extra>${t.label}</extra>` })
-=======
       out.push({ name: tariff.label, mode: 'lines', x, y, line: { color, width: 1.4, dash: 'dot' },
-        hovertemplate: `%{x|${when(d)}}  %{y:.1f} ct/kWh<extra>${tariff.label}</extra>` })
->>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
+        hovertemplate: `%{x|${when(d)}}  ${priceHover()}<extra>${tariff.label}</extra>` })
     }
     return out
   },
@@ -189,13 +184,9 @@ export function priceNote(d: TimelineData): string {
     if (tariff.default) return tariff.label
     const values = d.segments.flatMap(s => s.rows.map(r => r.prices?.[tariff.id]).filter((v): v is number => v != null))
     const fixed = fixedPrice(values)
-<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
-    return fixed != null ? `${t.label} ${fmtPrice(fixed)}, fixed` : `${t.label} (dotted)`
-=======
     return fixed != null
-      ? t('timeline.tariff.fixed', { tariff: tariff.label, price: fmt(fixed * 100, 2) })
+      ? t('timeline.tariff.fixed', { tariff: tariff.label, price: fmtPrice(fixed) })
       : t('timeline.tariff.dotted', { tariff: tariff.label })
->>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
   })
   return parts.join(' · ')
 }

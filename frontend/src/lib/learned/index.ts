@@ -166,15 +166,9 @@ export function learnedHeadline(item: LearnedEntry): string {
   if (item.kind === 'price') {
     // Measured on published days once there is a week of them, else on the days it learned from.
     const measured = (item.accuracy ?? []).find(a => a.lead === 1)
-<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
-    if (measured && measured.days >= 7) return `±${fmtPricePerKwh(measured.mae / 1000)} one day ahead, measured`
+    if (measured && measured.days >= 7) return t('learning.headline.priceMeasured', { error: fmtPricePerKwh(measured.mae / 1000) })
     const trained = (item.model?.leads ?? []).find(l => l.lead === 1)
-    return trained ? `±${fmtPricePerKwh(trained.mae / 1000)} one day ahead` : 'no model yet'
-=======
-    if (measured && measured.days >= 7) return t('learning.headline.priceMeasured', { error: fmt(measured.mae / 10, 1) })
-    const trained = (item.model?.leads ?? []).find(l => l.lead === 1)
-    return trained ? t('learning.headline.price', { error: fmt(trained.mae / 10, 1) }) : t('learning.headline.noModel')
->>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
+    return trained ? t('learning.headline.price', { error: fmtPricePerKwh(trained.mae / 1000) }) : t('learning.headline.noModel')
   }
   if (item.kind === 'thermal') {
     // What a prediction is off by, not the error of one 15-minute rate

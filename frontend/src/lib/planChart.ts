@@ -97,13 +97,8 @@ export function planTraces(device: ControllableDevice): PlanTraces {
   if (priceSteps.length) {
     traces.push({
       type: 'scatter', mode: 'lines', yaxis: 'y3', line: { color: PRICE_COLOR, width: 1, shape: 'hv' },
-<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
       x: priceSteps.map(s => plotTime(s.ts)), y: priceSteps.map(s => priceValue(s.price ?? 0)),
-      hovertemplate: `${hoverX('time')}  ${priceHover()}<extra>Price</extra>`,
-=======
-      x: priceSteps.map(s => plotTime(s.ts)), y: priceSteps.map(s => (s.price ?? 0) * 100),
-      hovertemplate: `${hoverX('time')}  %{y:.1f} ct/kWh<extra>${t('plan.chart.price')}</extra>`,
->>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
+      hovertemplate: `${hoverX('time')}  ${priceHover()}<extra>${t('plan.chart.price')}</extra>`,
     })
   }
   return { traces, hasSoc: socSteps.length > 0, hasValue: valueSteps.length > 0, hasPrice: priceSteps.length > 0 }

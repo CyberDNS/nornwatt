@@ -9,15 +9,10 @@ import SavingsLevels from '../components/savings/SavingsLevels.vue'
 import SavingsTimeline from '../components/savings/SavingsTimeline.vue'
 import { savingsLink } from '../lib/deviceLinks'
 import type { Open } from '../lib/savings'
-<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
 import { fmt, fmtDateTime, fmtKwh } from '../lib/format'
 import { fmtMoney, roundsToZero } from '../lib/money'
-import { figureWords, sinceWords, toneClass, windowName } from '../lib/savings'
-=======
-import { fmt, fmtDateTime, fmtEur, fmtKwh } from '../lib/format'
 import { figureWords, sinceWords, toneClass, windowTitle } from '../lib/savings'
 import { backendText } from '../i18n/backend'
->>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
 import { rangeWords, savedHeader } from '../lib/savingsRange'
 import { savingsRange } from '../stores/savingsRange'
 import { useSavings } from '../composables/useSavings'
@@ -89,11 +84,7 @@ const money = (v: number | null | undefined) => (v == null ? '—' : words(v).te
           </div>
         </dl>
         <p v-if="week" class="panel-hint open-line" data-testid="savings-open">
-<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
-          Held for later, not counted yet: {{ fmtMoney(week.open, true) }}
-=======
-          {{ $t('savings.page.openLine', { amount: fmtEur(week.open, true) }) }}
->>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
+          {{ $t('savings.page.openLine', { amount: fmtMoney(week.open, true) }) }}
         </p>
         <p v-else-if="loaded" class="panel-hint" style="margin:0">
           {{ $t('savings.page.empty') }}
@@ -113,13 +104,8 @@ const money = (v: number | null | undefined) => (v == null ? '—' : words(v).te
           <span class="link-row-chevron" />
         </div>
         <RouterLink v-for="g in byGroup" :key="g.id" :to="savingsLink(g)" class="link-row" :data-testid="`savings-group-${g.id}`">
-<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
-          <span class="link-row-main">{{ g.label }}<span v-if="g.wear != null" class="savings-sub block"
-              data-testid="savings-breakdown-wear">of which wear {{ fmtMoney(g.wear, true) }}</span></span>
-=======
           <span class="link-row-main">{{ backendText(g.label) }}<span v-if="g.wear != null" class="savings-sub block"
-              data-testid="savings-breakdown-wear">{{ $t('savings.page.wear', { amount: fmtEur(g.wear, true) }) }}</span></span>
->>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
+              data-testid="savings-breakdown-wear">{{ $t('savings.page.wear', { amount: fmtMoney(g.wear, true) }) }}</span></span>
           <span class="link-row-value" :class="toneClass(words(g.saved).tone)">{{ words(g.saved).text }}</span>
           <span class="link-row-value">{{ money(g.held?.open ?? 0) }}<span v-if="heldText(g.held, g.unit)"
               class="savings-sub block held-sub" data-testid="savings-breakdown-held">{{ heldText(g.held, g.unit) }}</span></span>

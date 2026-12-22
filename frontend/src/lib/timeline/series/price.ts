@@ -3,11 +3,8 @@ import type { PriceEstimate, PriceSource, Row, SeriesDescriptor, TimelineData } 
 import { withAlpha } from '../../chartTheme'
 import { fmt } from '../../format'
 import { plotTime } from '../../plotTime'
-<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
 import { fmtPricePerKwh, priceHover, priceScale, priceValue } from '../../money'
-=======
 import { t } from '../../../i18n'
->>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
 import { PRICE_LOOK, TINT, has, isLong, rowMs, when } from './primitives'
 
 const PRICE_NAME: Record<PriceSource, () => string> = {
@@ -58,13 +55,8 @@ export const price: SeriesDescriptor = {
       line: { color: withAlpha(color, TINT[PRICE_LOOK[k]]), width: 1.6, ...(k === 'estimated' ? { dash: 'dot' } : {}) },
       // An estimate with a range names both its edges.
       ...(k === 'estimated' && lines[k].range.some(Boolean) ? { customdata: lines[k].range } : {}),
-<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
       hovertemplate: `%{x|${when(d)}}  ${priceHover()}${k === 'estimated' && lines[k].range.some(Boolean) ? '%{customdata}' : ''}`
-        + `<extra>${PRICE_NAME[k]}${tariff}</extra>`,
-=======
-      hovertemplate: `%{x|${when(d)}}  %{y:.1f} ct/kWh${k === 'estimated' && lines[k].range.some(Boolean) ? '%{customdata}' : ''}`
         + `<extra>${named(k)}</extra>`,
->>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
     }))
   },
 }
@@ -73,14 +65,9 @@ export const price: SeriesDescriptor = {
 const ranged = (r: Row) => r.price_low != null && r.price_high != null
 
 /** A price's range for its tooltip: "<br>range 54.5–65.4 ct/kWh" (empty without one). */
-<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
-export const priceRangeText = (r: Row) =>
-  ranged(r) ? `<br>range ${fmt(priceValue(r.price_low!), priceScale().short)}–${fmtPricePerKwh(r.price_high!)}` : ''
-=======
 export const priceRangeText = (r: Row) => (ranged(r)
-  ? '<br>' + t('timeline.price.range', { low: fmt(r.price_low! * 100, 1), high: fmt(r.price_high! * 100, 1) })
+  ? '<br>' + t('timeline.price.range', { low: fmt(priceValue(r.price_low!), priceScale().short), high: fmtPricePerKwh(r.price_high!) })
   : '')
->>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
 
 /** The range 8 of 10 real prices landed in, where the learned price
  *  forecast estimated the price: shaded under the price line, per run of

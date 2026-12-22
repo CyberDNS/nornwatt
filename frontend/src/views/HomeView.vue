@@ -154,11 +154,7 @@ const tariffRows = computed(() => tariffs.value.map(t => ({ ...t, ...tariffRow(t
             <dt>{{ $t('home.today.ownSolar') }}</dt>
             <dd>{{ selfSufficiency == null ? '—' : fmt(selfSufficiency * 100, 0) + ' %' }}</dd>
           </div>
-<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
-          <div><dt>Cost</dt><dd>{{ fmtMoney(cost) }}</dd></div>
-=======
-          <div><dt>{{ $t('home.today.cost') }}</dt><dd>{{ fmtEur(cost) }}</dd></div>
->>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
+          <div><dt>{{ $t('home.today.cost') }}</dt><dd>{{ fmtMoney(cost) }}</dd></div>
           <div v-if="tariffs.length > 1" class="figures-wide" data-testid="today-tariffs">
             <dt>{{ $t('home.today.byTariff') }}</dt>
             <table class="tariff-table">
@@ -185,11 +181,7 @@ const tariffRows = computed(() => tariffs.value.map(t => ({ ...t, ...tariffRow(t
               <span v-if="!savings.length" class="text-muted-foreground text-sm">—</span>
             </dd>
             <dd v-if="open != null && Math.abs(open) >= 0.005" class="link-row-sub saving-open" data-testid="saving-open">
-<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
-              Held for later, not counted yet: {{ fmtMoney(open, true) }}
-=======
-              {{ $t('home.today.open', { amount: fmtEur(open, true) }) }}
->>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
+              {{ $t('home.today.open', { amount: fmtMoney(open, true) }) }}
             </dd>
           </div>
         </dl>

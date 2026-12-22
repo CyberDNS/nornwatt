@@ -69,13 +69,8 @@ function facts(e: ConfigEntry): string[] {
     // Power charges live under "More settings": name them in the row.
     const charges = (e.settings.power_charges ?? []) as ({ type?: string, threshold_kw?: number, price_per_kw_month?: number } | null)[]
     for (const pc of charges) {
-<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
-      if (pc?.type === 'power_threshold') out.push(`Power charge above ${pc.threshold_kw} kW`)
-      else if (pc?.type === 'monthly_peak') out.push(`Month peak ${pc.price_per_kw_month} ${currencySymbol()}/kW`)
-=======
       if (pc?.type === 'power_threshold') out.push(t('settings.tariffs.powerThreshold', { kw: String(pc.threshold_kw) }))
-      else if (pc?.type === 'monthly_peak') out.push(t('settings.tariffs.monthlyPeak', { eur: String(pc.eur_per_kw_month) }))
->>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
+      else if (pc?.type === 'monthly_peak') out.push(t('settings.tariffs.monthlyPeak', { price: String(pc.price_per_kw_month), currency: currencySymbol() }))
     }
   }
   return out

@@ -2,12 +2,8 @@
 // shown as forms; `panel` picks a dedicated editor.  Title and description
 // are read from the catalogue each time they are shown.
 import type { Component } from 'vue'
-<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
 import { ArchiveRestore, BellRing, Cable, CalendarDays, CloudSun, Cpu, FileCode, Globe, KeyRound, Palette, PiggyBank, PlugZap, Receipt, SwatchBook, Users } from '@lucide/vue'
-=======
-import { ArchiveRestore, BellRing, Cable, CalendarDays, CloudSun, Cpu, FileCode, Globe, KeyRound, Palette, PiggyBank, PlugZap, ReceiptEuro, SwatchBook, Users } from '@lucide/vue'
 import { t } from './i18n'
->>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
 
 export interface SettingsPage {
   id: string
@@ -23,23 +19,13 @@ export interface SettingsPage {
 }
 
 export const SETTINGS_PAGES: SettingsPage[] = [
-<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
-  { id: 'devices', title: 'Devices', icon: PlugZap, tone: 'bg-emerald-600', panel: 'devices',
-    description: 'Meters, PV, batteries, cars, chargers and loads, and how they are connected' },
-  { id: 'tariffs', title: 'Tariffs', icon: Receipt, tone: 'bg-amber-600', panel: 'collection',
-    description: 'What electricity costs to import and what export pays' },
-  { id: 'forecasts', title: 'Forecasts', icon: CloudSun, tone: 'bg-sky-600', panel: 'collection',
-    description: 'Where PV production and consumption forecasts come from' },
-  { id: 'people', title: 'People', icon: Users, tone: 'bg-indigo-600', panel: 'sections',
-=======
   { id: 'devices', get title() { return t('nav.settings.devices.title') }, icon: PlugZap, tone: 'bg-emerald-600', panel: 'devices',
     get description() { return t('nav.settings.devices.description') } },
-  { id: 'tariffs', get title() { return t('nav.settings.tariffs.title') }, icon: ReceiptEuro, tone: 'bg-amber-600', panel: 'collection',
+  { id: 'tariffs', get title() { return t('nav.settings.tariffs.title') }, icon: Receipt, tone: 'bg-amber-600', panel: 'collection',
     get description() { return t('nav.settings.tariffs.description') } },
   { id: 'forecasts', get title() { return t('nav.settings.forecasts.title') }, icon: CloudSun, tone: 'bg-sky-600', panel: 'collection',
     get description() { return t('nav.settings.forecasts.description') } },
   { id: 'people', get title() { return t('nav.settings.people.title') }, icon: Users, tone: 'bg-indigo-600', panel: 'sections',
->>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
     sections: ['household'],
     get description() { return t('nav.settings.people.description') } },
   { id: 'calendars', get title() { return t('nav.settings.calendars.title') }, icon: CalendarDays, tone: 'bg-blue-600', panel: 'calendars',
