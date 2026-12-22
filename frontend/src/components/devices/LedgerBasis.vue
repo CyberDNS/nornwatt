@@ -6,25 +6,28 @@ import type { LedgerEntry } from '../../api'
 import { ref } from 'vue'
 import { setLedgerBasis } from '../../api'
 import { fmt } from '../../lib/format'
+import NumberInput from '../NumberInput.vue'
 
 const props = defineProps<{ entry: LedgerEntry, label: string }>()
 const emit = defineEmits<{ saved: [] }>()
 
-const editing = ref<string | null>(null)
+const editing = ref(false)
+const value = ref<number | null>(null)
 const busy = ref(false)
 const error = ref<string | null>(null)
 
 function start() {
   error.value = null
-  editing.value = fmt(props.entry.cost_basis_eur_per_kwh * 100, 2)
+  value.value = Math.round(props.entry.cost_basis_eur_per_kwh * 10_000) / 100
+  editing.value = true
 }
 async function save() {
-  const value = Number.parseFloat(String(editing.value ?? ''))
-  if (Number.isNaN(value) || value < 0) return
+  const ct = value.value
+  if (ct == null || ct < 0) return
   busy.value = true
   try {
-    await setLedgerBasis(props.entry.device_id, value / 100)
-    editing.value = null
+    await setLedgerBasis(props.entry.device_id, ct / 100)
+    editing.value = false
     emit('saved')
   } catch (e) {
     error.value = `Could not save the cost basis: ${(e as Error).message}`
@@ -36,14 +39,14 @@ async function save() {
 
 <template>
   <span class="ledger-basis" data-testid="ledger-basis">
-    <span v-if="editing !== null" class="basis-edit">
-      <input
-        v-model="editing" type="number" inputmode="decimal" step="0.1" min="0"
+    <span v-if="editing" class="basis-edit">
+      <NumberInput
+        v-model="value" :decimals="2" :min-decimals="2"
         :aria-label="'Value for planning of ' + label"
-      >
+      />
       <span class="link-row-sub">ct/kWh</span>
       <button class="btn btn-primary" :disabled="busy" @click="save">Save</button>
-      <button class="btn btn-neutral" aria-label="Cancel" @click="editing = null">×</button>
+      <button class="btn btn-neutral" aria-label="Cancel" @click="editing = false">×</button>
     </span>
     <template v-else>
       <span class="basis-value">{{ fmt(entry.cost_basis_eur_per_kwh * 100, 1) }} ct/kWh</span>

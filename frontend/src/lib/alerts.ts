@@ -1,5 +1,6 @@
 // Alerts of the health checks (core/alerts.py, GET /api/alerts): what they
 // look like and how they are worded in the UI.
+import { fmtDuration } from './format'
 
 export type Severity = 'info' | 'warning' | 'critical'
 
@@ -67,16 +68,7 @@ export function bannerAlerts(summary: AlertSummary | null | undefined): Alert[] 
   return (summary?.active ?? []).filter(a => atLeast(a.severity, 'warning') && a.kind !== 'configuration_needed')
 }
 
-/** How long something lasted: "45 s", "12 min", "3 h 20 min", "2 d 4 h". */
-export function fmtDuration(ms: number): string {
-  const s = Math.max(0, Math.round(ms / 1000))
-  if (s < 60) return `${s} s`
-  const min = Math.round(s / 60)
-  if (min < 60) return `${min} min`
-  if (min < 24 * 60) return min % 60 ? `${Math.floor(min / 60)} h ${min % 60} min` : `${min / 60} h`
-  const h = Math.round(min / 60)
-  return h % 24 ? `${Math.floor(h / 24)} d ${h % 24} h` : `${h / 24} d`
-}
+export { fmtDuration }
 
 export function alertDuration(alert: Alert, now = Date.now()): string {
   const end = alert.cleared_at ? new Date(alert.cleared_at).getTime() : now

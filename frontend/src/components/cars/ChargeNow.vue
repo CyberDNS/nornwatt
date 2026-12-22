@@ -6,6 +6,7 @@ import type { Vehicle } from '../../api'
 import { computed, ref } from 'vue'
 import { startForceCharge, stopForceCharge } from '../../api'
 import { useCarAction } from '../../composables/useCarAction'
+import NumberInput from '../NumberInput.vue'
 
 const props = defineProps<{ ev: Vehicle }>()
 const emit = defineEmits<{ refresh: [] }>()
@@ -36,10 +37,10 @@ const stop = () => run(() => stopForceCharge(props.ev.vehicle_id))
     >Stop</button>
     <span v-else-if="asking" class="ev-force-dialog" data-testid="charge-now-ask">
       <label :for="`charge-now-soc-${ev.vehicle_id}`">Charge to</label>
-      <input
-        :id="`charge-now-soc-${ev.vehicle_id}`" v-model.number="soc" type="number" min="0" max="100" step="5"
+      <NumberInput
+        :id="`charge-now-soc-${ev.vehicle_id}`" v-model="soc" :decimals="0"
         :disabled="busy" data-testid="charge-now-soc"
-      >
+      />
       <span>%</span>
       <button type="button" class="btn btn-primary" :disabled="busy" data-testid="charge-now-start" @click="start">Start</button>
       <button type="button" class="btn btn-neutral" :disabled="busy" @click="asking = false">Cancel</button>

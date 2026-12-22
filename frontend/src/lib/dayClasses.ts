@@ -3,6 +3,7 @@
 // not, why.
 
 import type { DayClassEntry, DayTypesView } from './learned/types'
+import { fmt } from './format'
 
 type View = DayTypesView | null | undefined
 
@@ -16,7 +17,7 @@ export interface DayClassRow {
   result: string
 }
 
-const fmtKwh = (v: number) => `${v >= 0 ? '+' : '−'}${Math.abs(v).toFixed(2)} kWh/day`
+const fmtKwh = (v: number) => `${v >= 0 ? '+' : '−'}${fmt(Math.abs(v), 2)} kWh/day`
 
 /** The classes a forecast uses, by name, e.g. ``["Someone home all day"]``. */
 export function usedClassLabels(view: View): string[] {

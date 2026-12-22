@@ -1,7 +1,8 @@
 // The whole house (/api/timeline/house): the Home page and the plan page.
 import type { Row, SeriesDescriptor, TimelineData, Trace } from '../types'
 import { withAlpha } from '../../chartTheme'
-import { plotTime } from '../../plotTime'
+import { fmt } from '../../format'
+import { plotFormat, plotTime } from '../../plotTime'
 import { socTraces } from './device'
 import { KINDS } from './group'
 import { price } from './price'
@@ -60,7 +61,7 @@ export function stackTraces(d: TimelineData, parts: HousePart[], stack: string):
   const long = isLong(d)
   const out: Trace[] = []
   const unit = long ? 'kWh' : 'kW'
-  const at = long ? '%a %d.%m.%Y' : when(d)
+  const at = long ? plotFormat('dayDateYear') : when(d)
   for (const [kind, look] of KINDS) {
     const s = seg(d, kind)
     if (!s) continue
@@ -101,7 +102,7 @@ export function partLine(d: TimelineData, p: HousePart, width = 2): Trace[] {
     const pts = s.rows.map(r => ({ t: r.t, ms: rowMs(s, r), y: p.value(r, long) }))
     if (!pts.some(q => q.y)) continue
     out.push({ name: p.label, mode: 'lines', ...steps(pts), ...lineStyle(look, p.color, width),
-      hovertemplate: `%{x|${long ? '%a %d.%m.%Y' : when(d)}}  %{y:.2f} ${unit}<extra>${p.label}</extra>` })
+      hovertemplate: `%{x|${long ? plotFormat('dayDateYear') : when(d)}}  %{y:.2f} ${unit}<extra>${p.label}</extra>` })
   }
   return out
 }
@@ -177,7 +178,7 @@ export function priceNote(d: TimelineData): string {
     if (t.default) return t.label
     const values = d.segments.flatMap(s => s.rows.map(r => r.prices?.[t.id]).filter((v): v is number => v != null))
     const fixed = fixedPrice(values)
-    return fixed != null ? `${t.label} ${(fixed * 100).toFixed(2)} ct, fixed` : `${t.label} (dotted)`
+    return fixed != null ? `${t.label} ${fmt(fixed * 100, 2)} ct, fixed` : `${t.label} (dotted)`
   })
   return parts.join(' · ')
 }

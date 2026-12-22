@@ -2,7 +2,8 @@
 // /api/savings `figures`, /api/savings/timeline): how a figure reads, what
 // each held-for-later lane means and how its open money reads, and the
 // change bars of the timeline.  Every figure comes from the server.
-import { fmtEur, fmtTime, fmtWeekday } from '../format'
+import { addDays, startOfDay, zoneOffset } from '../regional'
+import { daysFrom, fmt, fmtEur, fmtSigned, fmtTime, fmtWeekday, shownUnit, toShownDiff } from '../format'
 
 /** Within this much of zero (€) a figure reads "about even". */
 export const EVEN_EUR = 0.10
@@ -126,7 +127,7 @@ export interface Lane { kind: LaneKind, eur: number[], series: LaneSeries[] }
 
 /** A number with its sign, a real minus and *digits* decimals. */
 export function signed(v: number, digits: number): string {
-  return `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v).toFixed(digits)}`
+  return fmtSigned(v, digits)
 }
 
 /** The value a lane shows at "now": the money open in it. */
@@ -144,7 +145,7 @@ const OPEN_EMPTY = 0.005
 export function sinceWords(iso: string | null | undefined, now: Date = new Date()): string {
   if (!iso) return ''
   const t = new Date(iso)
-  if (t.toDateString() === now.toDateString()) return `since ${fmtTime(t)}`
+  if (daysFrom(t, now) === 0) return `since ${fmtTime(t)}`
   return `since ${fmtWeekday(t)} ${fmtTime(t)}`
 }
 
@@ -156,9 +157,9 @@ export function openWords(s: LaneSeries, k: number, name: string = s.label, now?
   const kwh = s.kwh[k] ?? 0
   if (Math.abs(eur) < OPEN_EMPTY && Math.abs(kwh) < OPEN_EMPTY) return `${name} nothing open`
   const who = eur >= 0 ? PAID_FIRST.real : PAID_FIRST.uncontrolled
-  const parts = [`${name} ${Math.abs(eur).toFixed(2)} € ${who}`, `${signed(kwh, 1)} kWh`]
+  const parts = [`${name} ${fmt(Math.abs(eur), 2)} € ${who}`, `${signed(kwh, 1)} kWh`]
   const delta = s.delta?.[k]
-  if (delta != null) parts.push(`${signed(delta, 1)} ${s.unit ?? ''}`.trim())
+  if (delta != null) parts.push(`${signed(toShownDiff(s.unit, delta), 1)} ${shownUnit(s.unit)}`.trim())
   const since = sinceWords(s.since?.[k], now)
   if (since) parts.push(since)
   return parts.join(' · ')
@@ -171,10 +172,14 @@ export const HOURLY_MAX_MS = 2 * 86_400_000
 
 export interface Bar { start: Date, end: Date, change: number, plan: boolean }
 
+const HOUR_MS = 3_600_000
+
+/** The start of the installation's hour or day that *t* is in. */
 function bucketStart(t: Date, hourly: boolean): Date {
-  return hourly
-    ? new Date(t.getFullYear(), t.getMonth(), t.getDate(), t.getHours())
-    : new Date(t.getFullYear(), t.getMonth(), t.getDate())
+  if (!hourly) return startOfDay(t)
+  const ms = t.getTime()
+  const wall = ms + zoneOffset(ms)
+  return new Date(ms - (((wall % HOUR_MS) + HOUR_MS) % HOUR_MS))
 }
 
 /** The change of the saved line per local hour (*hourly*) or day, from the
@@ -197,9 +202,7 @@ export function changeBars(
     const start = bucketStart(new Date(p.t.getTime() - 1), hourly)
     if (!current || current.start.getTime() !== start.getTime()) {
       if (current) bars.push(current)
-      const end = hourly
-        ? new Date(start.getFullYear(), start.getMonth(), start.getDate(), start.getHours() + 1)
-        : new Date(start.getFullYear(), start.getMonth(), start.getDate() + 1)
+      const end = hourly ? new Date(start.getTime() + HOUR_MS) : addDays(start, 1)
       current = { start, end, change: 0, plan: false }
     }
     current.change += p.v - before

@@ -3,6 +3,8 @@
 // file the user attaches to it.  No token is needed: the user reviews and
 // submits the issue on GitHub.
 
+import { fmtSize } from './format'
+import { regional, wallString } from './regional'
 export const CATEGORIES = [
   { id: 'plan', label: 'Plan', issue: 'Plan (optimizer)' },
   { id: 'control', label: 'Control', issue: 'Control (setpoints sent to devices)' },
@@ -44,16 +46,14 @@ export interface IssueContext {
 export const MAX_URL_LENGTH = 8000
 const MORE = '\n\n… (the full text is in the support bundle)'
 
-/** "2026-11-30 14:00 – 20:00 (Europe/Luxembourg)", in the browser's time zone. */
+/** "2026-11-30 14:00 – 20:00 (Europe/Luxembourg)", in the installation's
+ *  time zone.  A fixed form for the maintainers who read the issue, not a
+ *  display: it does not follow the region. */
 export function formatWindow(start: Date, end: Date, timeZone?: string): string {
-  const tz = timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone
+  const tz = timeZone ?? regional().zone
   const fmt = (d: Date, withDate: boolean) => {
-    const parts = Object.fromEntries(new Intl.DateTimeFormat('en-GB', {
-      timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit',
-      hour: '2-digit', minute: '2-digit', hour12: false,
-    }).formatToParts(d).map(p => [p.type, p.value]))
-    const time = `${parts.hour}:${parts.minute}`
-    return withDate ? `${parts.year}-${parts.month}-${parts.day} ${time}` : time
+    const wall = wallString(d, false, tz)
+    return withDate ? wall.slice(0, 16) : wall.slice(11, 16)
   }
   const sameDay = fmt(start, true).slice(0, 10) === fmt(end, true).slice(0, 10)
   return `${fmt(start, true)} – ${fmt(end, !sameDay)} (${tz})`
@@ -109,8 +109,4 @@ export function fileNameOf(disposition: string | null, fallback: string): string
 }
 
 /** "1.2 MB", "830 kB", "512 B". */
-export function formatSize(bytes: number): string {
-  if (bytes < 1000) return `${bytes} B`
-  if (bytes < 1_000_000) return `${Math.round(bytes / 1000)} kB`
-  return `${(bytes / 1_000_000).toFixed(1)} MB`
-}
+export const formatSize = fmtSize

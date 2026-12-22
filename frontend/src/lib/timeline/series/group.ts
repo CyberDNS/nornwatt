@@ -2,7 +2,7 @@
 import type { Look, SegmentKind, SeriesDescriptor, Trace } from '../types'
 import { withAlpha } from '../../chartTheme'
 import { ENERGY_WORDS } from '../../energy'
-import { plotTime } from '../../plotTime'
+import { hoverX, plotTime } from '../../plotTime'
 import { carSoc, forecast, intended, power, pvForecast, soc, socTraces, temperature } from './device'
 import { price } from './price'
 import { HOUR, TINT, barStyle, has, isLong, isMid, rowMs, rowsOf, seg, stepBars, steps, when } from './primitives'
@@ -31,13 +31,13 @@ export const combinedPower: SeriesDescriptor = {
         const y = days.map(r => r.parts?.[p.id] ?? 0)
         if (y.some(v => v)) {
           out.push({ type: 'bar', name: p.label, x, y, marker: { color: p.color },
-            hovertemplate: `%{x|%a %d.%m.%Y}  %{y:.2f} kWh<extra>${p.label} · ${into ?? 'Consumed'}</extra>` })
+            hovertemplate: `${hoverX('dayDateYear')}  %{y:.2f} kWh<extra>${p.label} · ${into ?? 'Consumed'}</extra>` })
         }
         const down = days.map(r => -(r.parts_out?.[p.id] ?? 0))
         if (given && down.some(v => v)) {
           out.push({ type: 'bar', name: p.label, x, y: down, marker: { color: withAlpha(p.color, 0.55) },
             customdata: down.map(v => -v),
-            hovertemplate: `%{x|%a %d.%m.%Y}  %{customdata:.2f} kWh<extra>${p.label} · ${given}</extra>` })
+            hovertemplate: `${hoverX('dayDateYear')}  %{customdata:.2f} kWh<extra>${p.label} · ${given}</extra>` })
         }
       }
       return out

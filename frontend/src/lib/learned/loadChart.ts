@@ -1,7 +1,8 @@
 // The charts of a consumption forecast: daily energy against temperature,
 // the hourly shape, and the forecast with its on/off cycle marks.
 import { cycleMarks } from '../cycle'
-import { plotTime } from '../plotTime'
+import { fmtClock, fmtDayDateYear, temperatureUnit, toShown } from '../format'
+import { hoverX, localDay, plotFormat, plotTime } from '../plotTime'
 import type { FitColours } from './colours'
 import type { ConsumptionModel, ForecastPoint, Layout, LearnedCycle, LearnedDay, TemperatureModel, Trace } from './types'
 
@@ -12,10 +13,10 @@ export function hinge(model: Pick<TemperatureModel, 'direction' | 'base_temp'>, 
     : Math.max(0, model.base_temp - t)
 }
 
-export const SCATTER_LAYOUT = {
-  xaxis: { title: 'Daily mean outdoor temperature (°C)' }, yaxis: { title: 'kWh/day', rangemode: 'tozero' },
+export const SCATTER_LAYOUT = () => ({
+  xaxis: { title: `Daily mean outdoor temperature (${temperatureUnit()})` }, yaxis: { title: 'kWh/day', rangemode: 'tozero' },
   hovermode: 'closest',
-}
+})
 
 /** Daily energy against temperature: the days by what the fit did with them,
  *  and the fitted curve over their temperature range.  Only for a temperature model. */
@@ -26,8 +27,8 @@ export function scatterTraces(model: ConsumptionModel | null, allDays: LearnedDa
     const rows = days.filter(d => d.status === status)
     return {
       name: `${name} (${rows.length})`, type: 'scatter', mode: 'markers', marker,
-      x: rows.map(d => d.temp), y: rows.map(d => d.kwh), text: rows.map(d => d.date),
-      hovertemplate: '%{text}<br>%{x:.1f} °C · %{y:.1f} kWh<extra>' + name + '</extra>',
+      x: rows.map(d => toShown('temperature', d.temp)), y: rows.map(d => d.kwh), text: rows.map(d => fmtDayDateYear(localDay(d.date))),
+      hovertemplate: `%{text}<br>%{x:.1f} ${temperatureUnit()} · %{y:.1f} kWh<extra>` + name + '</extra>',
     }
   }
   const temps = days.map(d => d.temp)
@@ -41,15 +42,17 @@ export function scatterTraces(model: ConsumptionModel | null, allDays: LearnedDa
     pts('outlier', 'Dropped as outlier', { color: C.outlier, size: 9, symbol: 'diamond-open', line: { width: 2 } }),
     {
       name: 'Model', type: 'scatter', mode: 'lines', line: { color: C.model, width: 2.5 },
-      x: xs, y: xs.map(t => model.floor_kwh + model.slope_kwh_per_k * hinge(model, t)),
-      hovertemplate: '%{x:.1f} °C · %{y:.1f} kWh<extra>Model</extra>',
+      x: xs.map(t => toShown('temperature', t)), y: xs.map(t => model.floor_kwh + model.slope_kwh_per_k * hinge(model, t)),
+      hovertemplate: `%{x:.1f} ${temperatureUnit()} · %{y:.1f} kWh<extra>Model</extra>`,
     },
   ].filter(t => t.x.length)
 }
 
-export const SHAPE_LAYOUT = {
-  xaxis: { title: 'Local hour', dtick: 3 }, yaxis: { title: '% of daily energy', rangemode: 'tozero' },
-}
+const HOURS_3 = [0, 3, 6, 9, 12, 15, 18, 21]
+
+export const SHAPE_LAYOUT = () => ({
+  xaxis: { title: 'Local hour', tickmode: 'array', tickvals: HOURS_3, ticktext: HOURS_3.map(h => fmtClock(h)) }, yaxis: { title: '% of daily energy', rangemode: 'tozero' },
+})
 
 /** The share of the day's energy per hour, one line per kind of day the model
  *  has a shape for (weekend dotted); without a weekday split, the shape of all days. */
@@ -58,8 +61,8 @@ export function shapeTraces(model: ConsumptionModel | null, C: FitColours): Trac
   const hours = Array.from({ length: 24 }, (_, h) => h)
   const line = (key: string, name: string, color: string, dash: string): Trace | undefined => shapes[key] && {
     name, type: 'scatter', mode: 'lines', line: { color, width: 2, dash },
-    x: hours, y: shapes[key].map(v => v * 100),
-    hovertemplate: '%{x}:00 · %{y:.1f} % of the day<extra>' + name + '</extra>',
+    x: hours, y: shapes[key].map(v => v * 100), customdata: hours.map(h => fmtClock(h)),
+    hovertemplate: '%{customdata} · %{y:.1f} % of the day<extra>' + name + '</extra>',
   }
   const active = model?.direction === 'cooling' ? 'Cooling day' : 'Heating day'
   const traces = model?.mode === 'temperature'
@@ -84,7 +87,7 @@ export function forecastTraces(points: ForecastPoint[], C: FitColours): Trace[] 
     line: { color: C.model, width: 2, shape: 'hv' },
     // The first hours may be 15-minute points (short-term cycle forecast).
     x: points.map(p => plotTime(p.t)), y: points.map(p => p.kw),
-    hovertemplate: '%{x|%a %H:%M} · %{y:.2f} kW<extra></extra>',
+    hovertemplate: `${hoverX('dayTime')} · %{y:.2f} kW<extra></extra>`,
   }]
 }
 
@@ -95,7 +98,7 @@ export function forecastLayout(
 ): Layout {
   const marks = cycle?.used && cycle.until ? cycleMarks(cycle, cycle.at ?? now, 0, 1, C.model) : null
   return {
-    xaxis: { type: 'date', tickformat: '%H' }, yaxis: { title: 'kW', rangemode: 'tozero' },
+    xaxis: { type: 'date', tickformat: plotFormat('hour') }, yaxis: { title: 'kW', rangemode: 'tozero' },
     shapes: marks?.shapes ?? [], annotations: marks?.annotations ?? [],
   }
 }

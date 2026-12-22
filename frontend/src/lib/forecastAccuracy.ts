@@ -5,7 +5,7 @@
 // happened in full colour.
 import { withAlpha } from './chartTheme'
 import { fmt } from './format'
-import { plotTime } from './plotTime'
+import { hoverX, plotTime } from './plotTime'
 import { TINT } from './timeline/series'
 
 export type Metric = 'price' | 'solar' | 'load'
@@ -114,7 +114,7 @@ export function accuracyTraces(
   const y = (vs: (number | null)[] | undefined) => (vs ?? []).map(v => (v == null ? null : v * k))
   const color = colors[metric]
   const digits = metric === 'price' ? 1 : 2
-  const hover = (name: string) => `%{x|%a %d.%m. %H:%M}  %{y:.${digits}f} ${UNIT[metric]}<extra>${name}</extra>`
+  const hover = (name: string) => `${hoverX('dayDateTime')}  %{y:.${digits}f} ${UNIT[metric]}<extra>${name}</extra>`
   const out: Record<string, unknown>[] = []
   const range = metric === 'price' && lead != null ? m.range?.[String(lead)] : null
   if (range) {
@@ -191,7 +191,7 @@ export function dailyTraces(
   const color = colors[metric]
   const name = forecastName(lead)
   const real = 'Measured'
-  const hover = (n: string) => `%{x|%a %d.%m.}  %{y:.1f} kWh<extra>${n}</extra>`
+  const hover = (n: string) => `${hoverX('dayDate')}  %{y:.1f} kWh<extra>${n}</extra>`
   return [
     { type: 'bar', name, x, y: f, marker: { color: withAlpha(color, TINT.plan) }, hovertemplate: hover(name) },
     { type: 'bar', name: real, x, y: a, marker: { color }, hovertemplate: hover(real) },

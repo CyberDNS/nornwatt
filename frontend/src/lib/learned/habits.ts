@@ -1,8 +1,9 @@
 // A car's driving habits: the rows of the weekday and day-type tables and
 // the chart of the energy used per day.
-import { fmt } from '../format'
+import { fmtDistance } from '../format'
 import type { FitColours } from './colours'
 import type { Habit, HabitDay, HabitsModel, Trace } from './types'
+import { hoverX, plotFormat } from '../plotTime'
 
 const WEEKDAY_NAMES = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
 const ISO_WEEKDAYS = [1, 2, 3, 4, 5, 6, 7]
@@ -81,11 +82,11 @@ export function anyBorrowed(rows: Habit[]): boolean {
   return rows.some(r => r.origin && Object.keys(r.origin).length > 0)
 }
 
-export const HABIT_LAYOUT = {
+export const HABIT_LAYOUT = () => ({
   barmode: 'overlay', bargap: 0.15,
-  xaxis: { type: 'date', tickformat: '%a %d.%m.' },
+  xaxis: { type: 'date', tickformat: plotFormat('dayDate') },
   yaxis: { title: 'kWh per day' },
-}
+})
 
 /** The days with a known energy as bars, grouped by where the energy came
  *  from and whether the day was left out; a group without days is left out. */
@@ -97,8 +98,8 @@ export function habitTraces(allDays: HabitDay[], C: FitColours): Trace[] {
       // An explicit width: a trace with a single day would get almost none.
       name, type: 'bar', marker: { color }, x: rows.map(d => d.day), y: rows.map(d => d.kwh),
       width: rows.map(() => 0.8 * DAY_MS),
-      customdata: rows.map(d => (d.km == null ? '' : ` · ${fmt(d.km, 0)} km`)),
-      hovertemplate: '%{x|%a %d.%m.} · %{y:.1f} kWh%{customdata}<extra>' + name + '</extra>',
+      customdata: rows.map(d => (d.km == null ? '' : ` · ${fmtDistance(d.km, 0)}`)),
+      hovertemplate: `${hoverX('dayDate')} · %{y:.1f} kWh%{customdata}<extra>` + name + '</extra>',
     } : null
   }
   return [

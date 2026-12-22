@@ -4,9 +4,9 @@ import { computed, onMounted, ref } from 'vue'
 import { fetchLearned, readableError, refitLearned } from '../../api'
 import { series, withAlpha } from '../../lib/chartTheme'
 import { learnedDeviceId } from '../../lib/deviceLinks'
-import { fmt, fmtDateTime } from '../../lib/format'
+import { dayStart, fmt, fmtDateTime } from '../../lib/format'
 import { learnedStatus, pricePlanUse } from '../../lib/learned'
-import { plotTime } from '../../lib/plotTime'
+import { hoverX, plotFormat, plotTime } from '../../lib/plotTime'
 import PlotlyChart from '../PlotlyChart'
 
 // The learned spot price forecast (an entry of /api/learned with kind
@@ -51,7 +51,7 @@ const planUse = computed(() => pricePlanUse(item.value))
 // Not used: the curve is dimmed and named so, without its range.
 const dimmed = computed(() => planUse.value.used === false)
 const fittedAt = computed(() => (item.value?.model?.fitted_at ? fmtDateTime(item.value.model.fitted_at) : '—'))
-const HOVER = '%{x|%a %H:%M}  %{y:.1f} ct/kWh<extra>%{fullData.name}</extra>'
+const hover = () => `${hoverX('dayTime')}  %{y:.1f} ct/kWh<extra>%{fullData.name}</extra>`
 
 const forecastTraces = computed(() => {
   const f = item.value?.forecast
@@ -62,7 +62,7 @@ const forecastTraces = computed(() => {
   const banded = est.some(e => e.low != null)
   return [
     { name: 'Published', mode: 'lines', x: (f.published ?? []).map(p => plotTime(p.t)),
-      y: (f.published ?? []).map(p => ct(p.price)), line: { color: c.import, shape: 'hv' }, hovertemplate: HOVER },
+      y: (f.published ?? []).map(p => ct(p.price)), line: { color: c.import, shape: 'hv' }, hovertemplate: hover() },
     ...(banded && !dimmed.value
       ? [
           { name: 'low', mode: 'lines', x, y: est.map(e => ct(e.low)), line: { width: 0, shape: 'hv' },
@@ -73,7 +73,7 @@ const forecastTraces = computed(() => {
       : []),
     { name: dimmed.value ? 'Estimated, not used by the plan' : 'Estimated', mode: 'lines', x, y: est.map(e => ct(e.price)),
       opacity: dimmed.value ? 0.35 : 1,
-      line: { color: c.import, dash: 'dot', shape: 'hv' }, hovertemplate: HOVER },
+      line: { color: c.import, dash: 'dot', shape: 'hv' }, hovertemplate: hover() },
   ]
 })
 
@@ -106,7 +106,7 @@ const recentTraces = computed(() => {
   const lead1: (number | null)[] = []
   const lead2: (number | null)[] = []
   for (const day of recent) {
-    const start = new Date(`${day.date}T00:00:00`).getTime()
+    const start = dayStart(day.date).getTime()
     day.real.forEach((v, i) => {
       x.push(plotTime(new Date(start + i * 900_000).toISOString()))
       real.push(ct(v))
@@ -115,14 +115,14 @@ const recentTraces = computed(() => {
     })
   }
   return [
-    { name: 'Published', mode: 'lines', x, y: real, line: { color: c.import, shape: 'hv' }, hovertemplate: HOVER },
+    { name: 'Published', mode: 'lines', x, y: real, line: { color: c.import, shape: 'hv' }, hovertemplate: hover() },
     { name: 'Estimated 1 day ahead', mode: 'lines', x, y: lead1, connectgaps: false,
-      line: { color: c.export, dash: 'dot', shape: 'hv' }, hovertemplate: HOVER },
+      line: { color: c.export, dash: 'dot', shape: 'hv' }, hovertemplate: hover() },
     { name: 'Estimated 2 days ahead', mode: 'lines', x, y: lead2, connectgaps: false,
-      line: { color: c.solar, dash: 'dot', shape: 'hv' }, hovertemplate: HOVER },
+      line: { color: c.solar, dash: 'dot', shape: 'hv' }, hovertemplate: hover() },
   ]
 })
-const XAXIS = { type: 'date', tickformat: '%a %H:%M' }
+const xaxis = () => ({ type: 'date', tickformat: plotFormat('dayTime') })
 // Days ENTSO-E already lists the prices of an earlier auction for.
 const usesAuction = computed(() => (item.value?.forecast?.estimates ?? []).some(e => e.source === 'auction'))
 </script>
@@ -149,7 +149,7 @@ const usesAuction = computed(() => (item.value?.forecast?.estimates ?? []).some(
       <div class="row2">
         <div class="subpanel">
           <h3>Spot price, published and estimated ({{ item.zone }})</h3>
-          <PlotlyChart :traces="forecastTraces" :layout="{ yaxis: { title: 'ct/kWh' }, xaxis: XAXIS }" height="260px" data-testid="price-forecast-chart" />
+          <PlotlyChart :traces="forecastTraces" :layout="{ yaxis: { title: 'ct/kWh' }, xaxis: xaxis() }" height="260px" data-testid="price-forecast-chart" />
           <div class="footnote">
             The spot price of the bidding zone, without fees and taxes. Each tariff that follows it gets its
             estimated prices from these.
@@ -196,7 +196,7 @@ const usesAuction = computed(() => (item.value?.forecast?.estimates ?? []).some(
 
       <div v-if="recentTraces.length" class="subpanel">
         <h3>The last days: published and what was estimated before</h3>
-        <PlotlyChart :traces="recentTraces" :layout="{ yaxis: { title: 'ct/kWh' }, xaxis: { type: 'date', tickformat: '%d.%m.' } }" height="260px" />
+        <PlotlyChart :traces="recentTraces" :layout="{ yaxis: { title: 'ct/kWh' }, xaxis: { type: 'date', tickformat: plotFormat('date') } }" height="260px" />
       </div>
     </template>
   </div>

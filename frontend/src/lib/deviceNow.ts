@@ -4,7 +4,7 @@
 // row for a battery, a car, a heating or cooling load and an appliance, so
 // every card of devices reads alike.
 import type { Charger, ControllableDevice, DevicePlan, StatusDevice, Vehicle, VehicleGoal } from '../api'
-import { fmt, fmtWhen } from './format'
+import { fmt, fmtIn, fmtWhen } from './format'
 
 /** What the plan calls a mode, as the device does it. */
 export const MODE: Record<string, string> = {
@@ -146,7 +146,7 @@ export function heatingNow(d: StatusDevice, entry?: Entry, now?: Date): DeviceNo
       : entry?.direction === 'increases' ? { text: 'Heating', tone: 'on', icon: 'heat' } : { text: 'Running', tone: 'on', icon: 'run' }
   return row(d, 'heating', {
     badges: [badge], active: on, powerW: w, estimated, maxW: kw(entry?.rated_power_kw),
-    value: entry?.current_value != null ? `${fmt(entry.current_value, 1)} ${entry.unit ?? ''}`.trim() : null,
+    value: entry?.current_value != null ? fmtIn(entry.current_value, entry.unit, 1) : null,
     next: nextChange(entry, now),
   })
 }

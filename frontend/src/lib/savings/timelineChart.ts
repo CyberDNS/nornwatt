@@ -9,7 +9,7 @@ import type { GroupKey } from '../colors'
 import type { Bar, Lane, LaneKind } from './index'
 import { withAlpha } from '../chartTheme'
 import { fmt, fmtEur } from '../format'
-import { plotTime } from '../plotTime'
+import { dayTickStops, plotTime } from '../plotTime'
 import { laneLayout } from '../timeline/build'
 import { eurTickFormat, LANES, laneTitle, nowLabel, openWords, signed, splitAtZero } from './index'
 
@@ -205,10 +205,7 @@ export function timelineLayout(
     xaxis: {
       type: 'date', tickangle: 0, showspikes: true, spikemode: 'across', spikesnap: 'cursor',
       spikethickness: 1, spikedash: 'solid', spikecolor: c.neutral,
-      tickformatstops: [
-        { dtickrange: [null, 86_400_000], value: '%H:%M<br>%a %d.%m.' },
-        { dtickrange: [86_400_000, null], value: '%a<br>%d.%m.' },
-      ],
+      tickformatstops: dayTickStops(),
       range: [plotTime(d.start), plotTime(d.plan.t.at(-1) ?? d.t.at(-1) ?? d.now)],
       // The times along the bottom, below the price, not under the first lane.
       anchor: yRef(rows.length),

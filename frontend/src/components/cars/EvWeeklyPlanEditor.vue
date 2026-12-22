@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { EvWeeklyTarget } from '../../api'
 import { ref } from 'vue'
+import NumberInput from '../NumberInput.vue'
 
 // A car's weekly charge plan: per weekday whether it has a target, the
 // target and the time it is due.  The card saves the rows edited here.
@@ -31,7 +32,7 @@ const edited = (): EvWeeklyTarget[] => rows.value.map(r => ({
           <input type="checkbox" v-model="row.enabled" :disabled="busy" @change="dirty = true" />
           {{ WEEKDAYS[row.weekday - 1] }}
         </label>
-        <input type="number" min="0" max="100" step="5" v-model.number="row.target_soc_pct"
+        <NumberInput v-model="row.target_soc_pct" :decimals="0"
           :disabled="busy || !row.enabled" @input="dirty = true" />
         <span class="ev-weekly-pct">%</span>
         <input type="time" v-model="row.target_by"

@@ -2,6 +2,7 @@ import type { ComputedRef, InjectionKey, Ref, WatchSource } from 'vue'
 import type { ConfigDevice, ConfigEntity, ConfigFile, ConfigKind, ConfigResult, ConfigSchema, ConfigSecret, PluginInfo } from '../api'
 import { ref, computed, provide, inject, watch, onUnmounted } from 'vue'
 import { loadAppearance } from '../stores/appearance'
+import { loadRegional } from '../stores/regional'
 import {
   fetchConfigSchema, fetchConfigFile, fetchConfigEntities,
   validateConfigChange, saveConfigChange, deleteConfigEntry, readableError,
@@ -176,6 +177,7 @@ export function useConfigForm({ kind, id, value, create = false, ready = () => t
     if (!res.ok) { errors.value = res.errors; checked.value = true; return null }
     await cfg.load()
     loadAppearance(true)   // a changed colour shows in every chart at once
+    loadRegional(true)     // so do a changed region, time zone or unit
     return res
   }
   async function save() {

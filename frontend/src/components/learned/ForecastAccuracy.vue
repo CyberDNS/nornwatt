@@ -8,6 +8,7 @@ import {
 } from '../../lib/forecastAccuracy'
 import InfoHint from '../InfoHint.vue'
 import PlotlyChart from '../PlotlyChart'
+import { dayTickStops, plotFormat } from '../../lib/plotTime'
 
 // One forecast against what happened (a section of the Learnings page): the
 // chart of the last days, the forecast made `lead` days ahead next to it, and
@@ -56,14 +57,11 @@ const LAYOUT = computed(() => ({
   yaxis: { title: UNIT[props.metric], rangemode: props.metric === 'price' ? 'normal' : 'tozero' },
   xaxis: byDay.value
     // A tick a day, a week apart over a month.
-    ? { type: 'date', dtick: 86_400_000 * ((props.data?.days ?? 7) > 14 ? 7 : 1), tickformat: '%a<br>%d.%m.' }
+    ? { type: 'date', dtick: 86_400_000 * ((props.data?.days ?? 7) > 14 ? 7 : 1), tickformat: plotFormat('dayOverDate') }
     // As the savings timeline: the hour with its day while ticks are closer than a day.
     : {
         type: 'date',
-        tickformatstops: [
-          { dtickrange: [null, 86_400_000], value: '%H:%M<br>%a %d.%m.' },
-          { dtickrange: [86_400_000, null], value: '%a<br>%d.%m.' },
-        ],
+        tickformatstops: dayTickStops(),
       },
   barmode: 'group',
 }))

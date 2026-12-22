@@ -1,11 +1,11 @@
 <script lang="ts">
-import { fmt, fmtWeekday } from '../../lib/format'
+import { fmt, fmtHhmm, fmtWeekday } from '../../lib/format'
 import { localDay } from '../../lib/plotTime'
 
 /** A day as the strip names it: "Sa 5". */
 export function dayLabel(date: string): string {
   const d = localDay(date)
-  return `${fmtWeekday(d).slice(0, 2)} ${d.getDate()}`
+  return `${fmtWeekday(d).slice(0, 2)} ${fmt(Number(date.slice(8, 10)))}`
 }
 </script>
 
@@ -56,7 +56,7 @@ const dayTitle = (d: EvDay) => [dayTypeTitle(d), d.away ? 'The car is away' : nu
       </template>
       <template v-else-if="day.target_soc_pct != null">
         <span class="ev-day-soc">{{ fmt(day.target_soc_pct) }}%</span>
-        <span class="ev-day-time">{{ day.target_by }}</span>
+        <span class="ev-day-time">{{ fmtHhmm(day.target_by) }}</span>
       </template>
       <template v-else>
         <span class="ev-day-soc ev-day-none">—</span>

@@ -1,6 +1,7 @@
 // The chart of a thermal model: measured against model, with the share of
 // each 15 minutes the device ran and the thresholds.
-import { plotTime } from '../plotTime'
+import { shownUnit, toShownIn } from '../format'
+import { hoverX, plotFormat, plotTime } from '../plotTime'
 import type { FitColours } from './colours'
 import type { Layout, ThermalPoint, Trace } from './types'
 
@@ -10,7 +11,10 @@ const WINDOW_MS = 15 * 60000
 
 /** The running share as bars, measured and model as lines, broken where the
  *  history has a gap, and the ambient input when the series has one. */
-export function thermalTraces(series: ThermalPoint[], unit: string, C: FitColours): Trace[] {
+export function thermalTraces(series: ThermalPoint[], deviceUnit: string, C: FitColours): Trace[] {
+  // Values come in the device's unit; a temperature is shown in the installation's.
+  const unit = shownUnit(deviceUnit)
+  const shown = (v: number | null | undefined) => toShownIn(deviceUnit, v)
   // Break the lines where history has a gap (missing windows).
   const rows: ThermalPoint[] = []
   let prev: number | null = null
@@ -29,18 +33,18 @@ export function thermalTraces(series: ThermalPoint[], unit: string, C: FitColour
     // Each point ends its 15-minute window: draw the bar over that window.
     { name: 'Device running', type: 'bar', x, y: on, yaxis: 'y2', marker: { color: C.running },
       width: WINDOW_MS, offset: -WINDOW_MS,
-      hovertemplate: '%{x|%d.%m. %H:%M} · ran %{y:.0%} of 15 min<extra></extra>' },
-    { name: 'Measured', type: 'scatter', mode: 'lines', x, y: rows.map(r => r.value),
+      hovertemplate: `${hoverX('dateTime')} · ran %{y:.0%} of 15 min<extra></extra>` },
+    { name: 'Measured', type: 'scatter', mode: 'lines', x, y: rows.map(r => shown(r.value)),
       line: { color: C.actual, width: 2, shape: 'hv' },
-      hovertemplate: '%{x|%d.%m. %H:%M} · %{y:.2f} ' + unit + '<extra>Measured</extra>' },
-    { name: 'Model', type: 'scatter', mode: 'lines', x, y: rows.map(r => r.model),
+      hovertemplate: `${hoverX('dateTime')} · %{y:.2f} ` + unit + '<extra>Measured</extra>' },
+    { name: 'Model', type: 'scatter', mode: 'lines', x, y: rows.map(r => shown(r.model)),
       line: { color: C.model, width: 2, dash: 'dot' },
-      hovertemplate: '%{x|%d.%m. %H:%M} · %{y:.2f} ' + unit + '<extra>Model</extra>' },
+      hovertemplate: `${hoverX('dateTime')} · %{y:.2f} ` + unit + '<extra>Model</extra>' },
   ]
   if (rows.some(r => r.ambient != null)) {
-    traces.push({ name: 'Ambient', type: 'scatter', mode: 'lines', x, y: rows.map(r => r.ambient),
+    traces.push({ name: 'Ambient', type: 'scatter', mode: 'lines', x, y: rows.map(r => shown(r.ambient)),
       line: { color: C.ambient, width: 1.5 },
-      hovertemplate: '%{x|%d.%m. %H:%M} · %{y:.2f} ' + unit + '<extra>Ambient</extra>' })
+      hovertemplate: `${hoverX('dateTime')} · %{y:.2f} ` + unit + '<extra>Ambient</extra>' })
   }
   return traces
 }
@@ -50,11 +54,14 @@ export function thermalTraces(series: ThermalPoint[], unit: string, C: FitColour
 export function thermalLayout(
   item: { unit?: string, bottom_threshold: number, top_threshold: number }, C: FitColours,
 ): Layout {
-  const line = (y: number) => ({ type: 'line', xref: 'paper', x0: 0, x1: 1, y0: y, y1: y,
-                                 line: { color: C.limit, width: 1, dash: 'dash' } })
+  const line = (value: number) => {
+    const y = toShownIn(item.unit, value)
+    return { type: 'line', xref: 'paper', x0: 0, x1: 1, y0: y, y1: y,
+             line: { color: C.limit, width: 1, dash: 'dash' } }
+  }
   return {
-    xaxis: { type: 'date', tickformat: '%d.%m. %H:%M' },
-    yaxis: { title: item.unit || 'value' },
+    xaxis: { type: 'date', tickformat: plotFormat('dateTime') },
+    yaxis: { title: shownUnit(item.unit) || 'value' },
     yaxis2: { overlaying: 'y', side: 'right', range: [0, 4], showgrid: false, showticklabels: false },
     shapes: [line(item.bottom_threshold), line(item.top_threshold)],
     barmode: 'overlay', bargap: 0,

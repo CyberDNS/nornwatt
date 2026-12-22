@@ -2,6 +2,7 @@
 // core/savings_profiles).  Every profile is recorded all the time; which one
 // the pages show is only a view (stores/savingsProfile).
 import type { ParamSpec } from '../api'
+import { addDays } from './regional'
 
 export interface ProfileDevice {
   device_id: string
@@ -71,7 +72,5 @@ export function profileQuery(chosen: number | null): string {
 export function hasDataOn(profile: SavingsProfile | null, day: Date): boolean {
   if (!profile?.since) return false
   const since = new Date(profile.since)
-  const end = new Date(day)
-  end.setHours(24, 0, 0, 0)
-  return end > since
+  return addDays(day, 1) > since
 }

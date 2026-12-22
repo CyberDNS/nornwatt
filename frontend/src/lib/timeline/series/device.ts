@@ -2,7 +2,8 @@
 import type { Column, Look, SeriesContext, SeriesDescriptor, TimelineData, Trace } from '../types'
 import { withAlpha } from '../../chartTheme'
 import { ENERGY_WORDS } from '../../energy'
-import { plotTime } from '../../plotTime'
+import { fmt, shownUnit, toShownIn } from '../../format'
+import { hoverX, plotTime } from '../../plotTime'
 import { HOUR, TINT, atEnd, barStyle, cycleTexts, expectedAsPlan, has, isLong, isMid, lineStyle, points, powerColor, powerTrace, reasons, rowMs, rowsOf, seg, sign, stepBars, steps, when } from './primitives'
 
 // ── always: the device's power (kW), or its energy per day (kWh) ──
@@ -23,7 +24,7 @@ export const power: SeriesDescriptor = {
       const x = days.map(r => plotTime(new Date(new Date(r.t).getTime() + 12 * HOUR).toISOString()))
       if (into) {
         bars.push({ type: 'bar', name: into, x, y: days.map(r => r.in_kwh ?? 0), marker: { color },
-          hovertemplate: `%{x|%a %d.%m.%Y}  %{y:.2f} kWh<extra>${into}</extra>` })
+          hovertemplate: `${hoverX('dayDateYear')}  %{y:.2f} kWh<extra>${into}</extra>` })
       }
       if (out) {
         // Given back counts down, unless it is all the device does (a PV system).
@@ -31,7 +32,7 @@ export const power: SeriesDescriptor = {
         bars.push({ type: 'bar', name: out, x, y: days.map(r => down * (r.out_kwh ?? 0)),
           marker: { color: into ? withAlpha(color, 0.55) : color },
           customdata: days.map(r => r.out_kwh ?? 0),
-          hovertemplate: `%{x|%a %d.%m.%Y}  %{customdata:.2f} kWh<extra>${out}</extra>` })
+          hovertemplate: `${hoverX('dayDateYear')}  %{customdata:.2f} kWh<extra>${out}</extra>` })
       }
       return bars
     }
@@ -72,7 +73,7 @@ export const power: SeriesDescriptor = {
       const label = expectedOutlook ? 'Expected (not controlled), estimated prices' : 'Outlook (estimated prices)'
       out.push({
         name: expectedOutlook ? 'Expected outlook (not controlled)' : 'Outlook', ...barStyle('outlook', color), ...stepBars(outlook),
-        hovertemplate: `%{x|%a %d.%m. %H:%M}  %{y:.2f} kW<extra>${label}</extra>`,
+        hovertemplate: `${hoverX('dayDateTime')}  %{y:.2f} kW<extra>${label}</extra>`,
       })
     }
     return out
@@ -126,7 +127,7 @@ export function socTraces(d: TimelineData, col: Column, color: string, name: str
     const lastPlanned = planned.at(-1)
     if (lastPlanned) { x.unshift(atEnd(lastPlanned)); y.unshift(lastPlanned.y) }
     out.push({ name: `Outlook ${name.toLowerCase()}`, mode: 'lines', x, y, ...line('outlook'),
-      hovertemplate: `%{x|%a %d.%m. %H:%M}  %{y:.0f} %<extra>Outlook ${name.toLowerCase()}</extra>` })
+      hovertemplate: `${hoverX('dayDateTime')}  %{y:.0f} %<extra>Outlook ${name.toLowerCase()}</extra>` })
   }
   return out
 }
@@ -161,13 +162,13 @@ export function carTargetTraces(d: TimelineData, ctx: SeriesContext): Trace[] {
   const above = limit != null && inView.some(t => t.soc_pct > limit + 0.05)
   const out: Trace[] = []
   const label = (t: { soc_pct: number, source: string }) => (TARGET_SOURCE[t.source] ?? 'Target')
-    + (above && limit != null && t.soc_pct > limit + 0.05 ? ` · above the ${limit.toFixed(0)} % limit: topped off just before` : '')
-  const hover = '%{x|%a %d.%m. %H:%M}  %{y:.0f} %<extra>%{customdata}</extra>'
+    + (above && limit != null && t.soc_pct > limit + 0.05 ? ` · above the ${fmt(limit, 0)} % limit: topped off just before` : '')
+  const hover = `${hoverX('dayDateTime')}  %{y:.0f} %<extra>%{customdata}</extra>`
   const color = ctx.color ?? ctx.colors.car
   if (above && limit != null) {
     out.push({ name: 'Charge limit', mode: 'lines', x: [plotTime(d.start), plotTime(d.end)], y: [limit, limit],
       line: { color: withAlpha(ctx.colors.neutral, 0.7), width: 1, dash: 'dot' },
-      hovertemplate: `Charge limit ${limit.toFixed(0)} %<extra></extra>` })
+      hovertemplate: `Charge limit ${fmt(limit, 0)} %<extra></extra>` })
   }
   // A day override and a journey's target each get their own marker; every
   // other target (the weekly plan, a day type's) is a weekly target.
@@ -196,7 +197,7 @@ export function expectedArrivalTraces(d: TimelineData, ctx: SeriesContext): Trac
   return [{ name: 'Expected plugged in', mode: 'markers', x: [plotTime(e.from)], y: [e.soc_pct],
     customdata: [`Expected plugged in · ${how}`],
     marker: { symbol: 'circle-open', size: 11, color: ctx.color ?? ctx.colors.car, line: { width: 2, color: ctx.color ?? ctx.colors.car } },
-    hovertemplate: '%{x|%a %H:%M}  %{y:.0f} %<extra>%{customdata}</extra>' }]
+    hovertemplate: `${hoverX('dayTime')}  %{y:.0f} %<extra>%{customdata}</extra>` }]
 }
 
 export const carSoc: SeriesDescriptor = {
@@ -219,19 +220,20 @@ export const temperature: SeriesDescriptor = {
   defaultOn: () => true,
   available: d => !isLong(d) && has(d, 'value'),
   build(d, ctx) {
-    const unit = d.band?.unit ?? ''
-    const name = unit === '°C' ? 'Temperature' : 'Value'
+    const name = d.band?.unit === '°C' ? 'Temperature' : 'Value'
+    const unit = shownUnit(d.band?.unit)
+    const shown = (y: number | null) => toShownIn(d.band?.unit, y)
     const color = ctx.colors.soc
     const out: Trace[] = []
     const measured = points(d, 'past', 'value')
     if (measured.length) {
-      out.push({ name, mode: 'lines', x: measured.map(p => plotTime(p.t)), y: measured.map(p => p.y),
+      out.push({ name, mode: 'lines', x: measured.map(p => plotTime(p.t)), y: measured.map(p => shown(p.y)),
         line: { color, width: 2 }, hovertemplate: `%{x|${when(d)}}  %{y:.1f} ${unit}<extra>${name}</extra>` })
     }
     const planned = points(d, 'plan', 'value')
     if (planned.length) {
       out.push({ name: `Expected ${name.toLowerCase()}`, mode: 'lines', x: planned.map(p => plotTime(p.t)),
-        y: planned.map(p => p.y), line: { color: withAlpha(color, TINT.plan), width: 2 },
+        y: planned.map(p => shown(p.y)), line: { color: withAlpha(color, TINT.plan), width: 2 },
         hovertemplate: `%{x|${when(d)}}  %{y:.1f} ${unit}<extra>Expected</extra>` })
     }
     return out
@@ -265,7 +267,7 @@ export const pvForecast: SeriesDescriptor = {
     const outlook = points(d, 'outlook', 'pv_forecast_kw')
     if (outlook.length) {
       out.push({ name: 'Solar outlook', ...barStyle('outlook', color), ...stepBars(outlook),
-        hovertemplate: '%{x|%a %d.%m. %H:%M}  %{y:.2f} kW<extra>Solar forecast (outlook)</extra>' })
+        hovertemplate: `${hoverX('dayDateTime')}  %{y:.2f} kW<extra>Solar forecast (outlook)</extra>` })
     }
     return out
   },

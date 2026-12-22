@@ -10,6 +10,8 @@ import { apiBase, call } from './client'
 export const fetchStatus = () => call<Status>('/api/status')
 export const fetchVersion = () => call<VersionInfo>('/api/version')
 export const fetchAppearance = () => call<Appearance>('/api/appearance')
+/** The installation's time zone, currency, units, language and country, each with its source. */
+export const fetchRegional = () => call<unknown>('/api/regional')
 export const streamUrl = apiBase + '/api/stream'
 
 /** Where the energy of a period came from and went (default: today so far). */

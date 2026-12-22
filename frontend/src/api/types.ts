@@ -425,6 +425,10 @@ export interface ParamSpec {
   choice_help?: Record<string, string>
   minimum?: number | null
   maximum?: number | null
+  /** A number's unit in config.yaml (°C, °C/h, km, kWh/100 km); shown in the installation's. */
+  unit?: string
+  /** The sibling setting that holds the unit in place of °C. */
+  unit_key?: string
   secret?: boolean
   entity?: boolean
   ref?: string[]

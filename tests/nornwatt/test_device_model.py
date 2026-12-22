@@ -402,6 +402,22 @@ def test_labels_are_derived_from_keys() -> None:
     assert ParamSpec(float).to_dict("capacity_kwh")["label"] == "Capacity (kWh)"
 
 
+def test_a_setting_in_celsius_or_km_names_its_unit_for_the_config_ui() -> None:
+    from nornwatt.core.category_schemas import _THERMAL_PARAMS
+    from nornwatt.core.device_model import ParamSpec
+
+    # By the key's suffix, for numbers only; an explicit unit and its key win.
+    assert ParamSpec(float).to_dict("setpoint_c")["unit"] == "°C"
+    assert ParamSpec(int).to_dict("range_km")["unit"] == "km"
+    assert "unit" not in ParamSpec(dict).to_dict("range_km")
+    assert "unit" not in ParamSpec(float).to_dict("capacity_kwh")
+    spec = ParamSpec(float, unit="°C/h", unit_key="unit").to_dict("drift_rate_per_h")
+    assert (spec["unit"], spec["unit_key"]) == ("°C/h", "unit")
+    thermal = {k: v.to_dict(k) for k, v in _THERMAL_PARAMS.items()}
+    assert thermal["bottom_threshold"]["unit"] == "°C"
+    assert thermal["bottom_threshold"]["unit_key"] == "unit"
+
+
 def test_conditional_setting_is_only_required_while_it_applies() -> None:
     from nornwatt.core.device_model import ParamSpec, check_fields
 

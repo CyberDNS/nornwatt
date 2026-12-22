@@ -1,8 +1,12 @@
 <script setup lang="ts">
 import type { ParamSpec } from '../../api'
-import { computed } from 'vue'
+import { computed, inject } from 'vue'
+import NumberInput from '../../components/NumberInput.vue'
+import { fmtInput, toShownIn } from '../../lib/format'
 import { checkedOf, valueOf } from './dom'
 import { defaultMark, inheritedPlaceholder } from './inherited'
+import { FORM_SCOPE } from './scope'
+import { specQuantity, specUnit } from './units'
 
 // A single value: text, number, yes/no or one of a few choices, depending on
 // the spec (`choice_disabled`: choices shown but not offered, with the reason).  Emits undefined when empty or when the default is chosen (the
@@ -23,7 +27,17 @@ const kind = computed(() => {
   if (s.kind === 'float' || s.kind === 'int') return 'number'
   return 'text'
 })
-const placeholder = computed(() => inheritedPlaceholder(props.spec))
+// A number in °C or km is shown and typed in the installation's units.
+const scope = inject(FORM_SCOPE, null)
+const unit = computed(() => specUnit(props.spec, scope))
+const quantity = computed(() => specQuantity(unit.value))
+const placeholder = computed(() => {
+  const d = props.spec.default
+  if (kind.value === 'number' && typeof d === 'number' && !props.spec.default_note) {
+    return `default: ${fmtInput(quantity.value ? toShownIn(unit.value, d) : d, 4)}`
+  }
+  return inheritedPlaceholder(props.spec)
+})
 const mark = computed(() => defaultMark(props.spec))
 const label = computed(() => props.ariaLabel ?? undefined)
 /** Choices shown but not offered, each with the reason. */
@@ -33,11 +47,11 @@ const set = (v: unknown) => emit('update:modelValue', v)
 // while nothing is set.  Picking it leaves the key out of the file.
 const pick = (v: unknown) => set(v === '' || v === props.spec.default ? undefined : v)
 
-function setNumber(text: string) {
-  if (text === '' || text == null) return set(undefined)
-  const n = Number(text)
-  set(Number.isNaN(n) ? text : n)
+function setNumber(n: number | null) {
+  set(n == null ? undefined : props.spec.kind === 'int' ? Math.round(n) : n)
 }
+// A number field holds a number; anything else in the file is shown as text.
+const numeric = computed(() => (typeof props.modelValue === 'number' ? props.modelValue : null))
 // kind "any": numbers stay numbers, lists are written as JSON.
 const text = computed(() => {
   const v = props.modelValue
@@ -75,9 +89,11 @@ function setText(t: string) {
     <option value="true">yes{{ spec.default === true ? mark : '' }}</option>
     <option value="false">no{{ spec.default === false ? mark : '' }}</option>
   </select>
-  <input v-else-if="kind === 'number'" type="number" step="any" inputmode="decimal" :aria-label="label"
-         :value="modelValue ?? ''" :placeholder="placeholder" :min="spec.minimum ?? undefined" :max="spec.maximum ?? undefined"
-         @input="setNumber(valueOf($event))" />
+  <NumberInput v-else-if="kind === 'number' && (modelValue == null || typeof modelValue === 'number')"
+               :model-value="numeric" :quantity="quantity" :decimals="quantity ? 2 : 6" :aria-label="label"
+               :placeholder="placeholder" @update:model-value="setNumber" />
+  <input v-else-if="kind === 'number'" type="text" :value="text" :placeholder="placeholder" :aria-label="label"
+         autocapitalize="off" spellcheck="false" @input="setText(valueOf($event))" />
   <input v-else type="text" :value="text" :placeholder="placeholder" :aria-label="label"
          autocapitalize="off" spellcheck="false" @input="setText(valueOf($event))" />
 </template>

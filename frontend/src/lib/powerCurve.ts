@@ -1,7 +1,7 @@
 // The "Power by SoC" card of the Learning tab (a power_curve entry of
 // /api/learned): what it says and draws per direction.
 import type { PlotTrace } from './plotly'
-import { fmtKw } from './format'
+import { fmt, fmtKw } from './format'
 
 export interface PowerCurveBin {
   soc_pct: number
@@ -73,7 +73,7 @@ export function curveSubline(d: PowerCurveDirection, deviceKind: string): string
   const vals = learned.map(b => b.limit_kw as number)
   const lo = Math.min(...vals)
   const hi = Math.max(...vals)
-  const range = hi - lo < 0.05 ? kw(hi) : `${lo.toFixed(1)}–${kw(hi)}`
+  const range = hi - lo < 0.05 ? kw(hi) : `${fmt(lo, 1)}–${kw(hi)}`
   return `${refText} · learned ${range}`
 }
 

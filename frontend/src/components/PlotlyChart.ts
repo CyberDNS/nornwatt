@@ -3,6 +3,8 @@ import type { PlotElement, PlotEvent } from '../composables/useTimeZoom'
 import { defineComponent, ref, watch, onMounted, onUnmounted, h } from 'vue'
 import Plotly from 'plotly.js-basic-dist-min'
 import { baseLayout, themeAxes } from '../lib/chartTheme'
+import { autoTickStops, plotFormat, plotlyLocale, plotSeparators } from '../lib/plotTime'
+import { regional } from '../lib/regional'
 import { isDark } from '../composables/useTheme'
 import { STATIC_INTERACTION, useTimeZoom } from '../composables/useTimeZoom'
 
@@ -24,6 +26,39 @@ function fixedY(layout: PlotLayout): PlotLayout {
     if (/^yaxis\d*$/.test(key)) out[key] = { ...(out[key] as Axis), fixedrange: true }
   }
   out.xaxis = { ...(out.xaxis as Axis), fixedrange: true }   // Plotly's own drag is off; see useTimeZoom
+  return out
+}
+
+const registered = new Set<string>()
+
+/** Plotly's config with the region's locale (lib/plotTime), registered once. */
+function plotConfig(): Record<string, unknown> {
+  const locale = plotlyLocale()
+  if (!registered.has(locale.name) && typeof Plotly.register === 'function') {
+    Plotly.register(locale)
+    registered.add(locale.name)
+  }
+  return { ...STATIC_INTERACTION.config, locale: locale.name }
+}
+
+const DATE_STRING = /^\d{4}-\d\d-\d\d/
+
+/** The region's separators on every chart, and its ticks on a date axis
+ *  that sets no format of its own. */
+function regionalLayout(layout: PlotLayout, traces: PlotTrace[]): PlotLayout {
+  const out: PlotLayout = { ...layout, separators: plotSeparators() }
+  for (const key of Object.keys(out)) {
+    if (!/^[xy]axis\d*$/.test(key)) continue
+    const axis = (out[key] ?? {}) as Axis
+    const letter = key[0]
+    const dates = axis.type === 'date' || (axis.type == null && letter === 'x' && traces.some((t) => {
+      const v = (t[letter] as unknown[] | undefined)?.[0]
+      return typeof v === 'string' && DATE_STRING.test(v)
+    }))
+    if (dates && axis.tickformat == null && axis.tickformatstops == null) {
+      out[key] = { ...axis, tickformatstops: autoTickStops() }
+    }
+  }
   return out
 }
 
@@ -54,7 +89,7 @@ function compactLayout(layout: PlotLayout, widthPx: number): PlotLayout {
     xaxis: {
       type: 'date',
       fixedrange: true,
-      tickformat: '%H',
+      tickformat: plotFormat('hour'),
       tickangle: 0,
       nticks: xNticks(widthPx, true),
       minor: { dtick: 900000, ticks: 'outside', ticklen: 3 },
@@ -86,7 +121,7 @@ export default defineComponent({
     const xaxisOf = (): Axis => (props.layout.xaxis ?? {}) as Axis
 
     function buildLayout(): PlotLayout {
-      if (props.compact) return compactLayout(props.layout, el.value?.offsetWidth ?? 300)
+      if (props.compact) return regionalLayout(compactLayout(props.layout, el.value?.offsetWidth ?? 300), props.traces)
       const width = el.value?.offsetWidth ?? 600
       // A fixed tick step (dtick) wins over the width-based tick count.
       const xaxis: Axis = xaxisOf().dtick
@@ -95,7 +130,7 @@ export default defineComponent({
       // New data must not throw the reader out of the stretch they zoomed into.
       const kept = zoom.keptRange()
       if (kept) { xaxis.range = kept; xaxis.autorange = false }
-      return mkLayout({ ...props.layout, xaxis, ...(props.barmode ? { barmode: props.barmode } : {}) })
+      return regionalLayout(mkLayout({ ...props.layout, xaxis, ...(props.barmode ? { barmode: props.barmode } : {}) }), props.traces)
     }
 
     // x-axis settings whose change makes Plotly.react extremely slow on a
@@ -103,7 +138,7 @@ export default defineComponent({
     // scratch instead, which takes milliseconds.
     function xAxisKey(): string {
       const x = xaxisOf()
-      return JSON.stringify([x.type, x.dtick, x.tick0, x.tickformat, x.tickmode])
+      return JSON.stringify([x.type, x.dtick, x.tick0, x.tickformat, x.tickmode, plotlyLocale().name, regional().zone])
     }
 
     function draw() {
@@ -118,9 +153,9 @@ export default defineComponent({
       axisKey = key
       const layout = buildLayout()
       if (initialized) {
-        Plotly.react(node, props.traces, layout, STATIC_INTERACTION.config)
+        Plotly.react(node, props.traces, layout, plotConfig())
       } else {
-        Plotly.newPlot(node, props.traces, layout, STATIC_INTERACTION.config)
+        Plotly.newPlot(node, props.traces, layout, plotConfig())
         initialized = true
         if (props.compact) return
         // A tap: Plotly shows the point's label and takes it away again with
@@ -148,6 +183,9 @@ export default defineComponent({
     watch(() => [props.traces, props.layout], draw, { deep: true })
     // Text and grid colours come from the theme.
     watch(isDark, () => requestAnimationFrame(draw))
+    // Another region or time zone: its separators, names and ticks (the
+    // x-axis key changes with them, so the chart is drawn anew).
+    watch(regional, () => requestAnimationFrame(draw))
 
     onMounted(() => {
       const node = el.value!

@@ -21,6 +21,7 @@ import asyncio
 import contextlib
 import http.server
 import json
+import re
 import socket
 import threading
 import time
@@ -201,7 +202,7 @@ def test_fresh_install_is_set_up_in_the_ui(fresh_app, fake_ha, page) -> None:
     page.get_by_test_id("add-first-device").click()
     page.get_by_role("button", name="+ Add device").click()
     page.get_by_label("Kind of device").select_option("meter")
-    page.get_by_role("textbox", name="ID").fill("grid")
+    page.get_by_role("textbox", name=re.compile(r"^ID\b")).fill("grid")
     page.get_by_label("Connected through").select_option("homeassistant_sensor")
     entity = page.get_by_role("combobox", name="Entity").first
     entity.fill("grid_power")

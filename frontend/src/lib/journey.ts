@@ -1,5 +1,6 @@
 // A car's planned journey (core/journeys.Journey.to_dict, with the server's
 // day_source and reach): the lines that explain its charge target.
+import { fmt, fmtConsumption, fmtDistance, fmtHhmm, fmtHoursShort, fmtUpTo, toShown } from './format'
 
 export interface Journey {
   date: string
@@ -32,9 +33,10 @@ export interface Journey {
     max_charge_kw: number, reachable: boolean } | null
 }
 
-const km = (v: number) => `${Number.isInteger(v) ? v : v.toFixed(1)} km`
-const pct = (v: number) => `${Math.round(v)} %`
-const hours = (h: number) => (h < 1 ? `${Math.round(h * 60)} min` : `${h.toFixed(1)} h`)
+// A whole distance without decimals, any other with one.
+const km = (v: number) => fmtDistance(v, Number.isInteger(Math.round(toShown('distance', v) * 10) / 10) ? 0 : 1)
+const pct = (v: number) => `${fmt(Math.round(v))} %`
+const hours = fmtHoursShort
 
 /** "380 km, there and back = 760 km" / "380 km, one way". */
 export function distanceText(j: Journey): string | null {
@@ -68,10 +70,10 @@ export function journeyLines(j: Journey): JourneyLine[] {
   })
   lines.push({
     label: 'Consumption',
-    value: `${j.consumption.kwh_per_100km.toFixed(1)} kWh/100 km`,
+    value: fmtConsumption(j.consumption.kwh_per_100km),
     note: (CONSUMPTION_FROM[j.consumption.source] ?? (() => j.consumption.source))(j),
   })
-  if (j.need_kwh != null) lines.push({ label: 'Energy needed', value: `${Math.round(j.need_kwh)} kWh` })
+  if (j.need_kwh != null) lines.push({ label: 'Energy needed', value: `${fmt(Math.round(j.need_kwh))} kWh` })
   lines.push({ label: 'Reserve on return', value: pct(j.reserve_soc_pct) })
   if (j.target_soc_pct != null) {
     lines.push({
@@ -86,7 +88,7 @@ export function journeyLines(j: Journey): JourneyLine[] {
   }
   lines.push({
     label: 'Departure',
-    value: j.departure_hhmm,
+    value: fmtHhmm(j.departure_hhmm),
     note: DEPARTURE_FROM[j.departure_source] ?? j.departure_source,
   })
   return lines
@@ -97,7 +99,7 @@ export function reachText(j: Journey): string | null {
   const r = j.reach
   if (!r || j.target_soc_pct == null) return null
   if (r.kwh <= 0) return `Already at ${pct(r.soc_pct)}: the target is reached.`
-  const need = `${Math.round(r.kwh)} kWh from ${pct(r.soc_pct)} take about ${hours(r.hours_needed)} at ${r.max_charge_kw} kW`
+  const need = `${fmt(Math.round(r.kwh))} kWh from ${pct(r.soc_pct)} take about ${hours(r.hours_needed)} at ${fmtUpTo(r.max_charge_kw, 2)} kW`
   return r.reachable
     ? `Reachable: ${need}, ${hours(r.hours_left)} left.`
     : `Not reachable in time: ${need}, only ${hours(r.hours_left)} left.`

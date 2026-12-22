@@ -6,7 +6,7 @@ import { isDark } from '../../composables/useTheme'
 import { series, withAlpha } from '../../lib/chartTheme'
 import { chartColors } from '../../stores/appearance'
 import { fmtEur } from '../../lib/format'
-import { plotTime } from '../../lib/plotTime'
+import { dayTickStops, plotTime } from '../../lib/plotTime'
 import { eurTickFormat } from '../../lib/savings'
 import { SAVINGS_RANGES } from '../../lib/savingsRange'
 import { chooseRange, savingsRange } from '../../stores/savingsRange'
@@ -87,10 +87,7 @@ const layout = computed(() => {
     xaxis: {
       type: 'date', tickangle: 0, showspikes: true, spikemode: 'across', spikesnap: 'cursor',
       spikethickness: 1, spikedash: 'solid', spikecolor: c.neutral,
-      tickformatstops: [
-        { dtickrange: [null, 86_400_000], value: '%H:%M<br>%a %d.%m.' },
-        { dtickrange: [86_400_000, null], value: '%a<br>%d.%m.' },
-      ],
+      tickformatstops: dayTickStops(),
     },
     yaxis: { title: { text: '€', standoff: 4 }, tickformat: eurTickFormat(all), zeroline: true, nticks: 5 },
   }

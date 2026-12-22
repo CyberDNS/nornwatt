@@ -10,7 +10,7 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import { fetchCalendar, readableError, setDayCar, setDayType } from '../api'
 import { DAY_TYPE_SOURCES, addDays, isoDate, mondayOf, rangeOf } from '../lib/calendar'
-import { fmtDayDateYear, fmtTime, fmtWeekdayDay } from '../lib/format'
+import { fmtDayDateYear, fmtTime, fmtWeekdayDay, weekdayOfDay } from '../lib/format'
 import { localDay } from '../lib/plotTime'
 
 const WEEKS = 5
@@ -156,7 +156,7 @@ function cellTitle(o: CalendarOwner, d: CalendarDay) {
         <thead>
           <tr>
             <th class="cal-owner" />
-            <th v-for="d in dates" :key="d" :data-date="d" :class="{ 'is-today': d === today, 'is-weekend': new Date(d + 'T00:00:00').getDay() % 6 === 0, 'week-start': new Date(d + 'T00:00:00').getDay() === 1 }">
+            <th v-for="d in dates" :key="d" :data-date="d" :class="{ 'is-today': d === today, 'is-weekend': weekdayOfDay(d) % 6 === 0, 'week-start': weekdayOfDay(d) === 1 }">
               {{ fmtDay(d) }}
             </th>
           </tr>
@@ -171,7 +171,7 @@ function cellTitle(o: CalendarOwner, d: CalendarDay) {
             <td v-for="d in dates" :key="d"
                 :class="['cal-cell', byOwner[o.owner]?.[d]?.type ? 'dt-' + byOwner[o.owner][d].type : '',
                          { 'is-manual': byOwner[o.owner]?.[d]?.manual, 'is-sel': inSel(o.owner, d),
-                           'is-today': d === today, 'is-past': d < today, 'week-start': new Date(d + 'T00:00:00').getDay() === 1 }]"
+                           'is-today': d === today, 'is-past': d < today, 'week-start': weekdayOfDay(d) === 1 }]"
                 :title="cellTitle(o, byOwner[o.owner]?.[d])"
                 :data-testid="'cal-' + o.owner + '-' + d"
                 @click="pick(o.owner, d, $event.shiftKey || (!!sel && sel.owner === o.owner && sel.start === sel.end && sel.start !== d))">

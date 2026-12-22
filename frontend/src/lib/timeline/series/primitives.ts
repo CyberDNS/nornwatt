@@ -3,7 +3,7 @@ import type { Column, Look, PriceSource, Row, Segment, SegmentKind, SeriesContex
 import { withAlpha } from '../../chartTheme'
 import { cycleSlotText } from '../../cycle'
 import { wrapLines } from '../../format'
-import { plotTime } from '../../plotTime'
+import { plotFormat, plotTime } from '../../plotTime'
 
 const MIN = 60_000
 export const HOUR = 60 * MIN
@@ -94,7 +94,7 @@ export const atEnd = (p: { t: string, ms: number }) => plotTime(new Date(new Dat
 
 export const isLong = (d: TimelineData) => d.view === 'long'
 export const isMid = (d: TimelineData) => d.view === 'mid'
-export const when = (d: TimelineData) => (d.view === 'short' ? '%H:%M' : '%a %d.%m. %H:%M')
+export const when = (d: TimelineData) => plotFormat(d.view === 'short' ? 'time' : 'dayDateTime')
 export const reasons = (texts: (string | null | undefined)[]) => texts.map(r => (r ? '<br>' + wrapLines(r).join('<br>') : ''))
 
 /** One part of power: a line (short view) or bars per step (mid view). */

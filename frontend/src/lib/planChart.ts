@@ -4,8 +4,8 @@
 // faintly behind, and the arrival of a car that is away.
 import type { ControllableDevice } from '../api'
 import { meaning, series } from './chartTheme'
-import { wrapLines } from './format'
-import { plotTime } from './plotTime'
+import { shownUnit, toShownIn, wrapLines } from './format'
+import { hoverX, plotTime } from './plotTime'
 
 type Trace = Record<string, unknown>
 type Layout = Record<string, unknown>
@@ -53,7 +53,7 @@ export function planTraces(device: ControllableDevice): PlanTraces {
     marker: { color: colors },
     // The plan's reason for the slot (plugins/milp_highs/explain.py).
     customdata: steps.map(s => (s.reason ? '<br>' + wrapLines(s.reason).join('<br>') : '')),
-    hovertemplate: '%{x|%H:%M}  %{y:.3f} kW%{customdata}<extra></extra>',
+    hovertemplate: `${hoverX('time')}  %{y:.3f} kW%{customdata}<extra></extra>`,
   }]
 
   // Planned state of charge: each step's value is the level at its end;
@@ -76,7 +76,7 @@ export function planTraces(device: ControllableDevice): PlanTraces {
     traces.push({
       type: 'scatter', mode: 'lines', yaxis: 'y2', x, y,
       line: { color: socColor(), width: 1.8 },
-      hovertemplate: '%{x|%H:%M}  %{y:.0f} %<extra>State of charge</extra>',
+      hovertemplate: `${hoverX('time')}  %{y:.0f} %<extra>State of charge</extra>`,
     })
   }
   // A load kept between two thresholds: the value the plan expects (temperature).
@@ -84,9 +84,9 @@ export function planTraces(device: ControllableDevice): PlanTraces {
   if (valueSteps.length) {
     traces.push({
       type: 'scatter', mode: 'lines', yaxis: 'y2',
-      x: valueSteps.map(s => plotTime(s.ts)), y: valueSteps.map(s => s.predicted_value),
+      x: valueSteps.map(s => plotTime(s.ts)), y: valueSteps.map(s => toShownIn(device.unit, s.predicted_value)),
       line: { color: socColor(), width: 1.8 },
-      hovertemplate: `%{x|%H:%M}  %{y:.1f} ${device.unit ?? ''}<extra>Expected</extra>`,
+      hovertemplate: `${hoverX('time')}  %{y:.1f} ${shownUnit(device.unit)}<extra>Expected</extra>`,
     })
   }
   // A car: the import price of each step, faint, on an axis of its own.
@@ -95,7 +95,7 @@ export function planTraces(device: ControllableDevice): PlanTraces {
     traces.push({
       type: 'scatter', mode: 'lines', yaxis: 'y3', line: { color: PRICE_COLOR, width: 1, shape: 'hv' },
       x: priceSteps.map(s => plotTime(s.ts)), y: priceSteps.map(s => (s.price ?? 0) * 100),
-      hovertemplate: '%{x|%H:%M}  %{y:.1f} ct/kWh<extra>Price</extra>',
+      hovertemplate: `${hoverX('time')}  %{y:.1f} ct/kWh<extra>Price</extra>`,
     })
   }
   return { traces, hasSoc: socSteps.length > 0, hasValue: valueSteps.length > 0, hasPrice: priceSteps.length > 0 }
@@ -135,10 +135,10 @@ export function planLayout(device: ControllableDevice, plot: PlanTraces): Layout
       margin: { t: 4, r: 44, b: 36, l: 50 },
       yaxis2: {
         overlaying: 'y', side: 'right', fixedrange: true, showgrid: false,
-        ticksuffix: ' ' + (device.unit ?? ''), nticks: 4, tickfont: { color: socColor() },
+        ticksuffix: ' ' + shownUnit(device.unit), nticks: 4, tickfont: { color: socColor() },
       },
       // The band the value is kept in.
-      shapes: [device.bottom_threshold, device.top_threshold].filter(y => y != null).map(y => ({
+      shapes: [device.bottom_threshold, device.top_threshold].filter(y => y != null).map(y => toShownIn(device.unit, y)).map(y => ({
         type: 'line', xref: 'paper', x0: 0, x1: 1, yref: 'y2', y0: y, y1: y,
         line: { color: socColor(), width: 1, dash: 'dot' },
       })),

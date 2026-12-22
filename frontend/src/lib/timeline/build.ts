@@ -5,7 +5,8 @@
 // them, once.  A device's own page is the case of one lane.
 import type { Axis, Lane, SeriesContext, SeriesDescriptor, TimelineData, Trace } from './types'
 import { withAlpha } from '../chartTheme'
-import { plotTime } from '../plotTime'
+import { shownUnit, toShownIn } from '../format'
+import { dayTickStops, plotFormat, plotTime } from '../plotTime'
 import { expectedAsPlan, powerColor, seg } from './series'
 import { cycleMarks } from '../cycle'
 
@@ -93,15 +94,11 @@ export function defaultChips(data: TimelineData, descriptors: SeriesDescriptor[]
 
 // Ticks per view: hours with the date under each midnight (Plotly's own
 // labels); days (hours when zoomed in) as many as the width takes; months.
-const DAY_MS = 86_400_000
-const TICKS: Record<TimelineData['view'], Record<string, unknown>> = {
-  short: { tickangle: 0, tickformat: '%H:%M<br>%a' },
-  mid: { tickangle: 0, tickformatstops: [
-    { dtickrange: [null, DAY_MS - 1], value: '%H:%M<br>%a %d.%m.' },
-    { dtickrange: [DAY_MS, null], value: '%a<br>%d.%m.' },
-  ] },
-  long: { dtick: 'M1', tick0: '2000-01-01', tickformat: '%b<br>%Y', tickangle: 0 },
-}
+const ticks = (): Record<TimelineData['view'], Record<string, unknown>> => ({
+  short: { tickangle: 0, tickformat: plotFormat('timeOverDay') },
+  mid: { tickangle: 0, tickformatstops: dayTickStops() },
+  long: { dtick: 'M1', tick0: '2000-01-01', tickformat: plotFormat('monthOverYear'), tickangle: 0 },
+})
 
 /** The energy of a lane in the range shown (kWh), to pick the lanes that
  *  matter most when there are many. */
@@ -185,12 +182,13 @@ export function buildLanes(
     if (second) {
       layout[key(ids.second)] = second.axis === 'pct'
         ? { title: '%', overlaying: ref(ids.kw), side: 'right', showgrid: false, range: [0, 105], tickvals: [0, 50, 100], anchor: 'x' }
-        : { title: lane.data.band?.unit || 'value', overlaying: ref(ids.kw), side: 'right', showgrid: false, nticks: 4, anchor: 'x' }
+        : { title: shownUnit(lane.data.band?.unit) || 'value', overlaying: ref(ids.kw), side: 'right', showgrid: false, nticks: 4, anchor: 'x' }
       // The band a value is kept in.
       if (second.axis === 'value' && lane.data.band) {
         for (const y of [lane.data.band.bottom, lane.data.band.top]) {
           if (y == null) continue
-          shapes.push({ type: 'line', xref: 'paper', x0: 0, x1: 1, yref: ref(ids.second), y0: y, y1: y,
+          const at = toShownIn(lane.data.band.unit, y)
+          shapes.push({ type: 'line', xref: 'paper', x0: 0, x1: 1, yref: ref(ids.second), y0: at, y1: at,
             line: { color: colors.soc, width: 1, dash: 'dot' } })
         }
       }
@@ -281,7 +279,7 @@ export function buildLanes(
   const anySecond = Object.keys(layout).some(k => (layout[k] as { overlaying?: string }).overlaying)
   Object.assign(layout, {
     xaxis: {
-      type: 'date', range: [plotTime(data.start), plotTime(data.end)], anchor: ref(bottom), ...TICKS[data.view],
+      type: 'date', range: [plotTime(data.start), plotTime(data.end)], anchor: ref(bottom), ...ticks()[data.view],
     },
     // Several devices stacked in one lane: charging up, giving back down.
     barmode: lanes.some(l => l.ctx.parts?.length || l.ctx.stack) ? 'relative' : 'overlay',

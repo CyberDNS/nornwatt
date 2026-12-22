@@ -2,6 +2,7 @@
 // forecast and PV).
 import type { FitColours } from './colours'
 import type { LearnedDay, Trace } from './types'
+import { hoverX, plotFormat } from '../plotTime'
 
 /** The ranges of the chart; 0 days: everything. */
 export const DAY_RANGES = [
@@ -13,9 +14,9 @@ export const DAY_RANGES = [
 
 export type DayRange = typeof DAY_RANGES[number]
 
-export const DAILY_LAYOUT = {
-  xaxis: { type: 'date', tickformat: '%d.%m.%y' }, yaxis: { title: 'kWh/day', rangemode: 'tozero' },
-}
+export const DAILY_LAYOUT = () => ({
+  xaxis: { type: 'date', tickformat: plotFormat('dateShortYear') }, yaxis: { title: 'kWh/day', rangemode: 'tozero' },
+})
 
 /** The last *rangeDays* days (0: all): the days trained on as a line, the
  *  model as a line, and the days left out as marks.  Empty traces are dropped. */
@@ -28,7 +29,7 @@ export function dailyTraces(allDays: LearnedDay[], rangeDays: number, C: FitColo
     return {
       name, type: 'scatter', mode: 'markers', marker,
       x: rows.map(d => d.date), y: rows.map(d => d.kwh),
-      hovertemplate: '%{x|%d.%m.%Y} · %{y:.1f} kWh<extra>' + name + '</extra>',
+      hovertemplate: `${hoverX('dateYear')} · %{y:.1f} kWh<extra>` + name + '</extra>',
     }
   }
   const modelled = days.filter(d => d.model_kwh != null)
@@ -36,12 +37,12 @@ export function dailyTraces(allDays: LearnedDay[], rangeDays: number, C: FitColo
     {
       name: 'Actual', type: 'scatter', mode: 'lines', line: { color: C.actual, width: 2 },
       x: trained.map(d => d.date), y: trained.map(d => d.kwh), connectgaps: false,
-      hovertemplate: '%{x|%d.%m.%Y} · %{y:.1f} kWh<extra>Actual</extra>',
+      hovertemplate: `${hoverX('dateYear')} · %{y:.1f} kWh<extra>Actual</extra>`,
     },
     {
       name: 'Model', type: 'scatter', mode: 'lines', line: { color: C.model, width: 2 },
       x: modelled.map(d => d.date), y: modelled.map(d => d.model_kwh),
-      hovertemplate: '%{x|%d.%m.%Y} · %{y:.1f} kWh<extra>Model</extra>',
+      hovertemplate: `${hoverX('dateYear')} · %{y:.1f} kWh<extra>Model</extra>`,
     },
     mark('excluded', 'Excluded', { color: C.excluded, size: 7, symbol: 'x-thin-open', line: { width: 1.5 } }),
     mark('outlier', 'Dropped as outlier', { color: C.outlier, size: 9, symbol: 'diamond-open', line: { width: 2 } }),

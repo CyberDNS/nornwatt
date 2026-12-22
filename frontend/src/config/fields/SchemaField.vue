@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import type { ParamSpec } from '../../api'
-import { computed } from 'vue'
+import { computed, inject } from 'vue'
 import { editorFor, WIDE } from './editors'
+import { FORM_SCOPE } from './scope'
+import { shownLabel, shownLimit, specUnit } from './units'
 
 // One labelled form field: the spec's label, the editor for the spec, and a
 // hint built from the description and limits that ends with the config.yaml key.
@@ -18,12 +20,16 @@ defineEmits<{ 'update:modelValue': [value: unknown] }>()
 const editor = computed(() => editorFor(props.spec, props.modelValue))
 // A selector heads its own row, above the fields it switches.
 const wide = computed(() => WIDE.has(editor.value) || !!props.spec.selector)
+// A setting in °C or km names and limits itself in the installation's units.
+const scope = inject(FORM_SCOPE, null)
+const unit = computed(() => specUnit(props.spec, scope))
+const title = computed(() => shownLabel(props.spec.label || props.name, unit.value))
 const hint = computed(() => {
   const s = props.spec
   const parts: string[] = []
   if (s.description) parts.push(s.description)
-  const lo = s.minimum != null ? `${s.exclusive_minimum ? '>' : '≥'} ${s.minimum}` : null
-  const hi = s.maximum != null ? `≤ ${s.maximum}` : null
+  const lo = s.minimum != null ? `${s.exclusive_minimum ? '>' : '≥'} ${shownLimit(s.minimum, unit.value)}` : null
+  const hi = s.maximum != null ? `≤ ${shownLimit(s.maximum, unit.value)}` : null
   if (lo || hi) parts.push([lo, hi].filter(Boolean).join(', '))
   return parts.join(' · ')
 })
@@ -34,7 +40,7 @@ const group = computed(() => wide.value || ['secret', 'entity', 'entity-value', 
 <template>
   <div :class="['cfg-field', { 'cfg-wide': wide }]">
     <component :is="group ? 'div' : 'label'" class="cfg-label" :role="group ? 'group' : null" :aria-label="group ? (spec.label || name) : null">
-      <span class="cfg-name">{{ spec.label || name }}<span v-if="spec.required" class="cfg-req" title="required">*</span>
+      <span class="cfg-name">{{ title }}<span v-if="spec.required" class="cfg-req" title="required">*</span>
         <span v-if="spec.restart" class="pill pill-warn cfg-flag">needs a restart</span>
       </span>
       <span v-if="wide" class="cfg-hint">{{ hint }}<template v-if="hint && showKey"> · </template><code v-if="showKey" class="cfg-key">{{ name }}</code></span>

@@ -1,5 +1,6 @@
 // Dates of the Calendar page (views/CalendarView.vue), as local ISO dates
 // (YYYY-MM-DD), the form the calendar API uses.
+import { dayKey } from './regional'
 
 /** Where a day type came from (core/day_types.SOURCE_LABELS). */
 export const DAY_TYPE_SOURCES: Record<string, string> = {
@@ -12,10 +13,9 @@ export const DAY_TYPE_SOURCES: Record<string, string> = {
   named: 'assigned to this car',
 }
 
-/** The local date of *d* as YYYY-MM-DD. */
+/** The installation's calendar day of *d* as YYYY-MM-DD. */
 export function isoDate(d: Date): string {
-  const p = (n: number) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
+  return dayKey(d)
 }
 
 /** *date* moved by *days* (calendar days, no time zone involved). */
