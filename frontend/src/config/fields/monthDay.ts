@@ -1,5 +1,15 @@
 // A day of the year without the year (MM-DD, e.g. a season's first day).
-export const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+import { t } from '../../i18n'
+
+const MONTH_NAMES = [
+  () => t('settings.month.jan'), () => t('settings.month.feb'), () => t('settings.month.mar'), () => t('settings.month.apr'),
+  () => t('settings.month.may'), () => t('settings.month.jun'), () => t('settings.month.jul'), () => t('settings.month.aug'),
+  () => t('settings.month.sep'), () => t('settings.month.oct'), () => t('settings.month.nov'), () => t('settings.month.dec'),
+]
+/** The short name of *month* (1 = January): "Nov". */
+export const monthName = (month: number): string => MONTH_NAMES[month - 1]?.() ?? String(month)
+/** The months, 1 … 12. */
+export const MONTH_NUMBERS = Array.from({ length: 12 }, (_, i) => i + 1)
 /** The days of each month (February with its leap day). */
 export const MONTH_LENGTH = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
 

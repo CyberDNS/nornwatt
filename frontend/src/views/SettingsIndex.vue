@@ -19,7 +19,7 @@ function count(id: string): string | null {
 </script>
 
 <template>
-  <nav class="bg-card divide-y overflow-hidden rounded-xl border" aria-label="Settings categories">
+  <nav class="bg-card divide-y overflow-hidden rounded-xl border" :aria-label="$t('settings.index.label')">
     <RouterLink
       v-for="page in SETTINGS_PAGES" :key="page.id" :to="'/settings/' + page.id" :data-testid="'settings-' + page.id"
       class="hover:bg-accent/60 focus-visible:bg-accent/60 flex items-center gap-4 px-4 py-3.5 outline-none transition-colors sm:px-5"

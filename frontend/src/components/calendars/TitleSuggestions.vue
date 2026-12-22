@@ -4,6 +4,8 @@
 import { computed, ref } from 'vue'
 import type { CalendarSuggestion } from '../../api'
 import type { CalendarSetup } from '../../composables/useCalendarSetup'
+import { backendText } from '../../i18n/backend'
+import { fmt } from '../../lib/format'
 
 const props = defineProps<{ setup: CalendarSetup }>()
 const s = props.setup
@@ -24,14 +26,14 @@ function choose(x: CalendarSuggestion, value: string) {
     <div class="ts-head">
       <button type="button" class="btn btn-neutral" :disabled="s.scanning.value || !s.selected.value.size"
               data-testid="scan-titles" @click="s.scan()">
-        {{ s.scanning.value ? 'Reading the calendars…' : s.suggestions.value.length ? 'Read again' : 'Find frequent titles' }}
+        {{ s.scanning.value ? $t('calendars.titles.reading') : s.suggestions.value.length ? $t('calendars.titles.readAgain') : $t('calendars.titles.find') }}
       </button>
-      <label v-if="hidden" class="ts-toggle"><input v-model="showIgnored" type="checkbox"> Show the {{ hidden }} that mean nothing</label>
+      <label v-if="hidden" class="ts-toggle"><input v-model="showIgnored" type="checkbox"> {{ $t('calendars.titles.showIgnored', { n: fmt(hidden) }, hidden) }}</label>
     </div>
-    <p v-for="(msg, e) in s.scanErrors.value" :key="e" class="ev-error">{{ s.names.value[e] ?? e }}: {{ msg }}</p>
-    <p v-if="!s.scanning.value && s.suggestions.value.length && !rows.length" class="panel-hint">No title occurs more than once.</p>
+    <p v-for="(msg, e) in s.scanErrors.value" :key="e" class="ev-error">{{ s.names.value[e] ?? e }}: {{ backendText(msg) }}</p>
+    <p v-if="!s.scanning.value && s.suggestions.value.length && !rows.length" class="panel-hint">{{ $t('calendars.titles.noRepeats') }}</p>
     <table v-if="rows.length" class="ts-table">
-      <thead><tr><th>Title</th><th class="ts-n">Events</th><th>Means</th></tr></thead>
+      <thead><tr><th>{{ $t('calendars.titles.title') }}</th><th class="ts-n">{{ $t('calendars.titles.events') }}</th><th>{{ $t('calendars.titles.means') }}</th></tr></thead>
       <tbody>
         <tr v-for="x in rows" :key="x.key" :data-testid="'suggestion-' + x.key">
           <td>
@@ -40,12 +42,12 @@ function choose(x: CalendarSuggestion, value: string) {
           </td>
           <td class="ts-n">{{ x.count }}</td>
           <td>
-            <select :value="s.suggestionChoice(x)" :aria-label="'Meaning of ' + x.title"
+            <select :value="s.suggestionChoice(x)" :aria-label="$t('calendars.titles.meaningOf', { title: x.title })"
                     :class="{ 'ts-set': s.suggestionChoice(x) && s.suggestionChoice(x) !== '-' }"
                     @change="choose(x, ($event.target as HTMLSelectElement).value)">
-              <option value="">Not decided</option>
+              <option value="">{{ $t('calendars.titles.undecided') }}</option>
               <option v-for="t in s.dayTypes.value" :key="t.type" :value="t.type">{{ t.label }}</option>
-              <option value="-">Means nothing</option>
+              <option value="-">{{ $t('calendars.titles.nothing') }}</option>
             </select>
           </td>
         </tr>

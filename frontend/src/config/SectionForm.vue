@@ -1,11 +1,14 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { t } from '../i18n'
+import { backendText } from '../i18n/backend'
 import FormShell from './FormShell.vue'
+import { type Notice, notice } from './notice'
 import { useConfig, useConfigForm, clone } from './useConfig'
 
 // Form for one settings section of config.yaml (backends, optimizer, …).
 const props = defineProps<{ name: string }>()
-const emit = defineEmits<{ notice: [message: string | null] }>()
+const emit = defineEmits<{ notice: [message: Notice | null] }>()
 
 const cfg = useConfig()
 // The page only shows the form once the schema and the file are there.
@@ -26,8 +29,11 @@ async function save() {
   const res = await state.save()
   if (!res) return
   const restart = res.restart_required ?? []
-  emit('notice', `${section.value.title} saved and applied.`
-    + (restart.length ? ` Restart the add-on for ${restart.join(', ')} to take effect.` : ''))
+  const title = backendText(section.value.title)
+  const names = restart.join(', ')
+  emit('notice', restart.length
+    ? notice(t('settings.notice.sectionRestart', { title, names }), t('settings.notice.sectionRestartSaved', { title, names }))
+    : notice(t('settings.notice.section', { title }), t('settings.notice.sectionSaved', { title })))
 }
 // The add-on's own Home Assistant, used while backends.homeassistant is empty.
 const supervisorHa = computed(() => props.name === 'backends'
@@ -35,12 +41,11 @@ const supervisorHa = computed(() => props.name === 'backends'
 </script>
 
 <template>
-  <FormShell :title="section.title" :form="state" :cancelable="false" :sticky="false" :dirty="dirty" @save="save">
+  <FormShell :title="backendText(section.title)" :form="state" :cancelable="false" :sticky="false" :dirty="dirty" @save="save">
     <template #note>
-      <p v-if="section.description" class="cfg-note">{{ section.description }}</p>
+      <p v-if="section.description" class="cfg-note">{{ backendText(section.description) }}</p>
       <p v-if="supervisorHa" class="cfg-notice" data-testid="ha-supervisor">
-        ✓ Connected to Home Assistant (this installation) automatically. Fill in a Home Assistant
-        connection below only to use another Home Assistant.
+        {{ $t('settings.section.supervisorHa') }}
       </p>
     </template>
     <SchemaForm :specs="section.fields" :model-value="values" extras @update:model-value="values = $event ?? {}" />

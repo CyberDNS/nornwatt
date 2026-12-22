@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
+import { i18n } from '@/i18n'
 import { carNow, guestNow } from '../../lib/deviceNow'
 import CarRow from './CarRow.vue'
 import GuestCard from './GuestCard.vue'
@@ -30,6 +31,7 @@ async function mount(component: any, props: Record<string, unknown>) {
   const refresh = vi.fn()
   const app = createApp({ render: () => h(component, { ...props, onRefresh: refresh }) })
   app.use(router)
+  app.use(i18n)
   app.mount(el)
   await router.isReady()
   await nextTick()

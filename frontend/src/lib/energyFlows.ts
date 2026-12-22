@@ -2,6 +2,7 @@
 // nothing crosses: the batteries as two nodes, what came out of them with
 // the sources and what went into them with the sinks (a Sankey of two
 // columns), or the same as two 100 % bars, "came from" over "went to".
+import { t } from '../i18n'
 
 export interface FlowNode { id: string, label: string, kind: 'source' | 'storage' | 'sink' }
 export interface Flow { source: string, target: string, kwh: number }
@@ -24,8 +25,8 @@ export function splitBattery(nodes: FlowNode[], flows: Flow[]): { nodes: FlowNod
   const sources = nodes.filter(n => n.kind === 'source')
   const sinks = nodes.filter(n => n.kind === 'sink')
   const out: FlowNode[] = [...sources]
-  if (used(BATTERY_OUT)) out.push({ id: BATTERY_OUT, label: 'From the batteries', kind: 'source' })
-  const into: FlowNode[] = used(BATTERY_IN) ? [{ id: BATTERY_IN, label: 'Into the batteries', kind: 'sink' }] : []
+  if (used(BATTERY_OUT)) out.push({ id: BATTERY_OUT, label: t('home.flows.fromBatteries'), kind: 'source' })
+  const into: FlowNode[] = used(BATTERY_IN) ? [{ id: BATTERY_IN, label: t('home.flows.intoBatteries'), kind: 'sink' }] : []
   // The sinks in the order of where their energy comes from (the mean place
   // of their sources), so bands cross each other as little as possible; the
   // export stays last.

@@ -29,7 +29,7 @@ const newRule = (): CalendarRule => ({ match: 'contains', title: '', day_type: s
 
 <template>
   <div class="rl" data-testid="rule-list">
-    <p v-if="!shown.length" class="panel-hint">No rules yet: events are ignored until a rule matches them.</p>
+    <p v-if="!shown.length" class="panel-hint">{{ $t('calendars.rules.none') }}</p>
     <ol class="rl-list">
       <li v-for="{ rule, index } in shown" :key="index" :data-testid="'rule-' + index">
         <RuleEditor v-if="editing === index" :setup="setup" :rule="rule"  @done="done(index, $event)" />
@@ -39,22 +39,22 @@ const newRule = (): CalendarRule => ({ match: 'contains', title: '', day_type: s
             <span class="rl-cond">{{ ruleCondition(rule) }}</span>
             <span :class="['rl-type', 'dt-' + rule.day_type]">{{ s.dayTypeLabel(rule.day_type) }}</span>
             <span class="rl-meta">
-              {{ rule.calendar ? (s.names.value[rule.calendar] ?? rule.calendar) : 'every selected calendar' }}<template v-if="rule.car"> · {{ s.carLabel(rule.car) }}</template>
+              {{ rule.calendar ? (s.names.value[rule.calendar] ?? rule.calendar) : $t('calendars.rules.everyCalendar') }}<template v-if="rule.car"> · {{ s.carLabel(rule.car) }}</template>
             </span>
           </span>
           <span class="rl-btns">
-            <button type="button" class="btn btn-neutral btn-icon" :disabled="index === 0" aria-label="Up" @click="move(index, -1)"><ArrowUp /></button>
-            <button type="button" class="btn btn-neutral btn-icon" :disabled="index === s.draft.value.rules.length - 1" aria-label="Down" @click="move(index, 1)"><ArrowDown /></button>
-            <button type="button" class="btn btn-neutral btn-icon" aria-label="Edit" @click="editing = index"><Pencil /></button>
-            <button type="button" class="btn btn-neutral btn-icon" aria-label="Remove" @click="remove(index)"><Trash2 /></button>
+            <button type="button" class="btn btn-neutral btn-icon" :disabled="index === 0" :aria-label="$t('calendars.rules.up')" @click="move(index, -1)"><ArrowUp /></button>
+            <button type="button" class="btn btn-neutral btn-icon" :disabled="index === s.draft.value.rules.length - 1" :aria-label="$t('calendars.rules.down')" @click="move(index, 1)"><ArrowDown /></button>
+            <button type="button" class="btn btn-neutral btn-icon" :aria-label="$t('calendars.rules.edit')" @click="editing = index"><Pencil /></button>
+            <button type="button" class="btn btn-neutral btn-icon" :aria-label="$t('calendars.rules.remove')" @click="remove(index)"><Trash2 /></button>
           </span>
         </div>
       </li>
     </ol>
     <RuleEditor v-if="editing === 'new'" :setup="setup" :rule="newRule()" @done="done('new', $event)" />
-    <button v-else type="button" class="btn btn-neutral" data-testid="add-rule" @click="editing = 'new'">Add a rule</button>
+    <button v-else type="button" class="btn btn-neutral" data-testid="add-rule" @click="editing = 'new'">{{ $t('calendars.rules.add') }}</button>
     <p v-if="shown.length > 1" class="panel-hint rl-hint">
-      Where several rules match the same person and day, the one higher in the list wins.
+      {{ $t('calendars.rules.order') }}
     </p>
   </div>
 </template>

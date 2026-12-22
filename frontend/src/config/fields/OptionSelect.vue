@@ -7,11 +7,12 @@ import { valueOf } from './dom'
 const props = withDefaults(defineProps<{
   options: { value: string, label: string }[]
   modelValue?: string | null
+  /** Default: "— none". */
   none?: string
   /** Shown as "… (default)" while nothing is set. */
   defaultValue?: string | null
   ariaLabel?: string | null
-}>(), { modelValue: undefined, none: '— none', defaultValue: null, ariaLabel: null })
+}>(), { modelValue: undefined, none: '', defaultValue: null, ariaLabel: null })
 const emit = defineEmits<{ 'update:modelValue': [value: string | undefined] }>()
 
 function pick(v: string) {
@@ -22,8 +23,8 @@ function pick(v: string) {
 <template>
   <select :value="modelValue ?? defaultValue ?? ''" :aria-label="ariaLabel ?? undefined"
           @change="pick(valueOf($event))">
-    <option v-if="!defaultValue" value="">{{ none }}</option>
-    <option v-for="o in options" :key="o.value" :value="o.value">{{ o.label }}{{ o.value === defaultValue ? ' (default)' : '' }}</option>
-    <option v-if="modelValue && !options.some(o => o.value === modelValue)" :value="modelValue">{{ modelValue }} (unknown)</option>
+    <option v-if="!defaultValue" value="">{{ none || $t('settings.none') }}</option>
+    <option v-for="o in options" :key="o.value" :value="o.value">{{ o.value === defaultValue ? $t('settings.field.withDefault', { label: o.label }) : o.label }}</option>
+    <option v-if="modelValue && !options.some(o => o.value === modelValue)" :value="modelValue">{{ $t('settings.field.unknown', { value: modelValue }) }}</option>
   </select>
 </template>

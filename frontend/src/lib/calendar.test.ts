@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { addDays, mondayOf, rangeOf } from './calendar'
+import { addDays, dayTypeSource, mondayOf, rangeOf } from './calendar'
 
 describe('calendar dates', () => {
   it('moves over month and year ends and summer time', () => {
@@ -16,5 +16,11 @@ describe('calendar dates', () => {
     expect(rangeOf('2026-12-30', '2027-01-02')).toEqual(['2026-12-30', '2026-12-31', '2027-01-01', '2027-01-02'])
     expect(rangeOf('2026-12-30', '2026-12-30')).toEqual(['2026-12-30'])
     expect(rangeOf('2026-12-31', '2026-12-30')).toEqual([])
+  })
+  it('names where a day type came from, an unknown source as it is', () => {
+    expect(dayTypeSource('manual')).toBe('entered by hand')
+    expect(dayTypeSource('named')).toBe('assigned to this car')
+    expect(dayTypeSource('other')).toBe('other')
+    expect(dayTypeSource(null)).toBe('')
   })
 })

@@ -4,16 +4,19 @@
 // by category and heating by purpose.
 import type { Component } from 'vue'
 import { BatteryMedium, Car, Gauge, Heater, Plug, Sun } from '@lucide/vue'
+import { t } from '../i18n'
 
 export const PURPOSE_ORDER = ['generation', 'storage', 'mobility', 'heating_cooling', 'appliance', 'metering']
 
+// The titles are getters: they are read from the catalogue when used, so
+// they follow the language.
 export const PURPOSE_TITLES: Record<string, string> = {
-  generation: 'Solar',
-  storage: 'Batteries',
-  mobility: 'Cars and chargers',
-  heating_cooling: 'Heating and cooling',
-  appliance: 'Appliances and other loads',
-  metering: 'Meters and sensors',
+  get generation() { return t('devices.purpose.generation') },
+  get storage() { return t('devices.purpose.storage') },
+  get mobility() { return t('devices.purpose.mobility') },
+  get heating_cooling() { return t('devices.purpose.heatingCooling') },
+  get appliance() { return t('devices.purpose.appliance') },
+  get metering() { return t('devices.purpose.metering') },
 }
 
 export const PURPOSE_ICONS: Record<string, Component> = {
@@ -38,24 +41,24 @@ export function purposeOf(device: { purpose?: string | null, category?: string |
 
 /** What a device is, in the words of its page ("Kind"). */
 export const KIND_TITLES: Record<string, string> = {
-  pv: 'Solar',
-  battery: 'Battery',
-  vehicle: 'Car',
-  charger: 'Charger',
-  thermal_load: 'Heating or cooling load',
-  switch: 'Switch',
-  consumer: 'Consumer',
-  meter: 'Meter',
-  sensor: 'Sensor',
+  get pv() { return t('devices.kind.pv') },
+  get battery() { return t('devices.kind.battery') },
+  get vehicle() { return t('devices.kind.vehicle') },
+  get charger() { return t('devices.kind.charger') },
+  get thermal_load() { return t('devices.kind.thermalLoad') },
+  get switch() { return t('devices.kind.switch') },
+  get consumer() { return t('devices.kind.consumer') },
+  get meter() { return t('devices.kind.meter') },
+  get sensor() { return t('devices.kind.sensor') },
 }
 
 /** How far Nornwatt is involved with a device. */
 export type ControlLevel = 'controlled' | 'observed' | 'measured'
 
 export const CONTROL_TITLES: Record<ControlLevel, string> = {
-  controlled: 'Planned and controlled',
-  observed: 'Planned, not controlled',
-  measured: 'Measured only',
+  get controlled() { return t('devices.control.controlled') },
+  get observed() { return t('devices.control.observed') },
+  get measured() { return t('devices.control.measured') },
 }
 
 export function controlLevel(device: { control?: string | null }): ControlLevel {

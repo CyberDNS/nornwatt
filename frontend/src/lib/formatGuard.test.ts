@@ -6,7 +6,8 @@ import { join, relative } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 const SRC = join(__dirname, '..')
-const LAYER = new Set(['lib/format.ts', 'lib/plotTime.ts', 'lib/regional.ts'])
+// i18n/plural picks plural forms with Intl.PluralRules; it formats nothing.
+const LAYER = new Set(['lib/format.ts', 'lib/plotTime.ts', 'lib/regional.ts', 'i18n/plural.ts'])
 
 const RULES: [string, RegExp][] = [
   ['a fixed number of decimals (use fmt)', /\.toFixed\(/],

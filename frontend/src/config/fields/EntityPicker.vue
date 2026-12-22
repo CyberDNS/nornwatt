@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { ConfigEntity } from '../../api'
 import { computed, ref } from 'vue'
+import { t } from '../../i18n'
 import { useConfig } from '../useConfig'
 
 // A Home Assistant entity: searchable by friendly name, entity id and area,
@@ -38,7 +39,9 @@ const items = computed(() => (showAll.value ? inDomain.value : compatible.value)
     detail: e.area ? `${e.entity_id} · ${e.area}` : e.entity_id,
     meta: stateOf(e),
   })))
-const hint = computed(() => props.placeholder ?? `Search ${props.domains.length ? props.domains.slice(0, 2).join(' / ') : 'entities'} …`)
+const hint = computed(() => props.placeholder ?? (props.domains.length
+  ? t('settings.entity.searchDomains', { domains: props.domains.slice(0, 2).join(' / ') })
+  : t('settings.entity.search')))
 const current = computed(() => all.value.find(e => e.entity_id === props.modelValue) ?? null)
 const summary = computed(() => {
   const e = current.value
@@ -48,19 +51,22 @@ const summary = computed(() => {
 const unknown = computed(() => !!props.modelValue && all.value.length > 0 && !current.value)
 // The chosen entity has another unit than the field expects.
 const misfit = computed(() => (current.value && !fits(current.value)
-  ? `unit ${current.value.unit || 'none'} — expected ${props.units.join(' / ')}` : ''))
+  ? (current.value.unit
+    ? t('settings.entity.misfit', { unit: current.value.unit, expected: props.units.join(' / ') })
+    : t('settings.entity.misfitNoUnit', { expected: props.units.join(' / ') }))
+  : ''))
 const hidden = computed(() => inDomain.value.length - compatible.value.length)
 </script>
 
 <template>
   <span class="cfg-entity">
     <Combobox :model-value="modelValue" :items="items" :placeholder="hint" :aria-label="ariaLabel"
-              empty-text="No matching entity" @update:model-value="$emit('update:modelValue', $event)" />
+:empty-text="$t('settings.entity.noMatch')" @update:model-value="$emit('update:modelValue', $event)" />
     <span v-if="summary" class="cfg-entity-name">{{ summary }}</span>
-    <span v-else-if="unknown" class="cfg-entity-name warn">not found in Home Assistant</span>
+    <span v-else-if="unknown" class="cfg-entity-name warn">{{ $t('settings.entity.notFound') }}</span>
     <span v-if="misfit" class="cfg-entity-name warn">{{ misfit }}</span>
     <button v-if="filtered" type="button" class="cfg-entity-all" @click="showAll = !showAll">
-      {{ showAll ? 'Only fitting entities' : `Show all (${hidden} more without a fitting unit)` }}
+      {{ showAll ? $t('settings.entity.onlyFitting') : $t('settings.entity.showAll', { n: hidden }, hidden) }}
     </button>
   </span>
 </template>

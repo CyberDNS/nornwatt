@@ -5,10 +5,11 @@ import { onUnmounted, ref, watch } from 'vue'
 import type { CalendarRulePreview } from '../../api'
 import { previewCalendarRule, readableError } from '../../api'
 import type { CalendarRule } from '../../lib/calendarRules'
-import { MAX_PATTERN_LENGTH, RULE_KINDS, cleanRule, ruleProblem } from '../../lib/calendarRules'
+import { MAX_PATTERN_LENGTH, cleanRule, ruleKinds, ruleProblem } from '../../lib/calendarRules'
 import type { CalendarSetup } from '../../composables/useCalendarSetup'
-import { dayKey, fmtDayDateYear } from '../../lib/format'
+import { dayKey, fmt, fmtDayDateYear } from '../../lib/format'
 import { localDay } from '../../lib/plotTime'
+import { backendText } from '../../i18n/backend'
 
 const props = defineProps<{ setup: CalendarSetup, rule: CalendarRule }>()
 const emit = defineEmits<{ done: [CalendarRule | null] }>()
@@ -30,7 +31,7 @@ async function refresh() {
     const res = await previewCalendarRule(cleanRule(edit.value), [...s.selected.value])
     if (mine !== seq) return
     preview.value = res
-    problem.value = res.problem
+    problem.value = res.problem && backendText(res.problem)
   } catch (e) {
     if (mine === seq) problem.value = readableError(e)
   } finally {
@@ -40,7 +41,7 @@ async function refresh() {
 watch(edit, () => { clearTimeout(timer); timer = setTimeout(refresh, 400) }, { deep: true, immediate: true })
 onUnmounted(() => clearTimeout(timer))
 
-const fmt = (d: string) => fmtDayDateYear(localDay(d))
+const fmtDay = (d: string) => fmtDayDateYear(localDay(d))
 const today = dayKey(new Date())
 </script>
 
@@ -48,33 +49,33 @@ const today = dayKey(new Date())
   <div class="re" data-testid="rule-editor">
     <div class="re-grid">
       <label>
-        <span>Match</span>
+        <span>{{ $t('calendars.rule.match') }}</span>
         <select v-model="edit.match" data-testid="rule-kind">
-          <option v-for="k in RULE_KINDS" :key="k.kind" :value="k.kind">{{ k.label }}</option>
+          <option v-for="k in ruleKinds()" :key="k.kind" :value="k.kind">{{ k.label }}</option>
         </select>
       </label>
       <label v-if="edit.match !== 'calendar'">
-        <span>{{ edit.match === 'regex' ? 'Regular expression' : 'Title' }}</span>
+        <span>{{ edit.match === 'regex' ? $t('calendars.rule.regex') : $t('calendars.rule.title') }}</span>
         <input v-model="edit.title" type="text" :maxlength="edit.match === 'regex' ? MAX_PATTERN_LENGTH : 500"
-               data-testid="rule-title" :placeholder="edit.match === 'regex' ? 'e.g. ^(wfh|remote)\\b' : ''">
+               data-testid="rule-title" :placeholder="edit.match === 'regex' ? $t('calendars.rule.regexPlaceholder') : ''">
       </label>
       <label>
-        <span>Calendar</span>
+        <span>{{ $t('calendars.rule.calendar') }}</span>
         <select v-model="edit.calendar" data-testid="rule-calendar">
-          <option v-if="edit.match !== 'calendar'" value="">Every selected calendar</option>
+          <option v-if="edit.match !== 'calendar'" value="">{{ $t('calendars.rule.everyCalendar') }}</option>
           <option v-for="e in [...s.selected.value]" :key="e" :value="e">{{ s.names.value[e] ?? e }}</option>
         </select>
       </label>
       <label>
-        <span>Day type</span>
+        <span>{{ $t('calendars.rule.dayType') }}</span>
         <select v-model="edit.day_type" data-testid="rule-day-type">
           <option v-for="t in s.dayTypes.value" :key="t.type" :value="t.type">{{ t.label }}</option>
         </select>
       </label>
       <label>
-        <span>Car</span>
+        <span>{{ $t('calendars.rule.car') }}</span>
         <select v-model="edit.car" data-testid="rule-car">
-          <option value="">The person's cars</option>
+          <option value="">{{ $t('calendars.rule.personsCars') }}</option>
           <option v-for="c in s.cars.value" :key="c.id" :value="c.id">{{ c.label }}</option>
         </select>
       </label>
@@ -84,26 +85,28 @@ const today = dayKey(new Date())
       <p v-if="problem" class="ev-error" data-testid="rule-problem">{{ problem }}</p>
       <template v-else-if="preview">
         <p class="re-count">
-          {{ loading ? 'Reading…' : preview.matches.length ? `Matches ${preview.matches.length} event${preview.matches.length === 1 ? '' : 's'}` : 'Matches no event' }}
-          <span v-if="preview.from && preview.to" class="re-span">from {{ fmt(preview.from) }} to {{ fmt(preview.to) }}</span>
+          {{ loading ? $t('calendars.rule.reading') : preview.matches.length
+            ? $t('calendars.rule.matches', { n: fmt(preview.matches.length) }, preview.matches.length)
+            : $t('calendars.rule.matchesNone') }}
+          <span v-if="preview.from && preview.to" class="re-span">{{ $t('calendars.rule.span', { from: fmtDay(preview.from), to: fmtDay(preview.to) }) }}</span>
         </p>
-        <p v-for="(msg, e) in preview.errors" :key="e" class="ev-error">{{ s.names.value[e] ?? e }}: {{ msg }}</p>
+        <p v-for="(msg, e) in preview.errors" :key="e" class="ev-error">{{ s.names.value[e] ?? e }}: {{ backendText(msg) }}</p>
         <ul class="re-list">
           <li v-for="m in preview.matches.slice(0, 30)" :key="m.calendar + m.date + m.title" :class="{ 're-future': m.date >= today }">
-            <span class="re-date">{{ fmt(m.date) }}<template v-if="m.end !== m.date"> – {{ fmt(m.end) }}</template></span>
+            <span class="re-date">{{ fmtDay(m.date) }}<template v-if="m.end !== m.date"> – {{ fmtDay(m.end) }}</template></span>
             <span class="re-title">{{ m.title }}</span>
             <span class="re-cal">{{ s.names.value[m.calendar] ?? m.calendar }}</span>
           </li>
         </ul>
-        <p v-if="preview.matches.length > 30" class="panel-hint">and {{ preview.matches.length - 30 }} more</p>
+        <p v-if="preview.matches.length > 30" class="panel-hint">{{ $t('calendars.rule.more', { n: fmt(preview.matches.length - 30) }) }}</p>
       </template>
-      <p v-else-if="loading" class="re-count">Reading…</p>
+      <p v-else-if="loading" class="re-count">{{ $t('calendars.rule.reading') }}</p>
     </div>
 
     <div class="re-actions">
       <button type="button" class="btn btn-primary" :disabled="!!problem" data-testid="rule-done"
-              @click="emit('done', cleanRule(edit))">Use this rule</button>
-      <button type="button" class="btn btn-neutral" @click="emit('done', null)">Cancel</button>
+              @click="emit('done', cleanRule(edit))">{{ $t('calendars.rule.use') }}</button>
+      <button type="button" class="btn btn-neutral" @click="emit('done', null)">{{ $t('calendars.rule.cancel') }}</button>
     </div>
   </div>
 </template>

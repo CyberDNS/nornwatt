@@ -4,22 +4,27 @@ import { withAlpha } from '../../chartTheme'
 import { fmt } from '../../format'
 import { plotTime } from '../../plotTime'
 import { fmtPricePerKwh, priceHover, priceScale, priceValue } from '../../money'
+import { t } from '../../../i18n'
 import { PRICE_LOOK, TINT, has, isLong, rowMs, when } from './primitives'
 
-const PRICE_NAME: Record<PriceSource, string> = {
-  actual: 'Paid', day_ahead: 'Day-ahead price', estimated: 'Estimated price',
+const PRICE_NAME: Record<PriceSource, () => string> = {
+  actual: () => t('timeline.price.paid'),
+  day_ahead: () => t('timeline.price.dayAhead'),
+  estimated: () => t('timeline.price.estimated'),
 }
 
 // ── the price: why something happens when it does ──
 export const price: SeriesDescriptor = {
   key: 'price',
-  label: 'Price',
+  get label() { return t('timeline.layer.price') },
   axis: 'price',
   defaultOn: d => d.tariff.variable,
   available: d => !isLong(d) && has(d, 'price'),
   build(d, ctx) {
     const color = ctx.colors.import
-    const tariff = d.tariff.label ? ` · ${d.tariff.label}` : ''
+    const named = (source: PriceSource) => (d.tariff.label
+      ? t('timeline.price.ofTariff', { price: PRICE_NAME[source](), tariff: d.tariff.label })
+      : PRICE_NAME[source]())
     // Each step from its start to its end, one line per source; a run of
     // steps joins up, a gap (or another source) breaks the line.
     type Line = { x: string[], y: (number | null)[], range: string[], end: number | null }
@@ -45,13 +50,13 @@ export const price: SeriesDescriptor = {
       }
     }
     return (Object.keys(lines) as PriceSource[]).filter(k => lines[k].x.length).map(k => ({
-      name: PRICE_NAME[k], mode: 'lines', x: lines[k].x, y: lines[k].y,
+      name: PRICE_NAME[k](), mode: 'lines', x: lines[k].x, y: lines[k].y,
       // Estimated: dotted, so it reads apart from the published price.
       line: { color: withAlpha(color, TINT[PRICE_LOOK[k]]), width: 1.6, ...(k === 'estimated' ? { dash: 'dot' } : {}) },
       // An estimate with a range names both its edges.
       ...(k === 'estimated' && lines[k].range.some(Boolean) ? { customdata: lines[k].range } : {}),
       hovertemplate: `%{x|${when(d)}}  ${priceHover()}${k === 'estimated' && lines[k].range.some(Boolean) ? '%{customdata}' : ''}`
-        + `<extra>${PRICE_NAME[k]}${tariff}</extra>`,
+        + `<extra>${named(k)}</extra>`,
     }))
   },
 }
@@ -60,15 +65,16 @@ export const price: SeriesDescriptor = {
 const ranged = (r: Row) => r.price_low != null && r.price_high != null
 
 /** A price's range for its tooltip: "<br>range 54.5–65.4 ct/kWh" (empty without one). */
-export const priceRangeText = (r: Row) =>
-  ranged(r) ? `<br>range ${fmt(priceValue(r.price_low!), priceScale().short)}–${fmtPricePerKwh(r.price_high!)}` : ''
+export const priceRangeText = (r: Row) => (ranged(r)
+  ? '<br>' + t('timeline.price.range', { low: fmt(priceValue(r.price_low!), priceScale().short), high: fmtPricePerKwh(r.price_high!) })
+  : '')
 
 /** The range 8 of 10 real prices landed in, where the learned price
  *  forecast estimated the price: shaded under the price line, per run of
  *  steps (a gap breaks it). */
 export const priceRange: SeriesDescriptor = {
   key: 'price_range',
-  label: 'Price range',
+  get label() { return t('timeline.layer.priceRange') },
   axis: 'price',
   defaultOn: () => true,
   available: d => !isLong(d) && d.segments.some(s => s.rows.some(ranged)),
@@ -90,8 +96,8 @@ export const priceRange: SeriesDescriptor = {
     }
     const fill = withAlpha(ctx.colors.import, 0.16)
     return runs.flatMap(run => [
-      { name: 'Price range', mode: 'lines', x: run.x, y: run.low, line: { width: 0 }, hoverinfo: 'skip' },
-      { name: 'Where 8 of 10 prices landed', mode: 'lines', x: run.x, y: run.high, line: { width: 0 },
+      { name: t('timeline.layer.priceRange'), mode: 'lines', x: run.x, y: run.low, line: { width: 0 }, hoverinfo: 'skip' },
+      { name: t('timeline.price.rangeName'), mode: 'lines', x: run.x, y: run.high, line: { width: 0 },
         fill: 'tonexty', fillcolor: fill, hoverinfo: 'skip' },
     ])
   },
@@ -99,10 +105,10 @@ export const priceRange: SeriesDescriptor = {
 
 /** How the estimated prices were made, in a sentence (empty without any). */
 export const PRICE_ESTIMATE: Record<PriceEstimate, string> = {
-  spot_forecast: 'Dotted: estimated by the learned price forecast; 8 of 10 of its estimates landed inside the shaded range.',
-  spot_weekly_mean: 'Dotted: estimated from the mean of the last week, until the price forecast is fitted.',
-  weekly_mean: 'Dotted: estimated from the mean of the last week.',
-  daily_repeat: 'Dotted: estimated by repeating the last day, flattened.',
+  get spot_forecast() { return t('timeline.estimate.spotForecast') },
+  get spot_weekly_mean() { return t('timeline.estimate.spotWeeklyMean') },
+  get weekly_mean() { return t('timeline.estimate.weeklyMean') },
+  get daily_repeat() { return t('timeline.estimate.dailyRepeat') },
 }
 
 /** What the timeline says about its estimated prices: how they were made
@@ -110,9 +116,9 @@ export const PRICE_ESTIMATE: Record<PriceEstimate, string> = {
 export function priceEstimateNote(d: TimelineData): string {
   if (isLong(d) || !d.segments.some(s => s.rows.some(r => r.price_source === 'estimated' && r.price != null))) return ''
   const note = d.tariff.estimate ? PRICE_ESTIMATE[d.tariff.estimate] : undefined
-  if (!note) return 'Dotted: estimated, not published yet.'
+  if (!note) return t('timeline.estimate.unknown')
   // The range is only mentioned where it is drawn.
   return d.tariff.estimate === 'spot_forecast' && !priceRange.available(d)
-    ? 'Dotted: estimated by the learned price forecast.'
+    ? t('timeline.estimate.spotForecastNoRange')
     : note
 }

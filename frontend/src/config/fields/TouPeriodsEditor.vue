@@ -2,7 +2,8 @@
 import type { ParamSpec } from '../../api'
 import type { Cell, Run } from './tou'
 import { computed } from 'vue'
-import { buildWeek, runs, weekProblems, formatQuarter, DAY_NAMES } from './tou'
+import { t } from '../../i18n'
+import { buildWeek, runs, weekProblems, formatQuarter, dayName } from './tou'
 import { currencySymbol } from '../../lib/money'
 
 // The periods of a time-of-use tariff: a card per period (CardListEditor)
@@ -20,30 +21,30 @@ const periods = computed<({ price_per_kwh?: unknown } | null | undefined)[]>(
 const week = computed(() => buildWeek(periods.value))
 const problems = computed(() => weekProblems(week.value))
 const days = computed(() => week.value.table.map((day, d) => ({
-  name: DAY_NAMES[d],
+  name: dayName(d),
   runs: runs(day).map(r => ({ ...r, left: (r.start / 96) * 100, width: ((r.end - r.start) / 96) * 100 })),
 })))
 const priceOf = (i: number) => {
   const p = periods.value[i]?.price_per_kwh
-  return typeof p === 'number' ? `${p} ${currencySymbol()}/kWh` : 'no price'
+  return typeof p === 'number' ? `${p} ${currencySymbol()}/kWh` : t('settings.tou.noPrice')
 }
 // Categorical slots in fixed order (see styles: --tou-1 … --tou-8); a 9th
 // period and beyond repeat nothing: they are shown in neutral grey.
 const colorClass = (cell: Cell) => (cell === null ? 'is-gap' : cell === -1 ? 'is-overlap'
   : cell < 8 ? `tou-${cell + 1}` : 'tou-other')
 const label = (day: { name: string }, r: Run<Cell>) => {
-  const range = `${day.name} ${formatQuarter(r.start)}–${formatQuarter(r.end)}`
-  if (r.cell === null) return `${range}: no price`
-  if (r.cell === -1) return `${range}: overlapping windows`
-  return `${range}: ${week.value.names[r.cell]}, ${priceOf(r.cell)}`
+  const range = t('settings.tou.range', { day: day.name, from: formatQuarter(r.start), to: formatQuarter(r.end) })
+  if (r.cell === null) return t('settings.tou.segmentNoPrice', { range })
+  if (r.cell === -1) return t('settings.tou.segmentOverlap', { range })
+  return t('settings.tou.segment', { range, name: week.value.names[r.cell], price: priceOf(r.cell) })
 }
 </script>
 
 <template>
   <div class="cfg-tou">
     <CardListEditor :spec="spec" :model-value="modelValue" :self-id="selfId" @update:model-value="$emit('update:modelValue', $event)" />
-    <figure v-if="periods.length" class="cfg-tou-week" aria-label="Resulting week">
-      <figcaption class="cfg-name">Resulting week</figcaption>
+    <figure v-if="periods.length" class="cfg-tou-week" :aria-label="$t('settings.tou.week')">
+      <figcaption class="cfg-name">{{ $t('settings.tou.week') }}</figcaption>
       <div class="cfg-tou-grid">
         <span></span>
         <div class="cfg-tou-ticks" aria-hidden="true"><span v-for="h in [0, 6, 12, 18, 24]" :key="h" :style="{ left: (h / 24 * 100) + '%' }">{{ String(h).padStart(2, '0') }}</span></div>
@@ -56,13 +57,13 @@ const label = (day: { name: string }, r: Run<Cell>) => {
         </template>
       </div>
       <ul class="cfg-tou-legend">
-        <li v-for="(name, i) in week.names" :key="i"><span :class="['cfg-tou-swatch', colorClass(i)]"></span>{{ name }} <span class="cfg-hint">{{ priceOf(i) }}<template v-if="week.defaults.includes(i)"> · all other times</template></span></li>
-        <li v-if="problems.length"><span class="cfg-tou-swatch is-gap"></span>no price / <span class="cfg-tou-swatch is-overlap"></span>overlap</li>
+        <li v-for="(name, i) in week.names" :key="i"><span :class="['cfg-tou-swatch', colorClass(i)]"></span>{{ name }} <span class="cfg-hint">{{ week.defaults.includes(i) ? $t('settings.tou.allOtherTimes', { price: priceOf(i) }) : priceOf(i) }}</span></li>
+        <li v-if="problems.length"><span class="cfg-tou-swatch is-gap"></span>{{ $t('settings.tou.noPrice') }} / <span class="cfg-tou-swatch is-overlap"></span>{{ $t('settings.tou.overlapLegend') }}</li>
       </ul>
       <ul v-if="problems.length" class="cfg-tou-problems" role="status">
         <li v-for="p in problems" :key="p">⚠ {{ p }}</li>
       </ul>
-      <div v-else class="cfg-hint">Every quarter hour of the week has one price. Seasons only change prices, not times.</div>
+      <div v-else class="cfg-hint">{{ $t('settings.tou.complete') }}</div>
     </figure>
   </div>
 </template>

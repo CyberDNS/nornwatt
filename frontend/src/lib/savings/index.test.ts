@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { changeBars, figureWords, hourlyFor, LANES, nowLabel, openWords, savedWords, sinceWords, splitAtZero } from './index'
+import { changeBars, figureWords, hourlyFor, LANES, nowLabel, openWords, savedWords, sinceWords, splitAtZero, windowName, windowTitle } from './index'
 import { moneyTickFormat } from '../money'
 
 describe('the saved figure in words', () => {
@@ -80,5 +80,12 @@ describe('a figure in a table cell or a row of figures', () => {
     expect(figureWords(-0.1).tone).toBe('even')
     expect(figureWords(1.234)).toEqual(savedWords(1.234))
     expect(figureWords(null).text).toBe('—')
+  })
+})
+
+describe('the windows', () => {
+  it('name today and the last days, also as a heading', () => {
+    expect([windowName(1), windowName(3)]).toEqual(['today', '3 days'])
+    expect([windowTitle(1), windowTitle(7)]).toEqual(['Today', 'Last 7 days'])
   })
 })

@@ -7,6 +7,8 @@ import type { LearnedOnPower } from '../lib/learned/types'
 import type { DeviceFormModel } from './deviceFormModel'
 import { computed, onMounted, ref } from 'vue'
 import { fetchLearned } from '../api'
+import { t } from '../i18n'
+import { backendText } from '../i18n/backend'
 import { onPowerText } from '../lib/learned'
 
 /** *params*: the specs of the category's parameters; *stored*: the device is not new. */
@@ -19,7 +21,7 @@ export function useOnPowerHint(form: DeviceFormModel, params: ComputedRef<Specs>
   const paramSpecs = computed<Specs>(() => {
     const p = params.value
     if (!powerBound.value || !p.rated_power_w) return p
-    return { ...p, rated_power_w: { ...p.rated_power_w, label: `${p.rated_power_w.label}, optional` } }
+    return { ...p, rated_power_w: { ...p.rated_power_w, label: t('settings.device.onPower.optional', { label: backendText(p.rated_power_w.label) }) } }
   })
   const onPower = ref<LearnedOnPower | null>(null)
   onMounted(async () => {

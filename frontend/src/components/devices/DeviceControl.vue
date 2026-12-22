@@ -7,6 +7,8 @@ import { useProjectedSavings } from '../../composables/useProjectedSavings'
 import { fmtDate } from '../../lib/format'
 import { fmtMoney } from '../../lib/money'
 import { handOverNote } from '../../lib/selfTest'
+import { t } from '../../i18n'
+import { backendText } from '../../i18n/backend'
 
 // Observe mode (issue #134): whether Nornwatt controls this device or
 // only observes it, with a switch to change it and, while observing, what
@@ -37,6 +39,9 @@ const projectedSaving = computed(() => ofGroup(props.group))
 const since = computed(() => projected.value?.since
   ? fmtDate(projected.value.since) : null)
 const money = (v: number) => fmtMoney(v, true)
+const switchLabel = computed(() => (props.via
+  ? t('devices.controlPanel.letControlVia', { device: props.via })
+  : t('devices.controlPanel.letControl')))
 
 async function ask(on: boolean) {
   errors.value = []
@@ -62,54 +67,46 @@ async function confirm() {
 <template>
   <div class="full panel device-control" data-testid="device-control">
     <div class="panel-head">
-      <h2>Control<template v-if="via"> · {{ via }}</template></h2>
+      <h2>{{ $t('devices.controlPanel.title') }}<template v-if="via"> · {{ via }}</template></h2>
       <span class="pill" :class="observing ? 'pill-off' : 'pill-ok'" data-testid="control-chip">
-        {{ observing ? 'Observing' : 'Controlling' }}
+        {{ observing ? $t('devices.badge.observing') : $t('devices.controlPanel.controlling') }}
       </span>
       <span class="ev-actions-spacer" />
       <label class="flex items-center gap-2 text-sm">
         <Switch
           :model-value="!observing" :disabled="saving || asking != null"
-          :aria-label="via ? `Let Nornwatt control ${via}` : 'Let Nornwatt control this device'"
+          :aria-label="switchLabel"
           data-testid="control-switch"
           @update:model-value="ask($event)"
         />
-        {{ via ? `Let Nornwatt control ${via}` : 'Let Nornwatt control this device' }}
+        {{ switchLabel }}
       </label>
     </div>
 
-    <p v-if="via" class="panel-hint">This device is controlled through {{ via }}; the switch applies to both.</p>
+    <p v-if="via" class="panel-hint">{{ $t('devices.controlPanel.through', { device: via }) }}</p>
     <p v-if="observing" class="panel-hint">
-      Nornwatt plans this device and logs what it would send, but sends it nothing:
-      it keeps running on its own logic.
-      <template v-if="projectedSaving != null">
-        With control it would have saved <b data-testid="projected-saving">{{ money(projectedSaving) }}</b>
-        since {{ since }} (simulated).
-      </template>
+      {{ $t('devices.controlPanel.observingHint') }}
+      <i18n-t v-if="projectedSaving != null" keypath="devices.controlPanel.wouldHaveSaved" scope="global">
+        <template #amount><b data-testid="projected-saving">{{ money(projectedSaving) }}</b></template>
+        <template #since>{{ since }}</template>
+      </i18n-t>
     </p>
-    <p v-else class="panel-hint">Nornwatt sends this device its commands according to the plan.</p>
+    <p v-else class="panel-hint">{{ $t('devices.controlPanel.controllingHint') }}</p>
 
     <div v-if="asking" class="confirm" role="alertdialog" data-testid="control-confirm">
-      <p v-if="asking === 'active'">
-        From the next control step (within a minute) Nornwatt takes over this device and
-        sends it commands according to the plan: it may charge, discharge, stop or switch it
-        against its own logic. You can switch back to observing at any time.
-      </p>
-      <p v-else>
-        Nornwatt stops sending commands and hands the device back to its own logic right
-        away. It keeps planning it and shows what control would have saved.
-      </p>
+      <p v-if="asking === 'active'">{{ $t('devices.controlPanel.confirmActive') }}</p>
+      <p v-else>{{ $t('devices.controlPanel.confirmObserve') }}</p>
       <p v-if="asking === 'active' && testNote" class="test-note" data-testid="control-test-note">
         {{ testNote }}
       </p>
       <ul v-if="errors.length" class="ev-error">
-        <li v-for="e in errors" :key="e">{{ e }}</li>
+        <li v-for="e in errors" :key="e">{{ backendText(e) }}</li>
       </ul>
       <div class="flex gap-2">
         <button type="button" class="btn btn-primary" :disabled="saving" data-testid="control-confirm-ok" @click="confirm">
-          {{ saving ? 'Saving…' : asking === 'active' ? 'Start controlling' : 'Only observe' }}
+          {{ saving ? $t('devices.actions.saving') : asking === 'active' ? $t('devices.controlPanel.startControlling') : $t('devices.controlPanel.onlyObserve') }}
         </button>
-        <button type="button" class="btn btn-neutral" :disabled="saving" @click="asking = null">Cancel</button>
+        <button type="button" class="btn btn-neutral" :disabled="saving" @click="asking = null">{{ $t('devices.actions.cancel') }}</button>
       </div>
     </div>
   </div>

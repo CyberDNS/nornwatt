@@ -1,16 +1,22 @@
 // Dates of the Calendar page (views/CalendarView.vue), as local ISO dates
 // (YYYY-MM-DD), the form the calendar API uses.
 import { dayKey } from './regional'
+import { t } from '../i18n'
 
-/** Where a day type came from (core/day_types.SOURCE_LABELS). */
-export const DAY_TYPE_SOURCES: Record<string, string> = {
-  manual: 'entered by hand',
-  calendar: 'calendar',
-  holiday: 'public holiday',
-  default: 'working weekday',
-  household: 'household',
-  people: 'from its people',
-  named: 'assigned to this car',
+const DAY_TYPE_SOURCES: Record<string, () => string> = {
+  manual: () => t('calendars.source.manual'),
+  calendar: () => t('calendars.source.calendar'),
+  holiday: () => t('calendars.source.holiday'),
+  default: () => t('calendars.source.default'),
+  household: () => t('calendars.source.household'),
+  people: () => t('calendars.source.people'),
+  named: () => t('calendars.source.named'),
+}
+
+/** Where a day type came from (core/day_types.SOURCE_LABELS), in words; an
+ *  unknown source as it is. */
+export function dayTypeSource(source: string | null | undefined): string {
+  return DAY_TYPE_SOURCES[source ?? '']?.() ?? source ?? ''
 }
 
 /** The installation's calendar day of *d* as YYYY-MM-DD. */

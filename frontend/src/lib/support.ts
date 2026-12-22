@@ -1,20 +1,35 @@
 // The Support page's problem report: a pre-filled GitHub issue (the problem
 // report form, .github/ISSUE_TEMPLATE/bug_report.yml) and the support bundle
 // file the user attaches to it.  No token is needed: the user reviews and
-// submits the issue on GitHub.
+// submits the issue on GitHub.  What goes into the issue stays English
+// whatever the language of the UI: the form's choices (category, install
+// type) must match the problem report form, and the maintainers read it.
 
+import { t } from '../i18n'
 import { fmtSize } from './format'
 import { regional, wallString } from './regional'
 export const CATEGORIES = [
-  { id: 'plan', label: 'Plan', issue: 'Plan (optimizer)' },
-  { id: 'control', label: 'Control', issue: 'Control (setpoints sent to devices)' },
-  { id: 'savings', label: 'Savings', issue: 'Savings' },
-  { id: 'device', label: 'A device', issue: 'Device (reading or controlling a device)' },
-  { id: 'ui', label: 'Web UI', issue: 'UI' },
-  { id: 'other', label: 'Something else', issue: 'Other' },
+  { id: 'plan', issue: 'Plan (optimizer)' },
+  { id: 'control', issue: 'Control (setpoints sent to devices)' },
+  { id: 'savings', issue: 'Savings' },
+  { id: 'device', issue: 'Device (reading or controlling a device)' },
+  { id: 'ui', issue: 'UI' },
+  { id: 'other', issue: 'Other' },
 ] as const
 
 export type CategoryId = typeof CATEGORIES[number]['id']
+
+/** How a category reads in the form ("Which part?"). */
+export function categoryLabel(id: CategoryId): string {
+  return {
+    plan: () => t('support.category.plan'),
+    control: () => t('support.category.control'),
+    savings: () => t('support.category.savings'),
+    device: () => t('support.category.device'),
+    ui: () => t('support.category.ui'),
+    other: () => t('support.category.other'),
+  }[id]()
+}
 
 const INSTALL_TYPES: Record<string, string> = {
   addon: 'Home Assistant add-on',

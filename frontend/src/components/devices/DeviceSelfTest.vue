@@ -4,6 +4,8 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { fetchSelfTest, startSelfTest, stopSelfTest } from '../../api'
 import { fmtDateTime, fmtPower } from '../../lib/format'
 import { KIND_TEXT, RESULT_PILLS, RESULT_TITLES, STEP_CLASSES, STEP_TITLES } from '../../lib/selfTest'
+import { t } from '../../i18n'
+import { backendText } from '../../i18n/backend'
 
 // Device self-test (#218): Nornwatt sends each command the device supports,
 // watches whether the measured power follows, and releases the device
@@ -54,71 +56,72 @@ async function stop() {
 }
 
 const signed = (w: number | null | undefined) => (w == null ? '—' : `${w > 0.5 ? '+' : ''}${fmtPower(w)}`)
+const reaction = (s: number | null) => (s == null ? '—' : t('common.duration.seconds', { n: Math.round(s) }))
 </script>
 
 <template>
   <div v-if="info?.available" class="full panel" data-testid="self-test">
     <div class="panel-head">
-      <h2>Self-test</h2>
-      <span v-if="running" class="pill pill-warn" data-testid="self-test-result">Running</span>
+      <h2>{{ $t('devices.selfTest.title') }}</h2>
+      <span v-if="running" class="pill pill-warn" data-testid="self-test-result">{{ $t('devices.badge.running') }}</span>
       <span v-else-if="run?.result" class="pill" :class="RESULT_PILLS[run.result]" data-testid="self-test-result">
         {{ RESULT_TITLES[run.result] ?? run.result }}
       </span>
-      <span v-else class="pill pill-off" data-testid="self-test-result">Not tested yet</span>
+      <span v-else class="pill pill-off" data-testid="self-test-result">{{ $t('devices.selfTest.notTestedYet') }}</span>
       <span class="ev-actions-spacer" />
       <button
         v-if="running" type="button" class="btn btn-neutral" :disabled="busy"
         data-testid="self-test-stop" @click="stop"
       >
-        Stop
+        {{ $t('devices.selfTest.stop') }}
       </button>
       <button
         v-else type="button" class="btn btn-primary" :disabled="busy || (kind === 'thermal_load' && !switchOk)"
         data-testid="self-test-start" @click="start"
       >
-        {{ busy ? 'Starting…' : run ? 'Test again' : 'Start self-test' }}
+        {{ busy ? $t('devices.selfTest.starting') : run ? $t('devices.selfTest.again') : $t('devices.selfTest.start') }}
       </button>
     </div>
 
     <p class="panel-hint">
-      Checks that the device follows what Nornwatt sends, before you hand it over: Nornwatt sends each
-      command, watches the measured power and hands the device back to its own logic afterwards.
+      {{ $t('devices.selfTest.about') }}
       <template v-if="kind">{{ KIND_TEXT[kind] }}</template>
-      It takes a few minutes; the grid connection limit and the power charges still apply.
+      {{ $t('devices.selfTest.duration') }}
     </p>
     <label v-if="kind === 'thermal_load' && !running" class="flex items-center gap-2 text-sm switch-ok">
       <input v-model="switchOk" type="checkbox" data-testid="self-test-switch-ok">
-      The device may be switched on and off for the test
+      {{ $t('devices.selfTest.switchOk') }}
     </label>
 
     <ul v-if="errors.length" class="ev-error">
-      <li v-for="e in errors" :key="e">{{ e }}</li>
+      <li v-for="e in errors" :key="e">{{ backendText(e) }}</li>
     </ul>
 
     <template v-if="run">
       <p class="self-test-when" data-testid="self-test-summary">
-        <template v-if="running">Started {{ fmtDateTime(run.started_at) }}.</template>
+        <template v-if="running">{{ $t('devices.selfTest.started', { at: fmtDateTime(run.started_at) }) }}</template>
         <template v-else>
-          {{ fmtDateTime(run.finished_at ?? run.started_at) }}: {{ run.message }}
+          {{ fmtDateTime(run.finished_at ?? run.started_at) }}: {{ backendText(run.message) }}
         </template>
       </p>
       <div class="table-scroll">
         <table data-testid="self-test-steps">
           <thead>
             <tr>
-              <th>Step</th><th class="num">Sent</th><th class="num">Measured</th>
-              <th class="num">Reaction</th><th>Result</th>
+              <th>{{ $t('devices.selfTest.col.step') }}</th><th class="num">{{ $t('devices.selfTest.col.sent') }}</th>
+              <th class="num">{{ $t('devices.selfTest.col.measured') }}</th>
+              <th class="num">{{ $t('devices.selfTest.col.reaction') }}</th><th>{{ $t('devices.selfTest.col.result') }}</th>
             </tr>
           </thead>
           <tbody>
             <tr v-for="s in run.steps" :key="s.key" :data-step="s.key">
-              <td>{{ s.label }}</td>
+              <td>{{ backendText(s.label) }}</td>
               <td class="num">{{ signed(s.setpoint_w ?? s.target_w) }}</td>
               <td class="num">{{ signed(s.status === 'running' ? s.latest_w : s.measured_w) }}</td>
-              <td class="num">{{ s.reaction_s == null ? '—' : `${Math.round(s.reaction_s)} s` }}</td>
+              <td class="num">{{ reaction(s.reaction_s) }}</td>
               <td>
                 <span :class="STEP_CLASSES[s.status]">{{ STEP_TITLES[s.status] ?? s.status }}</span>
-                <span v-if="s.message && s.status !== 'passed'" class="link-row-sub step-msg">{{ s.message }}</span>
+                <span v-if="s.message && s.status !== 'passed'" class="link-row-sub step-msg">{{ backendText(s.message) }}</span>
               </td>
             </tr>
           </tbody>

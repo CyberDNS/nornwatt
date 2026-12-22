@@ -2,7 +2,8 @@
 import type { Binding, HistorySources } from './deviceFormModel'
 import { computed } from 'vue'
 import { clone, useConfig } from './useConfig'
-import { IMPORT_STATES, useHistoryImport } from './useHistoryImport'
+import { backendText } from '../i18n/backend'
+import { importState, useHistoryImport } from './useHistoryImport'
 
 // "Past data from Home Assistant" of a device's form (core/history_import):
 // per field the keys of a binding (power: one entity, or one per direction,
@@ -45,30 +46,26 @@ const ownEntities = computed(() => {
 })
 
 const { status: importStatus, busy: importBusy, run, remove } = useHistoryImport(props.storedId)
-const state = computed(() => IMPORT_STATES[importStatus.value?.state ?? ''] ?? null)
+const state = computed(() => importState(importStatus.value?.state ?? ''))
 </script>
 
 <template>
   <section v-if="historyFields">
-    <h3>Past data from Home Assistant</h3>
+    <h3>{{ $t('settings.history.title') }}</h3>
     <p v-if="baseline" class="cfg-hint">
-      Optional, for learning and charts. The baseline has no sensor of its own: name the sensor of the
-      <b>whole consumption</b> behind the household meter. Nornwatt takes off, hour by hour, what the devices with
-      their own meter consumed, and imports what is left (up to 2 years back). The result is first compared with
-      the baseline Nornwatt calculates itself: a sensor that does not fit is refused.
+      <i18n-t keypath="settings.history.baselineHint" scope="global">
+        <template #whole><b>{{ $t('settings.history.wholeConsumption') }}</b></template>
+      </i18n-t>
     </p>
     <p v-else class="cfg-hint">
-      Optional, for learning and charts. Imports this device's hourly history from Home Assistant once
-      (up to 2 years back), so learning starts with data instead of from zero. Nornwatt keeps measuring
-      the device as before; this is only about the time before. The entities are first compared with
-      what Nornwatt measures itself: a wrong entity is refused, an inverted sign is corrected.
+      {{ $t('settings.history.hint') }}
     </p>
     <p v-if="ownEntities && !history" class="cfg-hint">
-      <button type="button" class="btn" @click="history = clone(ownEntities)">Use this device's entities</button>
+      <button type="button" class="btn" @click="history = clone(ownEntities)">{{ $t('settings.history.useOwn') }}</button>
     </p>
     <div class="cfg-caps">
       <div v-for="(f, key) in historyFields" :key="key" class="cfg-cap">
-        <div class="cfg-cap-name">{{ baseline && key === 'power' ? 'Whole consumption behind the meter' : f.label }} <code class="cfg-key">{{ key }}</code></div>
+        <div class="cfg-cap-name">{{ baseline && key === 'power' ? $t('settings.history.wholeBehindMeter') : backendText(f.label) }} <code class="cfg-key">{{ key }}</code></div>
         <SchemaForm :specs="f.specs" :model-value="asBinding(history?.[key])"
                     :key-prefix="'history-' + key + ':'" :show-keys="false"
                     @update:model-value="setHistoryField(key, $event)" />
@@ -78,11 +75,11 @@ const state = computed(() => IMPORT_STATES[importStatus.value?.state ?? ''] ?? n
       <span class="pill" :class="state?.pill">
         {{ state?.text ?? importStatus.state }}
       </span>
-      <span class="cfg-hint">{{ importStatus.message }}</span>
+      <span class="cfg-hint">{{ backendText(importStatus.message) }}</span>
       <button type="button" class="btn" :disabled="importBusy" @click="run(storedId)">
-        {{ importStatus.state === 'imported' ? 'Check again' : 'Import now' }}</button>
+        {{ importStatus.state === 'imported' ? $t('settings.history.checkAgain') : $t('settings.history.importNow') }}</button>
       <button v-if="importStatus.state === 'imported'" type="button" class="btn" :disabled="importBusy"
-              @click="remove(storedId)">Remove imported data</button>
+              @click="remove(storedId)">{{ $t('settings.history.remove') }}</button>
     </div>
   </section>
 </template>

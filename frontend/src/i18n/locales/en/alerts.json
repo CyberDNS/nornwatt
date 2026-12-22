@@ -1,0 +1,71 @@
+{
+  "alerts": {
+    "severity": {
+      "info": "Info",
+      "warning": "Warning",
+      "critical": "Critical"
+    },
+    "severityFrom": {
+      "info": "all alerts",
+      "warning": "warnings and critical alerts",
+      "critical": "critical alerts only"
+    },
+    "page": {
+      "loadFailed": "Could not load the alerts: {error}",
+      "active": "Active alerts",
+      "none": "Everything Nornwatt watches is working.",
+      "sinceFor": "Since {when} · {duration}",
+      "open": "Open",
+      "range": {
+        "days": "{n} day | {n} days"
+      }
+    },
+    "channels": {
+      "title": "Where alerts are sent",
+      "change": "Change",
+      "dryRun": "Dry run is on: alerts are shown here only, so that a test does not write into the Home Assistant of the real installation.",
+      "nornwattSub": "this page, a notice on every page, the count in the status bar",
+      "homeAssistant": "Home Assistant notifications",
+      "homeAssistantOff": "the bell in the sidebar of Home Assistant",
+      "push": "Push to a phone",
+      "pushOff": "no notification service chosen",
+      "entities": "Entities in Home Assistant",
+      "entitiesOn": "a problem sensor per alert, for your own automations and dashboards",
+      "entitiesOff": "needs an MQTT broker under Connections",
+      "on": "on",
+      "off": "off"
+    },
+    "devices": {
+      "title": "Devices",
+      "hint": "Every device Nornwatt watches, and what it watches it for.",
+      "ok": "OK"
+    },
+    "history": {
+      "title": "Past alerts",
+      "loading": "Loading…",
+      "none": "No alerts in this time.",
+      "alert": "Alert",
+      "severity": "Severity",
+      "from": "From",
+      "until": "Until",
+      "lasted": "Lasted"
+    },
+    "banner": {
+      "offline": "Nornwatt is not reachable.",
+      "retry": "Retry",
+      "pendingConfig": "config.yaml was changed on disk and is not applied yet.",
+      "applying": "Applying…",
+      "applyNow": "Apply now",
+      "configProblems": "config.yaml has a problem. Nothing is planned or controlled until it is fixed. | config.yaml has {n} problems. Nothing is planned or controlled until they are fixed.",
+      "fixInSettings": "Fix in settings",
+      "dryRun": "Dry run is on: Nornwatt plans, but does not control any device.",
+      "openSettings": "Open settings",
+      "alertTitle": "{title}.",
+      "since": "Since {when}",
+      "open": "Open",
+      "moreAlerts": "{n} more alert. | {n} more alerts.",
+      "showAll": "Show all",
+      "dismiss": "Dismiss"
+    }
+  }
+}

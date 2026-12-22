@@ -1,5 +1,7 @@
 // Rules that map calendar events to day types (core/calendar_source), as the
 // `calendars:` section of config.yaml writes them.
+import { t } from '../i18n'
+import { fmt } from './format'
 
 export interface CalendarRule {
   match?: 'equals' | 'contains' | 'starts_with' | 'regex' | 'calendar'
@@ -21,13 +23,24 @@ export interface CalendarsSection {
   read_interval_min?: number
 }
 
-export const RULE_KINDS: { kind: NonNullable<CalendarRule['match']>, label: string, short: string }[] = [
-  { kind: 'equals', label: 'Title is', short: 'is' },
-  { kind: 'contains', label: 'Title contains', short: 'contains' },
-  { kind: 'starts_with', label: 'Title starts with', short: 'starts with' },
-  { kind: 'regex', label: 'Title matches the regular expression', short: 'matches' },
-  { kind: 'calendar', label: 'Every event in the calendar', short: 'every event' },
+type RuleKind = NonNullable<CalendarRule['match']>
+
+/** The ways a rule matches an event, with their names. */
+export const ruleKinds = (): { kind: RuleKind, label: string }[] => [
+  { kind: 'equals', label: t('calendars.rule.kind.equals') },
+  { kind: 'contains', label: t('calendars.rule.kind.contains') },
+  { kind: 'starts_with', label: t('calendars.rule.kind.startsWith') },
+  { kind: 'regex', label: t('calendars.rule.kind.regex') },
+  { kind: 'calendar', label: t('calendars.rule.kind.calendar') },
 ]
+
+const CONDITIONS: Record<RuleKind, (title: string) => string> = {
+  equals: title => t('calendars.rule.condition.equals', { title }),
+  contains: title => t('calendars.rule.condition.contains', { title }),
+  starts_with: title => t('calendars.rule.condition.startsWith', { title }),
+  regex: title => t('calendars.rule.condition.regex', { title }),
+  calendar: () => t('calendars.rule.kind.calendar'),
+}
 
 /** The longest regular expression the server accepts. */
 export const MAX_PATTERN_LENGTH = 200
@@ -40,21 +53,24 @@ export function normalizeTitle(title: string | null | undefined): string {
 /** What is wrong with a rule before it is sent, or null. */
 export function ruleProblem(rule: CalendarRule): string | null {
   const kind = rule.match ?? 'equals'
-  if (!rule.day_type) return 'Pick a day type'
-  if (kind === 'calendar') return rule.calendar ? null : 'Pick the calendar'
-  if (!(rule.title ?? '').trim()) return 'Enter the title to match'
+  if (!rule.day_type) return t('calendars.rule.problem.dayType')
+  if (kind === 'calendar') return rule.calendar ? null : t('calendars.rule.problem.calendar')
+  if (!(rule.title ?? '').trim()) return t('calendars.rule.problem.title')
   if (kind === 'regex') {
-    if ((rule.title ?? '').length > MAX_PATTERN_LENGTH) return `At most ${MAX_PATTERN_LENGTH} characters`
-    try { new RegExp(rule.title ?? '') } catch (e) { return `Not a valid regular expression: ${(e as Error).message}` }
+    if ((rule.title ?? '').length > MAX_PATTERN_LENGTH) {
+      return t('calendars.rule.problem.tooLong', { n: fmt(MAX_PATTERN_LENGTH) }, MAX_PATTERN_LENGTH)
+    }
+    try { new RegExp(rule.title ?? '') } catch (e) {
+      return t('calendars.rule.problem.regex', { error: (e as Error).message })
+    }
   }
   return null
 }
 
 /** `Title contains "x"`, `Every event in the calendar`. */
 export function ruleCondition(rule: CalendarRule): string {
-  const kind = RULE_KINDS.find(k => k.kind === (rule.match ?? 'equals'))
-  if (!kind) return String(rule.match)
-  return kind.kind === 'calendar' ? kind.label : `${kind.label} “${rule.title ?? ''}”`
+  const condition = CONDITIONS[rule.match ?? 'equals']
+  return condition ? condition(rule.title ?? '') : String(rule.match)
 }
 
 /** The simple rule a title suggestion becomes (core/calendar_source.suggested_rule). */

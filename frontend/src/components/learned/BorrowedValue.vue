@@ -2,6 +2,7 @@
 // A value of a driving habit, marked when the habit took it from a wider
 // level because it had none of its own (core/driving_habits `origin`).
 import { computed } from 'vue'
+import { t } from '../../i18n'
 
 const props = defineProps<{
   text: string
@@ -11,22 +12,22 @@ const props = defineProps<{
   weekday?: number
 }>()
 
-const LEVELS: Record<string, string> = {
-  type: 'the same day type over all weekdays',
-  weekday: 'the weekday model (all days of this weekday)',
-}
+const LEVELS = (): Record<string, string> => ({
+  type: t('learning.borrowed.type'),
+  weekday: t('learning.borrowed.weekday'),
+})
 
 const source = computed(() => {
   if (!props.from) return ''
   if (props.from === 'kind') {
-    if (props.weekday && props.weekday >= 6) return 'all weekend days'
-    if (props.weekday) return 'all days Monday to Friday'
-    return 'all days of its kind (Monday to Friday, or the weekend)'
+    if (props.weekday && props.weekday >= 6) return t('learning.borrowed.weekend')
+    if (props.weekday) return t('learning.borrowed.workdays')
+    return t('learning.borrowed.kind')
   }
-  return LEVELS[props.from] ?? props.from
+  return LEVELS()[props.from] ?? props.from
 })
 const title = computed(() => (source.value
-  ? `Borrowed from ${source.value}: too few of these days showed it`
+  ? t('learning.borrowed.title', { source: source.value })
   : undefined))
 </script>
 

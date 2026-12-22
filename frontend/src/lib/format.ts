@@ -9,6 +9,7 @@
 // Only what is shown and what is typed in is converted.
 import type { Conventions, DatePart, Moment, Wall } from './regional'
 import { fromWall, regional, wallOf, wallString } from './regional'
+import { t } from '../i18n'
 
 export { dayKey, dayStart, startOfDay, addDays, weekdayOfDay } from './regional'
 
@@ -81,7 +82,7 @@ interface Drawing {
 
 /** The same in words; a forecast is marked ("≈ 380 W"). */
 export function fmtDevicePower(d: Drawing): string {
-  return d.is_virtual && d.forecast_power_w != null ? `≈ ${fmtPower(d.forecast_power_w)}` : fmtPower(d.power_w)
+  return d.is_virtual && d.forecast_power_w != null ? t('common.approx', { value: fmtPower(d.forecast_power_w) }) : fmtPower(d.power_w)
 }
 
 /** A share as a percentage: 0.934 → "93.4 %". */
@@ -126,23 +127,29 @@ export function currencyInfo(code: string): { symbol: string, decimals: number }
 export function fmtAgo(iso: string | null | undefined, now = Date.now()): string | null {
   if (!iso) return null
   const sec = Math.max(0, Math.round((now - new Date(iso).getTime()) / 1000))
-  return sec < 90 ? `${fmt(sec)}s ago` : `${fmt(Math.round(sec / 60))} min ago`
+  return sec < 90 ? t('common.ago.seconds', { n: fmt(sec) }, sec) : t('common.ago.minutes', { n: fmt(Math.round(sec / 60)) }, Math.round(sec / 60))
 }
 
 /** How long something lasted: "45 s", "12 min", "3 h 20 min", "2 d 4 h". */
 export function fmtDuration(ms: number): string {
   const s = Math.max(0, Math.round(ms / 1000))
-  if (s < 60) return `${fmt(s)} s`
+  if (s < 60) return t('common.duration.seconds', { n: fmt(s) }, s)
   const min = Math.round(s / 60)
-  if (min < 60) return `${fmt(min)} min`
-  if (min < 24 * 60) return min % 60 ? `${fmt(Math.floor(min / 60))} h ${fmt(min % 60)} min` : `${fmt(min / 60)} h`
+  if (min < 60) return t('common.duration.minutes', { n: fmt(min) }, min)
+  if (min < 24 * 60) {
+    return min % 60
+      ? t('common.duration.hoursMinutes', { h: fmt(Math.floor(min / 60)), min: fmt(min % 60) })
+      : t('common.duration.hours', { n: fmt(min / 60) }, min / 60)
+  }
   const h = Math.round(min / 60)
-  return h % 24 ? `${fmt(Math.floor(h / 24))} d ${fmt(h % 24)} h` : `${fmt(h / 24)} d`
+  return h % 24
+    ? t('common.duration.daysHours', { d: fmt(Math.floor(h / 24)), h: fmt(h % 24) })
+    : t('common.duration.days', { n: fmt(h / 24) }, h / 24)
 }
 
 /** Hours as "45 min" below one hour, else "1.5 h". */
 export function fmtHoursShort(h: number): string {
-  return h < 1 ? `${fmt(Math.round(h * 60))} min` : `${fmt(h, 1)} h`
+  return h < 1 ? t('common.duration.minutes', { n: fmt(Math.round(h * 60)) }, Math.round(h * 60)) : t('common.duration.hours', { n: fmt(h, 1) }, h)
 }
 
 // ── Units ───────────────────────────────────────────────────────────────────
@@ -287,8 +294,18 @@ export function parseNumber(text: string | null | undefined): number | null {
 
 const pad = (n: number) => String(n).padStart(2, '0')
 
-const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
-const WEEKDAYS_LONG = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
+/** The weekday's name, Sunday first (0) as Date.getUTCDay counts. */
+export function weekdayName(wd: number, long: boolean): string {
+  const short = [
+    () => t('common.weekday.sun'), () => t('common.weekday.mon'), () => t('common.weekday.tue'), () => t('common.weekday.wed'),
+    () => t('common.weekday.thu'), () => t('common.weekday.fri'), () => t('common.weekday.sat'),
+  ]
+  const full = [
+    () => t('common.weekdayLong.sun'), () => t('common.weekdayLong.mon'), () => t('common.weekdayLong.tue'), () => t('common.weekdayLong.wed'),
+    () => t('common.weekdayLong.thu'), () => t('common.weekdayLong.fri'), () => t('common.weekdayLong.sat'),
+  ]
+  return (long ? full : short)[wd]()
+}
 
 function numericDate(w: Wall, parts: DatePart[]): string {
   return parts.map(p => (p.k === 'd' ? pad(w.d) : p.k === 'm' ? pad(w.m) : p.k === 'y' ? String(w.y) : p.k === 'lit' ? p.v : '')).join('')
@@ -338,7 +355,7 @@ export function fmtStamp(at: Moment): string {
 
 /** The weekday: "Sat"; *long*: "Saturday". */
 export function fmtWeekday(at: Moment, long = false): string {
-  return (long ? WEEKDAYS_LONG : WEEKDAYS)[wallOf(at).wd]
+  return weekdayName(wallOf(at).wd, long)
 }
 
 /** A day: "Sat 05.12."; *long*: "Saturday 05.12.". */
@@ -376,9 +393,9 @@ export function daysFrom(at: Moment, now: Moment = new Date()): number {
 export function fmtWhen(at: Moment, now: Moment = new Date()): string {
   const days = daysFrom(at, now)
   if (days === 0) return fmtTime(at)
-  if (days === 1) return `tomorrow ${fmtTime(at)}`
-  if (days === -1) return `yesterday ${fmtTime(at)}`
-  return `${fmtWeekday(at)} ${fmtTime(at)}`
+  if (days === 1) return t('common.tomorrowAt', { time: fmtTime(at) })
+  if (days === -1) return t('common.yesterdayAt', { time: fmtTime(at) })
+  return t('common.weekdayAt', { weekday: fmtWeekday(at), time: fmtTime(at) })
 }
 
 /** A day and time for dates further away: "Sat 05.12. 17:28". */

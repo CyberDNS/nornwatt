@@ -8,7 +8,7 @@ import { planning } from '@/stores/status'
 import ProfileSelector from '@/components/profiles/ProfileSelector.vue'
 
 const route = useRoute()
-const title = computed(() => pageTitle.value ?? route.meta.title ?? '')
+const title = computed(() => pageTitle.value ?? route.meta.title?.() ?? '')
 // The comparison profile of the savings figures, on the pages that show them.
 const withProfile = computed(() => Boolean(route.meta.profile))
 </script>
@@ -18,7 +18,7 @@ const withProfile = computed(() => Boolean(route.meta.profile))
     class="bg-background/85 sticky top-0 z-20 flex min-h-13 items-center gap-2 border-b px-3 pt-[var(--device-inset-top)] backdrop-blur md:px-5"
   >
     <SidebarTrigger class="text-muted-foreground -ml-1 md:hidden" />
-    <nav class="flex min-w-0 items-center gap-1.5" aria-label="Breadcrumb">
+    <nav class="flex min-w-0 items-center gap-1.5" :aria-label="$t('shell.header.breadcrumb')">
       <template v-for="crumb in pageCrumbs" :key="crumb.title">
         <RouterLink
           v-if="crumb.to" :to="crumb.to"
@@ -35,7 +35,7 @@ const withProfile = computed(() => Boolean(route.meta.profile))
     <ProfileSelector v-if="withProfile" compact class="shrink" />
     <transition name="fade">
       <span v-if="planning" class="plan-busy" role="status">
-        <span class="spinner" /> <span class="hidden sm:inline">Recalculating plan…</span><span class="sm:hidden">Planning…</span>
+        <span class="spinner" /> <span class="hidden sm:inline">{{ $t('shell.header.recalculating') }}</span><span class="sm:hidden">{{ $t('shell.header.planning') }}</span>
       </span>
     </transition>
   </header>

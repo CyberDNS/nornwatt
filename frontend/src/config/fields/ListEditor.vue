@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { ParamSpec } from '../../api'
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { t } from '../../i18n'
 
 // An ordered list of simple values (texts, numbers, devices, entities): one
 // row per item with move and remove buttons.  `item` is the spec of an item.
@@ -10,11 +11,12 @@ const props = withDefaults(defineProps<{
   selfId?: string
   /** Names one item in the buttons. */
   itemLabel?: string
-}>(), { item: () => ({ kind: 'str' }), modelValue: undefined, selfId: '', itemLabel: 'item' })
+}>(), { item: () => ({ kind: 'str' }), modelValue: undefined, selfId: '', itemLabel: '' })
 const emit = defineEmits<{ 'update:modelValue': [value: unknown[] | undefined] }>()
 
 // Rows are kept locally so an added row can stay empty until it is filled.
 const rows = ref<unknown[]>([])
+const label = computed(() => props.itemLabel || t('settings.list.item'))
 const filled = (list: unknown[]) => list.filter(v => v !== undefined && v !== '')
 watch(() => props.modelValue, (v) => {
   const incoming = Array.isArray(v) ? v : []
@@ -39,12 +41,12 @@ function move(i: number, by: number) {
   <div class="cfg-list-editor">
     <div v-for="(row, i) in rows" :key="i" class="cfg-list-row">
       <span class="cfg-list-no">{{ i + 1 }}</span>
-      <FieldInput :spec="item" :model-value="row" :self-id="selfId" :aria-label="itemLabel + ' ' + (i + 1)"
+      <FieldInput :spec="item" :model-value="row" :self-id="selfId" :aria-label="$t('settings.list.numbered', { item: label, n: i + 1 })"
                   @update:model-value="setRow(i, $event)" />
-      <button type="button" class="btn btn-neutral btn-icon" :disabled="i === 0" title="Move up" aria-label="Move up" @click="move(i, -1)">↑</button>
-      <button type="button" class="btn btn-neutral btn-icon" :disabled="i === rows.length - 1" title="Move down" aria-label="Move down" @click="move(i, 1)">↓</button>
-      <button type="button" class="btn btn-danger btn-icon" :title="'Remove ' + itemLabel" :aria-label="'Remove ' + itemLabel + ' ' + (i + 1)" @click="remove(i)">✕</button>
+      <button type="button" class="btn btn-neutral btn-icon" :disabled="i === 0" :title="$t('settings.list.moveUp')" :aria-label="$t('settings.list.moveUp')" @click="move(i, -1)">↑</button>
+      <button type="button" class="btn btn-neutral btn-icon" :disabled="i === rows.length - 1" :title="$t('settings.list.moveDown')" :aria-label="$t('settings.list.moveDown')" @click="move(i, 1)">↓</button>
+      <button type="button" class="btn btn-danger btn-icon" :title="$t('settings.list.remove', { item: label })" :aria-label="$t('settings.list.removeNumbered', { item: label, n: i + 1 })" @click="remove(i)">✕</button>
     </div>
-    <button type="button" class="btn btn-neutral cfg-mini" @click="add">+ Add {{ itemLabel }}</button>
+    <button type="button" class="btn btn-neutral cfg-mini" @click="add">{{ $t('settings.list.add', { item: label }) }}</button>
   </div>
 </template>

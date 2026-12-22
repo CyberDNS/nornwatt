@@ -8,6 +8,7 @@ import { RouterLink } from 'vue-router'
 import { IDLE_W } from '../composables/usePowerFlow'
 import { groupVariables } from '../stores/appearance'
 import { fmt, fmtPower } from '../lib/format'
+import { t } from '../i18n'
 
 // The house's power flow as a picture: every source and sink around a hub,
 // with moving dashes on each link showing which way the power goes.
@@ -61,31 +62,33 @@ const R = 34
 // The groups' colours (lib/colors), as --group-* for the styles below.
 const groupStyle = computed(() => groupVariables())
 
-const nodes = computed(() => props.tiles.map((t) => {
-  const [x, y] = drawing.value.at[t.id]
+const nodes = computed(() => props.tiles.map((tile) => {
+  const [x, y] = drawing.value.at[tile.id]
   const [hx, hy] = drawing.value.hub
-  const pos = { ...NODES[t.id], x, y }
-  const active = t.w > IDLE_W && t.dir !== 'idle'
+  const pos = { ...NODES[tile.id], x, y }
+  const active = tile.w > IDLE_W && tile.dir !== 'idle'
   // Into the hub: production, import, discharging.  Out of it: everything else.
-  const inward = t.dir === 'producing' || t.dir === 'importing' || t.dir === 'discharging'
+  const inward = tile.dir === 'producing' || tile.dir === 'importing' || tile.dir === 'discharging'
   // Shorten the link so it starts at the circle's edge.
   const dx = hx - pos.x, dy = hy - pos.y
   const len = Math.hypot(dx, dy)
   const sx = pos.x + dx / len * (R + 4), sy = pos.y + dy / len * (R + 4)
   return {
-    ...t, ...pos, active, inward,
+    ...tile, ...pos, active, inward,
     path: `M${sx} ${sy} L${hx} ${hy}`,
     // Faster dashes for more power, within reason.
-    seconds: Math.max(0.6, 2.4 - Math.log10(Math.max(t.w, 10)) * 0.5),
-    value: t.id === 'battery' && props.batterySocPct != null ? `${fmt(props.batterySocPct, 0)} %` : fmtPower(t.w),
-    sub: t.id === 'battery' && props.batterySocPct != null && active ? `${t.dir} ${fmtPower(t.w)}` : t.dir,
+    seconds: Math.max(0.6, 2.4 - Math.log10(Math.max(tile.w, 10)) * 0.5),
+    value: tile.id === 'battery' && props.batterySocPct != null ? `${fmt(props.batterySocPct, 0)} %` : fmtPower(tile.w),
+    sub: tile.id === 'battery' && props.batterySocPct != null && active
+      ? (tile.dir === 'charging' ? t('home.flow.batteryCharging', { power: fmtPower(tile.w) }) : t('home.flow.batteryDischarging', { power: fmtPower(tile.w) }))
+      : tile.dirText,
   }
 }))
 </script>
 
 <template>
   <div class="flow" data-testid="energy-flow" :style="groupStyle">
-    <svg :viewBox="`0 0 ${drawing.w} ${drawing.h}`" role="img" aria-label="Power flow of the house">
+    <svg :viewBox="`0 0 ${drawing.w} ${drawing.h}`" :aria-label="$t('home.flow.aria')" role="img">
       <g fill="none" stroke-linecap="round">
         <template v-for="n in nodes" :key="n.id">
           <path :d="n.path" class="flow-track" />
@@ -97,7 +100,7 @@ const nodes = computed(() => props.tiles.map((t) => {
       </g>
       <circle :cx="drawing.hub[0]" :cy="drawing.hub[1]" r="7" class="flow-hub" />
       <RouterLink v-for="n in nodes" :key="n.id" :to="n.to" custom v-slot="{ navigate, href }">
-        <a :href="href" class="flow-node" :aria-label="`${n.label}: ${n.value}, ${n.sub}`" @click="navigate">
+        <a :href="href" class="flow-node" :aria-label="$t('home.flow.node', { label: n.label, value: n.value, state: n.sub })" @click="navigate">
           <circle :cx="n.x" :cy="n.y" :r="R" class="flow-circle" :style="{ stroke: n.active ? n.color : undefined }" />
           <component :is="n.icon" :x="n.x - 11" :y="n.y - 24" width="22" height="22" :style="{ color: n.color }" />
           <text :x="n.x" :y="n.y + 14" class="flow-value">{{ n.value }}</text>

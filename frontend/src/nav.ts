@@ -8,6 +8,7 @@ import type { Component } from 'vue'
 import {
   BatteryMedium, Bell, BrainCircuit, CalendarClock, CalendarDays, Car, Heater, House, LayoutGrid, LifeBuoy, PiggyBank, Plug, Settings,
 } from '@lucide/vue'
+import { t } from './i18n'
 
 export interface NavContext {
   /** Device categories present in the live status ("battery", "charger", …). */
@@ -19,6 +20,7 @@ export interface NavContext {
 
 export interface NavItem {
   id: string
+  /** In the language shown, read each time it is shown. */
   title: string
   to: string
   icon: Component
@@ -34,37 +36,37 @@ export interface NavGroup {
 export const NAV_GROUPS: NavGroup[] = [
   {
     id: 'overview',
-    title: 'Overview',
+    get title() { return t('nav.groups.overview') },
     items: [
-      { id: 'home', title: 'Home', to: '/', icon: House },
-      { id: 'plan', title: 'Plan', to: '/plan', icon: CalendarClock },
-      { id: 'calendar', title: 'Calendar', to: '/calendar', icon: CalendarDays },
-      { id: 'savings', title: 'Savings', to: '/savings', icon: PiggyBank },
-      { id: 'learning', title: 'Learning', to: '/learning', icon: BrainCircuit },
+      { id: 'home', get title() { return t('nav.items.home') }, to: '/', icon: House },
+      { id: 'plan', get title() { return t('nav.items.plan') }, to: '/plan', icon: CalendarClock },
+      { id: 'calendar', get title() { return t('nav.items.calendar') }, to: '/calendar', icon: CalendarDays },
+      { id: 'savings', get title() { return t('nav.items.savings') }, to: '/savings', icon: PiggyBank },
+      { id: 'learning', get title() { return t('nav.items.learning') }, to: '/learning', icon: BrainCircuit },
     ],
   },
   {
     id: 'devices',
-    title: 'Devices',
+    get title() { return t('nav.groups.devices') },
     items: [
-      { id: 'cars', title: 'Cars', to: '/cars', icon: Car,
+      { id: 'cars', get title() { return t('nav.items.cars') }, to: '/cars', icon: Car,
         when: ctx => ctx.vehicleCount > 0 || ctx.categories.has('charger') },
-      { id: 'batteries', title: 'Batteries', to: '/batteries', icon: BatteryMedium,
+      { id: 'batteries', get title() { return t('nav.items.batteries') }, to: '/batteries', icon: BatteryMedium,
         when: ctx => ctx.categories.has('battery') },
-      { id: 'heating', title: 'Heating & cooling', to: '/heating', icon: Heater,
+      { id: 'heating', get title() { return t('nav.items.heating') }, to: '/heating', icon: Heater,
         when: ctx => ctx.purposes.has('heating_cooling') },
-      { id: 'appliances', title: 'Appliances', to: '/appliances', icon: Plug,
+      { id: 'appliances', get title() { return t('nav.items.appliances') }, to: '/appliances', icon: Plug,
         when: ctx => ctx.purposes.has('appliance') },
-      { id: 'devices', title: 'All devices', to: '/devices', icon: LayoutGrid },
+      { id: 'devices', get title() { return t('nav.items.devices') }, to: '/devices', icon: LayoutGrid },
     ],
   },
   {
     id: 'system',
-    title: 'System',
+    get title() { return t('nav.groups.system') },
     items: [
-      { id: 'alerts', title: 'Alerts', to: '/alerts', icon: Bell },
-      { id: 'settings', title: 'Settings', to: '/settings', icon: Settings },
-      { id: 'support', title: 'Support', to: '/support', icon: LifeBuoy },
+      { id: 'alerts', get title() { return t('nav.items.alerts') }, to: '/alerts', icon: Bell },
+      { id: 'settings', get title() { return t('nav.items.settings') }, to: '/settings', icon: Settings },
+      { id: 'support', get title() { return t('nav.items.support') }, to: '/support', icon: LifeBuoy },
     ],
   },
 ]
@@ -72,7 +74,7 @@ export const NAV_GROUPS: NavGroup[] = [
 /** The groups with the items that apply to this house; empty groups drop out. */
 export function visibleNav(ctx: NavContext): NavGroup[] {
   return NAV_GROUPS
-    .map(group => ({ ...group, items: group.items.filter(item => !item.when || item.when(ctx)) }))
+    .map(group => ({ id: group.id, get title() { return group.title }, items: group.items.filter(item => !item.when || item.when(ctx)) }))
     .filter(group => group.items.length > 0)
 }
 

@@ -7,6 +7,7 @@ import type { CalendarSourcesResponse, CalendarSuggestion } from '../api'
 import { injectConfig } from '../config/useConfig'
 import type { CalendarRule, CalendarsSection } from '../lib/calendarRules'
 import { cleanRule, normalizeTitle, ruleFromSuggestion } from '../lib/calendarRules'
+import { t } from '../i18n'
 
 export function useCalendarSetup() {
   const cfg = injectConfig()
@@ -61,7 +62,7 @@ export function useCalendarSetup() {
   const carLabel = (id: string | null | undefined) => cars.value.find(c => c.id === id)?.label ?? id ?? ''
   const ownerLabel = (owner: string | null | undefined) => {
     const key = !owner || owner === 'household' ? 'household' : `person:${owner}`
-    return owners.value.find(o => o.owner === key)?.label ?? owner ?? 'Household'
+    return owners.value.find(o => o.owner === key)?.label ?? owner ?? t('calendars.household')
   }
 
   // Selecting calendars and their owners (the config writes a person's id or `household`).

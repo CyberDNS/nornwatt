@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useSavingsProfiles } from '../../stores/savingsProfile'
+import { backendText } from '../../i18n/backend'
 
 // Which comparison profile the savings figures are shown against.  Only a
 // view: every profile is recorded all the time.  Kept in this browser.
@@ -16,13 +17,13 @@ function pick(value: string) {
 
 <template>
   <label v-if="shown" class="profile-select" :class="{ compact }" data-testid="profile-selector">
-    <span class="profile-select-label">Compared with</span>
-    <select :value="shown.id" aria-label="Compared with" @change="pick(($event.target as HTMLSelectElement).value)">
-      <optgroup v-if="users.length" label="Your profiles">
-        <option v-for="p in users" :key="p.id" :value="p.id">{{ p.name }}</option>
+    <span class="profile-select-label">{{ $t('savings.profiles.comparedWith') }}</span>
+    <select :value="shown.id" :aria-label="$t('savings.profiles.comparedWith')" @change="pick(($event.target as HTMLSelectElement).value)">
+      <optgroup v-if="users.length" :label="$t('savings.profiles.yourProfiles')">
+        <option v-for="p in users" :key="p.id" :value="p.id">{{ backendText(p.name) }}</option>
       </optgroup>
-      <optgroup v-if="builtins.length" label="Built-in levels">
-        <option v-for="p in builtins" :key="p.id" :value="p.id">{{ p.name }}</option>
+      <optgroup v-if="builtins.length" :label="$t('savings.profiles.builtinLevels')">
+        <option v-for="p in builtins" :key="p.id" :value="p.id">{{ backendText(p.name) }}</option>
       </optgroup>
     </select>
   </label>

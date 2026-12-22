@@ -1,6 +1,7 @@
 // What the UI says about a learned model (an entry of /api/learned),
 // shared by the Learning overview and the device pages.
 
+import { t } from '../../i18n'
 import type { LearnedCategory, LearnedEntry, LearnedOnPower, LearnedPrice } from './types'
 import { curveSubline } from '../powerCurve'
 import { fmt, fmtPct, shownUnit, toShownDiff } from '../format'
@@ -15,22 +16,14 @@ export interface LearnedKind {
 }
 
 export const LEARNED_KINDS: LearnedKind[] = [
-  { id: 'consumption', title: 'Consumption forecasts',
-    about: 'Daily energy per consumer, from the outdoor temperature and the kind of day, spread over the day with a learned hourly shape. For a device that runs and pauses, such as a heat pump, the next hours follow whether it runs now, from its learned on/off cycle. Feeds the consumption forecast.' },
-  { id: 'pv', title: 'Solar forecast',
-    about: 'The PV system learned from its measured production against past weather forecasts: orientation, tilt, peak power, shading and snow. Applied to the current weather forecast and corrected by the last hour. Feeds the PV forecast.' },
-  { id: 'thermal', title: 'Heating and cooling behaviour',
-    about: 'Devices kept between a minimum and a maximum (aquarium, fridge, AC): how fast the value drifts while idle and moves while running. Lets the planner shift their runs.' },
-  { id: 'storage', title: 'Battery efficiency',
-    about: 'Efficiency and constant self-consumption from the energy balance: the charged and discharged energy against the change of the stored energy over long windows. Tells the planner what shifting and holding energy really costs.' },
-  { id: 'habits', title: 'Driving habits',
-    about: 'How much energy each car uses per weekday, when it leaves and comes back and how often it is plugged in at night, from its SoC, odometer and charging sessions. Lets the planner follow the car over the next days: every target of the week and the trips in between.' },
-  { id: 'power', title: 'Charging and discharging power',
-    about: 'How much power each battery and car takes and gives at each SoC: most slow down when nearly full, many batteries also when nearly empty. Learned from the minutes they gave clearly less than Nornwatt asked for. Tells the planner how long a top-off really takes.' },
-  { id: 'switched', title: 'Power while on',
-    about: 'What a load behind a measuring plug draws while it runs, from the plug\'s own power history: the typical draw while switched on, without the start-up minutes and the time it idles. Replaces the configured power while on in the plan, the savings and the control once enough on-time is measured.' },
-  { id: 'price', title: 'Electricity prices',
-    about: 'The spot price of the days after the published day-ahead prices, learned from the price history and from the load, wind and solar power that weather forecasts imply. Gives the plan its estimated prices.' },
+  { id: 'consumption', get title() { return t('learning.kinds.consumption.title') }, get about() { return t('learning.kinds.consumption.about') } },
+  { id: 'pv', get title() { return t('learning.kinds.pv.title') }, get about() { return t('learning.kinds.pv.about') } },
+  { id: 'thermal', get title() { return t('learning.kinds.thermal.title') }, get about() { return t('learning.kinds.thermal.about') } },
+  { id: 'storage', get title() { return t('learning.kinds.storage.title') }, get about() { return t('learning.kinds.storage.about') } },
+  { id: 'habits', get title() { return t('learning.kinds.habits.title') }, get about() { return t('learning.kinds.habits.about') } },
+  { id: 'power', get title() { return t('learning.kinds.power.title') }, get about() { return t('learning.kinds.power.about') } },
+  { id: 'switched', get title() { return t('learning.kinds.switched.title') }, get about() { return t('learning.kinds.switched.about') } },
+  { id: 'price', get title() { return t('learning.kinds.price.title') }, get about() { return t('learning.kinds.price.about') } },
 ]
 
 export function learnedKind(item: LearnedEntry): LearnedCategory {
@@ -43,16 +36,16 @@ export function learnedKind(item: LearnedEntry): LearnedCategory {
  *  entry): ``used`` null while there is no plan; ``reason`` when it is not used. */
 export function pricePlanUse(item: LearnedPrice | null | undefined): { used: boolean | null, text: string, reason: string | null } {
   const p = item?.plan
-  if (!p || p.state === 'no_plan') return { used: null, text: 'No plan yet', reason: null }
+  if (!p || p.state === 'no_plan') return { used: null, text: t('learning.pricePlan.noPlan'), reason: null }
   if (p.state === 'used') {
-    return { used: true, text: p.outlook ? 'Used by the plan, also for its outlook' : 'Used by the plan', reason: null }
+    return { used: true, text: p.outlook ? t('learning.pricePlan.usedWithOutlook') : t('learning.pricePlan.used'), reason: null }
   }
   if (p.state === 'weekly_mean' && !item?.has_weather_model) {
-    return { used: true, text: 'Used by the plan (the mean of the last week)', reason: null }
+    return { used: true, text: t('learning.pricePlan.usedWeeklyMean'), reason: null }
   }
   const text = p.state === 'weekly_mean'
-    ? 'Not used by the plan: it gets only the mean of the last week'
-    : 'Not used by the plan'
+    ? t('learning.pricePlan.notUsedWeeklyMean')
+    : t('learning.pricePlan.notUsed')
   return { used: false, text, reason: p.reason ?? null }
 }
 
@@ -60,47 +53,49 @@ export function pricePlanUse(item: LearnedPrice | null | undefined): { used: boo
 export function learnedStatus(item: Entry): { cls: string, text: string } {
   const s = item?.status
   if (item?.kind === 'efficiency') {
-    if (s === 'learned') return { cls: 'pill-ok', text: 'Learned value in plan' }
-    if (s === 'observing') return { cls: 'pill-warn', text: 'Learned, plan uses configured' }
-    if (s === 'collecting') return { cls: 'pill-warn', text: `Collecting (${item.balance?.windows ?? 0} windows, ${fmt(item.balance?.days ?? 0, 1)} days)` }
-    return { cls: 'pill-off', text: 'Not enough data yet' }
+    if (s === 'learned') return { cls: 'pill-ok', text: t('learning.status.learnedValueInPlan') }
+    if (s === 'observing') return { cls: 'pill-warn', text: t('learning.status.efficiencyObserving') }
+    if (s === 'collecting') {
+      return { cls: 'pill-warn', text: t('learning.status.efficiencyCollecting', { windows: item.balance?.windows ?? 0, days: fmt(item.balance?.days ?? 0, 1) }) }
+    }
+    return { cls: 'pill-off', text: t('learning.status.notEnoughData') }
   }
   if (item?.kind === 'habits') {
-    if (s === 'learned') return { cls: 'pill-ok', text: 'Used by the plan' }
-    if (s === 'observing') return { cls: 'pill-warn', text: 'Learned, not used by the plan' }
-    if (s === 'collecting') return { cls: 'pill-warn', text: `Collecting (${item.model?.days ?? 0} of ${item.min_days ?? 14} days)` }
-    return { cls: 'pill-off', text: 'Not enough data yet' }
+    if (s === 'learned') return { cls: 'pill-ok', text: t('learning.status.usedByPlan') }
+    if (s === 'observing') return { cls: 'pill-warn', text: t('learning.status.habitsObserving') }
+    if (s === 'collecting') return { cls: 'pill-warn', text: t('learning.status.habitsCollecting', { days: item.model?.days ?? 0, needed: item.min_days ?? 14 }) }
+    return { cls: 'pill-off', text: t('learning.status.notEnoughData') }
   }
   if (item?.kind === 'power_curve') {
     const car = item.device_kind === 'vehicle'
-    if (s === 'learned') return { cls: 'pill-ok', text: 'Learned curve in plan' }
-    if (s === 'observing') return { cls: 'pill-warn', text: car ? 'Learned, plan uses the car limit' : 'Learned, plan uses max power' }
-    if (s === 'collecting') return { cls: 'pill-warn', text: car ? 'Collecting, nothing learned yet' : 'Collecting, no slowing down seen yet' }
-    return { cls: 'pill-off', text: 'Not enough data yet' }
+    if (s === 'learned') return { cls: 'pill-ok', text: t('learning.status.curveInPlan') }
+    if (s === 'observing') return { cls: 'pill-warn', text: car ? t('learning.status.curveObservingCar') : t('learning.status.curveObserving') }
+    if (s === 'collecting') return { cls: 'pill-warn', text: car ? t('learning.status.curveCollectingCar') : t('learning.status.curveCollecting') }
+    return { cls: 'pill-off', text: t('learning.status.notEnoughData') }
   }
   if (item?.kind === 'on_power') {
-    if (s === 'learned') return { cls: 'pill-ok', text: 'Learned value in plan' }
-    if (s === 'collecting') return { cls: 'pill-warn', text: `Collecting (${fmtHours(item.on_hours)} of ${item.min_on_hours} h on)` }
-    if (s === 'configured') return { cls: 'pill-warn', text: 'Using the configured value' }
-    return { cls: 'pill-off', text: 'Power not known yet' }
+    if (s === 'learned') return { cls: 'pill-ok', text: t('learning.status.learnedValueInPlan') }
+    if (s === 'collecting') return { cls: 'pill-warn', text: t('learning.status.onPowerCollecting', { hours: fmtHours(item.on_hours), needed: item.min_on_hours }) }
+    if (s === 'configured') return { cls: 'pill-warn', text: t('learning.status.usingConfigured') }
+    return { cls: 'pill-off', text: t('learning.status.powerNotKnown') }
   }
   if (item?.kind === 'price') {
-    if (s === 'fitted' && pricePlanUse(item).used === false) return { cls: 'pill-warn', text: 'Model fitted, not used by the plan' }
-    if (s === 'fitted') return { cls: 'pill-ok', text: 'Model active' }
-    if (s === 'learning') return { cls: 'pill-warn', text: 'Learning, history is being fetched' }
-    if (s === 'weekly_mean') return { cls: 'pill-warn', text: 'Using the mean of the last week' }
-    return { cls: 'pill-off', text: 'No prices yet' }
+    if (s === 'fitted' && pricePlanUse(item).used === false) return { cls: 'pill-warn', text: t('learning.status.priceNotUsed') }
+    if (s === 'fitted') return { cls: 'pill-ok', text: t('learning.status.modelActive') }
+    if (s === 'learning') return { cls: 'pill-warn', text: t('learning.status.priceLearning') }
+    if (s === 'weekly_mean') return { cls: 'pill-warn', text: t('learning.status.weeklyMean') }
+    return { cls: 'pill-off', text: t('learning.status.noPrices') }
   }
   if (item?.kind === 'thermal') {
     return s === 'learned'
-      ? { cls: 'pill-ok', text: 'Learned model active' }
-      : { cls: 'pill-warn', text: 'Using configured rates' }
+      ? { cls: 'pill-ok', text: t('learning.status.thermalLearned') }
+      : { cls: 'pill-warn', text: t('learning.status.thermalConfigured') }
   }
-  if (s === 'fitted' && learnedNothing(item)) return { cls: 'pill-off', text: 'No consumption seen' }
-  if (s === 'fitted') return { cls: 'pill-ok', text: 'Model active' }
-  if (s === 'fallback') return { cls: 'pill-warn', text: 'Using fallback profile' }
-  if (s === 'provisional') return { cls: 'pill-warn', text: 'Using what was measured so far' }
-  return { cls: 'pill-off', text: 'No model' }
+  if (s === 'fitted' && learnedNothing(item)) return { cls: 'pill-off', text: t('learning.status.noConsumption') }
+  if (s === 'fitted') return { cls: 'pill-ok', text: t('learning.status.modelActive') }
+  if (s === 'fallback') return { cls: 'pill-warn', text: t('learning.status.fallback') }
+  if (s === 'provisional') return { cls: 'pill-warn', text: t('learning.status.provisional') }
+  return { cls: 'pill-off', text: t('learning.status.noModel') }
 }
 
 /** A consumption model fitted on days without any consumption: it forecasts
@@ -118,14 +113,14 @@ export function learnedNothing(item: Entry): boolean {
 /** What a model is, in a few words, next to the device's name. */
 export function learnedTitle(item: LearnedEntry): string {
   switch (learnedKind(item)) {
-    case 'pv': return 'Solar forecast'
-    case 'thermal': return 'Heating and cooling behaviour'
-    case 'storage': return 'Efficiency'
-    case 'habits': return 'Driving habits'
-    case 'power': return 'Power by SoC'
-    case 'switched': return 'Power while on'
-    case 'price': return 'Spot price forecast'
-    default: return 'Consumption forecast'
+    case 'pv': return t('learning.title.pv')
+    case 'thermal': return t('learning.title.thermal')
+    case 'storage': return t('learning.title.storage')
+    case 'habits': return t('learning.title.habits')
+    case 'power': return t('learning.title.power')
+    case 'switched': return t('learning.title.switched')
+    case 'price': return t('learning.title.price')
+    default: return t('learning.title.consumption')
   }
 }
 
@@ -140,47 +135,53 @@ const num = (v: number | null | undefined, decimals = 1) => (v == null ? null : 
 export function learnedHeadline(item: LearnedEntry): string {
   if (item.kind === 'efficiency') {
     const b = item.balance
-    return b ? `${fmtPct(b.round_trip, 1)} round trip · ${fmt(Math.round(b.self_consumption_w))} W` : 'no estimate yet'
+    return b
+      ? t('learning.headline.efficiency', { roundTrip: fmtPct(b.round_trip, 1), selfConsumption: fmt(Math.round(b.self_consumption_w)) })
+      : t('learning.headline.noEstimate')
   }
   if (item.kind === 'habits') {
     const w = item.model?.weekdays
-    if (!w) return 'no complete day yet'
+    if (!w) return t('learning.headline.noCompleteDay')
     const workdays = [1, 2, 3, 4, 5].map(d => w[String(d)]?.p50_kwh ?? 0)
     const typical = workdays.reduce((a, b) => a + b, 0) / workdays.length
-    return `~${fmt(typical, 0)} kWh per workday · ${item.model?.days} days`
+    return t('learning.headline.habits', { kwh: fmt(typical, 0), days: item.model?.days ?? 0 })
   }
   if (item.kind === 'power_curve') {
     if (item.device_kind === 'vehicle') {
       const charge = (item.directions ?? []).find(d => d.direction === 'charge')
-      return charge ? curveSubline(charge, 'vehicle') : 'nothing learned yet'
+      return charge ? curveSubline(charge, 'vehicle') : t('learning.headline.nothingLearned')
     }
     const slows = (item.directions ?? []).filter(d => d.tapers).map(d => d.direction)
-    return slows.length ? `slows down ${slows.join(' and ')}` : 'no slowing down seen'
+    if (slows.length === 2) {
+      return slows[0] === 'charge' ? t('learning.headline.slowsChargeAndDischarge') : t('learning.headline.slowsDischargeAndCharge')
+    }
+    if (slows.length === 1) return slows[0] === 'charge' ? t('learning.headline.slowsCharge') : t('learning.headline.slowsDischarge')
+    return t('learning.headline.noSlowing')
   }
   if (item.kind === 'on_power') {
     return item.learned_w != null
-      ? `${Math.round(item.learned_w)} W while on · ${fmtHours(item.on_hours)} h in ${item.runs} runs`
-      : 'nothing measured yet'
+      ? t('learning.headline.onPower', { power: Math.round(item.learned_w), hours: fmtHours(item.on_hours), runs: item.runs })
+      : t('learning.headline.nothingMeasured')
   }
   if (item.kind === 'price') {
     // Measured on published days once there is a week of them, else on the days it learned from.
     const measured = (item.accuracy ?? []).find(a => a.lead === 1)
-    if (measured && measured.days >= 7) return `±${fmtPricePerKwh(measured.mae / 1000)} one day ahead, measured`
+    if (measured && measured.days >= 7) return t('learning.headline.priceMeasured', { error: fmtPricePerKwh(measured.mae / 1000) })
     const trained = (item.model?.leads ?? []).find(l => l.lead === 1)
-    return trained ? `±${fmtPricePerKwh(trained.mae / 1000)} one day ahead` : 'no model yet'
+    return trained ? t('learning.headline.price', { error: fmtPricePerKwh(trained.mae / 1000) }) : t('learning.headline.noModel')
   }
   if (item.kind === 'thermal') {
     // What a prediction is off by, not the error of one 15-minute rate
     // (that one is mostly the sensor's resolution).
     const unit = shownUnit(item.unit)
     const err = item.model?.horizon_error
-    if (err != null) return `±${fmt(toShownDiff(item.unit, err), 2)} ${unit} ${num(item.model?.horizon_h, 0)} h ahead`
+    if (err != null) return t('learning.headline.thermalAhead', { error: fmt(toShownDiff(item.unit, err), 2), unit, hours: num(item.model?.horizon_h, 0) ?? '' })
     const rmse = item.model?.rmse
-    return rmse == null ? 'no model yet' : `±${fmt(toShownDiff(item.unit, rmse), 3)} ${unit}/h per step`
+    return rmse == null ? t('learning.headline.noModel') : t('learning.headline.thermalStep', { error: fmt(toShownDiff(item.unit, rmse), 3), unit })
   }
   const mae = num(item.model?.mae_kwh)
-  if (mae == null) return 'no model yet'
-  return learnedNothing(item) ? 'always off in the days it learned from' : `±${mae} kWh/day`
+  if (mae == null) return t('learning.headline.noModel')
+  return learnedNothing(item) ? t('learning.headline.alwaysOff') : t('learning.headline.consumption', { error: mae })
 }
 
 function fmtHours(h: number | null | undefined): string {
@@ -197,26 +198,26 @@ export function onPowerText(item: Partial<LearnedOnPower> | null | undefined): {
   const runs = item?.runs ?? 0
   const learned = item?.learned_w != null ? watts(item.learned_w) : '—'
   const basis = item?.learned_w != null
-    ? `from ${fmtHours(item.on_hours)} h on in ${runs} run${runs === 1 ? '' : 's'}`
-      + (item.low_w != null && item.high_w != null && Math.round(item.low_w) !== Math.round(item.high_w)
-        ? ` · mostly ${Math.round(item.low_w)}–${Math.round(item.high_w)} W` : '')
-    : `nothing measured yet: needs ${item?.min_on_hours ?? 2} h on in ${item?.min_runs ?? 3} runs`
-  const configured = item?.configured_w != null ? watts(item.configured_w) : 'not set'
+    ? (item.low_w != null && item.high_w != null && Math.round(item.low_w) !== Math.round(item.high_w)
+        ? t('learning.onPower.basisRange', { hours: fmtHours(item.on_hours), n: runs, low: Math.round(item.low_w), high: Math.round(item.high_w) }, runs)
+        : t('learning.onPower.basis', { hours: fmtHours(item.on_hours), n: runs }, runs))
+    : t('learning.onPower.nothingYet', { hours: item?.min_on_hours ?? 2, runs: item?.min_runs ?? 3 })
+  const configured = item?.configured_w != null ? watts(item.configured_w) : t('learning.onPower.notSet')
   let used = watts(item?.power_w)
   let usedSub = ''
-  if (item?.source === 'learned') usedSub = 'the learned value'
+  if (item?.source === 'learned') usedSub = t('learning.onPower.usedLearned')
   else if (item?.source === 'configured') {
     usedSub = item?.learned_w != null
-      ? `the configured value, until ${item.min_on_hours} h on in ${item.min_runs} runs are measured`
-      : 'the configured value'
+      ? t('learning.onPower.usedConfiguredUntil', { hours: item.min_on_hours ?? 0, runs: item.min_runs ?? 0 })
+      : t('learning.onPower.usedConfigured')
   } else {
-    used = 'Not known yet'
-    usedSub = 'not planned until enough on-time is measured; the switch stays as it is released'
+    used = t('learning.onPower.notKnown')
+    usedSub = t('learning.onPower.notPlanned')
   }
   const hint = item?.source === 'learned'
-    ? `Learned: ${learned} (${basis}), used instead of this value.`
+    ? t('learning.onPower.hintLearned', { learned, basis })
     : item?.learned_w != null
-      ? `Learned so far: ${learned} (${basis}); used once ${item.min_on_hours} h on in ${item.min_runs} runs are measured.`
-      : 'Nothing learned yet: the power sensor\'s history is read in the background.'
+      ? t('learning.onPower.hintSoFar', { learned, basis, hours: item.min_on_hours ?? 0, runs: item.min_runs ?? 0 })
+      : t('learning.onPower.hintNothing')
   return { learned, basis, configured, used, usedSub, hint }
 }

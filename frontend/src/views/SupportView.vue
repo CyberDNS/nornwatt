@@ -5,10 +5,15 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { Download, ExternalLink, Eye, Lock, LockOpen } from '@lucide/vue'
 import { downloadSupportBundle, fetchSupport, previewSupportBundle, readableError } from '../api'
+import { t } from '../i18n'
+import { backendText } from '../i18n/backend'
 import {
-  CATEGORIES, type CategoryId, fileNameOf, formatSize, formatWindow, issueUrl,
+  CATEGORIES, type CategoryId, categoryLabel, fileNameOf, formatSize, formatWindow, issueUrl,
 } from '../lib/support'
-import { fmtStamp, fromWallInput, toWallInput } from '../lib/format'
+import { fmt, fmtStamp, fromWallInput, toWallInput } from '../lib/format'
+
+// What an entity id becomes in the bundle (an entity id, not text).
+const ENTITY_PLACEHOLDER = 'sensor.entity_1'
 
 interface Section { id: string, title: string, description: string }
 interface SupportInfo {
@@ -24,9 +29,19 @@ interface SupportInfo {
 }
 interface PreviewFile { name: string, size: number, text: string | null, truncated: boolean }
 
-const RANGES = [
-  { hours: 1, label: '1 h' }, { hours: 6, label: '6 h' }, { hours: 24, label: '24 h' }, { hours: 72, label: '3 days' },
-]
+const RANGES = [1, 6, 24, 72]
+/** "Last 6 h", "Last 3 days". */
+const rangeLabel = (hours: number) => (hours % 24 || hours < 48
+  ? t('support.window.lastHours', { n: fmt(hours) })
+  : t('support.window.lastDays', { n: fmt(hours / 24) }, hours / 24))
+// How the log levels of the server read.
+const LOG_LEVELS: Record<string, () => string> = {
+  DEBUG: () => t('support.logLevel.debug'),
+  INFO: () => t('support.logLevel.info'),
+  WARNING: () => t('support.logLevel.warning'),
+  ERROR: () => t('support.logLevel.error'),
+}
+const logLevelLabel = (l: string) => LOG_LEVELS[l]?.() ?? l
 
 const info = ref<SupportInfo | null>(null)
 const loadError = ref<string | null>(null)
@@ -65,18 +80,18 @@ function setRange(hours: number) {
 const start = computed(() => fromWallInput(form.start))
 const end = computed(() => fromWallInput(form.end))
 const windowProblem = computed(() => {
-  if (!form.start || !form.end || isNaN(start.value.getTime()) || isNaN(end.value.getTime())) return 'Choose a start and an end.'
-  if (end.value <= start.value) return 'The end must be after the start.'
+  if (!form.start || !form.end || isNaN(start.value.getTime()) || isNaN(end.value.getTime())) return t('support.window.choose')
+  if (end.value <= start.value) return t('support.window.endAfterStart')
   const max = info.value?.max_window_hours ?? 72
-  if (end.value.getTime() - start.value.getTime() > max * 3_600_000) return `At most ${max / 24} days.`
+  if (end.value.getTime() - start.value.getTime() > max * 3_600_000) return t('support.window.atMostDays', { n: fmt(max / 24, Number.isInteger(max / 24) ? 0 : 1) }, max / 24)
   return null
 })
 const logsMissing = computed(() => {
   const since = info.value?.logs_since
   if (!form.sections.includes('logs') || windowProblem.value) return null
-  if (!since) return 'Nornwatt has no log lines in memory yet.'
+  if (!since) return t('support.logs.none')
   return new Date(since) > start.value
-    ? `Log lines are kept in memory since ${fmtStamp(since)} (the last restart): earlier ones are not in the bundle.`
+    ? t('support.logs.since', { when: fmtStamp(since) })
     : null
 })
 
@@ -155,7 +170,7 @@ const sectionTitle = (file: string) => {
     'savings.json': 'savings', 'log.txt': 'logs',
   }
   const id = file.startsWith('scenario/') ? 'scenario' : file.startsWith('plan_inputs/') ? 'plans' : map[file]
-  return info.value?.sections.find(s => s.id === id)?.title ?? 'Summary'
+  return info.value?.sections.find(s => s.id === id)?.title ?? t('support.preview.summary')
 }
 
 onMounted(async () => {
@@ -171,70 +186,68 @@ onMounted(async () => {
 
 <template>
   <div class="cfg-ui">
-    <div v-if="loadError" class="panel ev-error">Could not load the support page: {{ loadError }}</div>
-    <div v-else-if="!info" class="text-muted-foreground py-4 text-sm">Loading…</div>
+    <div v-if="loadError" class="panel ev-error">{{ $t('support.loadError', { error: loadError }) }}</div>
+    <div v-else-if="!info" class="text-muted-foreground py-4 text-sm">{{ $t('support.loading') }}</div>
 
     <template v-else>
       <p class="panel-hint" style="margin:0 0 14px">
-        Something doesn't work as expected? Describe it here, download a support bundle and open a problem report on
-        GitHub with the bundle attached. The bundle holds what is needed to understand and replay the problem, with
-        passwords, tokens, addresses and names removed. Nothing is sent from here: you see the bundle before you share it.
+        {{ $t('support.intro') }}
       </p>
 
       <!-- 1. The problem -->
       <section class="panel full cfg-form" data-testid="support-report">
-        <h2>1 · What happened?</h2>
+        <h2>{{ $t('support.report.title') }}</h2>
         <div class="cfg-grid">
           <label class="cfg-label cfg-wide">
-            <span class="cfg-name">Short summary</span>
-            <input v-model="form.title" type="text" placeholder="e.g. the battery charged from the grid at the evening peak" data-testid="support-title">
+            <span class="cfg-name">{{ $t('support.report.summary') }}</span>
+            <input v-model="form.title" type="text" :placeholder="$t('support.report.summaryPlaceholder')" data-testid="support-title">
           </label>
           <label class="cfg-label">
-            <span class="cfg-name">Which part?</span>
+            <span class="cfg-name">{{ $t('support.report.category') }}</span>
             <select v-model="form.category" data-testid="support-category">
-              <option v-for="c in CATEGORIES" :key="c.id" :value="c.id">{{ c.label }}</option>
+              <option v-for="c in CATEGORIES" :key="c.id" :value="c.id">{{ categoryLabel(c.id) }}</option>
             </select>
           </label>
           <label class="cfg-label cfg-wide">
-            <span class="cfg-name">What happened?</span>
+            <span class="cfg-name">{{ $t('support.report.whatHappened') }}</span>
             <textarea v-model="form.whatHappened" rows="4" data-testid="support-what" />
           </label>
           <label class="cfg-label cfg-wide">
-            <span class="cfg-name">What did you expect?</span>
+            <span class="cfg-name">{{ $t('support.report.expected') }}</span>
             <textarea v-model="form.expected" rows="3" data-testid="support-expected" />
           </label>
         </div>
 
-        <h3>When?</h3>
+        <h3>{{ $t('support.window.title') }}</h3>
         <div class="flex flex-wrap items-end gap-3">
           <label class="cfg-label">
-            <span class="cfg-name">From</span>
+            <span class="cfg-name">{{ $t('support.window.from') }}</span>
             <input v-model="form.start" type="datetime-local" data-testid="support-start">
           </label>
           <label class="cfg-label">
-            <span class="cfg-name">To</span>
+            <span class="cfg-name">{{ $t('support.window.to') }}</span>
             <input v-model="form.end" type="datetime-local" data-testid="support-end" @input="endsNow = false">
           </label>
           <div class="range-btns">
-            <button v-for="r in RANGES" :key="r.hours" type="button" class="range-btn" @click="setRange(r.hours)">
-              Last {{ r.label }}
+            <button v-for="h in RANGES" :key="h" type="button" class="range-btn" @click="setRange(h)">
+              {{ rangeLabel(h) }}
             </button>
           </div>
         </div>
         <p v-if="windowProblem" class="text-destructive text-sm" role="alert">{{ windowProblem }}</p>
-        <p v-else class="cfg-hint">{{ formatWindow(start, end) }}{{ endsNow ? ' and up to now' : '' }}</p>
+        <p v-else class="cfg-hint">{{ endsNow ? $t('support.window.upToNow', { window: formatWindow(start, end) }) : formatWindow(start, end) }}</p>
       </section>
 
       <!-- 2. The bundle -->
       <section class="panel full cfg-form" data-testid="support-bundle">
-        <h2>2 · Support bundle</h2>
-        <p class="cfg-note">Choose what goes into the bundle. Everything is anonymised.</p>
+        <h2>{{ $t('support.bundle.title') }}</h2>
+        <p class="cfg-note">{{ $t('support.bundle.choose') }}</p>
         <div class="grid gap-2 sm:grid-cols-2">
           <label v-for="s in info.sections" :key="s.id" class="hover:bg-accent/40 flex gap-2.5 rounded-lg border p-2.5">
             <input v-model="form.sections" type="checkbox" :value="s.id" class="mt-0.5" :data-testid="'support-section-' + s.id">
             <span>
-              <span class="block text-sm font-semibold">{{ s.title }}</span>
-              <span class="text-muted-foreground block text-xs">{{ s.description }}</span>
+              <span class="block text-sm font-semibold">{{ backendText(s.title) }}</span>
+              <span class="text-muted-foreground block text-xs">{{ backendText(s.description) }}</span>
             </span>
           </label>
         </div>
@@ -242,30 +255,35 @@ onMounted(async () => {
 
         <div class="cfg-grid">
           <label class="cfg-label">
-            <span class="cfg-name">Log lines from level</span>
+            <span class="cfg-name">{{ $t('support.bundle.logLevel') }}</span>
             <select v-model="form.logLevel" :disabled="!form.sections.includes('logs')">
-              <option v-for="l in info.log_levels" :key="l" :value="l">{{ l.charAt(0) + l.slice(1).toLowerCase() }}</option>
+              <option v-for="l in info.log_levels" :key="l" :value="l">{{ logLevelLabel(l) }}</option>
             </select>
           </label>
         </div>
         <label class="flex items-start gap-2.5">
           <input v-model="form.placeholders" type="checkbox" class="mt-1" data-testid="support-placeholders">
           <span class="text-sm">
-            <span class="font-semibold">Replace names</span> (recommended)
+            <i18n-t keypath="support.bundle.placeholders" scope="global">
+              <template #name><span class="font-semibold">{{ $t('support.bundle.placeholdersName') }}</span></template>
+            </i18n-t>
             <span class="text-muted-foreground block text-xs">
-              Home Assistant entity ids, device labels and car names become <code>sensor.entity_1</code>, <code>Label 1</code>,
-              <code>Vehicle 1</code>. Passwords, tokens, keys, IP addresses, host names, coordinates and serial numbers are
-              always removed.
+              <i18n-t keypath="support.bundle.placeholdersHint" scope="global">
+                <template #entity><code>{{ ENTITY_PLACEHOLDER }}</code></template>
+                <template #label><code>{{ $t('support.bundle.placeholderLabel') }}</code></template>
+                <template #vehicle><code>{{ $t('support.bundle.placeholderVehicle') }}</code></template>
+              </i18n-t>
             </span>
           </span>
         </label>
         <label class="flex items-start gap-2.5">
           <input v-model="form.encrypt" type="checkbox" class="mt-1" data-testid="support-encrypt">
           <span class="text-sm">
-            <span class="font-semibold">Encrypt for the Nornwatt maintainers</span> (recommended)
+            <i18n-t keypath="support.bundle.encrypt" scope="global">
+              <template #name><span class="font-semibold">{{ $t('support.bundle.encryptName') }}</span></template>
+            </i18n-t>
             <span class="text-muted-foreground block text-xs">
-              GitHub issues are public. Encrypted, the bundle can be attached there and only the maintainers can open it.
-              Without encryption anyone can read the (anonymised) bundle.
+              {{ $t('support.bundle.encryptHint') }}
             </span>
           </span>
         </label>
@@ -273,22 +291,23 @@ onMounted(async () => {
         <div class="cfg-actions">
           <button type="button" class="btn btn-neutral" :disabled="!!busy || !!windowProblem || !form.sections.length"
                   data-testid="support-preview" @click="showPreview">
-            <Eye class="size-4" /> {{ busy === 'preview' ? 'Collecting…' : 'Show what is shared' }}
+            <Eye class="size-4" /> {{ busy === 'preview' ? $t('support.bundle.collecting') : $t('support.bundle.preview') }}
           </button>
           <button type="button" class="btn btn-primary" :disabled="!!busy || !!windowProblem || !form.sections.length"
                   data-testid="support-download" @click="download">
             <Download class="size-4" />
-            {{ busy === 'download' ? 'Making the bundle…' : 'Download bundle' }}
+            {{ busy === 'download' ? $t('support.bundle.making') : $t('support.bundle.download') }}
             <component :is="form.encrypt ? Lock : LockOpen" class="size-3.5 opacity-80" />
           </button>
-          <span v-if="bundleName" class="cfg-hint" data-testid="support-downloaded">Downloaded {{ bundleName }}</span>
+          <span v-if="bundleName" class="cfg-hint" data-testid="support-downloaded">{{ $t('support.bundle.downloaded', { name: bundleName }) }}</span>
         </div>
         <p v-if="error" class="text-destructive text-sm" role="alert">{{ error }}</p>
 
         <div v-if="preview" class="flex flex-col gap-1.5" data-testid="support-preview-files">
           <p class="cfg-note">
-            {{ previewCurrent ? 'The bundle holds these files' : 'Out of date: show it again to see the current choice' }}
-            ({{ formatSize(preview.size) }} before compression{{ form.encrypt ? ', then encrypted' : '' }}):
+            {{ $t(previewCurrent
+              ? (form.encrypt ? 'support.preview.filesEncrypted' : 'support.preview.files')
+              : (form.encrypt ? 'support.preview.outOfDateEncrypted' : 'support.preview.outOfDate'), { size: formatSize(preview.size) }) }}
           </p>
           <details v-for="f in preview.files" :key="f.name" class="rounded-lg border">
             <summary class="flex cursor-pointer items-center gap-2 px-3 py-2 text-sm">
@@ -296,25 +315,24 @@ onMounted(async () => {
               <span class="text-muted-foreground text-xs">{{ sectionTitle(f.name) }} · {{ formatSize(f.size) }}</span>
             </summary>
             <pre v-if="f.text != null" class="bg-muted max-h-96 overflow-auto border-t p-3 text-xs leading-relaxed">{{ f.text }}</pre>
-            <p v-else class="text-muted-foreground border-t p-3 text-xs">Not text: shown by name and size only.</p>
-            <p v-if="f.truncated" class="text-muted-foreground border-t px-3 py-2 text-xs">Shown in part; the bundle holds all of it.</p>
+            <p v-else class="text-muted-foreground border-t p-3 text-xs">{{ $t('support.preview.notText') }}</p>
+            <p v-if="f.truncated" class="text-muted-foreground border-t px-3 py-2 text-xs">{{ $t('support.preview.truncated') }}</p>
           </details>
         </div>
       </section>
 
       <!-- 3. The issue -->
       <section class="panel full cfg-form" data-testid="support-issue">
-        <h2>3 · Report it on GitHub</h2>
+        <h2>{{ $t('support.issue.title') }}</h2>
         <p class="cfg-note">
-          Opens a new problem report with your description, the version ({{ info.version.version }}) and the time filled in.
-          Sign in to GitHub, drag the downloaded bundle into the "Support bundle" field, check the text and submit.
+          {{ $t('support.issue.hint', { version: info.version.version }) }}
         </p>
         <div class="cfg-actions">
           <a :href="issueHref ?? undefined" target="_blank" rel="noopener" class="btn btn-primary"
              :class="{ 'pointer-events-none opacity-50': !issueHref }" data-testid="support-open-issue">
-            <ExternalLink class="size-4" /> Open problem report on GitHub
+            <ExternalLink class="size-4" /> {{ $t('support.issue.open') }}
           </a>
-          <span v-if="!bundleName" class="cfg-hint">Download the bundle first to attach it.</span>
+          <span v-if="!bundleName" class="cfg-hint">{{ $t('support.issue.downloadFirst') }}</span>
         </div>
       </section>
     </template>

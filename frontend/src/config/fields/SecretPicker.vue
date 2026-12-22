@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import { useConfig } from '../useConfig'
 import { setConfigSecret } from '../../api'
+import { t } from '../../i18n'
 import { valueOf } from './dom'
 
 // A password or token.  The config only holds the *name* of an entry in
@@ -38,9 +39,9 @@ function choose(v: string) {
 }
 async function submit() {
   const target = mode.value === 'new' ? newName.value.trim() : name.value
-  if (!target || !newValue.value) { error.value = 'Name and value are needed.'; return }
+  if (!target || !newValue.value) { error.value = t('settings.secrets.needed'); return }
   if (mode.value === 'new' && cfg.secrets.value.some(s => s.name === target && s.defined)) {
-    error.value = 'A secret with this name exists — choose it from the list.'; return
+    error.value = t('settings.secrets.exists'); return
   }
   busy.value = true
   const res = await setConfigSecret(target, newValue.value)
@@ -57,27 +58,27 @@ async function submit() {
 <template>
   <div class="cfg-secret">
     <div class="cfg-secret-row">
-      <span v-if="hidden" class="pill pill-warn" title="The value is written in config.yaml itself">in config.yaml</span>
+      <span v-if="hidden" class="pill pill-warn" :title="$t('settings.secrets.inFileHint')">{{ $t('settings.secrets.inFile') }}</span>
       <select :value="mode === 'new' ? '+new' : name" :aria-label="ariaLabel ?? undefined" @change="choose(valueOf($event))">
-        <option value="">{{ hidden ? '— keep as it is' : '— none' }}</option>
-        <option v-for="s in cfg.secrets.value" :key="s.name" :value="s.name">🔑 {{ s.name }}{{ s.defined ? '' : ' (missing)' }}</option>
-        <option value="+new">+ New secret…</option>
+        <option value="">{{ hidden ? $t('settings.secrets.keep') : $t('settings.none') }}</option>
+        <option v-for="s in cfg.secrets.value" :key="s.name" :value="s.name">🔑 {{ s.defined ? s.name : $t('settings.secrets.missingName', { name: s.name }) }}</option>
+        <option value="+new">{{ $t('settings.secrets.newOption') }}</option>
       </select>
       <button v-if="name && known?.defined && !mode" type="button" class="btn btn-neutral cfg-mini"
-              @click="mode = 'replace'; newValue = ''; error = null">Change value</button>
+              @click="mode = 'replace'; newValue = ''; error = null">{{ $t('settings.secrets.change') }}</button>
       <button v-else-if="name && !mode" type="button" class="btn btn-neutral cfg-mini"
-              @click="mode = 'replace'; newValue = ''; error = null">Set value</button>
+              @click="mode = 'replace'; newValue = ''; error = null">{{ $t('settings.secrets.set') }}</button>
     </div>
     <div v-if="mode" class="cfg-secret-new">
-      <input v-if="mode === 'new'" type="text" v-model="newName" placeholder="name, e.g. tibber_token"
-             autocapitalize="off" spellcheck="false" aria-label="Secret name" />
-      <input type="password" v-model="newValue" :placeholder="mode === 'new' ? 'value' : 'new value for ' + name"
-             autocomplete="new-password" aria-label="Secret value" @keydown.enter.prevent="submit" />
-      <button type="button" class="btn btn-primary cfg-mini" :disabled="busy" @click="submit">{{ busy ? 'Saving…' : 'Save secret' }}</button>
-      <button type="button" class="btn btn-neutral cfg-mini" :disabled="busy" @click="mode = null">Cancel</button>
+      <input v-if="mode === 'new'" type="text" v-model="newName" :placeholder="$t('settings.secrets.namePlaceholder')"
+             autocapitalize="off" spellcheck="false" :aria-label="$t('settings.secrets.name')" />
+      <input type="password" v-model="newValue" :placeholder="mode === 'new' ? $t('settings.secrets.valuePlaceholder') : $t('settings.secrets.newValuePlaceholder', { name })"
+             autocomplete="new-password" :aria-label="$t('settings.secrets.value')" @keydown.enter.prevent="submit" />
+      <button type="button" class="btn btn-primary cfg-mini" :disabled="busy" @click="submit">{{ busy ? $t('settings.secrets.saving') : $t('settings.secrets.save') }}</button>
+      <button type="button" class="btn btn-neutral cfg-mini" :disabled="busy" @click="mode = null">{{ $t('settings.actions.cancel') }}</button>
     </div>
     <div v-if="error" class="ev-error">{{ error }}</div>
-    <div v-else-if="mode" class="cfg-hint">Stored in secrets.yaml. The value is never shown again.</div>
-    <div v-else-if="hidden" class="cfg-hint">Choose or create a secret to move it out of config.yaml.</div>
+    <div v-else-if="mode" class="cfg-hint">{{ $t('settings.secrets.stored') }}</div>
+    <div v-else-if="hidden" class="cfg-hint">{{ $t('settings.secrets.moveOut') }}</div>
   </div>
 </template>

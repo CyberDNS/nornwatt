@@ -6,6 +6,7 @@ import { baseLayout, themeAxes } from '../lib/chartTheme'
 import { autoTickStops, plotFormat, plotlyLocale, plotSeparators } from '../lib/plotTime'
 import { regional } from '../lib/regional'
 import { isDark } from '../composables/useTheme'
+import { t } from '../i18n'
 import { STATIC_INTERACTION, useTimeZoom } from '../composables/useTimeZoom'
 
 // A chart.  Interaction is deliberately small: hover for values, and on time
@@ -217,7 +218,7 @@ export default defineComponent({
       : h('div', { class: 'chart-wrap' }, [
       h('div', { ref: el, style: { height: props.height } }),
       zoom.zoomed.value
-        ? h('button', { type: 'button', class: 'chart-reset', onClick: zoom.reset }, 'Show all')
+        ? h('button', { type: 'button', class: 'chart-reset', onClick: zoom.reset }, t('shell.chart.showAll'))
         : null,
     ]))
   },

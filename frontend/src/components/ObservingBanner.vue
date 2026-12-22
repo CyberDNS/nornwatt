@@ -21,14 +21,16 @@ const saving = computed(() => projected.value?.all_time.real ?? null)
   <section v-if="allObserved" class="panel full observing" data-testid="observing-banner">
     <Eye class="size-5 shrink-0" />
     <div class="min-w-0 flex-1">
-      <span class="font-medium">Nornwatt is observing.</span>
-      It plans your devices but controls none of them.
+      <span class="font-medium">{{ $t('shell.observing.title') }}</span>
+      {{ $t('shell.observing.body') }}
       <template v-if="saving != null">
-        Projected saving so far: <b data-testid="observing-saving">{{ fmtMoney(saving) }}</b> (simulated).
+        <i18n-t keypath="shell.observing.projected" scope="global">
+          <template #amount><b data-testid="observing-saving">{{ fmtMoney(saving) }}</b></template>
+        </i18n-t>
       </template>
-      <template v-else>The projected saving shows here after the first quarter of an hour.</template>
+      <template v-else>{{ $t('shell.observing.waiting') }}</template>
     </div>
-    <RouterLink to="/devices" class="section-link">Switch control on per device ›</RouterLink>
+    <RouterLink to="/devices" class="section-link">{{ $t('shell.observing.switchOn') }}</RouterLink>
   </section>
 </template>
 

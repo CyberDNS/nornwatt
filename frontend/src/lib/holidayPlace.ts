@@ -2,6 +2,7 @@
 // the form shows names, config.yaml keeps the codes (holiday_country,
 // holiday_region).  The places come from GET /api/calendar/holiday-places
 // (core/public_holidays).
+import { t } from '../i18n'
 
 export interface Region { code: string, name: string }
 export interface Country { code: string, name: string, regions: Region[] }
@@ -9,9 +10,9 @@ export interface HolidayPlaces { locale: string, countries: Country[] }
 export interface Place { holiday_country?: string, holiday_region?: string }
 
 /** The first entry of the country list: no public holidays at all. */
-export const NO_HOLIDAYS = 'No public holidays'
+export const noHolidays = () => t('calendars.holidays.none')
 /** The first entry of the region list: the country's national holidays. */
-export const NATIONAL_ONLY = 'National holidays only'
+export const nationalOnly = () => t('calendars.holidays.nationalOnly')
 
 export function countryOf(places: HolidayPlaces | null, code: string | undefined): Country | undefined {
   const c = code?.trim().toUpperCase()
@@ -22,7 +23,7 @@ export function countryOf(places: HolidayPlaces | null, code: string | undefined
  *  countries by name, each with its code as a hint (and searchable by it). */
 export function countryItems(places: HolidayPlaces | null) {
   return [
-    { value: '', label: NO_HOLIDAYS },
+    { value: '', label: noHolidays() },
     ...(places?.countries ?? []).map(c => ({ value: c.code, label: c.name, meta: c.code })),
   ]
 }

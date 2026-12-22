@@ -1,5 +1,6 @@
 // A battery's efficiency model: the windows of its energy balance with what
 // the fit leaves unexplained, and the chart of SoC and power.
+import { t } from '../../i18n'
 import { hoverX, plotFormat, plotTime } from '../plotTime'
 import type { FitColours } from './colours'
 import type { BalanceWindow, EfficiencyBalance, EfficiencyMeasured, EfficiencyPoint, Layout, Trace } from './types'
@@ -35,13 +36,14 @@ export function windowRows(
 export function socTraces(rows: EfficiencyPoint[], C: FitColours): Trace[] {
   if (!rows.length) return []
   const x = rows.map(r => plotTime(r.t))
+  const soc = t('learning.efficiency.chart.soc')
   return [
-    { name: 'Power (kW, + charging)', type: 'bar', x, y: rows.map(r => r.power_w / 1000), yaxis: 'y2',
+    { name: t('learning.efficiency.chart.power'), type: 'bar', x, y: rows.map(r => r.power_w / 1000), yaxis: 'y2',
       marker: { color: C.power }, width: 15 * 60000, offset: 0,
-      hovertemplate: `${hoverX('dateTime')} · %{y:.2f} kW<extra>Power</extra>` },
-    { name: 'SoC', type: 'scatter', mode: 'lines', x, y: rows.map(r => r.soc_pct),
+      hovertemplate: `${hoverX('dateTime')} · %{y:.2f} kW<extra>${t('learning.efficiency.chart.powerShort')}</extra>` },
+    { name: soc, type: 'scatter', mode: 'lines', x, y: rows.map(r => r.soc_pct),
       line: { color: C.actual, width: 2, shape: 'hv' },
-      hovertemplate: `${hoverX('dateTime')} · %{y:.0f} %<extra>SoC</extra>` },
+      hovertemplate: `${hoverX('dateTime')} · %{y:.0f} %<extra>${soc}</extra>` },
   ]
 }
 
@@ -58,7 +60,7 @@ export function socLayout(rows: EfficiencyPoint[], windows: BalanceWindow[], C: 
   const kw = Math.max(0.5, ...rows.map(r => Math.abs(r.power_w) / 1000)) * 1.05
   return {
     xaxis: { type: 'date', tickformat: plotFormat('dateTime') },
-    yaxis: { title: 'SoC (%)', range: [0, 100] },
+    yaxis: { title: t('learning.efficiency.chart.socAxis'), range: [0, 100] },
     yaxis2: { overlaying: 'y', side: 'right', showgrid: false, zeroline: true, range: [-kw, kw], ticksuffix: ' kW' },
     shapes, bargap: 0, margin: { t: 10, r: 55, b: 60, l: 50 },
   }

@@ -3,6 +3,7 @@
 import { ref, watch } from 'vue'
 import type { Charger, Vehicle } from '../api'
 import { fetchChargers, fetchVehicles } from '../api'
+import { t } from '../i18n'
 import { planVersion } from './status'
 
 export const vehicles = ref<Vehicle[]>([])
@@ -43,8 +44,8 @@ export function chargerOf(vehicleId: string): Charger | null {
 export function chargerOccupant(chargerId: string): string {
   const c = chargers.value.find(x => x.charger_id === chargerId)
   if (!c) return ''
-  if (!c.plugged) return 'no car plugged in'
-  if (c.session?.guest) return 'guest car plugged in'
+  if (!c.plugged) return t('shell.charger.empty')
+  if (c.session?.guest) return t('shell.charger.guest')
   const car = vehicles.value.find(v => v.vehicle_id === c.session?.vehicle_id)
-  return car ? `${car.label} plugged in` : 'car plugged in'
+  return car ? t('shell.charger.car', { car: car.label }) : t('shell.charger.unknownCar')
 }

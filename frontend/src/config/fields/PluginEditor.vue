@@ -2,6 +2,7 @@
 import type { ParamSpec, PluginInfo, Specs } from '../../api'
 import type { PluginKind } from '../useConfig'
 import { computed } from 'vue'
+import { backendText } from '../../i18n/backend'
 import { clone, useConfig } from '../useConfig'
 import { valueOf } from './dom'
 
@@ -24,8 +25,9 @@ const props = withDefaults(defineProps<{
   optional?: boolean
   /** Extra specs every entry accepts. */
   common?: Specs
+  /** Default: "Type". */
   typeLabel?: string
-}>(), { scope: '', modelValue: undefined, optional: false, common: () => ({}), typeLabel: 'Type' })
+}>(), { scope: '', modelValue: undefined, optional: false, common: () => ({}), typeLabel: '' })
 const emit = defineEmits<{ 'update:modelValue': [value: Value | undefined] }>()
 
 const cfg = useConfig()
@@ -85,25 +87,25 @@ const setSettings = (s: Record<string, unknown> | undefined) => emit('update:mod
     <div class="cfg-grid">
       <div v-if="directionSpec" class="cfg-field cfg-wide">
         <div class="cfg-label">
-          <span class="cfg-name">{{ directionSpec.label }}<span class="cfg-req">*</span></span>
-          <div class="cfg-segmented" role="radiogroup" :aria-label="directionSpec.label">
+          <span class="cfg-name">{{ backendText(directionSpec.label) }}<span class="cfg-req">*</span></span>
+          <div class="cfg-segmented" role="radiogroup" :aria-label="backendText(directionSpec.label)">
             <button v-for="c in directionSpec.choices" :key="c" type="button" role="radio" :aria-checked="direction === c"
                     :class="['cfg-segment', { 'is-on': direction === c }]" @click="setDirection(c)">
-              {{ directionSpec.choice_labels?.[c] ?? c }}
+              {{ directionSpec.choice_labels?.[c] != null ? backendText(directionSpec.choice_labels[c]) : c }}
             </button>
           </div>
         </div>
-        <div class="cfg-hint">{{ directionSpec.description }} · <code class="cfg-key">direction: {{ direction }}</code></div>
+        <div class="cfg-hint">{{ backendText(directionSpec.description) }} · <code class="cfg-key">{{ `direction: ${direction}` }}</code></div>
       </div>
       <div class="cfg-field">
-        <label class="cfg-label"><span class="cfg-name">{{ typeLabel }}<span v-if="!optional" class="cfg-req">*</span></span>
+        <label class="cfg-label"><span class="cfg-name">{{ typeLabel || $t('settings.plugin.type') }}<span v-if="!optional" class="cfg-req">*</span></span>
           <select :value="value.type ?? ''" @change="setType(valueOf($event))">
-            <option value="" :disabled="!optional">{{ optional ? '— none' : '— choose' }}</option>
-            <option v-for="p in options" :key="p.type" :value="p.type">{{ p.title }}</option>
-            <option v-if="value.type && !options.some(p => p.type === value.type)" :value="value.type">{{ value.type }} (unknown)</option>
+            <option value="" :disabled="!optional">{{ optional ? $t('settings.none') : $t('settings.choose') }}</option>
+            <option v-for="p in options" :key="p.type" :value="p.type">{{ backendText(p.title) }}</option>
+            <option v-if="value.type && !options.some(p => p.type === value.type)" :value="value.type">{{ $t('settings.field.unknown', { value: value.type }) }}</option>
           </select>
         </label>
-        <div class="cfg-hint">{{ plugin?.description }}<template v-if="plugin?.description && value.type"> · </template><code v-if="value.type" class="cfg-key">type: {{ value.type }}</code></div>
+        <div class="cfg-hint">{{ backendText(plugin?.description) }}<template v-if="plugin?.description && value.type"> · </template><code v-if="value.type" class="cfg-key">{{ `type: ${value.type}` }}</code></div>
       </div>
     </div>
     <SchemaForm v-if="specs" :specs="specs" :model-value="settings" :key-prefix="value.type + ':'" extras

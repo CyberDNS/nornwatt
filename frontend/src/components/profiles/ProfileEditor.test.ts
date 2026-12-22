@@ -2,6 +2,7 @@ import type { ProfilesResponse } from '../../lib/savingsProfile'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createApp, nextTick } from 'vue'
 import { registerFieldComponents } from '../../config/fields/index'
+import { i18n } from '../../i18n'
 
 // The options as the server sends them (core/savings_profiles.options_json),
 // cut down to what the editor reads.
@@ -70,6 +71,7 @@ async function mount() {
   const el = document.createElement('div')
   document.body.appendChild(el)
   const app = createApp(ProfileEditor)
+  app.use(i18n)
   registerFieldComponents(app)
   app.mount(el)
   await flush()

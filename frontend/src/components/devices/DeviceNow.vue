@@ -18,6 +18,7 @@ import { colours } from '../../stores/appearance'
 import type { GroupKey } from '../../lib/colors'
 import { fmt, fmtPower } from '../../lib/format'
 import { PURPOSE_ICONS } from '../../lib/purposes'
+import { t } from '../../i18n'
 
 // *to*: the device's page; the whole row is the link (none: a plain row).
 const props = defineProps<{ row: DeviceNowRow, to?: string | null, scaleW?: number, today?: string | null }>()
@@ -39,7 +40,9 @@ const KIND_GROUP: Record<NowKind, GroupKey> = {
 }
 const tone = computed(() => ({ '--tone': colours().device(props.row.id, KIND_GROUP[props.row.kind]) }))
 const pct = (v: number) => Math.min(Math.max(v, 0), 100)
-const power = computed(() => (props.row.estimated ? `≈ ${fmtPower(props.row.powerW)}` : fmtPower(Math.abs(props.row.powerW))))
+const power = computed(() => (props.row.estimated
+  ? t('common.approx', { value: fmtPower(props.row.powerW) })
+  : fmtPower(Math.abs(props.row.powerW))))
 </script>
 
 <template>
@@ -55,7 +58,7 @@ const power = computed(() => (props.row.estimated ? `≈ ${fmtPower(props.row.po
       </span>
     </span>
 
-    <span :class="['now-gauge', { 'two-way': bar.twoWay }]" :title="`Power ${power}`">
+    <span :class="['now-gauge', { 'two-way': bar.twoWay }]" :title="$t('devices.now.power', { power })">
       <span v-if="bar.twoWay" class="now-gauge-mid" />
       <span
         class="now-gauge-fill"
@@ -67,7 +70,7 @@ const power = computed(() => (props.row.estimated ? `≈ ${fmtPower(props.row.po
     <span class="now-figure now-power" :data-testid="`device-now-power-${row.id}`">{{ power }}</span>
 
     <template v-if="row.socPct != null">
-      <span class="now-gauge soc" :title="`Charge level ${fmt(row.socPct, 0)} %`">
+      <span class="now-gauge soc" :title="$t('devices.now.chargeLevel', { pct: fmt(row.socPct, 0) })">
         <span class="now-gauge-fill" :style="{ width: pct(row.socPct) + '%', left: 0 }" />
         <span v-if="row.targetPct != null" class="now-target" :style="{ left: pct(row.targetPct) + '%' }" />
       </span>
@@ -80,7 +83,7 @@ const power = computed(() => (props.row.estimated ? `≈ ${fmtPower(props.row.po
       <span v-if="row.warning" class="now-warning"><TriangleAlert :size="12" aria-hidden="true" />{{ row.warning }}</span>
       <span v-if="row.next"><Clock :size="12" aria-hidden="true" />{{ row.next }}</span>
     </span>
-    <span v-if="today" class="now-today" data-testid="device-today">Today {{ today }}</span>
+    <span v-if="today" class="now-today" data-testid="device-today">{{ $t('devices.today', { today }) }}</span>
   </component>
 </template>
 

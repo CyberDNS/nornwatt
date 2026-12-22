@@ -3,7 +3,8 @@ import type { Row, SeriesDescriptor, TimelineData, Trace } from '../types'
 import { withAlpha } from '../../chartTheme'
 import { fmtPrice, priceHover, priceValue } from '../../money'
 import { plotFormat, plotTime } from '../../plotTime'
-import { socTraces } from './device'
+import { t } from '../../../i18n'
+import { socNames, socTraces } from './device'
 import { KINDS } from './group'
 import { price } from './price'
 import { TINT, barStyle, has, isLong, isMid, lineStyle, rowMs, seg, stepBars, steps, when } from './primitives'
@@ -36,16 +37,16 @@ const pos = (v: number | null) => (v == null ? null : Math.max(v, 0))
 const neg = (v: number | null) => (v == null ? null : Math.min(v, 0))
 
 export const housePart = {
-  household: (c: Record<string, string>): HousePart => ({ key: 'household', label: 'Household', color: c.home, value: col('household_kw', 'household_kwh') }),
-  heating: (c: Record<string, string>): HousePart => ({ key: 'heating', label: 'Heating and cooling', color: c.heating, value: col('heating_cooling_kw', 'heating_cooling_kwh') }),
-  cars: (c: Record<string, string>): HousePart => ({ key: 'cars', label: 'Cars', color: c.car, value: col('mobility_kw', 'mobility_kwh') }),
-  solar: (c: Record<string, string>): HousePart => ({ key: 'solar', label: 'Solar', color: c.solar, value: col('solar_kw', 'solar_kwh') }),
-  charge: (c: Record<string, string>, f = 1): HousePart => ({ key: 'charge', label: 'Battery charging', color: c.battery,
+  household: (c: Record<string, string>): HousePart => ({ key: 'household', label: t('timeline.house.household'), color: c.home, value: col('household_kw', 'household_kwh') }),
+  heating: (c: Record<string, string>): HousePart => ({ key: 'heating', label: t('timeline.house.heating'), color: c.heating, value: col('heating_cooling_kw', 'heating_cooling_kwh') }),
+  cars: (c: Record<string, string>): HousePart => ({ key: 'cars', label: t('timeline.house.cars'), color: c.car, value: col('mobility_kw', 'mobility_kwh') }),
+  solar: (c: Record<string, string>): HousePart => ({ key: 'solar', label: t('timeline.house.solar'), color: c.solar, value: col('solar_kw', 'solar_kwh') }),
+  charge: (c: Record<string, string>, f = 1): HousePart => ({ key: 'charge', label: t('timeline.house.charge'), color: c.battery,
     value: (r, long) => { const v = long ? num(r.charge_kwh) : pos(num(r.battery_kw)); return v == null ? null : f * v } }),
-  discharge: (c: Record<string, string>, f = 1): HousePart => ({ key: 'discharge', label: 'Battery discharging', color: c.battery,
+  discharge: (c: Record<string, string>, f = 1): HousePart => ({ key: 'discharge', label: t('timeline.house.discharge'), color: c.battery,
     value: (r, long) => { const v = long ? num(r.discharge_kwh) : neg(num(r.battery_kw)); return v == null ? null : f * Math.abs(v) } }),
-  imported: (c: Record<string, string>, f = 1): HousePart => ({ key: 'import', label: 'From the grid', color: c.gridImport, value: col('import_kw', 'import_kwh', f) }),
-  exported: (c: Record<string, string>, f = 1): HousePart => ({ key: 'export', label: 'To the grid', color: c.gridExport, value: col('export_kw', 'export_kwh', f) }),
+  imported: (c: Record<string, string>, f = 1): HousePart => ({ key: 'import', label: t('timeline.house.import'), color: c.gridImport, value: col('import_kw', 'import_kwh', f) }),
+  exported: (c: Record<string, string>, f = 1): HousePart => ({ key: 'export', label: t('timeline.house.export'), color: c.gridExport, value: col('export_kw', 'export_kwh', f) }),
 }
 
 /** Whether a part has a value other than zero somewhere. */
@@ -69,7 +70,9 @@ export function stackTraces(d: TimelineData, parts: HousePart[], stack: string):
       // A step without a value (nothing measured yet) is left out, not drawn as zero.
       const pts = s.rows.map(r => ({ t: r.t, ms: rowMs(s, r), y: p.value(r, long) })).filter(q => q.y != null)
       if (!pts.some(q => q.y)) continue
-      const tag = kind === 'past' ? p.label : `${p.label}, ${kind === 'plan' ? 'plan' : 'outlook'}`
+      const tag = kind === 'past'
+        ? p.label
+        : kind === 'plan' ? t('timeline.house.partPlan', { part: p.label }) : t('timeline.house.partOutlook', { part: p.label })
       // Down is shown as down; the hover says how much.
       const hover = { customdata: pts.map(q => (q.y == null ? null : Math.abs(q.y))),
         hovertemplate: `%{x|${at}}  %{customdata:.2f} ${unit}<extra>${tag}</extra>` }
@@ -107,34 +110,35 @@ export function partLine(d: TimelineData, p: HousePart, width = 2): Trace[] {
   return out
 }
 
-export const stacked = (key: string, label: string, parts: (c: Record<string, string>) => HousePart[]): SeriesDescriptor => ({
-  key, label, axis: 'kw', always: true, defaultOn: () => true,
+/** *label*: the layer's name, read when it is shown. */
+export const stacked = (key: string, label: () => string, parts: (c: Record<string, string>) => HousePart[]): SeriesDescriptor => ({
+  key, get label() { return label() }, axis: 'kw', always: true, defaultOn: () => true,
   available: d => parts({}).some(p => partHasData(d, p)),
   build: (d, ctx) => stackTraces(d, parts(ctx.colors).filter(p => partHasData(d, p)), key),
 })
 
 /** The consumption, stacked by what it is for. */
-export const houseConsumption = stacked('consumption', 'Consumption', c => [housePart.household(c), housePart.heating(c), housePart.cars(c)])
+export const houseConsumption = stacked('consumption', () => t('timeline.layer.consumption'), c => [housePart.household(c), housePart.heating(c), housePart.cars(c)])
 /** The batteries: charging up, discharging down. */
-export const houseBattery = stacked('battery', 'Battery', c => [housePart.charge(c), housePart.discharge(c, -1)])
+export const houseBattery = stacked('battery', () => t('timeline.layer.battery'), c => [housePart.charge(c), housePart.discharge(c, -1)])
 
 /** Solar as a line over the consumption: the part under it is what solar covers. */
 export const houseSolarLine: SeriesDescriptor = {
-  key: 'solar_line', label: 'Solar', axis: 'kw', always: true, defaultOn: () => true,
+  key: 'solar_line', get label() { return t('timeline.house.solar') }, axis: 'kw', always: true, defaultOn: () => true,
   available: d => partHasData(d, housePart.solar({})),
   build: (d, ctx) => partLine(d, housePart.solar(ctx.colors), 2.8),
 }
 
 /** The batteries' state of charge (stored / capacity), on the right. */
 export const houseSoc: SeriesDescriptor = {
-  key: 'soc', label: 'State of charge', axis: 'pct', always: true, defaultOn: () => true,
+  key: 'soc', get label() { return t('timeline.layer.soc') }, axis: 'pct', always: true, defaultOn: () => true,
   available: d => !isLong(d) && has(d, 'soc_pct'),
-  build: (d, ctx) => socTraces(d, 'soc_pct', ctx.colors.soc, 'State of charge'),
+  build: (d, ctx) => socTraces(d, 'soc_pct', ctx.colors.soc, socNames()),
 }
 
 /** The grid: import up, export down, as lines over the lane; off at first. */
 export const houseGrid: SeriesDescriptor = {
-  key: 'grid', label: 'Grid', axis: 'kw', defaultOn: () => false,
+  key: 'grid', get label() { return t('timeline.layer.grid') }, axis: 'kw', defaultOn: () => false,
   available: d => partHasData(d, housePart.imported({})) || partHasData(d, housePart.exported({})),
   build: (d, ctx) => [...partLine(d, housePart.imported(ctx.colors), 1.6), ...partLine(d, housePart.exported(ctx.colors, -1), 1.6)],
 }
@@ -150,23 +154,25 @@ export function fixedPrice(values: number[]): number | null {
  *  does not change is named with its price instead (``priceNote``). */
 export const housePrice: SeriesDescriptor = {
   ...price,
+  // A getter is not copied by the spread: read the price's name when shown.
+  get label() { return price.label },
   build(d, ctx) {
     const out = price.build(d, ctx)
-    for (const [i, t] of (d.tariffs ?? []).filter(t => !t.default).entries()) {
-      const values = d.segments.flatMap(s => s.rows.map(r => r.prices?.[t.id]).filter((v): v is number => v != null))
+    for (const [i, tariff] of (d.tariffs ?? []).filter(x => !x.default).entries()) {
+      const values = d.segments.flatMap(s => s.rows.map(r => r.prices?.[tariff.id]).filter((v): v is number => v != null))
       if (!values.length || fixedPrice(values) != null) continue
       const color = i === 0 ? ctx.colors.importAlt : ctx.colors.neutral
       const x: string[] = []
       const y: (number | null)[] = []
       for (const s of d.segments) {
         for (const r of s.rows) {
-          const v = r.prices?.[t.id]
+          const v = r.prices?.[tariff.id]
           x.push(plotTime(r.t), plotTime(new Date(new Date(r.t).getTime() + rowMs(s, r)).toISOString()))
           y.push(v == null ? null : priceValue(v), v == null ? null : priceValue(v))
         }
       }
-      out.push({ name: t.label, mode: 'lines', x, y, line: { color, width: 1.4, dash: 'dot' },
-        hovertemplate: `%{x|${when(d)}}  ${priceHover()}<extra>${t.label}</extra>` })
+      out.push({ name: tariff.label, mode: 'lines', x, y, line: { color, width: 1.4, dash: 'dot' },
+        hovertemplate: `%{x|${when(d)}}  ${priceHover()}<extra>${tariff.label}</extra>` })
     }
     return out
   },
@@ -174,11 +180,13 @@ export const housePrice: SeriesDescriptor = {
 
 /** What the price strip says besides its lines: the tariffs, a fixed one with its price. */
 export function priceNote(d: TimelineData): string {
-  const parts = (d.tariffs ?? []).map((t) => {
-    if (t.default) return t.label
-    const values = d.segments.flatMap(s => s.rows.map(r => r.prices?.[t.id]).filter((v): v is number => v != null))
+  const parts = (d.tariffs ?? []).map((tariff) => {
+    if (tariff.default) return tariff.label
+    const values = d.segments.flatMap(s => s.rows.map(r => r.prices?.[tariff.id]).filter((v): v is number => v != null))
     const fixed = fixedPrice(values)
-    return fixed != null ? `${t.label} ${fmtPrice(fixed)}, fixed` : `${t.label} (dotted)`
+    return fixed != null
+      ? t('timeline.tariff.fixed', { tariff: tariff.label, price: fmtPrice(fixed) })
+      : t('timeline.tariff.dotted', { tariff: tariff.label })
   })
   return parts.join(' · ')
 }
@@ -200,9 +208,9 @@ export interface HouseLaneSpec {
  *  household, the grid a layer. */
 export type PlanGroup = 'battery' | 'cars' | 'heating'
 
-export const householdConsumption = stacked('household', 'Household', c => [housePart.household(c)])
-export const carsPower = stacked('cars', 'Cars', c => [housePart.cars(c)])
-export const heatingPower = stacked('heating', 'Heating and cooling', c => [housePart.heating(c)])
+export const householdConsumption = stacked('household', () => t('timeline.house.household'), c => [housePart.household(c)])
+export const carsPower = stacked('cars', () => t('timeline.house.cars'), c => [housePart.cars(c)])
+export const heatingPower = stacked('heating', () => t('timeline.house.heating'), c => [housePart.heating(c)])
 
 export const PLAN_GROUP_LINKS: Record<PlanGroup, string> = { battery: '/batteries', cars: '/cars', heating: '/heating' }
 
@@ -211,16 +219,16 @@ export interface PlanLaneSpec extends HouseLaneSpec { to?: string }
 export function planLanes(d: TimelineData, groups: PlanGroup[] = []): PlanLaneSpec[] {
   const has = (g: PlanGroup, s: SeriesDescriptor) => groups.includes(g) || s.available(d)
   const out: PlanLaneSpec[] = [
-    { key: 'household', title: 'Household and solar', descriptors: [householdConsumption, houseSolarLine, houseGrid], px: [150, 110] },
+    { key: 'household', title: t('timeline.lane.householdSolar'), descriptors: [householdConsumption, houseSolarLine, houseGrid], px: [150, 110] },
   ]
   if (has('battery', houseBattery)) {
-    out.push({ key: 'battery', title: 'Batteries', to: PLAN_GROUP_LINKS.battery, descriptors: [houseBattery, houseSoc], px: [110, 80] })
+    out.push({ key: 'battery', title: t('timeline.lane.batteries'), to: PLAN_GROUP_LINKS.battery, descriptors: [houseBattery, houseSoc], px: [110, 80] })
   }
   if (has('cars', carsPower)) {
-    out.push({ key: 'cars', title: 'Cars', to: PLAN_GROUP_LINKS.cars, descriptors: [carsPower], px: [90, 70] })
+    out.push({ key: 'cars', title: t('timeline.house.cars'), to: PLAN_GROUP_LINKS.cars, descriptors: [carsPower], px: [90, 70] })
   }
   if (has('heating', heatingPower)) {
-    out.push({ key: 'heating', title: 'Heating and cooling', to: PLAN_GROUP_LINKS.heating, descriptors: [heatingPower], px: [90, 70] })
+    out.push({ key: 'heating', title: t('timeline.house.heating'), to: PLAN_GROUP_LINKS.heating, descriptors: [heatingPower], px: [90, 70] })
   }
   return out
 }
@@ -229,8 +237,8 @@ export function planLanes(d: TimelineData, groups: PlanGroup[] = []): PlanLaneSp
  *  consumption with solar always, the batteries when there are any. */
 export function houseLanes(d: TimelineData): HouseLaneSpec[] {
   const lanes: HouseLaneSpec[] = [
-    { key: 'consumption', title: 'Consumption and solar', descriptors: [houseConsumption, houseSolarLine, houseGrid], px: [190, 140] },
-    { key: 'battery', title: 'Battery', descriptors: [houseBattery, houseSoc], px: [110, 80] },
+    { key: 'consumption', title: t('timeline.lane.consumptionSolar'), descriptors: [houseConsumption, houseSolarLine, houseGrid], px: [190, 140] },
+    { key: 'battery', title: t('timeline.layer.battery'), descriptors: [houseBattery, houseSoc], px: [110, 80] },
   ]
   return lanes.filter((l, i) => i === 0 || l.descriptors.some(s => s.always && s.available(d)))
 }

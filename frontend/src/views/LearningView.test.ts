@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createApp, defineComponent, h, nextTick } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
+import { i18n } from '@/i18n'
 import LearningView from './LearningView.vue'
 
 // Plotly needs a real browser: the chart is a stand-in that shows its traces.
@@ -49,6 +50,7 @@ async function mounted(query = '') {
   document.body.appendChild(el)
   const app = createApp({ render: () => h(LearningView) })
   app.use(router)
+  app.use(i18n)
   app.mount(el)
   await settle()
   return { el, unmount: () => { app.unmount(); el.remove() } }

@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import type { ParamSpec } from '../../api'
 import { computed, inject } from 'vue'
+import { t } from '../../i18n'
+import { backendText } from '../../i18n/backend'
 import { useConfig } from '../useConfig'
 import { editorFor } from './editors'
 import { itemLabelOf } from './items'
@@ -35,7 +37,7 @@ const tariffOptions = computed(() => cfg.tariffEntries.value
   .filter(t => !tariffDirection.value || t.direction === tariffDirection.value)
   .map(t => ({ value: t.id, label: t.id })))
 const set = (v: unknown) => emit('update:modelValue', v)
-const itemLabel = computed(() => itemLabelOf(props.spec, editor.value === 'table' ? 'row' : 'item'))
+const itemLabel = computed(() => itemLabelOf(props.spec, editor.value === 'table' ? t('settings.list.row') : t('settings.list.item')))
 </script>
 
 <template>
@@ -54,7 +56,7 @@ const itemLabel = computed(() => itemLabelOf(props.spec, editor.value === 'table
   <CardListEditor v-else-if="editor === 'cards'" :spec="spec" :model-value="modelValue" :self-id="selfId" @update:model-value="set" />
   <PluginEditor v-else-if="editor === 'plugin'" :kind="spec.plugin" scope="device" optional :model-value="modelValue" @update:model-value="set" />
   <OptionSelect v-else-if="editor === 'device'" :options="deviceOptions" :model-value="modelValue" :aria-label="ariaLabel" @update:model-value="set" />
-  <OptionSelect v-else-if="editor === 'tariff'" :options="tariffOptions" :none="spec.none_label ?? '— none'" :model-value="modelValue" :aria-label="ariaLabel" @update:model-value="set" />
+  <OptionSelect v-else-if="editor === 'tariff'" :options="tariffOptions" :none="spec.none_label ? backendText(String(spec.none_label)) : undefined" :model-value="modelValue" :aria-label="ariaLabel" @update:model-value="set" />
   <TableEditor v-else-if="editor === 'table'" :fields="spec.items?.fields" :item-label="itemLabel" :model-value="modelValue" :self-id="selfId" @update:model-value="set" />
   <ListEditor v-else-if="editor === 'list'" :item="spec.items" :item-label="itemLabel" :model-value="modelValue" :self-id="selfId" @update:model-value="set" />
   <MapEditor v-else-if="editor === 'map'" :value-spec="spec.values" :key-spec="spec.keys ?? null" :item-label="itemLabel" :model-value="modelValue" @update:model-value="set" />

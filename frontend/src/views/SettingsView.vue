@@ -3,6 +3,7 @@ import { inject, onMounted, provide, ref, watch } from 'vue'
 import { RouterView, useRoute } from 'vue-router'
 import TextPanel from '../config/TextPanel.vue'
 import { provideConfig } from '../config/useConfig'
+import type { Notice } from '../config/notice'
 import { configRevision } from '../stores/configState'
 
 // The Settings area: loads config.yaml and its schemas once and shares them
@@ -11,7 +12,7 @@ const cfg = provideConfig()
 const route = useRoute()
 
 // The line confirming the last save ("Tariffs saved and applied.").
-const notice = ref<string | null>(null)
+const notice = ref<Notice | null>(null)
 provide('settingsNotice', notice)
 watch(() => route.path, () => { notice.value = null })
 
@@ -31,16 +32,15 @@ watch(configRevision, () => cfg.load())
 <template>
   <div class="cfg-ui">
     <template v-if="cfg.error.value">
-      <div v-if="notice" class="cfg-notice" role="status">{{ notice }}</div>
+      <div v-if="notice" class="cfg-notice" role="status">{{ notice.applied }}</div>
       <!-- config.yaml cannot be read (e.g. invalid YAML): the forms need it,
            so fix it as text here. -->
       <div class="panel full ev-error" data-testid="config-unreadable">
-        The settings pages need a config.yaml they can read. Fix it below (the problem is
-        listed above); then the other settings pages are back.
+        {{ $t('settings.unreadable') }}
       </div>
       <TextPanel @notice="notice = $event" @saved="onTextSaved" />
     </template>
-    <div v-else-if="!cfg.schema.value || !cfg.file.value" class="text-muted-foreground py-6 text-sm">Loading…</div>
+    <div v-else-if="!cfg.schema.value || !cfg.file.value" class="text-muted-foreground py-6 text-sm">{{ $t('settings.loading') }}</div>
     <RouterView v-else />
   </div>
 </template>

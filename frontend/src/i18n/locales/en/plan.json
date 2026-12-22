@@ -1,0 +1,27 @@
+{
+  "plan": {
+    "meta": "Plan created: {created} · step {step} min",
+    "noPlan": "No plan yet",
+    "refresh": "↺ Refresh plan",
+    "title": "The plan",
+    "comingNext": {
+      "title": "Coming next",
+      "nothing": "Nothing changes in the next hour. | Nothing changes in the next {n} hours.",
+      "noDevice": "Nornwatt runs no device yet, so nothing is planned to change."
+    },
+    "saving": {
+      "title": "Planned saving",
+      "link": "Savings ›",
+      "restOfToday": "Rest of today",
+      "tomorrow": "Tomorrow",
+      "none": "No planned saving yet.",
+      "hint": "A forecast: what the active plan expects to save against the house without Nornwatt. Every new plan works it out again, so the days are not added up."
+    },
+    "chart": {
+      "stateOfCharge": "State of charge",
+      "expected": "Expected",
+      "price": "Price",
+      "arrival": "expected"
+    }
+  }
+}

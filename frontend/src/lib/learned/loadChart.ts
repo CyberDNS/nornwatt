@@ -1,5 +1,6 @@
 // The charts of a consumption forecast: daily energy against temperature,
 // the hourly shape, and the forecast with its on/off cycle marks.
+import { t } from '../../i18n'
 import { cycleMarks } from '../cycle'
 import { fmtClock, fmtDayDateYear, temperatureUnit, toShown } from '../format'
 import { hoverX, localDay, plotFormat, plotTime } from '../plotTime'
@@ -14,7 +15,7 @@ export function hinge(model: Pick<TemperatureModel, 'direction' | 'base_temp'>, 
 }
 
 export const SCATTER_LAYOUT = () => ({
-  xaxis: { title: `Daily mean outdoor temperature (${temperatureUnit()})` }, yaxis: { title: 'kWh/day', rangemode: 'tozero' },
+  xaxis: { title: t('learning.load.chart.temperatureAxis', { unit: temperatureUnit() }) }, yaxis: { title: t('learning.daily.axis'), rangemode: 'tozero' },
   hovermode: 'closest',
 })
 
@@ -26,7 +27,7 @@ export function scatterTraces(model: ConsumptionModel | null, allDays: LearnedDa
   const pts = (status: string, name: string, marker: Record<string, unknown>) => {
     const rows = days.filter(d => d.status === status)
     return {
-      name: `${name} (${rows.length})`, type: 'scatter', mode: 'markers', marker,
+      name: t('learning.load.chart.withCount', { name, n: rows.length }), type: 'scatter', mode: 'markers', marker,
       x: rows.map(d => toShown('temperature', d.temp)), y: rows.map(d => d.kwh), text: rows.map(d => fmtDayDateYear(localDay(d.date))),
       hovertemplate: `%{text}<br>%{x:.1f} ${temperatureUnit()} · %{y:.1f} kWh<extra>` + name + '</extra>',
     }
@@ -35,23 +36,24 @@ export function scatterTraces(model: ConsumptionModel | null, allDays: LearnedDa
   const lo = Math.floor(Math.min(...temps))
   const hi = Math.ceil(Math.max(...temps))
   const xs: number[] = []
-  for (let t = lo; t <= hi; t += 0.5) xs.push(t)
+  for (let temp = lo; temp <= hi; temp += 0.5) xs.push(temp)
+  const modelName = t('learning.chart.model')
   return [
-    pts('excluded', 'Excluded', { color: C.excluded, size: 7, symbol: 'x-thin-open', line: { width: 1.5 } }),
-    pts('used', 'Used for training', { color: C.actual, size: 6, opacity: 0.65 }),
-    pts('outlier', 'Dropped as outlier', { color: C.outlier, size: 9, symbol: 'diamond-open', line: { width: 2 } }),
+    pts('excluded', t('learning.chart.excluded'), { color: C.excluded, size: 7, symbol: 'x-thin-open', line: { width: 1.5 } }),
+    pts('used', t('learning.load.chart.used'), { color: C.actual, size: 6, opacity: 0.65 }),
+    pts('outlier', t('learning.chart.outlier'), { color: C.outlier, size: 9, symbol: 'diamond-open', line: { width: 2 } }),
     {
-      name: 'Model', type: 'scatter', mode: 'lines', line: { color: C.model, width: 2.5 },
-      x: xs.map(t => toShown('temperature', t)), y: xs.map(t => model.floor_kwh + model.slope_kwh_per_k * hinge(model, t)),
-      hovertemplate: `%{x:.1f} ${temperatureUnit()} · %{y:.1f} kWh<extra>Model</extra>`,
+      name: modelName, type: 'scatter', mode: 'lines', line: { color: C.model, width: 2.5 },
+      x: xs.map(temp => toShown('temperature', temp)), y: xs.map(temp => model.floor_kwh + model.slope_kwh_per_k * hinge(model, temp)),
+      hovertemplate: `%{x:.1f} ${temperatureUnit()} · %{y:.1f} kWh<extra>${modelName}</extra>`,
     },
-  ].filter(t => t.x.length)
+  ].filter(tr => tr.x.length)
 }
 
 const HOURS_3 = [0, 3, 6, 9, 12, 15, 18, 21]
 
 export const SHAPE_LAYOUT = () => ({
-  xaxis: { title: 'Local hour', tickmode: 'array', tickvals: HOURS_3, ticktext: HOURS_3.map(h => fmtClock(h)) }, yaxis: { title: '% of daily energy', rangemode: 'tozero' },
+  xaxis: { title: t('learning.load.chart.hourAxis'), tickmode: 'array', tickvals: HOURS_3, ticktext: HOURS_3.map(h => fmtClock(h)) }, yaxis: { title: t('learning.load.chart.shareAxis'), rangemode: 'tozero' },
 })
 
 /** The share of the day's energy per hour, one line per kind of day the model
@@ -62,28 +64,29 @@ export function shapeTraces(model: ConsumptionModel | null, C: FitColours): Trac
   const line = (key: string, name: string, color: string, dash: string): Trace | undefined => shapes[key] && {
     name, type: 'scatter', mode: 'lines', line: { color, width: 2, dash },
     x: hours, y: shapes[key].map(v => v * 100), customdata: hours.map(h => fmtClock(h)),
-    hovertemplate: '%{customdata} · %{y:.1f} % of the day<extra>' + name + '</extra>',
+    hovertemplate: `${t('learning.load.chart.shareHover', { hour: '%{customdata}', share: '%{y:.1f}' })}<extra>${name}</extra>`,
   }
-  const active = model?.direction === 'cooling' ? 'Cooling day' : 'Heating day'
+  const cooling = model?.direction === 'cooling'
   const traces = model?.mode === 'temperature'
     ? [
-        line('active|weekday', `${active}, weekday`, C.active, 'solid') ?? line('active', active, C.active, 'solid'),
-        line('active|weekend', `${active}, weekend`, C.active, 'dot'),
-        line('idle|weekday', 'Mild day, weekday', C.idle, 'solid') ?? line('idle', 'Mild day', C.idle, 'solid'),
-        line('idle|weekend', 'Mild day, weekend', C.idle, 'dot'),
+        line('active|weekday', cooling ? t('learning.load.shape.coolingWeekday') : t('learning.load.shape.heatingWeekday'), C.active, 'solid')
+          ?? line('active', cooling ? t('learning.load.shape.cooling') : t('learning.load.shape.heating'), C.active, 'solid'),
+        line('active|weekend', cooling ? t('learning.load.shape.coolingWeekend') : t('learning.load.shape.heatingWeekend'), C.active, 'dot'),
+        line('idle|weekday', t('learning.load.shape.mildWeekday'), C.idle, 'solid') ?? line('idle', t('learning.load.shape.mild'), C.idle, 'solid'),
+        line('idle|weekend', t('learning.load.shape.mildWeekend'), C.idle, 'dot'),
       ]
     : [
-        line('weekday', 'Weekday', C.active, 'solid') ?? line('all', 'All days', C.active, 'solid'),
-        line('weekend', 'Weekend', C.active, 'dot'),
+        line('weekday', t('learning.load.shape.weekday'), C.active, 'solid') ?? line('all', t('learning.load.shape.all'), C.active, 'solid'),
+        line('weekend', t('learning.load.shape.weekend'), C.active, 'dot'),
       ]
-  return traces.filter((t): t is Trace => !!t)
+  return traces.filter((tr): tr is Trace => !!tr)
 }
 
 /** The forecast as a stepped line. */
 export function forecastTraces(points: ForecastPoint[], C: FitColours): Trace[] {
   if (!points.length) return []
   return [{
-    name: 'Forecast', type: 'scatter', mode: 'lines',
+    name: t('learning.load.chart.forecast'), type: 'scatter', mode: 'lines',
     line: { color: C.model, width: 2, shape: 'hv' },
     // The first hours may be 15-minute points (short-term cycle forecast).
     x: points.map(p => plotTime(p.t)), y: points.map(p => p.kw),

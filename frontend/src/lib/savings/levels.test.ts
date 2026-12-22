@@ -26,6 +26,9 @@ describe('spanWords', () => {
       .toBe('What the real house with Nornwatt saved over "PV + battery", summed from the start of the range.')
     expect(spanWords(step('nornwatt', 'Nornwatt', [], { from: 'X', to: 'Y', folded: ['N'] })))
       .toContain('Includes "N"')
+    expect(spanWords(step('nornwatt', 'Nornwatt', [], { from: 'X', to: 'Y', folded: ['N', 'M'] })))
+      .toBe('What "Y" saved over "X", summed from the start of the range. Includes "N" and "M", left out here '
+        + 'because there is no PV surplus to charge from.')
   })
 })
 
@@ -39,6 +42,8 @@ describe('startNote', () => {
   })
   it('says a level is being recomputed instead of showing figures', () => {
     expect(startNote({ ...base, pending: ['PV only'] })).toMatch(/^PV only: being recomputed/)
+    expect(startNote({ ...base, pending: ['A', 'B'] }))
+      .toBe('A, B: being recomputed from the history; the figures follow once that is done.')
   })
   it('says when a level has no data yet', () => {
     expect(startNote({ ...base, since: null })).toBe('Not every level has data yet.')

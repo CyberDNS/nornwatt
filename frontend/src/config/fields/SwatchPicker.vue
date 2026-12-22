@@ -4,6 +4,8 @@ import type { Appearance, Swatch } from '../../lib/colors'
 import { Check } from '@lucide/vue'
 import { computed, onMounted } from 'vue'
 import { isDark } from '../../composables/useTheme'
+import { t } from '../../i18n'
+import { backendText } from '../../i18n/backend'
 import { resolve } from '../../lib/colors'
 import { appearance, loadAppearance } from '../../stores/appearance'
 
@@ -25,7 +27,10 @@ onMounted(() => loadAppearance())
 const palette = computed<Swatch[]>(() => appearance.value?.palette ?? [])
 const automatic = computed(() => !!props.spec.automatic)
 const fallback = computed<string | null>(() => (typeof props.spec.default === 'string' ? props.spec.default : null))
-const label = (name: string | null | undefined) => palette.value.find(s => s.name === name)?.label ?? name ?? ''
+const label = (name: string | null | undefined) => backendText(palette.value.find(s => s.name === name)?.label ?? name ?? '')
+/** A swatch's name, marked when it is the group's default. */
+const swatchTitle = (s: Swatch) => (!automatic.value && s.name === fallback.value
+  ? t('settings.field.withDefault', { label: backendText(s.label) }) : backendText(s.label))
 const hex = (name: string | null | undefined, dark = isDark.value) => {
   const s = palette.value.find(x => x.name === name)
   return s ? (dark ? s.dark : s.light) : null
@@ -51,21 +56,21 @@ function pick(name: string | null) {
 
 <template>
   <div class="swatch-field" data-testid="swatch-picker">
-    <div class="swatch-row" role="radiogroup" :aria-label="ariaLabel ?? spec.label ?? 'Colour'">
+    <div class="swatch-row" role="radiogroup" :aria-label="ariaLabel ?? (spec.label ? backendText(spec.label) : $t('settings.device.colour'))">
       <button
         v-if="automatic" type="button" role="radio" :aria-checked="!chosen" class="swatch-auto" :class="{ on: !chosen }"
-        :title="autoSwatch ? `Automatic (now ${label(autoSwatch)})` : 'Automatic'" data-swatch="auto" @click="pick(null)"
+        :title="autoSwatch ? $t('settings.swatch.automaticNow', { name: label(autoSwatch) }) : $t('settings.swatch.automatic')" data-swatch="auto" @click="pick(null)"
       >
-        <span class="swatch-dot auto" :style="{ background: hex(autoSwatch) ?? undefined }" />Automatic
+        <span class="swatch-dot auto" :style="{ background: hex(autoSwatch) ?? undefined }" />{{ $t('settings.swatch.automatic') }}
       </button>
       <button
         v-for="s in palette" :key="s.name" type="button" role="radio" :aria-checked="shown === s.name && (!!chosen || !automatic)"
-        :aria-label="s.label + (!automatic && s.name === fallback ? ' (default)' : '')" :title="s.label + (!automatic && s.name === fallback ? ' (default)' : '')"
+        :aria-label="swatchTitle(s)" :title="swatchTitle(s)"
         class="swatch" :class="{ on: chosen === s.name || (!chosen && !automatic && s.name === fallback) }" :data-swatch="s.name"
         :style="{ background: isDark ? s.dark : s.light }" @click="pick(s.name)"
       >
         <Check v-if="chosen === s.name || (!chosen && !automatic && s.name === fallback)" :size="14" aria-hidden="true" />
-        <span v-if="!automatic && s.name === fallback" class="swatch-default">Default</span>
+        <span v-if="!automatic && s.name === fallback" class="swatch-default">{{ $t('settings.swatch.default') }}</span>
       </button>
     </div>
 
@@ -79,7 +84,7 @@ function pick(name: string | null) {
       </svg>
     </span>
     <button v-if="chosen && !automatic" type="button" class="swatch-reset" data-testid="swatch-default" @click="pick(null)">
-      Default
+      {{ $t('settings.swatch.default') }}
     </button>
   </div>
 </template>

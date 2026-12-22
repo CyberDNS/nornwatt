@@ -12,6 +12,7 @@ import EvDayEditor from './EvDayEditor.vue'
 import EvDayStrip, { dayLabel } from './EvDayStrip.vue'
 import EvWeeklyPlanEditor from './EvWeeklyPlanEditor.vue'
 import { fmt, fmtDateTime, fmtDayTime, fmtDistance, fmtHhmm } from '../../lib/format'
+import { t } from '../../i18n'
 
 // A car: where it charges, its charge level, its goal, its next days
 // (EvDayStrip, a day's own target in EvDayEditor), charging now and the
@@ -45,30 +46,29 @@ const expected = computed(() => props.ev.expected ?? props.ev.habits?.expected ?
 const journeyTitle = computed(() => {
   const journey = props.ev.habits?.journey
   if (!journey) {
-    return 'The learned driving habits: the plan may charge ahead for the next days when that is cheaper.'
+    return t('cars.ev.noHabits')
   }
   const trips = journey.trips ?? []
-  const kwh = trips.reduce((sum, t) => sum + t.use_kwh, 0)
+  const kwh = trips.reduce((sum, trip) => sum + trip.use_kwh, 0)
   const targets = (journey.targets ?? []).length
-  const parts: string[] = []
-  if (trips.length) {
-    parts.push(`${trips.length} expected ${trips.length === 1 ? 'trip' : 'trips'} using ${fmt(kwh)} kWh (the learned driving habits)`)
-  }
-  if (targets) parts.push(`${targets} later ${targets === 1 ? 'target' : 'targets'}`)
-  return `The plan follows the car over the next days: ${parts.join(' and ')}. `
-    + 'It charges where that is cheapest over all of them, also ahead of the next target, '
-    + `and so that the car comes home with ${fmt(journey.reserve_soc_pct)}% left.`
+  const tripText = trips.length
+    ? t('cars.ev.journeyTrips', { n: fmt(trips.length), kwh: fmt(kwh) }, trips.length) : ''
+  const targetText = targets ? t('cars.ev.journeyTargets', { n: fmt(targets) }, targets) : ''
+  const what = tripText && targetText
+    ? t('cars.ev.journeyBoth', { trips: tripText, targets: targetText })
+    : tripText || targetText
+  return t('cars.ev.journeyTitle', { what, reserve: fmt(journey.reserve_soc_pct) })
 })
 
 // The car reports its SoC every 15–60 min; in between it is estimated
 // from the charger's energy.
 const socTitle = computed(() => {
   const at = props.ev.soc_reported_at
-  if (props.ev.soc_reported_pct == null || !at) return 'SoC reported by the vehicle'
+  if (props.ev.soc_reported_pct == null || !at) return t('cars.ev.socReported')
   const when = fmtDateTime(at)
   return props.ev.soc_estimated
-    ? `Estimated: the car reported ${fmt(props.ev.soc_reported_pct)}% at ${when}, plus the energy charged since`
-    : `Reported by the vehicle at ${when}`
+    ? t('cars.ev.socEstimated', { soc: fmt(props.ev.soc_reported_pct), when })
+    : t('cars.ev.socReportedAt', { when })
 })
 
 const socColor = computed(() => {
@@ -124,60 +124,66 @@ const onEnable  = () => withBusy(() => enableChargepoint(props.ev.vehicle_id))
     <!-- Header: the car, and in one quiet line where it is -->
     <div class="ev-card-header">
       <span class="ev-label">{{ ev.label }}</span>
-      <span v-if="forceActive" class="pill pill-warn">⚡ force charging</span>
+      <span v-if="forceActive" class="pill pill-warn">{{ $t('cars.ev.forceCharging') }}</span>
     </div>
 
     <!-- Charger: where it charges (the last selection wins) -->
     <ChargerSelect v-if="chargers.length" :who="ev.vehicle_id" :status="ev.charger_status"
                    :chargers="chargers" @refresh="$emit('refresh')" />
-    <span v-else-if="!ev.charger_id" class="ev-where">away</span>
+    <span v-else-if="!ev.charger_id" class="ev-where">{{ $t('cars.ev.away') }}</span>
 
     <!-- SoC bar -->
     <div class="ev-soc-row">
       <span class="ev-soc-num" :title="socTitle">
-        {{ ev.soc_pct != null ? fmt(ev.soc_pct) + '%' : '—' }}<span v-if="ev.soc_estimated" class="ev-soc-est">est.</span>
+        {{ ev.soc_pct != null ? fmt(ev.soc_pct) + '%' : '—' }}<span v-if="ev.soc_estimated" class="ev-soc-est">{{ $t('cars.ev.estimated') }}</span>
       </span>
       <div class="ev-soc-bar">
         <div v-if="ev.soc_pct != null" class="ev-soc-fill"
           :style="{ width: Math.min(ev.soc_pct, 100) + '%', background: socColor }">
         </div>
       </div>
-      <span v-if="ev.range_km != null" class="ev-soc-range" title="Range reported by the vehicle">
+      <span v-if="ev.range_km != null" class="ev-soc-range" :title="$t('cars.ev.rangeTitle')">
         {{ fmtDistance(ev.range_km) }}
       </span>
-      <span class="ev-soc-limit">limit {{ fmt(ev.charge_limit_soc_pct) }}%</span>
+      <span class="ev-soc-limit">{{ $t('cars.ev.limit', { pct: fmt(ev.charge_limit_soc_pct) }) }}</span>
     </div>
 
     <!-- Active goal summary -->
     <div class="ev-goal">
       <template v-if="forceActive">
-        Force charging to <strong>{{ fmt(ev.force_charge?.target_soc_pct) }}%</strong> at full speed
+        <i18n-t keypath="cars.ev.forceGoal" scope="global">
+          <template #pct><strong>{{ fmt(ev.force_charge?.target_soc_pct) }}%</strong></template>
+        </i18n-t>{{ ' ' }}
       </template>
       <template v-else-if="!ev.charger_id">
         <template v-if="nextTarget">
-          Next <strong>{{ fmt(nextTarget.target_soc_pct) }}%</strong>
-          by <strong>{{ dayLabel(nextTarget.date) }}, {{ fmtHhmm(nextTarget.target_by) }}</strong>
+          <i18n-t keypath="cars.ev.nextTarget" scope="global">
+            <template #pct><strong>{{ fmt(nextTarget.target_soc_pct) }}%</strong></template>
+            <template #when><strong>{{ dayLabel(nextTarget.date) }}, {{ fmtHhmm(nextTarget.target_by) }}</strong></template>
+          </i18n-t>
         </template>
-        <template v-else>No target this week</template>
+        <template v-else>{{ $t('cars.ev.noTarget') }}</template>
         <span v-if="expected" class="ev-where" data-testid="ev-expected">
-          · expected plugged in {{ fmtDeadline(expected.from) }} with ~{{ fmt(expected.soc_pct) }}%<template
-            v-if="expected.probability != null">, {{ fmt(expected.probability * 100) }}% likely</template><template
-            v-else> (assumed)</template>: planned
+          {{ expected.probability != null
+            ? $t('cars.ev.expectedLikely', { from: fmtDeadline(expected.from), soc: fmt(expected.soc_pct), likely: fmt(expected.probability * 100) })
+            : $t('cars.ev.expectedAssumed', { from: fmtDeadline(expected.from), soc: fmt(expected.soc_pct) }) }}
         </span>
-        <span v-else class="ev-where">· charges when plugged in</span>
+        <span v-else class="ev-where">{{ $t('cars.ev.chargesWhenPlugged') }}</span>
       </template>
       <template v-else-if="ev.goal">
-        Target <strong>{{ fmt(ev.goal.target_soc_pct) }}%</strong>
-        by <strong>{{ fmtDeadline(ev.goal.target_by) }}</strong>
+        <i18n-t keypath="cars.ev.goal" scope="global">
+          <template #pct><strong>{{ fmt(ev.goal.target_soc_pct) }}%</strong></template>
+          <template #when><strong>{{ fmtDeadline(ev.goal.target_by) }}</strong></template>
+        </i18n-t>
         <span v-if="ev.habits?.ahead" class="ev-where" data-testid="ev-ahead" :title="journeyTitle">
-          · up to {{ fmt(ev.habits.ahead.soc_pct) }}% when cheaper than on the next days
+          {{ $t('cars.ev.ahead', { soc: fmt(ev.habits.ahead.soc_pct) }) }}
         </span>
         <span v-else-if="ev.habits?.journey" class="ev-where" data-testid="ev-journey" :title="journeyTitle">
-          · the next days are planned too
+          {{ $t('cars.ev.journeyPlanned') }}
         </span>
       </template>
-      <template v-else>No active goal — PV-only charging</template>
-      <span v-if="ev.disabled" class="pill pill-off">disabled</span>
+      <template v-else>{{ $t('cars.ev.noGoal') }}</template>
+      <span v-if="ev.disabled" class="pill pill-off">{{ $t('cars.ev.disabled') }}</span>
     </div>
 
     <slot name="above-days" />
@@ -190,13 +196,13 @@ const onEnable  = () => withBusy(() => enableChargepoint(props.ev.vehicle_id))
     <div class="ev-actions">
       <ChargeNow :ev="ev" @refresh="$emit('refresh')" />
       <button class="btn btn-neutral" :disabled="busy" @click="toggleWeekly">
-        {{ weekly ? '▾' : '▸' }} Weekly plan
+        {{ weekly ? '▾' : '▸' }} {{ $t('cars.ev.weeklyPlan') }}
       </button>
       <span class="ev-actions-spacer"></span>
       <button v-if="ev.disabled" class="btn btn-success btn-icon" :disabled="busy"
-        title="Enable chargepoint" @click="onEnable">⏻</button>
+        :title="$t('cars.ev.enable')" @click="onEnable">⏻</button>
       <button v-else class="btn btn-neutral btn-icon" :disabled="busy"
-        title="Disable chargepoint — hands control back to the wallbox" @click="onDisable">⏻</button>
+        :title="$t('cars.ev.disable')" @click="onDisable">⏻</button>
     </div>
 
     <EvWeeklyPlanEditor v-if="weekly" :weekly="weekly" :busy="busy" @save="onSaveWeekly" />

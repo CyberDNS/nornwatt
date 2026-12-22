@@ -4,6 +4,7 @@
 import type { TariffUse } from '../api'
 import { computed, ref, watch } from 'vue'
 import { fetchEnergy, fetchSavingsDays, fetchSavingsSince } from '../api'
+import { t } from '../i18n'
 import { startOfToday } from '../lib/plotTime'
 import { chosenProfile } from '../stores/savingsProfile'
 import { usePolling } from './usePolling'
@@ -26,13 +27,13 @@ export function savingWindows(
 /** How a tariff's row is named: "<label> tariff", and under it "for
  *  <devices>" only when the devices are not already its name (case, spaces
  *  and hyphens aside): a "Heatpump" tariff for "Heat Pump" says it once. */
-export function tariffRow(t: { label: string, devices: string[] }): { title: string, sub: string | null } {
+export function tariffRow(tariff: { label: string, devices: string[] }): { title: string, sub: string | null } {
   const norm = (v: string) => v.toLowerCase().replace(/[\s\-_]+/g, '')
-  const label = norm(t.label)
-  const sub = t.devices.length && !(t.devices.length === 1 && norm(t.devices[0]) === label)
-    ? `for ${t.devices.join(', ')}`
+  const label = norm(tariff.label)
+  const sub = tariff.devices.length && !(tariff.devices.length === 1 && norm(tariff.devices[0]) === label)
+    ? t('home.today.tariffFor', { devices: tariff.devices.join(', ') })
     : null
-  return { title: `${t.label} tariff`, sub }
+  return { title: t('home.today.tariffTitle', { label: tariff.label }), sub }
 }
 
 export function useToday() {
@@ -50,9 +51,9 @@ export function useToday() {
   async function loadMeasured() {
     // The server splits the measurements (/api/energy): it knows the meters.
     const resp = await fetchEnergy(startOfToday())
-    const t = resp.totals
+    const totals = resp.totals
     energy.value = (resp.series ?? []).length
-      ? { solar: t.solar_kwh, imported: t.import_kwh, exported: t.export_kwh, used: t.used_kwh }
+      ? { solar: totals.solar_kwh, imported: totals.import_kwh, exported: totals.export_kwh, used: totals.used_kwh }
       : null
     tariffs.value = resp.tariffs ?? []
   }

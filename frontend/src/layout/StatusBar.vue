@@ -9,6 +9,8 @@ import { fmt, fmtAgo, fmtPower } from '@/lib/format'
 import { fmtPrice } from '@/lib/money'
 import { injectStatus, injectStatusError } from '@/composables/useStatus'
 import { usePolling } from '@/composables/usePolling'
+import { t } from '@/i18n'
+import { backendText } from '@/i18n/backend'
 
 // The always-visible bar at the bottom: what the house is doing right now.
 const status = injectStatus()
@@ -32,27 +34,58 @@ const TONE: Record<FlowTone, string> = {
   ok: 'text-success', bad: 'text-danger', accent: 'text-info', muted: 'text-muted-foreground',
 }
 
-const items = computed<Item[]>(() => tiles.value.map((t): Item => {
-  switch (t.id) {
+// A tile's direction is a code ('producing', 'idle', …); its words are chosen here.
+const items = computed<Item[]>(() => tiles.value.map((tile): Item => {
+  switch (tile.id) {
     case 'solar':
-      return { id: t.id, icon: Sun, value: fmtPower(t.w), label: `Solar · ${t.dir}`, short: 'Solar', tone: t.tone === 'ok' ? 'ok' : 'muted', to: '/', primary: true }
+      return {
+        id: tile.id, icon: Sun, value: fmtPower(tile.w),
+        label: tile.dir === 'idle' ? t('shell.statusBar.solarIdle') : t('shell.statusBar.solarProducing'),
+        short: t('shell.statusBar.solarShort'), tone: tile.tone === 'ok' ? 'ok' : 'muted', to: '/', primary: true,
+      }
     case 'grid':
-      return { id: t.id, icon: UtilityPole, value: fmtPower(t.w), label: `Grid · ${t.dir}`, short: t.dir === 'idle' ? 'Grid' : t.dir, tone: t.tone, to: '/', primary: true }
+      return {
+        id: tile.id, icon: UtilityPole, value: fmtPower(tile.w),
+        label: tile.dir === 'importing' ? t('shell.statusBar.gridImporting')
+          : tile.dir === 'exporting' ? t('shell.statusBar.gridExporting') : t('shell.statusBar.gridIdle'),
+        short: tile.dir === 'importing' ? t('shell.statusBar.importing')
+          : tile.dir === 'exporting' ? t('shell.statusBar.exporting') : t('shell.statusBar.gridShort'),
+        tone: tile.tone, to: '/', primary: true,
+      }
     case 'battery': {
       const soc = batterySocPct.value
+      const power = fmtPower(tile.w)
+      const label = tile.dir === 'charging'
+        ? (soc != null ? t('shell.statusBar.batteryChargingPower', { power }) : t('shell.statusBar.batteryCharging'))
+        : tile.dir === 'discharging'
+          ? (soc != null ? t('shell.statusBar.batteryDischargingPower', { power }) : t('shell.statusBar.batteryDischarging'))
+          : t('shell.statusBar.batteryIdle')
       return {
-        id: t.id, icon: t.dir === 'charging' ? BatteryCharging : BatteryMedium,
-        value: soc != null ? `${fmt(soc, 0)} %` : fmtPower(t.w),
-        label: t.dir === 'idle' ? 'Battery · idle' : `Battery · ${t.dir}${soc != null ? ` ${fmtPower(t.w)}` : ''}`,
-        short: t.dir === 'idle' ? 'Battery' : t.dir, tone: t.tone, to: '/batteries', primary: true,
+        id: tile.id, icon: tile.dir === 'charging' ? BatteryCharging : BatteryMedium,
+        value: soc != null ? `${fmt(soc, 0)} %` : power,
+        label,
+        short: tile.dir === 'charging' ? t('shell.statusBar.charging')
+          : tile.dir === 'discharging' ? t('shell.statusBar.discharging') : t('shell.statusBar.batteryShort'),
+        tone: tile.tone, to: '/batteries', primary: true,
       }
     }
     case 'ev':
-      return { id: t.id, icon: Car, value: fmtPower(t.w), label: `Cars · ${t.dir}`, short: 'Cars', tone: t.tone, to: '/cars', primary: false }
+      return {
+        id: tile.id, icon: Car, value: fmtPower(tile.w),
+        label: tile.dir === 'charging' ? t('shell.statusBar.carsCharging') : t('shell.statusBar.carsIdle'),
+        short: t('shell.statusBar.carsShort'), tone: tile.tone, to: '/cars', primary: false,
+      }
     case 'heating':
-      return { id: t.id, icon: Heater, value: fmtPower(t.w), label: `Heating & cooling · ${t.dir}`, short: 'Heating', tone: 'muted', to: '/heating', primary: false }
+      return {
+        id: tile.id, icon: Heater, value: fmtPower(tile.w),
+        label: tile.dir === 'running' ? t('shell.statusBar.heatingRunning') : t('shell.statusBar.heatingIdle'),
+        short: t('shell.statusBar.heatingShort'), tone: 'muted', to: '/heating', primary: false,
+      }
     default:
-      return { id: t.id, icon: House, value: fmtPower(t.w), label: `${t.label} · consuming`, short: t.label, tone: 'muted', to: '/', primary: false }
+      return {
+        id: tile.id, icon: House, value: fmtPower(tile.w), label: t('shell.statusBar.consuming', { label: tile.label }),
+        short: tile.label, tone: 'muted', to: '/', primary: false,
+      }
   }
 }))
 
@@ -73,7 +106,7 @@ const stale = computed(() => !!statusError.value
 <template>
   <footer
     class="bg-sidebar/95 fixed inset-x-0 bottom-0 z-30 h-[var(--statusbar-h)] border-t pb-[var(--device-inset-bottom)] backdrop-blur"
-    aria-label="Live status" data-testid="status-bar"
+    :aria-label="$t('shell.statusBar.label')" data-testid="status-bar"
   >
     <div
       class="flex h-full items-center gap-1 overflow-x-auto pr-[calc(var(--device-inset-right)+0.5rem)] pl-[calc(var(--device-inset-left)+0.5rem)] md:gap-2 md:px-4"
@@ -92,7 +125,7 @@ const stale = computed(() => !!statusError.value
           </span>
         </RouterLink>
       </template>
-      <span v-else class="text-muted-foreground px-2 text-sm">{{ statusError ? 'No live data' : 'Loading…' }}</span>
+      <span v-else class="text-muted-foreground px-2 text-sm">{{ statusError ? $t('shell.statusBar.noLiveData') : $t('shell.statusBar.loading') }}</span>
 
       <span class="min-w-1 flex-1" />
 
@@ -103,7 +136,7 @@ const stale = computed(() => !!statusError.value
         <ArrowDownToLine class="text-muted-foreground hidden size-5 shrink-0 sm:block" />
         <span class="flex flex-col leading-tight">
           <span class="text-[0.95rem] font-semibold tabular-nums">{{ fmtPrice(importPrice) }}</span>
-          <span class="text-muted-foreground text-[11px] whitespace-nowrap"><span class="hidden sm:inline">Import price</span><span class="sm:hidden">Price</span> / kWh</span>
+          <span class="text-muted-foreground text-[11px] whitespace-nowrap"><i18n-t keypath="shell.statusBar.perKwh" scope="global"><template #price><span class="hidden sm:inline">{{ $t('shell.statusBar.importPrice') }}</span><span class="sm:hidden">{{ $t('shell.statusBar.price') }}</span></template></i18n-t></span>
         </span>
       </RouterLink>
       <RouterLink
@@ -113,7 +146,7 @@ const stale = computed(() => !!statusError.value
         <ArrowUpFromLine class="text-muted-foreground size-5 shrink-0" />
         <span class="flex flex-col leading-tight">
           <span class="text-[0.95rem] font-semibold tabular-nums">{{ fmtPrice(exportPrice) }}</span>
-          <span class="text-muted-foreground text-[11px] whitespace-nowrap">Export price / kWh</span>
+          <span class="text-muted-foreground text-[11px] whitespace-nowrap">{{ $t('shell.statusBar.exportPricePerKwh') }}</span>
         </span>
       </RouterLink>
 
@@ -122,17 +155,17 @@ const stale = computed(() => !!statusError.value
         class="flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold"
         :class="alerts.severity === 'critical' ? 'bg-danger-soft text-danger'
           : alerts.severity === 'warning' ? 'bg-warning-soft text-warning' : 'bg-muted text-muted-foreground'"
-        :title="alerts.active.map(a => a.title).join('\n')"
+        :title="alerts.active.map(a => backendText(a.title)).join('\n')"
       >
-        <Bell class="size-3.5" /> {{ alerts.count }}<span class="hidden sm:inline">&nbsp;{{ alerts.count === 1 ? 'alert' : 'alerts' }}</span>
+        <Bell class="size-3.5" /> {{ alerts.count }}<span class="hidden sm:inline">&nbsp;{{ $t('shell.statusBar.alerts', alerts.count) }}</span>
       </RouterLink>
 
       <RouterLink
         v-if="status?.dry_run" to="/settings/system" data-testid="status-dry-run"
         class="bg-warning-soft text-warning flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold"
-        title="Dry run: devices are not being controlled"
+        :title="$t('shell.statusBar.dryRunTitle')"
       >
-        <FlaskConical class="size-3.5" /> Dry run
+        <FlaskConical class="size-3.5" /> {{ $t('shell.statusBar.dryRun') }}
       </RouterLink>
 
       <span
@@ -140,7 +173,7 @@ const stale = computed(() => !!statusError.value
         :title="statusError ?? undefined"
       >
         <span class="size-2 rounded-full" :class="stale ? 'bg-danger' : 'bg-success animate-pulse'" />
-        {{ statusError ? 'offline' : ago ? `updated ${ago}` : 'connecting…' }}
+        {{ statusError ? $t('shell.statusBar.offline') : ago ? $t('shell.statusBar.updated', { ago }) : $t('shell.statusBar.connecting') }}
       </span>
     </div>
   </footer>

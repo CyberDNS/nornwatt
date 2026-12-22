@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { ParamSpec } from '../../api'
 import { computed, inject } from 'vue'
+import { backendText } from '../../i18n/backend'
 import { editorFor, WIDE } from './editors'
 import { FORM_SCOPE } from './scope'
 import { shownLabel, shownLimit, specUnit } from './units'
@@ -23,11 +24,12 @@ const wide = computed(() => WIDE.has(editor.value) || !!props.spec.selector)
 // A setting in °C or km names and limits itself in the installation's units.
 const scope = inject(FORM_SCOPE, null)
 const unit = computed(() => specUnit(props.spec, scope))
-const title = computed(() => shownLabel(props.spec.label || props.name, unit.value))
+const label = computed(() => (props.spec.label ? backendText(props.spec.label) : props.name))
+const title = computed(() => shownLabel(label.value, unit.value))
 const hint = computed(() => {
   const s = props.spec
   const parts: string[] = []
-  if (s.description) parts.push(s.description)
+  if (s.description) parts.push(backendText(s.description))
   const lo = s.minimum != null ? `${s.exclusive_minimum ? '>' : '≥'} ${shownLimit(s.minimum, unit.value)}` : null
   const hi = s.maximum != null ? `≤ ${shownLimit(s.maximum, unit.value)}` : null
   if (lo || hi) parts.push([lo, hi].filter(Boolean).join(', '))
@@ -39,12 +41,12 @@ const group = computed(() => wide.value || ['secret', 'entity', 'entity-value', 
 
 <template>
   <div :class="['cfg-field', { 'cfg-wide': wide }]">
-    <component :is="group ? 'div' : 'label'" class="cfg-label" :role="group ? 'group' : null" :aria-label="group ? (spec.label || name) : null">
-      <span class="cfg-name">{{ title }}<span v-if="spec.required" class="cfg-req" title="required">*</span>
-        <span v-if="spec.restart" class="pill pill-warn cfg-flag">needs a restart</span>
+    <component :is="group ? 'div' : 'label'" class="cfg-label" :role="group ? 'group' : null" :aria-label="group ? label : null">
+      <span class="cfg-name">{{ title }}<span v-if="spec.required" class="cfg-req" :title="$t('settings.required')">*</span>
+        <span v-if="spec.restart" class="pill pill-warn cfg-flag">{{ $t('settings.field.restart') }}</span>
       </span>
       <span v-if="wide" class="cfg-hint">{{ hint }}<template v-if="hint && showKey"> · </template><code v-if="showKey" class="cfg-key">{{ name }}</code></span>
-      <FieldInput :spec="spec" :name="name" :model-value="modelValue" :self-id="selfId" :aria-label="group ? (spec.label || name) : null"
+      <FieldInput :spec="spec" :name="name" :model-value="modelValue" :self-id="selfId" :aria-label="group ? label : null"
                   @update:model-value="$emit('update:modelValue', $event)" />
     </component>
     <div v-if="!wide && (hint || showKey)" class="cfg-hint">{{ hint }}<template v-if="hint && showKey"> · </template><code v-if="showKey" class="cfg-key">{{ name }}</code></div>

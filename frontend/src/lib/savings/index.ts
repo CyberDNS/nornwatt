@@ -2,8 +2,9 @@
 // /api/savings `figures`, /api/savings/timeline): how a figure reads, what
 // each held-for-later lane means and how its open money reads, and the
 // change bars of the timeline.  Every figure comes from the server.
+import { t } from '../../i18n'
 import { addDays, startOfDay, zoneOffset } from '../regional'
-import { daysFrom, fmtSigned, fmtTime, fmtWeekday, shownUnit, toShownDiff } from '../format'
+import { daysFrom, fmt, fmtSigned, fmtTime, fmtWeekday, shownUnit, toShownDiff } from '../format'
 import { fmtMoney, minorUnit, roundsToZero } from '../money'
 
 /** Within this much of zero (ten minor units: 0.10 €, 10 Ft) a figure reads "about even". */
@@ -14,7 +15,7 @@ export type Tone = 'gain' | 'loss' | 'even'
 /** A saved figure in words: "+3.20 €", "−1.10 €" or "about even". */
 export function savedWords(v: number | null | undefined): { text: string, tone: Tone | null } {
   if (v == null) return { text: '—', tone: null }
-  if (Math.abs(v) <= evenWithin()) return { text: 'about even', tone: 'even' }
+  if (Math.abs(v) <= evenWithin()) return { text: t('savings.figure.aboutEven'), tone: 'even' }
   return { text: fmtMoney(v, true), tone: v > 0 ? 'gain' : 'loss' }
 }
 
@@ -51,7 +52,12 @@ export interface Figure {
 
 /** The windows' names: today, the last 3 and 7 days. */
 export function windowName(days: number): string {
-  return days === 1 ? 'today' : `${days} days`
+  return days === 1 ? t('savings.window.today') : t('savings.window.days', { n: fmt(days) }, days)
+}
+
+/** A window's heading: "Today", "Last 3 days". */
+export function windowTitle(days: number): string {
+  return days === 1 ? t('savings.window.todayTitle') : t('savings.window.last', { n: fmt(days) }, days)
 }
 
 /** A group of the savings accounting (`/api/savings` `groups`). */
@@ -81,20 +87,16 @@ interface LaneText { title: string, info: string }
  *  uses its kWh, or the held energy loses its use. */
 export const LANES: Record<LaneKind, LaneText> = {
   batteries: {
-    title: 'Held for later: batteries',
-    info: 'Money paid before the house without Nornwatt for energy the batteries still hold. It counts as saved '
-      + 'once that energy is used and the other house buys its kWh, or when it loses its use. Below zero: the '
-      + 'house without Nornwatt paid first.',
+    get title() { return t('savings.lanes.batteries.title') },
+    get info() { return t('savings.lanes.batteries.info') },
   },
   car: {
-    title: 'Held for later: cars',
-    info: 'Money paid for energy a car got earlier than without Nornwatt. It counts as saved once the car '
-      + 'without Nornwatt charges it too, or as a loss when it is not needed. Below zero: the car is behind.',
+    get title() { return t('savings.lanes.car.title') },
+    get info() { return t('savings.lanes.car.info') },
   },
   device: {
-    title: 'Held for later: heating & cooling',
-    info: 'Money paid for the head start of a heating or cooling device over the same device on its own '
-      + 'thermostat. It counts as saved once the other one catches up. Below zero: the device is behind.',
+    get title() { return t('savings.lanes.device.title') },
+    get info() { return t('savings.lanes.device.info') },
   },
 }
 
@@ -129,18 +131,15 @@ export function nowLabel(lane: Lane): string {
   return fmtMoney(lane.open.at(-1) ?? 0, true)
 }
 
-/** Who paid first, in the crosshair's words (> 0: the real house). */
-export const PAID_FIRST = { real: 'paid ahead', uncontrolled: 'paid ahead without Nornwatt' }
-
 /** Below this (kWh) nothing is open; money: what rounds to zero. */
 const OPEN_EMPTY = 0.005
 
 /** Since when, briefly: "since 13:15" today, "since Mon 13:15" before. */
 export function sinceWords(iso: string | null | undefined, now: Date = new Date()): string {
   if (!iso) return ''
-  const t = new Date(iso)
-  if (daysFrom(t, now) === 0) return `since ${fmtTime(t)}`
-  return `since ${fmtWeekday(t)} ${fmtTime(t)}`
+  const at = new Date(iso)
+  if (daysFrom(at, now) === 0) return t('savings.held.sinceTime', { time: fmtTime(at) })
+  return t('savings.held.sinceDayTime', { weekday: fmtWeekday(at), time: fmtTime(at) })
 }
 
 /** The crosshair's words for one series at step *k*: "Car 1.20 € paid ahead
@@ -149,9 +148,11 @@ export function sinceWords(iso: string | null | undefined, now: Date = new Date(
 export function openWords(s: LaneSeries, k: number, name: string = s.label, now?: Date): string {
   const open = s.open[k] ?? 0
   const kwh = s.kwh[k] ?? 0
-  if (roundsToZero(open) && Math.abs(kwh) < OPEN_EMPTY) return `${name} nothing open`
-  const who = open >= 0 ? PAID_FIRST.real : PAID_FIRST.uncontrolled
-  const parts = [`${name} ${fmtMoney(Math.abs(open))} ${who}`, `${signed(kwh, 1)} kWh`]
+  if (roundsToZero(open) && Math.abs(kwh) < OPEN_EMPTY) return t('savings.held.nothingOpen', { name })
+  // Who paid first (> 0: the real house).
+  const amount = fmtMoney(Math.abs(open))
+  const paid = open >= 0 ? t('savings.held.paidAhead', { name, amount }) : t('savings.held.paidAheadWithout', { name, amount })
+  const parts = [paid, `${signed(kwh, 1)} kWh`]
   const delta = s.delta?.[k]
   if (delta != null) parts.push(`${signed(toShownDiff(s.unit, delta), 1)} ${shownUnit(s.unit)}`.trim())
   const since = sinceWords(s.since?.[k], now)

@@ -168,6 +168,7 @@ cd frontend
 npm ci
 npm run build        # type check + build into src/nornwatt/frontend/, which the server serves
 npm test             # unit tests
+npm run lint         # the check of the UI's texts (below)
 NORNWATT_API=http://localhost:8088 npm run dev   # dev server with hot reload, API calls go to a running Nornwatt
 ```
 
@@ -175,3 +176,61 @@ The build output is not in git; the container image builds it (`Dockerfile`),
 and a checkout without it serves a page that says how to build it. The sidebar
 is defined in `frontend/src/nav.ts`, the settings categories in
 `frontend/src/settings.ts`.
+
+### Texts of the UI
+
+Every text the frontend writes itself comes from a catalogue, keyed by a
+stable id, so the UI can be translated (vue-i18n, `frontend/src/i18n/`).
+English is the source language and the only one so far.
+
+- **Where the texts are**: `frontend/src/i18n/locales/en/`, one JSON file per
+  area (`nav.json`, `home.json`, `devices.json`, `savings.json`, …), each with
+  the area as its one top-level key. Another language is a folder of its own
+  next to `en/`, with the same files and an `index.ts`; it is loaded only when
+  it is chosen, so it does not make the bundle bigger.
+- **Adding a text**: put it into the area's file and use it by its id: in a
+  template `{{ $t('home.flow.title') }}` or `:title="$t('…')"`, in a script or
+  a helper module `import { t } from '@/i18n'`. A text that is built when a
+  module is loaded (a constant table of labels) has to become a function, so
+  it follows the language.
+- **Naming the id**: `area.part.what`, in camelCase (`savings.levels.title`,
+  `devices.selfTest.passed`). The area is the page or the part of the UI the
+  text belongs to (`nav`, `shell`, `common`, `home`, `alerts`, `devices`,
+  `cars`, `calendars`, `savings`, `plan`, `learning`, `settings`, `support`,
+  `backup`). Keep an id when the English changes slightly; give it a new one
+  when the meaning changes.
+- **Whole sentences**: a sentence is one message with named parameters
+  (`"since {when}"`, `"{name} is not responding."`), never glued together from
+  pieces, because other languages order the words differently. Where a part
+  of a sentence is markup (a link, a bold figure), use `<i18n-t keypath="…">`
+  with a named slot for it.
+- **Numbers, dates and units** go into a message already formatted by
+  `lib/format` (`{ value: fmtKwh(x) }`); the catalogue does not format.
+- **Counts** use plural forms, separated by `|` in the order zero, one, two,
+  few, many, other, leaving out the ones the language does not use (English:
+  `"{n} device | {n} devices"`), and are called with the count:
+  `t('devices.count', { n: fmt(count) }, count)`. The form is chosen by the
+  browser's plural rules (`i18n/plural.ts`).
+- **Special characters** in a message: `{'@'}`, `{'|'}`, `{'{'}` and `{'}'}`
+  for a literal `@`, `|`, `{` or `}`.
+- **Text from the backend** (alert titles and messages, labels and
+  descriptions of the settings, the reasons of the plan, self-test results) is
+  not in this catalogue. It is shown through `backendText()`
+  (`i18n/backend.ts`), the one place where it can be translated later. Names
+  and other data (device names, entity ids) are shown as they are.
+- **The pseudo-language**: open the UI with `?pseudo=1` (before the `#`, e.g.
+  `http://localhost:5173/?pseudo=1#/savings`), and every text from the
+  catalogue is accented, bracketed and a little longer (`⟦Šàvíñĝš~~⟧`).
+  Anything plain on such a page is backend text, data, or a text that was
+  missed. `?pseudo=0` switches it off again (it is remembered in the browser).
+  `tests/e2e/test_pseudo_language.py` opens the main pages this way.
+- **A missing id** warns in the browser console and shows as `⟬the.id⟭` in
+  development (and with the pseudo-language on); `src/i18n/i18n.test.ts` fails
+  when the sources use an id that is not in the English catalogue.
+- **The check** (`npm run lint`, in CI): ESLint with only the i18n rules of
+  `@intlify/eslint-plugin-vue-i18n` (`frontend/eslint.config.js`). It fails on
+  text a user can read written inline in a template (text, and attributes such
+  as `title`, `aria-label`, `placeholder`), on an id that is not in the
+  catalogue and on a message that is not valid. Text without a letter (numbers,
+  `—`, `·`), unit symbols and a few names (Nornwatt, Home Assistant) are allowed.
+

@@ -4,6 +4,9 @@ import { computed } from 'vue'
 import { Info } from '@lucide/vue'
 import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui'
 import { isDark } from '../../composables/useTheme'
+import { t } from '../../i18n'
+import { backendText } from '../../i18n/backend'
+import { modeName } from '../../lib/deviceNow'
 import { expectedNote } from '../../lib/expected'
 import { fmt } from '../../lib/format'
 import { planLayout, planTraces } from '../../lib/planChart'
@@ -35,9 +38,9 @@ const horizonHours = computed(() => Math.round((props.device.plan?.steps ?? []).
 const nothingText = computed(() => {
   if (isVehicle.value) {
     if (!props.device.connected) return null  // the note says it (expectedText)
-    return `No charging is planned in the next ${horizonHours.value} hours.`
+    return t('devices.plan.noCharging', { hours: fmt(horizonHours.value, 0) })
   }
-  return `Nothing is planned in the next ${horizonHours.value} hours.`
+  return t('devices.plan.nothing', { hours: fmt(horizonHours.value, 0) })
 })
 
 const modePillClass = computed(() => {
@@ -48,9 +51,7 @@ const modePillClass = computed(() => {
   return 'pill pill-off'
 })
 
-const modeLabel = computed(() =>
-  (props.device.plan?.current_mode ?? 'unknown').replace(/_/g, ' '),
-)
+const modeLabel = computed(() => modeName(props.device.plan?.current_mode))
 
 const liveValue = computed(() => {
   if (props.device.category === 'thermal_load') {
@@ -68,7 +69,10 @@ const nextChange = computed(() => {
   const nc = props.device.plan?.next_change
   if (!nc) return null
   const m = nc.in_minutes ?? 0
-  return `→ ${nc.mode.replace(/_/g, ' ')} in ${m < 60 ? m + ' min' : fmt(m / 60, 1) + ' h'}`
+  const mode = modeName(nc.mode)
+  return m < 60
+    ? t('devices.plan.nextInMinutes', { mode, n: m })
+    : t('devices.plan.nextInHours', { mode, n: fmt(m / 60, 1) })
 })
 
 const currentReason = computed(() => props.device.plan?.current_reason ?? null)
@@ -89,12 +93,12 @@ const expectedText = computed(() => (props.chart && isVehicle.value && !props.de
       <span :class="modePillClass">{{ modeLabel }}</span>
       <!-- Why the plan does this now: behind a button, tap or click to read. -->
       <PopoverRoot v-if="currentReason">
-        <PopoverTrigger class="ctrl-why" aria-label="Why?" title="Why?">
+        <PopoverTrigger class="ctrl-why" :aria-label="$t('devices.why')" :title="$t('devices.why')">
           <Info :size="15" />
         </PopoverTrigger>
         <PopoverPortal>
           <PopoverContent side="bottom" align="start" :side-offset="4" class="ctrl-reason">
-            {{ currentReason }}
+            {{ backendText(currentReason) }}
           </PopoverContent>
         </PopoverPortal>
       </PopoverRoot>

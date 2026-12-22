@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
+import { t } from '@/i18n'
+import { modeName } from '@/lib/deviceNow'
 import { fmt, fmtDevicePower } from '@/lib/format'
 
 // One device's live state: availability, power, state of charge and, when the
@@ -53,10 +55,13 @@ const setpoint = computed(() => {
   // Charger sentinel values are not real watts: show the charging mode instead.
   if (s.category === 'charger') {
     if (s.setpoint_w > 500) return `${fmt(s.setpoint_w, 0)} W`
-    return s.setpoint_w > 0 ? 'PV mode' : 'stopped'
+    return s.setpoint_w > 0 ? t('devices.card.pvMode') : t('devices.card.stopped')
   }
   return `${fmt(s.setpoint_w, 0)} W`
 })
+/** What is sent; in observe mode what would be sent. */
+const sent = computed(() => (props.device.sp?.observed && props.device.sp.setpoint_w != null
+  ? t('devices.card.wouldSend', { setpoint: setpoint.value }) : setpoint.value))
 </script>
 
 <template>
@@ -64,14 +69,14 @@ const setpoint = computed(() => {
     <div class="dev-card-header">
       <span
         class="status-dot" :class="device.available ? 'on' : resting ? 'idle' : 'off'"
-        :title="device.available ? 'online' : resting ? 'nothing connected' : 'not responding'"
+        :title="device.available ? $t('devices.card.online') : resting ? $t('devices.card.nothingConnected') : $t('devices.card.notResponding')"
       />
       <RouterLink v-if="to" :to="to" class="dev-label ev-label-link">{{ device.label ?? device.device_id }}</RouterLink>
       <span v-else class="dev-label">{{ device.label ?? device.device_id }}</span>
       <span
         v-if="device.control === 'observe'" class="pill pill-off" data-testid="observing-chip"
-        title="Planned, but Nornwatt sends it nothing"
-      >Observing</span>
+        :title="$t('devices.card.observingHint')"
+      >{{ $t('devices.badge.observing') }}</span>
       <span class="dev-power" :class="{ producing: (device.power_w ?? 0) < 0 }">{{ fmtDevicePower(device) }}</span>
     </div>
     <div v-if="note" class="dev-note">{{ note }}</div>
@@ -82,16 +87,16 @@ const setpoint = computed(() => {
       </div>
     </div>
     <div v-if="device.sp && !resting" class="dev-sp">
-      <span :class="pill">{{ (device.sp.mode ?? '—').replace(/_/g, ' ') }}</span>
-      <span class="dev-sp-w">{{ device.sp.observed && device.sp.setpoint_w != null ? 'would send ' : '' }}{{ setpoint }}</span>
+      <span :class="pill">{{ device.sp.mode == null ? '—' : modeName(device.sp.mode) }}</span>
+      <span class="dev-sp-w">{{ sent }}</span>
       <span v-if="device.sp.grid_allowed != null" class="dev-flag" :class="{ off: !device.sp.grid_allowed }">
-        grid {{ device.sp.grid_allowed ? '✓' : '✗' }}
+        {{ $t('devices.card.grid', { mark: device.sp.grid_allowed ? '✓' : '✗' }) }}
       </span>
       <span v-if="device.sp.export_allowed != null" class="dev-flag" :class="{ off: !device.sp.export_allowed }">
-        export {{ device.sp.export_allowed ? '✓' : '✗' }}
+        {{ $t('devices.card.export', { mark: device.sp.export_allowed ? '✓' : '✗' }) }}
       </span>
     </div>
-    <div v-if="today" class="dev-stat" data-testid="device-today">Today {{ today }}</div>
+    <div v-if="today" class="dev-stat" data-testid="device-today">{{ $t('devices.today', { today }) }}</div>
     <slot />
   </div>
 </template>

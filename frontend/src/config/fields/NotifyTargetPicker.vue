@@ -8,6 +8,7 @@ let cache: NotifyTarget[] | null = null
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { fetchNotifyTargets } from '../../api'
+import { t } from '../../i18n'
 
 // Where Home Assistant sends a notification: one of its notification
 // services (notify.mobile_app_…, for the companion app) or notify entities.
@@ -24,11 +25,11 @@ onMounted(async () => {
     targets.value = cache = await fetchNotifyTargets()
   } catch { /* the field works without suggestions */ }
 })
-const items = computed(() => targets.value.map(t => ({
-  value: t.value,
-  label: t.label,
-  detail: t.value,
-  meta: t.value.startsWith('notify.mobile_app_') ? 'companion app' : '',
+const items = computed(() => targets.value.map(target => ({
+  value: target.value,
+  label: target.label,
+  detail: target.value,
+  meta: target.value.startsWith('notify.mobile_app_') ? t('settings.notify.companionApp') : '',
 })))
 const unknown = computed(() => !!props.modelValue && targets.value.length > 0
   && !targets.value.some(t => t.value === props.modelValue))
@@ -36,9 +37,9 @@ const unknown = computed(() => !!props.modelValue && targets.value.length > 0
 
 <template>
   <span class="cfg-entity">
-    <Combobox :model-value="modelValue" :items="items" placeholder="Search notification services …"
-              :aria-label="ariaLabel" empty-text="No matching notification service"
+    <Combobox :model-value="modelValue" :items="items" :placeholder="$t('settings.notify.search')"
+              :aria-label="ariaLabel" :empty-text="$t('settings.notify.noMatch')"
               @update:model-value="$emit('update:modelValue', $event)" />
-    <span v-if="unknown" class="cfg-entity-name warn">not found in Home Assistant</span>
+    <span v-if="unknown" class="cfg-entity-name warn">{{ $t('settings.entity.notFound') }}</span>
   </span>
 </template>

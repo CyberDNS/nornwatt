@@ -25,23 +25,23 @@ const time = ref(props.day.target_by ?? '06:00')
   <div class="ev-day-editor">
     <div class="ev-day-editor-title">
       {{ day.date }}
-      <span v-if="day.source === 'override' || day.source === 'skip'" class="pill pill-warn">modified</span>
+      <span v-if="day.source === 'override' || day.source === 'skip'" class="pill pill-warn">{{ $t('cars.dayEditor.modified') }}</span>
     </div>
     <div class="ev-inputs">
       <div class="ev-input-group">
-        <label>SoC %</label>
+        <label>{{ $t('cars.dayEditor.soc') }}</label>
         <NumberInput v-model="soc" :decimals="0" :disabled="busy" />
       </div>
       <div class="ev-input-group">
-        <label>Time</label>
+        <label>{{ $t('cars.dayEditor.time') }}</label>
         <input type="time" v-model="time" :disabled="busy" />
       </div>
     </div>
     <div class="ev-day-editor-actions">
-      <button class="btn btn-primary" :disabled="busy" @click="$emit('save', { target_soc_pct: Number(soc), target_by: time })">Save for this day</button>
-      <button class="btn btn-neutral" :disabled="busy || day.source === 'skip'" @click="$emit('skip')">Skip day</button>
+      <button class="btn btn-primary" :disabled="busy" @click="$emit('save', { target_soc_pct: Number(soc), target_by: time })">{{ $t('cars.dayEditor.save') }}</button>
+      <button class="btn btn-neutral" :disabled="busy || day.source === 'skip'" @click="$emit('skip')">{{ $t('cars.dayEditor.skip') }}</button>
       <button class="btn btn-neutral" :disabled="busy || (day.source !== 'override' && day.source !== 'skip')"
-        @click="$emit('revert')">Revert to weekly</button>
+        @click="$emit('revert')">{{ $t('cars.dayEditor.revert') }}</button>
     </div>
   </div>
 </template>

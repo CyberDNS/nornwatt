@@ -11,7 +11,7 @@ import { series } from '../../lib/chartTheme'
 import { fmtDateTime } from '../../lib/format'
 import { changeBars, hourlyFor } from '../../lib/savings'
 import {
-  drawnSeries, PRICE_TITLE, timelineLayout, timelineRows, timelineShape, timelineTraces, TITLE_PX, wholeSpan,
+  drawnSeries, priceTitle, timelineLayout, timelineRows, timelineShape, timelineTraces, TITLE_PX, wholeSpan,
 } from '../../lib/savings/timelineChart'
 import { SAVINGS_RANGES } from '../../lib/savingsRange'
 import { colours } from '../../stores/appearance'
@@ -19,6 +19,7 @@ import { chosenProfile } from '../../stores/savingsProfile'
 import { chooseRange, savingsRange } from '../../stores/savingsRange'
 import { planVersion } from '../../stores/status'
 import InfoHint from '../InfoHint.vue'
+import { t } from '../../i18n'
 import PlotlyChart from '../PlotlyChart'
 import RangeButtons from '../RangeButtons.vue'
 
@@ -67,11 +68,11 @@ const ms = (iso: string) => new Date(iso).getTime()
 const noDataBefore = computed(() => {
   const d = data.value
   if (!d) return null
-  if (!d.since) return 'No data for this profile yet.'
+  if (!d.since) return t('savings.timeline.noData')
   const first = d.start ?? d.t[0]
   if (first == null || ms(d.since) <= ms(first)) return null
   const at = fmtDateTime(d.since)
-  return `No data for this profile before ${at}.`
+  return t('savings.timeline.noDataBefore', { at })
 })
 const hourly = computed(() => hourlyFor(span.value ?? wholeSpan(data.value)))
 
@@ -110,7 +111,7 @@ const titles = computed(() => {
       legend: row.lane?.kind === 'car'
         ? drawnSeries(row.lane, colourOf).map(x => ({ id: x.s.id, label: x.label, colour: x.colour })) : [],
     })),
-    { key: 'price', title: PRICE_TITLE, info: null as string | null, top: top(s.price![1]), legend: [] },
+    { key: 'price', title: priceTitle(), info: null as string | null, top: top(s.price![1]), legend: [] },
   ]
 })
 </script>
@@ -123,7 +124,7 @@ const titles = computed(() => {
       <div v-for="t in titles" :key="t.key" class="lane-title" :style="{ top: t.top }"
            :data-testid="`savings-lane-${t.key}`">
         <span class="lane-title-text">{{ t.title }}</span>
-        <InfoHint v-if="t.info" :label="`About ${t.title}`">{{ t.info }}</InfoHint>
+        <InfoHint v-if="t.info" :label="$t('savings.about', { name: t.title })">{{ t.info }}</InfoHint>
         <span v-if="t.legend.length" class="lane-legend" data-testid="savings-car-legend">
           <span v-for="car in t.legend" :key="car.id" class="lane-legend-item" :data-id="car.id" :data-colour="car.colour">
             <span class="lane-legend-swatch" :style="{ background: car.colour }" />{{ car.label }}
@@ -133,7 +134,7 @@ const titles = computed(() => {
       <PlotlyChart :traces="traces" :layout="layout" :height="`${shape.height}px`"
                    @xspan="(v: number) => (span = v)" />
     </div>
-    <p v-else-if="loaded" class="panel-hint">No savings recorded yet.</p>
+    <p v-else-if="loaded" class="panel-hint">{{ $t('savings.noneYet') }}</p>
   </div>
 </template>
 

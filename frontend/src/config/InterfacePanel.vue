@@ -1,19 +1,20 @@
 <script setup lang="ts">
 import type { ThemeChoice } from '../composables/useTheme'
 import { Monitor, Moon, Sun } from '@lucide/vue'
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { Switch } from '@/components/ui/switch'
 import { useTheme } from '../composables/useTheme'
+import { t } from '../i18n'
 import { haState, kioskModePreference, setKioskModePreference } from '../lib/homeassistant'
 
 // Settings of the user interface.  Unlike the rest of Settings they are kept
 // in this browser, so each phone, tablet and wall display has its own.
 const { theme, setTheme } = useTheme()
-const THEMES: { id: ThemeChoice, label: string, icon: typeof Sun }[] = [
-  { id: 'system', label: 'Like the device', icon: Monitor },
-  { id: 'light', label: 'Light', icon: Sun },
-  { id: 'dark', label: 'Dark', icon: Moon },
-]
+const THEMES = computed<{ id: ThemeChoice, label: string, icon: typeof Sun }[]>(() => [
+  { id: 'system', label: t('settings.interface.theme.system'), icon: Monitor },
+  { id: 'light', label: t('settings.interface.theme.light'), icon: Sun },
+  { id: 'dark', label: t('settings.interface.theme.dark'), icon: Moon },
+])
 
 const kiosk = ref(kioskModePreference())
 function setKiosk(value: boolean) {
@@ -24,13 +25,13 @@ function setKiosk(value: boolean) {
 
 <template>
   <div class="panel cfg-form">
-    <p class="cfg-note">These settings are stored in this browser and apply to this device only.</p>
+    <p class="cfg-note">{{ $t('settings.interface.note') }}</p>
 
     <section>
-      <h3>Appearance</h3>
+      <h3>{{ $t('settings.interface.appearance') }}</h3>
       <div class="cfg-field">
-        <span class="cfg-name">Theme</span>
-        <div class="mt-1.5 inline-flex flex-wrap gap-1 rounded-lg border p-1" role="radiogroup" aria-label="Theme">
+        <span class="cfg-name">{{ $t('settings.interface.theme.label') }}</span>
+        <div class="mt-1.5 inline-flex flex-wrap gap-1 rounded-lg border p-1" role="radiogroup" :aria-label="$t('settings.interface.theme.label')">
           <button
             v-for="t in THEMES" :key="t.id" type="button" role="radio" :aria-checked="theme === t.id"
             class="flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium transition-colors"
@@ -40,7 +41,7 @@ function setKiosk(value: boolean) {
             <component :is="t.icon" class="size-4" /> {{ t.label }}
           </button>
         </div>
-        <div class="cfg-hint mt-1.5">"Like the device" follows the light or dark mode of the operating system.</div>
+        <div class="cfg-hint mt-1.5">{{ $t('settings.interface.theme.hint') }}</div>
       </div>
     </section>
 
@@ -49,14 +50,12 @@ function setKiosk(value: boolean) {
       <label class="flex max-w-2xl items-start gap-3">
         <Switch :model-value="kiosk" class="mt-0.5" data-testid="kiosk-switch" @update:model-value="setKiosk" />
         <span>
-          <span class="cfg-name">Use the whole screen in Home Assistant</span>
+          <span class="cfg-name">{{ $t('settings.interface.kiosk.label') }}</span>
           <span class="cfg-hint block">
-            Opened from the Home Assistant sidebar, Nornwatt hides Home Assistant's own sidebar and header
-            and shows its menu instead. The "Home Assistant" button at the bottom of the menu brings Home Assistant's
-            sidebar back. Turn this off to keep both side by side.
+            {{ $t('settings.interface.kiosk.hint') }}
           </span>
           <span v-if="!haState.inHomeAssistant" class="cfg-hint mt-1 block">
-            Not opened inside Home Assistant right now (or Home Assistant is older than 2026.2), so this has no effect here.
+            {{ $t('settings.interface.kiosk.notInHa') }}
           </span>
         </span>
       </label>

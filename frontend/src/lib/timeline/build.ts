@@ -10,6 +10,7 @@ import { priceScale } from '../money'
 import { dayTickStops, plotFormat, plotTime } from '../plotTime'
 import { expectedAsPlan, powerColor, seg } from './series'
 import { cycleMarks } from '../cycle'
+import { t } from '../../i18n'
 
 /** Heights (px): a lane (taller when it is the only one), the price strip,
  *  the room for a lane's title above it and the gap above the strip. */
@@ -183,7 +184,7 @@ export function buildLanes(
     if (second) {
       layout[key(ids.second)] = second.axis === 'pct'
         ? { title: '%', overlaying: ref(ids.kw), side: 'right', showgrid: false, range: [0, 105], tickvals: [0, 50, 100], anchor: 'x' }
-        : { title: shownUnit(lane.data.band?.unit) || 'value', overlaying: ref(ids.kw), side: 'right', showgrid: false, nticks: 4, anchor: 'x' }
+        : { title: shownUnit(lane.data.band?.unit) || t('timeline.axis.value'), overlaying: ref(ids.kw), side: 'right', showgrid: false, nticks: 4, anchor: 'x' }
       // The band a value is kept in.
       if (second.axis === 'value' && lane.data.band) {
         for (const y of [lane.data.band.bottom, lane.data.band.top]) {
@@ -215,7 +216,7 @@ export function buildLanes(
     // Which tariff's price (a heat pump on its own tariff shows its own).
     if (price!.data.tariff.label) {
       annotations.push({ x: 0, xref: 'paper', xanchor: 'left', xshift: 4, y: frame.price![1], yref: 'paper', yanchor: 'top',
-        text: `Price · ${price!.data.tariff.label}`, showarrow: false, font: { size: 10, color: colors.neutral } })
+        text: t('timeline.priceOf', { tariff: price!.data.tariff.label }), showarrow: false, font: { size: 10, color: colors.neutral } })
     }
   }
 
@@ -237,14 +238,14 @@ export function buildLanes(
     if (outlookFrom && outlook && plotTime(outlook.end) > outlookFrom) shade(outlookFrom, plotTime(outlook.end), 0.14)
     shapes.push({ type: 'line', xref: 'x', yref: 'paper', x0: now, x1: now, y0: 0, y1: 1,
       line: { color: colors.neutral, width: 1.5 } })
-    annotations.push({ x: now, xref: 'x', y: 1, yref: 'paper', yanchor: 'bottom', text: 'now', showarrow: false,
+    annotations.push({ x: now, xref: 'x', y: 1, yref: 'paper', yanchor: 'bottom', text: t('timeline.part.now'), showarrow: false,
       font: { size: 10, color: colors.neutral } })
-    if (plotTime(data.start) < now) label(now, 'measured', 'right')
+    if (plotTime(data.start) < now) label(now, t('timeline.part.measured'), 'right')
     // A device with neither a plan nor a forecast (only measured) has the time ahead, not a plan.
     const planned = expectedAsPlan(data)
       || (seg(data, 'plan')?.rows ?? []).some(r => r.kw != null || r.pv_forecast_kw != null || r.solar_kw != null)
-    if (planTo > now) label(now, planned ? 'plan' : 'ahead', 'left')
-    if (outlookFrom && outlook && plotTime(outlook.end) > outlookFrom) label(outlookFrom, 'outlook', 'left')
+    if (planTo > now) label(now, planned ? t('timeline.part.plan') : t('timeline.part.ahead'), 'left')
+    if (outlookFrom && outlook && plotTime(outlook.end) > outlookFrom) label(outlookFrom, t('timeline.part.outlook'), 'left')
   }
 
   if (!long) {
@@ -260,10 +261,10 @@ export function buildLanes(
     }
     lanes.forEach((lane, i) => {
       const from = lane.data.expected?.from
-      if (from) mark(from, frame.lanes[i][0], frame.lanes[i][1], 'expected', lane.ctx.color ?? colors.car)
+      if (from) mark(from, frame.lanes[i][0], frame.lanes[i][1], t('timeline.expected'), lane.ctx.color ?? colors.car)
     })
     for (const car of data.expected_cars ?? []) {
-      if (car.expected?.from) mark(car.expected.from, 0, 1, `${car.label} expected`)
+      if (car.expected?.from) mark(car.expected.from, 0, 1, t('timeline.carExpected', { car: car.label }))
     }
     // A device whose forecast follows its on/off cycle: the slots the cycle
     // corrects and when the current run or pause likely ends, in its lane.

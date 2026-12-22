@@ -10,7 +10,9 @@ let placesCache: HolidayPlaces | null = null
 import { computed, inject, onMounted, ref, watch } from 'vue'
 import { fetchHolidayPlaces, fetchHolidayPreview, readableError } from '../../api'
 import { UI_LANGUAGE } from '../../lib/locale'
-import { NATIONAL_ONLY, NO_HOLIDAYS, chooseCountry, chooseRegion, countryItems, regionsOf } from '../../lib/holidayPlace'
+import { t } from '../../i18n'
+import { backendText } from '../../i18n/backend'
+import { nationalOnly, noHolidays, chooseCountry, chooseRegion, countryItems, regionsOf } from '../../lib/holidayPlace'
 import { FORM_SCOPE } from './scope'
 import { fmtDayDateYear } from '../../lib/format'
 import { localDay } from '../../lib/plotTime'
@@ -34,7 +36,7 @@ onMounted(async () => {
   try {
     places.value = placesCache = await fetchHolidayPlaces(UI_LANGUAGE)
   } catch (e) {
-    loadError.value = `The list of countries could not be loaded: ${readableError(e)}`
+    loadError.value = t('settings.holidays.loadError', { error: readableError(e) })
   }
 })
 const text = (v: unknown) => (typeof v === 'string' && v ? v : undefined)
@@ -75,25 +77,29 @@ const fmt = (d: string) => fmtDayDateYear(localDay(d))
   <div class="cfg-holiday" data-testid="holiday-place">
     <div class="cfg-holiday-pick">
       <Combobox class="cfg-holiday-country" :model-value="country ?? ''" :items="items" pick-only
-                placeholder="Search a country …" :aria-label="ariaLabel || 'Public holidays of'"
-                empty-text="No matching country" @update:model-value="setCountry" />
+                :placeholder="$t('settings.holidays.search')" :aria-label="ariaLabel || $t('settings.holidays.label')"
+                :empty-text="$t('settings.holidays.noMatch')" @update:model-value="setCountry" />
       <OptionSelect v-if="showRegion" class="cfg-holiday-region" :options="regionOptions" :model-value="regionValue"
-                    :none="NATIONAL_ONLY" aria-label="Region" @update:model-value="setRegion" />
+                    :none="nationalOnly()" :aria-label="$t('settings.holidays.region')" @update:model-value="setRegion" />
     </div>
     <p v-if="loadError" class="cfg-holiday-problem" role="alert">{{ loadError }}</p>
-    <p v-if="preview?.problem" class="cfg-holiday-problem" role="alert" data-testid="holiday-problem">{{ preview.problem }}</p>
+    <p v-if="preview?.problem" class="cfg-holiday-problem" role="alert" data-testid="holiday-problem">{{ backendText(preview.problem) }}</p>
     <div class="cfg-holiday-next" data-testid="holiday-preview" aria-live="polite">
       <template v-if="!country">
-        <span class="cfg-hint">{{ NO_HOLIDAYS }}: every working weekday stays a working day.</span>
+        <span class="cfg-hint">{{ $t('settings.holidays.none', { none: noHolidays() }) }}</span>
       </template>
       <template v-else-if="preview && preview.holidays.length">
-        <span class="cfg-hint">Next public holidays{{ preview.country_name ? ` in ${preview.country_name}` : '' }}{{ preview.region_name ? `, ${preview.region_name}` : '' }}:</span>
+        <span class="cfg-hint">{{ preview.country_name
+          ? (preview.region_name
+            ? $t('settings.holidays.nextInRegion', { country: preview.country_name, region: preview.region_name })
+            : $t('settings.holidays.nextIn', { country: preview.country_name }))
+          : $t('settings.holidays.next') }}</span>
         <ul>
           <li v-for="h in preview.holidays" :key="h.date"><span class="cfg-holiday-date">{{ fmt(h.date) }}</span> {{ h.name }}</li>
         </ul>
       </template>
       <template v-else-if="preview">
-        <span class="cfg-hint">No public holidays in the coming year.</span>
+        <span class="cfg-hint">{{ $t('settings.holidays.noneComing') }}</span>
       </template>
     </div>
   </div>

@@ -4,14 +4,16 @@
 // API puts into the spec: `default`, `default_source` ('homeassistant' |
 // 'fallback') and `default_note` ("Europe/Zurich, from Home Assistant").
 import type { ParamSpec } from '../../api'
+import { t } from '../../i18n'
+import { backendText } from '../../i18n/backend'
 
 const isEmpty = (v: unknown) => v == null || v === ''
 
 /** The line that says what an empty setting takes, or '' (set, or nothing to say). */
 export function inheritedNote(spec: ParamSpec, value: unknown): string {
   if (!isEmpty(value)) return ''
-  if (typeof spec.default_note === 'string' && spec.default_note) return spec.default_note
-  return spec.default != null ? `default: ${spec.default}` : ''
+  if (typeof spec.default_note === 'string' && spec.default_note) return backendText(spec.default_note)
+  return spec.default != null ? t('settings.field.defaultValue', { value: String(spec.default) }) : ''
 }
 
 /** The placeholder of an empty text-like field: what applies while it is empty. */
@@ -21,5 +23,5 @@ export function inheritedPlaceholder(spec: ParamSpec): string {
 
 /** The mark of the default option of a dropdown: "(default)" or "(from Home Assistant)". */
 export function defaultMark(spec: ParamSpec): string {
-  return spec.default_source === 'homeassistant' ? ' (from Home Assistant)' : ' (default)'
+  return ' ' + (spec.default_source === 'homeassistant' ? t('settings.field.fromHa') : t('settings.field.default'))
 }

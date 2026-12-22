@@ -4,6 +4,7 @@
 // the standard timeline: the colour of the thing, a lighter tint; what
 // happened in full colour.
 import { withAlpha } from './chartTheme'
+import { t } from '../i18n'
 import { fmt } from './format'
 import { fmtPricePerKwh, priceScale } from './money'
 import { hoverX, plotTime } from './plotTime'
@@ -43,13 +44,13 @@ export const METRICS: Metric[] = ['price', 'solar', 'load']
 
 /** Days ahead a forecast was made, as the lead switch says it. */
 export function leadLabel(lead: number): string {
-  if (lead === 0) return 'Same day'
-  return lead === 1 ? '1 day ahead' : `${lead} days ahead`
+  if (lead === 0) return t('learning.accuracy.lead.sameDay')
+  return t('learning.accuracy.lead.daysAhead', { n: lead }, lead)
 }
 
 /** A forecast's name in a chart. */
 export function forecastName(lead: number): string {
-  return lead === 0 ? 'Forecast made the same day' : `Forecast made ${leadLabel(lead)}`
+  return lead === 0 ? t('learning.accuracy.forecastSameDay') : t('learning.accuracy.forecastDaysAhead', { n: lead }, lead)
 }
 
 /** The lead to show: *wanted* when recorded, else 1 day ahead, else the first. */
@@ -67,18 +68,17 @@ export const unitOf = (m: Metric): string => (m === 'price' ? priceScale().perKw
 /** The one figure of a lead: how far off it was on average. */
 export function deviationText(data: AccuracyData | null, metric: Metric, lead: number | null): string {
   const d = lead == null ? undefined : data?.[metric]?.deviation?.[String(lead)]
-  if (!d || d.value == null || !d.days) return 'Not enough recorded yet'
-  const days = `${d.days} ${d.days === 1 ? 'day' : 'days'}`
+  if (!d || d.value == null || !d.days) return t('learning.accuracy.notEnough')
   return metric === 'price'
-    ? `Off by ${fmtPricePerKwh(d.value)} on average · ${days}`
-    : `Off by ${fmt(d.value, 1)} kWh per day on average · ${days}`
+    ? t('learning.accuracy.offPrice', { price: fmtPricePerKwh(d.value), n: d.days }, d.days)
+    : t('learning.accuracy.offEnergy', { value: fmt(d.value, 1), n: d.days }, d.days)
 }
 
 /** How often the price landed in the range it was expected in (empty without a range). */
 export function rangeText(data: AccuracyData | null, lead: number | null): string {
   const r = lead == null ? null : data?.price?.range?.[String(lead)]
   if (!r || !r.hours) return ''
-  return `Inside the expected range ${Math.round((r.inside / r.hours) * 100)} % of the hours (8 of 10 expected)`
+  return t('learning.accuracy.insideRange', { share: Math.round((r.inside / r.hours) * 100) })
 }
 
 /** The hours the price landed outside the range it was expected in. */
@@ -136,7 +136,7 @@ export function accuracyTraces(
     data.t.forEach((_, i) => (range.low[i] != null && range.high[i] != null ? run.push(i) : close()))
     close()
     out.push({
-      name: 'Where 8 of 10 prices were expected', mode: 'lines', x: px, y: py, connectgaps: false,
+      name: t('learning.accuracy.chart.range'), mode: 'lines', x: px, y: py, connectgaps: false,
       line: { width: 0 }, fill: 'toself', fillcolor: withAlpha(color, 0.16), hoverinfo: 'skip',
     })
   }
@@ -147,19 +147,20 @@ export function accuracyTraces(
       line: { color: withAlpha(color, TINT.plan), width: 2, dash: 'dot', shape: 'hv' }, hovertemplate: hover(name),
     })
   }
-  const real = metric === 'price' ? 'Price applied' : 'Measured'
+  const real = metric === 'price' ? t('learning.accuracy.chart.priceApplied') : t('learning.accuracy.chart.measured')
   out.push({
     name: real, mode: 'lines', x, y: y(m.actual), connectgaps: false,
     line: { color, width: 1.8, shape: 'hv' }, hovertemplate: hover(real),
   })
   const missed = metric === 'price' ? outsideHours(data, lead) : []
   if (missed.length) {
+    const outside = t('learning.accuracy.chart.outside')
     // A cross in the middle of each hour the price left its range.
     const mid = (i: number) => plotTime(new Date(new Date(data.t[i]).getTime() + HOUR_MS / 2).toISOString())
     out.push({
-      name: 'Outside the range', mode: 'markers', x: missed.map(mid), y: missed.map(i => (m.actual[i] ?? 0) * k),
+      name: outside, mode: 'markers', x: missed.map(mid), y: missed.map(i => (m.actual[i] ?? 0) * k),
       marker: { symbol: 'x-thin', size: 7, color: MISS_COLOR, line: { width: 2, color: MISS_COLOR } },
-      hovertemplate: hover('Outside the range'),
+      hovertemplate: hover(outside),
     })
   }
   return out
@@ -174,8 +175,8 @@ export function dailyTraces(
   if (!data || !m || !data.t.length || lead == null) return []
   const fc = m.forecast[String(lead)] ?? []
   const days = new Map<string, number[]>()
-  data.t.forEach((t, k) => {
-    const day = plotTime(t).slice(0, 10)
+  data.t.forEach((at, k) => {
+    const day = plotTime(at).slice(0, 10)
     days.set(day, [...(days.get(day) ?? []), k])
   })
   const x: string[] = []
@@ -185,14 +186,14 @@ export function dailyTraces(
     // A whole day: 23 to 25 hours with the change of daylight saving.
     const whole = ks.length >= 23 && plotTime(data.t[ks[ks.length - 1]]).slice(11, 13) === '23'
     const sum = (vs: (number | null)[]) =>
-      whole && ks.every(i => vs[i] != null) ? ks.reduce((t, i) => t + (vs[i] as number), 0) : null
+      whole && ks.every(i => vs[i] != null) ? ks.reduce((sum, i) => sum + (vs[i] as number), 0) : null
     x.push(day)
     f.push(sum(fc))
     a.push(sum(m.actual))
   }
   const color = colors[metric]
   const name = forecastName(lead)
-  const real = 'Measured'
+  const real = t('learning.accuracy.chart.measured')
   const hover = (n: string) => `${hoverX('dayDate')}  %{y:.1f} kWh<extra>${n}</extra>`
   return [
     { type: 'bar', name, x, y: f, marker: { color: withAlpha(color, TINT.plan) }, hovertemplate: hover(name) },

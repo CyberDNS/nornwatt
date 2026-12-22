@@ -1,0 +1,140 @@
+{
+  "savings": {
+    "about": "About {name}",
+    "noneYet": "No savings recorded yet.",
+    "figure": {
+      "aboutEven": "about even"
+    },
+    "window": {
+      "today": "today",
+      "days": "{n} day | {n} days",
+      "todayTitle": "Today",
+      "last": "Last {n} day | Last {n} days"
+    },
+    "held": {
+      "title": "Held for later",
+      "sinceTime": "since {time}",
+      "sinceDayTime": "since {weekday} {time}",
+      "nothingOpen": "{name} nothing open",
+      "paidAhead": "{name} {amount} paid ahead",
+      "paidAheadWithout": "{name} {amount} paid ahead without Nornwatt"
+    },
+    "lanes": {
+      "batteries": {
+        "title": "Held for later: batteries",
+        "info": "Money paid before the house without Nornwatt for energy the batteries still hold. It counts as saved once that energy is used and the other house buys its kWh, or when it loses its use. Below zero: the house without Nornwatt paid first."
+      },
+      "car": {
+        "title": "Held for later: cars",
+        "info": "Money paid for energy a car got earlier than without Nornwatt. It counts as saved once the car without Nornwatt charges it too, or as a loss when it is not needed. Below zero: the car is behind."
+      },
+      "device": {
+        "title": "Held for later: heating & cooling",
+        "info": "Money paid for the head start of a heating or cooling device over the same device on its own thermostat. It counts as saved once the other one catches up. Below zero: the device is behind."
+      }
+    },
+    "timeline": {
+      "saved": "Saved",
+      "changePerHour": "Change per hour",
+      "changePerDay": "Change per day",
+      "change": "Change",
+      "changeThisHour": "{amount} this hour",
+      "changeThisDay": "{amount} this day",
+      "savedHover": "Saved {amount}",
+      "laneTotal": "{lane} (total)",
+      "batteries": "Batteries",
+      "importPrice": "Import price",
+      "priceHover": "Price {price}",
+      "noData": "No data for this profile yet.",
+      "noDataBefore": "No data for this profile before {at}."
+    },
+    "levels": {
+      "total": "Total",
+      "totalHover": "Total {amount}",
+      "spanTo": "What {to} saved over \"{from}\", summed from the start of the range.",
+      "spanToQuoted": "What \"{to}\" saved over \"{from}\", summed from the start of the range.",
+      "folded": "Includes {levels}, left out here because there is no PV surplus to charge from.",
+      "quoted": "\"{name}\"",
+      "and": "{first} and {second}",
+      "pending": "{levels}: being recomputed from the history; the figures follow once that is done.",
+      "notAllData": "Not every level has data yet.",
+      "dataFrom": "Every level has data from {at} on: the figures start there.",
+      "saved": "Saved",
+      "stillOpen": "Still open",
+      "totalAgainst": "Total, against \"{against}\"",
+      "help": {
+        "bands": "Each band is what one built-in level added over the one below, since the start of the range; together they make the saving against the lowest level, the line. Below zero: that step did worse.",
+        "settled": "Only settled money is stacked; what is still open is listed beside it. Your own profiles are not part of it."
+      }
+    },
+    "page": {
+      "timelineTitle": "Saved over time",
+      "timelineHelp": {
+        "line": "The line is what Nornwatt saved: a saving counts once both houses have paid for the same energy. The bars are its change per day, or per hour.",
+        "held": "Held for later: money paid first for energy still held, counted once it is used or loses its use. The plan's forecast is on the Plan page."
+      },
+      "levelsTitle": "What each level brought",
+      "saved": "Saved",
+      "openLine": "Held for later, not counted yet: {amount}",
+      "empty": "Savings are booked per 15-minute slot by comparing the real house with the same house without Nornwatt, on the same load, PV and prices. The first numbers appear a few minutes after start.",
+      "breakdownTitle": "Where it comes from",
+      "breakdownHelp": {
+        "range": "Per group of devices, for the range picked above ({range}).",
+        "columns": "Saved: what was settled {range}. Held for later: the amount open now, whatever the range: money paid first for energy the group still holds (below zero: the house without Nornwatt paid first), not counted yet, with its kWh and since when."
+      },
+      "heldNow": "Held for later, now",
+      "wear": "of which wear {amount}",
+      "recomputed": "Savings from {from} to {to} were recomputed for this profile from the 5-minute measurements."
+    },
+    "device": {
+      "title": "What it saved",
+      "behaviourProfile": "Compared with “{profile}”: there {device} {text}",
+      "behaviourDefault": "Compared with the house without Nornwatt: there {device} {text}",
+      "batteriesTogether": "All batteries together: the saving is accounted for the storage as a whole.",
+      "wearToday": "Of which battery wear today: {amount}",
+      "wearOver": "Of which battery wear over the last {n} day: {amount} | Of which battery wear over the last {n} days: {amount}",
+      "wearExplain": "(each kWh stored costs the share of the purchase price that the capacity lost over the rated cycles stands for, in both houses; the plan's minimum gain for a trade is no cost and not in it; − = the real batteries were cycled more than those without Nornwatt).",
+      "noneTitle": "{title}:"
+    },
+    "profiles": {
+      "comparedWith": "Compared with",
+      "yourProfiles": "Your profiles",
+      "builtinLevels": "Built-in levels",
+      "summary": {
+        "title": "Compared with: {name}",
+        "help": {
+          "same": "The same house, load, PV and prices, with the devices as listed: each on its own, without Nornwatt. Every profile is recorded all the time; choosing one only changes the view.",
+          "wear": "Battery wear counts in both houses. Stored energy is costed when it is used."
+        },
+        "manage": "Manage profiles",
+        "builtin": "Built-in level",
+        "yours": "Your profile",
+        "pending": "{kind} · being filled from the measurements of the last days…",
+        "since": "{kind} · data since {day}; no data for this profile before",
+        "none": "{kind} · no data yet"
+      },
+      "editor": {
+        "title": "Comparison profiles",
+        "intro": "Each profile is a house without Nornwatt the real one is compared with, recorded all the time. The built-in levels follow your devices. Your own profiles fix what each device does; a device added later runs there with its default.",
+        "row": "· {kind} · sensor id {entity} · {state}",
+        "builtin": "built-in",
+        "yours": "yours",
+        "beingFilled": "being filled",
+        "dataSince": "data since {day}",
+        "noData": "no data yet",
+        "copyAsNew": "Copy as new…",
+        "delete": "Delete",
+        "new": "New profile…",
+        "count": "{n} of {max} profile of your own | {n} of {max} profiles of your own",
+        "countFull": "{n} of {max} profile of your own: delete one to add another | {n} of {max} profiles of your own: delete one to add another",
+        "note": "A profile cannot be changed once saved. To change one, save a copy as a new profile: the old one keeps its figures until you delete it. The new profile is filled from the measurements of about the last 15 days; there are no figures for it before.",
+        "name": "Name",
+        "sensorId": "Home Assistant sensor id",
+        "saveAsNew": "Save as new profile",
+        "cancel": "Cancel",
+        "copyName": "{name} (copy)",
+        "confirmDelete": "Delete \"{name}\" with all its figures and its Home Assistant entities? This cannot be undone."
+      }
+    }
+  }
+}

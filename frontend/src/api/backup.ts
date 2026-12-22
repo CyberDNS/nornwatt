@@ -1,5 +1,6 @@
 // Backup & move (server/backup_api.py): export the installation, import one.
 import type { BackupReport } from '../lib/backup'
+import { t } from '../i18n'
 import { ApiError, apiBase, call, configCall, download, json } from './client'
 
 export interface BackupInfo {
@@ -19,10 +20,7 @@ export const downloadBackup = (passphrase: string) => download('/api/backup/expo
 
 /** What a refused upload (413) means, in words.  The answer's own text is a
  *  proxy's, often HTML or empty, so it is not used. */
-export const UPLOAD_TOO_LARGE
-  = 'The file is too large for something between the browser and Nornwatt, for example a proxy or '
-    + "the add-on's connection through Home Assistant (413). Update the add-on to its latest version, "
-    + 'or raise the upload limit of the proxy in front of Nornwatt.'
+export const uploadTooLarge = (): string => t('shell.errors.uploadTooLarge')
 
 export interface UploadResult { ok: boolean, status: number, report: BackupReport | null, errors: string[] }
 
@@ -35,7 +33,7 @@ export function uploadBackup(file: Blob, passphrase: string, onProgress?: (fract
     xhr.setRequestHeader('Content-Type', 'application/octet-stream')
     xhr.setRequestHeader('X-Backup-Passphrase', encodeURIComponent(passphrase))
     xhr.upload.onprogress = (e) => { if (e.lengthComputable && onProgress) onProgress(e.loaded / e.total) }
-    xhr.onerror = () => resolve({ ok: false, status: 0, report: null, errors: ['Server not reachable'] })
+    xhr.onerror = () => resolve({ ok: false, status: 0, report: null, errors: [t('shell.errors.notReachable')] })
     xhr.onload = () => {
       let body: unknown = null
       try { body = JSON.parse(xhr.responseText) } catch { /* not JSON */ }
@@ -43,7 +41,7 @@ export function uploadBackup(file: Blob, passphrase: string, onProgress?: (fract
       const error = new ApiError(xhr.status, xhr.statusText, body)
       const detail = error.detail
       const report = detail && typeof detail === 'object' && 'errors' in detail ? detail as BackupReport : null
-      resolve({ ok: false, status: xhr.status, report, errors: xhr.status === 413 ? [UPLOAD_TOO_LARGE] : error.errors })
+      resolve({ ok: false, status: xhr.status, report, errors: xhr.status === 413 ? [uploadTooLarge()] : error.errors })
     }
     xhr.send(file)
   })

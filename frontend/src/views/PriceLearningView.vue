@@ -8,16 +8,16 @@ import { LEARNED_KINDS } from '../lib/learned'
 // price forecast belongs to no device, so it has a page of its own.
 const route = useRoute()
 const id = computed(() => String(route.params.id))
-const about = LEARNED_KINDS.find(k => k.id === 'price')!.about
+const about = computed(() => LEARNED_KINDS.find(k => k.id === 'price')!.about)
 </script>
 
 <template>
   <div>
     <div class="panel full" data-testid="price-learning">
-      <h2>Spot price forecast</h2>
+      <h2>{{ $t('learning.title.price') }}</h2>
       <p class="panel-hint">{{ about }}</p>
       <PriceForecast :id="id" :key="id" />
     </div>
-    <RouterLink class="btn btn-neutral" to="/learning">Learning</RouterLink>
+    <RouterLink class="btn btn-neutral" to="/learning">{{ $t('learning.view.backToLearning') }}</RouterLink>
   </div>
 </template>

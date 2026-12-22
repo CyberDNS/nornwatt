@@ -31,11 +31,12 @@ const props = withDefaults(defineProps<{
   modelValue?: unknown
   selfId?: string
   extras?: boolean
+  /** Default: "other settings". */
   extrasLabel?: string
   keyPrefix?: string
   context?: Values
   showKeys?: boolean
-}>(), { modelValue: undefined, selfId: '', extras: false, extrasLabel: 'other settings', keyPrefix: '', context: () => ({}), showKeys: true })
+}>(), { modelValue: undefined, selfId: '', extras: false, extrasLabel: '', keyPrefix: '', context: () => ({}), showKeys: true })
 const emit = defineEmits<{ 'update:modelValue': [value: Values | undefined] }>()
 
 const values = computed<Values>(() => (props.modelValue && typeof props.modelValue === 'object' ? props.modelValue as Values : {}))
@@ -95,17 +96,17 @@ const advancedSet = computed(() => advanced.value.filter(([name]) => isSet(name)
                    :model-value="valueOf(name)" :self-id="selfId" @update:model-value="set(name, $event)" />
     </div>
     <details v-if="advanced.length" class="cfg-advanced" :open="advancedSet > 0">
-      <summary>More settings<span v-if="advancedSet" class="cfg-count">{{ advancedSet }} set</span></summary>
+      <summary>{{ $t('settings.form.more') }}<span v-if="advancedSet" class="cfg-count">{{ $t('settings.form.countSet', { n: advancedSet }) }}</span></summary>
       <div class="cfg-grid">
         <SchemaField v-for="[name, spec] in advanced" :key="keyPrefix + name" :name="name" :spec="spec" :show-key="showKeys"
                      :model-value="valueOf(name)" :self-id="selfId" @update:model-value="set(name, $event)" />
       </div>
     </details>
     <div v-if="extras && Object.keys(extra).length" class="cfg-field">
-      <div class="cfg-label" role="group" :aria-label="extrasLabel">
-        <span class="cfg-name">{{ extrasLabel }}</span>
-        <span class="cfg-hint">Keys without a form field, as JSON.</span>
-        <JsonEditor kind="dict" :model-value="extra" :aria-label="extrasLabel" @update:model-value="setExtra" />
+      <div class="cfg-label" role="group" :aria-label="extrasLabel || $t('settings.form.extras')">
+        <span class="cfg-name">{{ extrasLabel || $t('settings.form.extras') }}</span>
+        <span class="cfg-hint">{{ $t('settings.form.extrasHint') }}</span>
+        <JsonEditor kind="dict" :model-value="extra" :aria-label="extrasLabel || $t('settings.form.extras')" @update:model-value="setExtra" />
       </div>
     </div>
   </div>

@@ -5,12 +5,13 @@ import type { Specs } from '../api'
 import type { DeviceFormModel } from './deviceFormModel'
 import type { Direction } from './useConfig'
 import { computed } from 'vue'
+import { t } from '../i18n'
 import { resolveTariff, useConfig } from './useConfig'
 
-const ADVANCED: Specs = {
-  ha_discovery: { kind: 'bool', default: true, advanced: true, label: 'Show in Home Assistant',
-    description: 'Publish this device\'s readings to Home Assistant over MQTT' },
-}
+const advanced = (): Specs => ({
+  ha_discovery: { kind: 'bool', default: true, advanced: true, label: t('settings.tariffs.device.haDiscovery'),
+    description: t('settings.tariffs.device.haDiscoveryHint') },
+})
 
 type Values = Record<string, unknown> | undefined
 
@@ -28,32 +29,28 @@ export function useDeviceTariffs(form: DeviceFormModel) {
     return resolveTariff([...devices, self], cfg.tariffEntries.value, self.id, direction)
   }
   const fromLabel = (direction: Direction) => {
-    const t = inherited(direction)
-    if (!t) return '— none'
-    return isMeter.value ? `— from the meter it is behind (${t})` : `— from its meter (${t})`
+    const tariff = inherited(direction)
+    if (!tariff) return t('settings.none')
+    return isMeter.value ? t('settings.tariffs.device.fromMeterBehind', { tariff }) : t('settings.tariffs.device.fromMeter', { tariff })
   }
   const tariffSpecs = computed((): Specs => (isMeter.value
     ? {
-        import_tariff: { kind: 'str', tariff: 'import', label: 'Purchase tariff', none_label: fromLabel('import'),
-          description: 'What a kWh drawn from the grid costs for the devices behind this meter. '
-            + 'Left empty: the tariff of the meter it is behind' },
-        export_tariff: { kind: 'str', tariff: 'export', label: 'Feed-in tariff', none_label: fromLabel('export'),
+        import_tariff: { kind: 'str', tariff: 'import', label: t('settings.tariffs.device.purchase'), none_label: fromLabel('import'),
+          description: t('settings.tariffs.device.purchaseHint') },
+        export_tariff: { kind: 'str', tariff: 'export', label: t('settings.tariffs.device.feedIn'), none_label: fromLabel('export'),
           description: gridConnection.value
-            ? 'What every kWh fed into the grid pays'
-            : 'The plan and the savings use only the feed-in tariff of the grid connection for now; '
-              + 'on a sub-meter it is checked and kept for later' },
-        default: { kind: 'bool', label: 'Default meter', default: false,
-          description: 'Devices behind no meter (e.g. chargers, loads without "Behind meter") are billed '
-            + 'on the tariffs of this meter. Without a default meter: those of the grid connection' },
+            ? t('settings.tariffs.device.feedInGridHint')
+            : t('settings.tariffs.device.feedInSubHint') },
+        default: { kind: 'bool', label: t('settings.tariffs.device.defaultMeter'), default: false,
+          description: t('settings.tariffs.device.defaultMeterHint') },
       }
     : {
-        import_tariff: { kind: 'str', tariff: 'import', advanced: true, label: 'Purchase tariff (override)',
+        import_tariff: { kind: 'str', tariff: 'import', advanced: true, label: t('settings.tariffs.device.purchaseOverride'),
           none_label: fromLabel('import'),
-          description: 'Only for special cases: bill this device on another purchase tariff than its meter\'s. '
-            + 'Usually the meter it is behind sets the tariff (e.g. a difference meter for a heat pump)' },
-        export_tariff: { kind: 'str', tariff: 'export', advanced: true, label: 'Feed-in tariff (override)',
+          description: t('settings.tariffs.device.purchaseOverrideHint') },
+        export_tariff: { kind: 'str', tariff: 'export', advanced: true, label: t('settings.tariffs.device.feedInOverride'),
           none_label: fromLabel('export'),
-          description: 'Only for special cases, as the purchase tariff' },
+          description: t('settings.tariffs.device.feedInOverrideHint') },
       }))
   const tariffValues = computed(() => ({
     import_tariff: form.import_tariff ?? undefined,
@@ -67,7 +64,7 @@ export function useDeviceTariffs(form: DeviceFormModel) {
   }
   // "More settings" at the end: Home Assistant, and on a device that is no
   // meter its tariff overrides.
-  const moreSpecs = computed<Specs>(() => (isMeter.value ? ADVANCED : { ...tariffSpecs.value, ...ADVANCED }))
+  const moreSpecs = computed<Specs>(() => (isMeter.value ? advanced() : { ...tariffSpecs.value, ...advanced() }))
   const moreValues = computed(() => ({ ...(isMeter.value ? {} : tariffValues.value),
                                        ha_discovery: form.ha_discovery === false ? false : undefined }))
   function setMore(v: Values) {

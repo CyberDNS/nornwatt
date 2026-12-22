@@ -3,14 +3,19 @@
 
 import type { ParamSpec, Specs } from '../../api'
 import { withCurrency } from '../../lib/money'
+import { t } from '../../i18n'
+import { backendText } from '../../i18n/backend'
+import { monthName } from './monthDay'
 
 type Spec = ParamSpec | null | undefined
 
 // What one item of the list / map `spec` is called: spec.item_label, else the
-// field label in the singular ("Roof planes" → "roof plane"), else `fallback`.
-export function itemLabelOf(spec: Spec, fallback = 'item'): string {
-  if (typeof spec?.item_label === 'string' && spec.item_label) return spec.item_label
-  const label = (spec?.label ?? '').trim()
+// field label in the singular ("Roof planes" → "roof plane"), else `fallback`
+// (default: "item").
+export function itemLabelOf(spec: Spec, fallback?: string): string {
+  if (typeof spec?.item_label === 'string' && spec.item_label) return backendText(spec.item_label)
+  fallback ??= t('settings.list.item')
+  const label = backendText(spec?.label).trim()
   if (!label || /[(\d]/.test(label)) return fallback
   const lower = label.charAt(0).toLowerCase() + label.slice(1)
   return lower.endsWith('s') && !lower.endsWith('ss') ? lower.slice(0, -1) : lower
@@ -41,13 +46,12 @@ export function hasNestedFields(fields: Specs | null | undefined): boolean {
     && ((s.kind === 'list' && !!s.items) || (s.kind === 'dict' && !!(s.fields || s.values))))
 }
 
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
-
 // A value as text for a title: "11-01" of a month_day field → "1 Nov".
 export function formatValue(spec: Spec, value: unknown): string {
   if (spec?.widget === 'month_day') {
     const m = /^(\d{1,2})-(\d{1,2})$/.exec(String(value))
-    if (m && MONTHS[Number(m[1]) - 1]) return `${Number(m[2])} ${MONTHS[Number(m[1]) - 1]}`
+    const month = m ? Number(m[1]) : 0
+    if (m && month >= 1 && month <= 12) return t('settings.month.dayMonth', { day: Number(m[2]), month: monthName(month) })
   }
   return String(value)
 }

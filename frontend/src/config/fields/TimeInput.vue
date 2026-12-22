@@ -30,17 +30,17 @@ function set(hour: string, minute: string) {
 
 <template>
   <div class="cfg-time" role="group" :aria-label="ariaLabel ?? undefined">
-    <select :value="parts.bad ? '' : parts.hour" :aria-label="(ariaLabel ? ariaLabel + ', ' : '') + 'hour'"
+    <select :value="parts.bad ? '' : parts.hour" :aria-label="ariaLabel ? $t('settings.date.ofField', { field: ariaLabel, part: $t('settings.date.hour') }) : $t('settings.date.hour')"
             @change="set(valueOf($event), parts.minute)">
       <option value="">--</option>
       <option v-for="h in hours" :key="h" :value="h">{{ h }}</option>
     </select>
     <span class="cfg-time-sep">:</span>
     <select :value="parts.bad ? '' : parts.minute" :disabled="!parts.hour || parts.hour === '24'"
-            :aria-label="(ariaLabel ? ariaLabel + ', ' : '') + 'minute'" @change="set(parts.hour, valueOf($event))">
+            :aria-label="ariaLabel ? $t('settings.date.ofField', { field: ariaLabel, part: $t('settings.date.minute') }) : $t('settings.date.minute')" @change="set(parts.hour, valueOf($event))">
       <option value="" disabled>--</option>
       <option v-for="m in MINUTES" :key="m" :value="m">{{ m }}</option>
     </select>
-    <span v-if="parts.bad" class="cfg-weekdays-bad">{{ modelValue }} (invalid)</span>
+    <span v-if="parts.bad" class="cfg-weekdays-bad">{{ $t('settings.field.invalid', { value: String(modelValue) }) }}</span>
   </div>
 </template>

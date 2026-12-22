@@ -12,11 +12,12 @@ import { useLiveDevices } from '../composables/useLiveDevices'
 import { usePolling } from '../composables/usePolling'
 import { planning, planVersion } from '../stores/status'
 import { COMING_HOURS, comingNext } from '../lib/comingNext'
-import { fmtDateTime, fmtDayDate } from '../lib/format'
+import { fmt, fmtDateTime, fmtDayDate } from '../lib/format'
 import { localDay, startOfToday } from '../lib/plotTime'
 import { purposeOf } from '../lib/purposes'
 import { savedWords, toneClass } from '../lib/savings'
 import { injectStatus } from '../composables/useStatus'
+import { t } from '../i18n'
 
 // The plan: what Nornwatt will do, and why.  The house on one timeline (a
 // lane per group, the price below), what changes next across all devices,
@@ -53,8 +54,8 @@ watch(planVersion, refresh)
 watch(chosenProfile, refresh)
 
 const planMeta = computed(() => (plan.value?.created_at
-  ? `Plan created: ${fmtDateTime(plan.value.created_at)} · step ${plan.value.step_minutes} min`
-  : loaded.value ? 'No plan yet' : ''))
+  ? t('plan.meta', { created: fmtDateTime(plan.value.created_at), step: fmt(plan.value.step_minutes) })
+  : loaded.value ? t('plan.noPlan') : ''))
 
 // ── the timeline: a lane per group the installation has ──
 const live = useLiveDevices(status)
@@ -74,8 +75,8 @@ const coming = computed(() => comingNext(controllable.value, now.value))
 function dayName(iso: string): string {
   const day = localDay(iso)
   const diff = Math.round((day.getTime() - startOfToday(now.value).getTime()) / 86_400_000)
-  if (diff === 0) return 'Rest of today'
-  if (diff === 1) return 'Tomorrow'
+  if (diff === 0) return t('plan.saving.restOfToday')
+  if (diff === 1) return t('plan.saving.tomorrow')
   return fmtDayDate(day, true)
 }
 const planned = computed(() => savingDays.value
@@ -89,28 +90,28 @@ const planned = computed(() => savingDays.value
       <p class="footnote" style="margin:0" data-testid="plan-meta">{{ planMeta }}</p>
       <span class="ev-actions-spacer" />
       <button class="btn btn-neutral" :disabled="refreshing || planning" @click="triggerRefresh">
-        {{ refreshing ? '…' : '↺ Refresh plan' }}
+        {{ refreshing ? '…' : $t('plan.refresh') }}
       </button>
     </div>
 
     <div class="plan-grid">
       <DeviceTimeline :plan="groups" class="area-timeline">
-        <template #title><h2>The plan</h2></template>
+        <template #title><h2>{{ $t('plan.title') }}</h2></template>
       </DeviceTimeline>
 
-      <section class="panel area-next" aria-label="Coming next" data-testid="plan-coming-next">
-        <h2>Coming next</h2>
+      <section class="panel area-next" :aria-label="$t('plan.comingNext.title')" data-testid="plan-coming-next">
+        <h2>{{ $t('plan.comingNext.title') }}</h2>
         <ComingNextList :items="coming.items" :more="coming.more" :now="now" :loaded="loaded">
-          <template v-if="controllable.length">Nothing changes in the next {{ COMING_HOURS }} hours.</template>
-          <template v-else>Nornwatt runs no device yet, so nothing is planned to change.</template>
+          <template v-if="controllable.length">{{ $t('plan.comingNext.nothing', { n: fmt(COMING_HOURS) }, COMING_HOURS) }}</template>
+          <template v-else>{{ $t('plan.comingNext.noDevice') }}</template>
         </ComingNextList>
       </section>
 
-      <section class="panel area-saving" aria-label="Planned saving" data-testid="plan-saving">
+      <section class="panel area-saving" :aria-label="$t('plan.saving.title')" data-testid="plan-saving">
         <div class="panel-head">
-          <h2>Planned saving</h2>
+          <h2>{{ $t('plan.saving.title') }}</h2>
           <span class="ev-actions-spacer" />
-          <RouterLink to="/savings" class="section-link">Savings ›</RouterLink>
+          <RouterLink to="/savings" class="section-link">{{ $t('plan.saving.link') }}</RouterLink>
         </div>
         <dl v-if="planned.length" class="planned">
           <div v-for="d in planned" :key="d.date" :data-testid="'planned-' + d.date">
@@ -118,10 +119,9 @@ const planned = computed(() => savingDays.value
             <dd :class="toneClass(d.words.tone)">{{ d.words.text }}</dd>
           </div>
         </dl>
-        <p v-else-if="loaded" class="panel-hint" style="margin:0">No planned saving yet.</p>
+        <p v-else-if="loaded" class="panel-hint" style="margin:0">{{ $t('plan.saving.none') }}</p>
         <p class="panel-hint planned-hint">
-          A forecast: what the active plan expects to save against the house without Nornwatt. Every new plan
-          works it out again, so the days are not added up.
+          {{ $t('plan.saving.hint') }}
         </p>
       </section>
     </div>

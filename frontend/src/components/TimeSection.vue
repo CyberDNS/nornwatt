@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { Component } from 'vue'
 import { CalendarClock, CircleDot, History } from '@lucide/vue'
+import { t } from '../i18n'
 
 // A page reads in time, like the three Norns of the name: what is now, what
 // is planned and expected (future), what happened and what was learned from
@@ -11,10 +12,10 @@ const props = defineProps<{
   hint?: string
 }>()
 
-const SECTIONS: Record<string, { title: string, icon: Component }> = {
-  now: { title: 'Now', icon: CircleDot },
-  future: { title: 'Future', icon: CalendarClock },
-  past: { title: 'Past', icon: History },
+const SECTIONS: Record<string, { readonly title: string, icon: Component }> = {
+  now: { get title() { return t('shell.timeSection.now') }, icon: CircleDot },
+  future: { get title() { return t('shell.timeSection.future') }, icon: CalendarClock },
+  past: { get title() { return t('shell.timeSection.past') }, icon: History },
 }
 </script>
 

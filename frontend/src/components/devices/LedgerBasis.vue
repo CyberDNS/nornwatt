@@ -6,6 +6,7 @@ import type { LedgerEntry } from '../../api'
 import { computed, ref } from 'vue'
 import { setLedgerBasis } from '../../api'
 import { fmtPricePerKwh, priceScale } from '../../lib/money'
+import { t } from '../../i18n'
 import NumberInput from '../NumberInput.vue'
 
 const props = defineProps<{ entry: LedgerEntry, label: string }>()
@@ -32,7 +33,7 @@ async function save() {
     editing.value = false
     emit('saved')
   } catch (e) {
-    error.value = `Could not save the cost basis: ${(e as Error).message}`
+    error.value = t('devices.ledger.saveFailed', { error: (e as Error).message })
   } finally {
     busy.value = false
   }
@@ -44,17 +45,17 @@ async function save() {
     <span v-if="editing" class="basis-edit">
       <NumberInput
         v-model="value" :decimals="scale.decimals" :min-decimals="scale.decimals"
-        :aria-label="'Value for planning of ' + label"
+        :aria-label="$t('devices.ledger.valueOf', { name: label })"
       />
       <span class="link-row-sub">{{ scale.perKwh }}</span>
-      <button class="btn btn-primary" :disabled="busy" @click="save">Save</button>
-      <button class="btn btn-neutral" aria-label="Cancel" @click="editing = false">×</button>
+      <button class="btn btn-primary" :disabled="busy" @click="save">{{ $t('devices.actions.save') }}</button>
+      <button class="btn btn-neutral" :aria-label="$t('devices.actions.cancel')" @click="editing = false">×</button>
     </span>
     <template v-else>
       <span class="basis-value">{{ fmtPricePerKwh(entry.cost_basis_per_kwh) }}</span>
       <button
-        class="btn btn-neutral btn-edit" title="Edit the value for planning"
-        :aria-label="'Edit the value for planning of ' + label" @click="start"
+        class="btn btn-neutral btn-edit" :title="$t('devices.ledger.edit')"
+        :aria-label="$t('devices.ledger.editOf', { name: label })" @click="start"
       >
         ✎
       </button>

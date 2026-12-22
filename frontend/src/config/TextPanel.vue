@@ -1,12 +1,15 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { fetchConfigText, saveConfigText } from '../api'
+import { t } from '../i18n'
+import { backendText } from '../i18n/backend'
+import { type Notice, notice } from './notice'
 
 // config.yaml as text: for what the forms do not cover, and the way out when
 // the file cannot be read at all (invalid YAML).  While Nornwatt runs,
 // only a valid file is accepted; while it waits for a configuration, every
 // save is kept and its remaining problems are listed.
-const emit = defineEmits<{ notice: [message: string | null], saved: [] }>()
+const emit = defineEmits<{ notice: [message: Notice | null], saved: [] }>()
 
 const text = ref('')
 const stored = ref('')
@@ -63,17 +66,19 @@ async function save() {
   revision.value = res.revision
   errors.value = res.problems ?? []
   emit('saved')
-  emit('notice', res.applied === false ? 'config.yaml saved.' : 'config.yaml saved and applied.')
+  const saved = t('settings.notice.textSaved')
+  emit('notice', notice(res.applied === false ? saved : t('settings.notice.text'), saved))
 }
 </script>
 
 <template>
-  <div v-if="loadError" class="panel full ev-error">Could not read config.yaml: {{ loadError }}</div>
+  <div v-if="loadError" class="panel full ev-error">{{ $t('settings.text.loadError', { error: loadError }) }}</div>
   <form v-else class="panel cfg-form" data-testid="config-text" @submit.prevent="save">
-    <div class="cfg-form-head"><h2>config.yaml</h2></div>
+    <div class="cfg-form-head"><h2>{{ $t('settings.text.title') }}</h2></div>
     <p class="cfg-note">
-      The whole configuration as text. The other settings pages edit the same file.
-      <code>!secret name</code> refers to a value under Secrets.
+      <i18n-t keypath="settings.text.note" scope="global">
+        <template #secret><code>{{ $t('settings.text.secretRef') }}</code></template>
+      </i18n-t>
     </p>
     <div class="text-editor">
       <div ref="gutter" class="text-gutter" aria-hidden="true">
@@ -81,24 +86,24 @@ async function save() {
       </div>
       <textarea
         ref="editor" v-model="text" spellcheck="false" autocapitalize="off" autocomplete="off"
-        aria-label="config.yaml" :disabled="busy || !loaded" wrap="off" @scroll="syncScroll"
+        :aria-label="$t('settings.text.title')" :disabled="busy || !loaded" wrap="off" @scroll="syncScroll"
       />
     </div>
 
     <ul v-if="errors.length" class="cfg-errors" role="alert" data-testid="config-text-errors">
-      <li v-for="e in errors" :key="e">{{ e }}</li>
+      <li v-for="e in errors" :key="e">{{ backendText(e) }}</li>
     </ul>
 
     <div class="cfg-actions cfg-sticky">
       <button type="submit" class="btn btn-primary" :disabled="busy || !dirty">
-        {{ busy ? 'Applying…' : 'Save and apply' }}
+        {{ busy ? $t('settings.actions.applying') : $t('settings.actions.saveAndApply') }}
       </button>
       <button v-if="errorLine" type="button" class="btn btn-neutral" @click="goToError">
-        Go to line {{ errorLine.line }}
+        {{ $t('settings.text.goToLine', { line: errorLine.line }) }}
       </button>
-      <span v-if="!dirty && !busy" class="cfg-hint">No changes.</span>
+      <span v-if="!dirty && !busy" class="cfg-hint">{{ $t('settings.actions.noChanges') }}</span>
       <span class="ev-actions-spacer" />
-      <button type="button" class="btn btn-neutral" :disabled="busy || !dirty" @click="text = stored">Undo changes</button>
+      <button type="button" class="btn btn-neutral" :disabled="busy || !dirty" @click="text = stored">{{ $t('settings.text.undo') }}</button>
     </div>
   </form>
 </template>

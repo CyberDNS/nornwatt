@@ -2,6 +2,8 @@
 import type { ParamSpec } from '../../api'
 import { computed } from 'vue'
 import { valueOf } from './dom'
+import { t } from '../../i18n'
+import { backendText } from '../../i18n/backend'
 import { capitalize, itemLabelOf, summaryOf } from './items'
 
 // A list of records whose fields hold other lists (a period with its time
@@ -31,7 +33,8 @@ const formSpecs = computed(() => Object.fromEntries(
   Object.entries(itemSpec.value.fields ?? {}).filter(([, s]) => s.widget !== 'exclusive')))
 const emitRows = (next: Row[]) => emit('update:modelValue', next.length ? next : undefined)
 const titleOf = (row: Row) => summaryOf(itemSpec.value, row)
-const nameOf = (row: Row, i: number) => (row?.name ? String(row.name) : `${capitalize(item.value)} ${i + 1}`)
+const numbered = (i: number) => t('settings.list.numbered', { item: capitalize(item.value), n: i + 1 })
+const nameOf = (row: Row, i: number) => (row?.name ? String(row.name) : numbered(i))
 
 // The card's form edits the record without the exclusive fields.
 const formValue = (row: Row) => Object.fromEntries(Object.entries(row ?? {}).filter(([k]) => !exclusive.value.some(([n]) => n === k)))
@@ -65,28 +68,28 @@ function choose(key: string, index: string) {
 
 <template>
   <div class="cfg-cards">
-    <section v-for="(row, i) in rows" :key="i" class="cfg-card" :aria-label="capitalize(item) + ' ' + (i + 1)">
+    <section v-for="(row, i) in rows" :key="i" class="cfg-card" :aria-label="numbered(i)">
       <header class="cfg-card-head">
-        <span class="cfg-card-title">{{ capitalize(item) }} {{ i + 1 }}<span v-if="titleOf(row)" class="cfg-card-summary"> · {{ titleOf(row) }}</span></span>
+        <span class="cfg-card-title">{{ numbered(i) }}<span v-if="titleOf(row)" class="cfg-card-summary"> · {{ titleOf(row) }}</span></span>
         <span class="ev-actions-spacer"></span>
         <template v-if="rows.length > 1">
-          <button type="button" class="btn btn-neutral btn-icon" :disabled="i === 0" :title="'Move ' + item + ' up'" :aria-label="'Move ' + item + ' ' + (i + 1) + ' up'" @click="move(i, -1)">↑</button>
-          <button type="button" class="btn btn-neutral btn-icon" :disabled="i === rows.length - 1" :title="'Move ' + item + ' down'" :aria-label="'Move ' + item + ' ' + (i + 1) + ' down'" @click="move(i, 1)">↓</button>
+          <button type="button" class="btn btn-neutral btn-icon" :disabled="i === 0" :title="$t('settings.list.moveItemUp', { item })" :aria-label="$t('settings.list.moveNumberedUp', { item, n: i + 1 })" @click="move(i, -1)">↑</button>
+          <button type="button" class="btn btn-neutral btn-icon" :disabled="i === rows.length - 1" :title="$t('settings.list.moveItemDown', { item })" :aria-label="$t('settings.list.moveNumberedDown', { item, n: i + 1 })" @click="move(i, 1)">↓</button>
         </template>
-        <button type="button" class="btn btn-danger cfg-mini" :aria-label="'Remove ' + item + ' ' + (i + 1)" @click="remove(i)">Remove {{ item }}</button>
+        <button type="button" class="btn btn-danger cfg-mini" :aria-label="$t('settings.list.removeNumbered', { item, n: i + 1 })" @click="remove(i)">{{ $t('settings.list.remove', { item }) }}</button>
       </header>
       <SchemaForm :specs="formSpecs" :model-value="formValue(row)" :self-id="selfId" :show-keys="false"
                   @update:model-value="setRow(i, $event)" />
     </section>
-    <button type="button" class="btn btn-neutral cfg-card-add" @click="add">+ Add {{ item }}</button>
+    <button type="button" class="btn btn-neutral cfg-card-add" @click="add">{{ $t('settings.list.add', { item }) }}</button>
     <div v-for="[key, s] in exclusive" :key="key" class="cfg-field cfg-card-exclusive">
-      <label class="cfg-label"><span class="cfg-name">{{ s.label || key }}</span>
+      <label class="cfg-label"><span class="cfg-name">{{ s.label ? backendText(s.label) : key }}</span>
         <select :value="String(chosen(key))" @change="choose(key, valueOf($event))">
-          <option value="-1">— none</option>
+          <option value="-1">{{ $t('settings.none') }}</option>
           <option v-for="(row, i) in rows" :key="i" :value="String(i)">{{ nameOf(row, i) }}</option>
         </select>
       </label>
-      <div v-if="s.description" class="cfg-hint">{{ s.description }} · <code class="cfg-key">{{ key }}: true</code></div>
+      <div v-if="s.description" class="cfg-hint">{{ backendText(s.description) }} · <code class="cfg-key">{{ `${key}: ${true}` }}</code></div>
     </div>
   </div>
 </template>

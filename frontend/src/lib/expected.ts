@@ -1,6 +1,7 @@
 // A car that is not plugged in: the session the plan expects (server
 // ``_expected_sessions``) or why there is none, as one note next to its chart.
-import { daysFrom, fmtPct, fmtWhen } from './format'
+import { t } from '../i18n'
+import { daysFrom, fmt, fmtPct, fmtWhen } from './format'
 
 export interface ExpectedEvening { at: string, soc_pct: number, probability: number }
 
@@ -35,7 +36,7 @@ const pct = (p: number) => fmtPct(p, 0)
 /** "tonight" for an evening of today, else its day and time. */
 function evening(at: string, now: Date): string {
   const d = new Date(at)
-  return daysFrom(d, now) === 0 ? 'tonight' : fmtWhen(d, now)
+  return daysFrom(d, now) === 0 ? t('devices.expected.tonight') : fmtWhen(d, now)
 }
 
 /** The note for a car that is not plugged in; null for a car that is. */
@@ -46,49 +47,56 @@ export function expectedNote(
   label: (id: string) => string = id => id,
 ): string | null {
   if (expected) {
-    const at = expected.from ? fmtWhen(expected.from, now) : 'now'
-    const soc = `${Math.round(expected.soc_pct)} %`
+    const at = expected.from ? fmtWhen(expected.from, now) : t('devices.expected.now')
+    const soc = fmt(Math.round(expected.soc_pct), 0)
     const first = expected.skipped?.[0]
-    const before = first ? `probably not plugged in ${evening(first.at, now)} (${pct(first.probability)}), ` : ''
     const p = expected.probability
     let text: string
     if (expected.basis === 'assumed') {
-      text = `Not plugged in: assumed plugged in from ${at} with its ${soc} (no learned driving habits to go by).`
+      text = t('devices.expected.assumed', { at, soc })
     } else if (expected.basis === 'return') {
-      text = `Away: expected back ${at} with about ${soc} (its reserve).`
+      text = t('devices.expected.back', { at, soc })
     } else if (expected.basis === 'override') {
-      text = `Not plugged in, counted on from ${at} for the day override`
-        + (p != null ? ` (by its habits only ${pct(p)} likely)` : '') + `, with about ${soc}.`
+      text = p != null
+        ? t('devices.expected.overrideLikely', { at, soc, p: pct(p) })
+        : t('devices.expected.override', { at, soc })
     } else {
-      text = `Not plugged in, ${before}expected ${at}` + (p != null ? ` (${pct(p)} likely)` : '')
-        + `, with about ${soc}.`
+      const skipped = first ? { evening: evening(first.at, now), skippedP: pct(first.probability) } : null
+      text = skipped
+        ? p != null
+          ? t('devices.expected.afterSkippedLikely', { ...skipped, at, soc, p: pct(p) })
+          : t('devices.expected.afterSkipped', { ...skipped, at, soc })
+        : p != null
+          ? t('devices.expected.habitsLikely', { at, soc, p: pct(p) })
+          : t('devices.expected.habits', { at, soc })
     }
-    return `${text} Nothing is charged until it is really plugged in.`
+    return t('devices.expected.notCharged', { text })
   }
   if (!notExpected) return null
   switch (notExpected.reason) {
     case 'unlikely': {
       const first = notExpected.evenings?.[0]
       return first
-        ? `Not plugged in, probably not plugged in ${evening(first.at, now)} (${pct(first.probability)}) `
-          + 'nor on the other evenings the plan reaches: nothing planned.'
-        : 'Not plugged in, and no evening the plan reaches is likely: nothing planned.'
+        ? t('devices.expected.unlikely', { evening: evening(first.at, now), p: pct(first.probability) })
+        : t('devices.expected.noLikelyEvening')
     }
     case 'away':
       return notExpected.back
-        ? `Away until ${fmtWhen(notExpected.back, now)}: nothing planned before it is back.`
-        : 'Away: nothing planned before it is back.'
+        ? t('devices.expected.awayUntil', { at: fmtWhen(notExpected.back, now) })
+        : t('devices.expected.away')
     case 'no_target':
-      return 'Not plugged in, and no target, day override or learned need to charge towards: nothing planned.'
+      return t('devices.expected.noTarget')
     case 'charger_taken':
-      return 'Not plugged in, and its charger is in use by another car: nothing planned.'
-    case 'charger_claimed':
-      return `Not plugged in: ${notExpected.by_label ?? (notExpected.by ? label(notExpected.by) : 'another car')} is expected at its charger first.`
+      return t('devices.expected.chargerTaken')
+    case 'charger_claimed': {
+      const car = notExpected.by_label ?? (notExpected.by ? label(notExpected.by) : t('devices.expected.anotherCar'))
+      return t('devices.expected.chargerClaimed', { car })
+    }
     case 'no_charger':
-      return 'Not plugged in, and no charger is assigned to it: nothing planned.'
+      return t('devices.expected.noCharger')
     case 'no_soc':
-      return 'Not plugged in, and its charge level is unknown: nothing planned.'
+      return t('devices.expected.noSoc')
     default:
-      return 'Not plugged in: charging is planned once the car is connected.'
+      return t('devices.expected.notPluggedIn')
   }
 }

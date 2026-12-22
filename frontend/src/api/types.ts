@@ -148,7 +148,7 @@ export interface Plan {
 /** One step of a device's plan. */
 export interface PlanStep {
   ts: string
-  /** run, charge_from_grid, charge_from_pv, discharge, idle … (lib/deviceNow MODE). */
+  /** run, charge_from_grid, charge_from_pv, discharge, idle … (lib/deviceNow modeName). */
   mode: string
   planned_kw: number | null
   /** The charge level at the end of the step (battery, car). */

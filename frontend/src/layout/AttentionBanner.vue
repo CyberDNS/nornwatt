@@ -6,7 +6,9 @@ import { fetchConfigState, reloadConfig } from '@/api'
 import { Button } from '@/components/ui/button'
 import type { Alert } from '@/lib/alerts'
 import { bannerAlerts } from '@/lib/alerts'
-import { fmtWhen } from '@/lib/format'
+import { fmt, fmtWhen } from '@/lib/format'
+import { t } from '@/i18n'
+import { backendText } from '@/i18n/backend'
 import { configRevision } from '@/stores/configState'
 import { injectStatus, injectStatusError, injectRefresh } from '@/composables/useStatus'
 import { usePolling } from '@/composables/usePolling'
@@ -75,16 +77,16 @@ const notices = computed<Notice[]>(() => {
   const out: Notice[] = []
   if (statusError.value) {
     out.push({
-      id: 'offline', tone: 'danger', text: 'Nornwatt is not reachable.', detail: statusError.value,
-      action: { label: 'Retry', run: refresh }, dismissible: false,
+      id: 'offline', tone: 'danger', text: t('alerts.banner.offline'), detail: statusError.value,
+      action: { label: t('alerts.banner.retry'), run: refresh }, dismissible: false,
     })
   }
   if (pendingReload.value) {
     out.push({
       id: 'pending-config', tone: 'warning',
-      text: 'config.yaml was changed on disk and is not applied yet.',
-      detail: applyErrors.value.join(' · ') || undefined,
-      action: { label: applying.value ? 'Applying…' : 'Apply now', run: applyConfig }, dismissible: false,
+      text: t('alerts.banner.pendingConfig'),
+      detail: applyErrors.value.map(backendText).join(' · ') || undefined,
+      action: { label: applying.value ? t('alerts.banner.applying') : t('alerts.banner.applyNow'), run: applyConfig }, dismissible: false,
     })
   }
   const s = status.value
@@ -93,20 +95,18 @@ const notices = computed<Notice[]>(() => {
     const unreadable = configuration.problems.some(p => p.includes('not valid YAML'))
     out.push({
       id: 'configuration-needed', tone: 'danger',
-      text: configuration.problems.length === 1
-        ? 'config.yaml has a problem. Nothing is planned or controlled until it is fixed.'
-        : `config.yaml has ${configuration.problems.length} problems. Nothing is planned or controlled until they are fixed.`,
-      items: configuration.problems,
+      text: t('alerts.banner.configProblems', { n: fmt(configuration.problems.length) }, configuration.problems.length),
+      items: configuration.problems.map(backendText),
       action: route.path.startsWith('/settings') ? undefined
-        : { label: 'Fix in settings', to: unreadable ? '/settings/file' : '/settings' },
+        : { label: t('alerts.banner.fixInSettings'), to: unreadable ? '/settings/file' : '/settings' },
       dismissible: false,
     })
   }
   if (s?.dry_run) {
     out.push({
       id: 'dry-run', tone: 'warning',
-      text: 'Dry run is on: Nornwatt plans, but does not control any device.',
-      action: { label: 'Open settings', to: '/settings/system' }, dismissible: true,
+      text: t('alerts.banner.dryRun'),
+      action: { label: t('alerts.banner.openSettings'), to: '/settings/system' }, dismissible: true,
     })
   }
   // What the health checks found (#67): devices that do not answer or do not
@@ -117,17 +117,17 @@ const notices = computed<Notice[]>(() => {
     : bannerAlerts(s?.alerts).filter(a => !dismissed.value.has(alertId(a)))
   for (const a of alerts.slice(0, MAX_ALERTS)) {
     out.push({
-      id: alertId(a), tone: a.severity === 'critical' ? 'danger' : 'warning', text: `${a.title}.`,
-      detail: [`Since ${fmtWhen(a.since)}`, a.message].filter(Boolean).join(' · '),
-      action: a.link && a.link !== route.path ? { label: 'Open', to: a.link } : undefined,
+      id: alertId(a), tone: a.severity === 'critical' ? 'danger' : 'warning', text: t('alerts.banner.alertTitle', { title: backendText(a.title) }),
+      detail: [t('alerts.banner.since', { when: fmtWhen(a.since) }), backendText(a.message)].filter(Boolean).join(' · '),
+      action: a.link && a.link !== route.path ? { label: t('alerts.banner.open'), to: a.link } : undefined,
       dismissible: true, alert: a.kind,
     })
   }
   if (alerts.length > MAX_ALERTS) {
     const more = alerts.length - MAX_ALERTS
     out.push({
-      id: 'more-alerts', tone: 'warning', text: `${more} more ${more === 1 ? 'alert' : 'alerts'}.`,
-      action: { label: 'Show all', to: '/alerts' }, dismissible: false,
+      id: 'more-alerts', tone: 'warning', text: t('alerts.banner.moreAlerts', { n: fmt(more) }, more),
+      action: { label: t('alerts.banner.showAll'), to: '/alerts' }, dismissible: false,
     })
   }
   return out.filter(n => !dismissed.value.has(n.id))
@@ -165,7 +165,7 @@ const notices = computed<Notice[]>(() => {
         </Button>
       </template>
       <button
-        v-if="n.dismissible" type="button" class="rounded p-1 opacity-70 hover:opacity-100" aria-label="Dismiss"
+        v-if="n.dismissible" type="button" class="rounded p-1 opacity-70 hover:opacity-100" :aria-label="$t('alerts.banner.dismiss')"
         @click="dismiss(n.id)"
       >
         <X class="size-4" />

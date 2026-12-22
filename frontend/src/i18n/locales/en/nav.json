@@ -1,0 +1,89 @@
+{
+  "nav": {
+    "groups": {
+      "overview": "Overview",
+      "devices": "Devices",
+      "system": "System"
+    },
+    "items": {
+      "home": "Home",
+      "plan": "Plan",
+      "calendar": "Calendar",
+      "savings": "Savings",
+      "learning": "Learning",
+      "cars": "Cars",
+      "batteries": "Batteries",
+      "heating": "Heating & cooling",
+      "appliances": "Appliances",
+      "devices": "All devices",
+      "alerts": "Alerts",
+      "settings": "Settings",
+      "support": "Support"
+    },
+    "pages": {
+      "priceLearning": "Electricity prices"
+    },
+    "settings": {
+      "devices": {
+        "title": "Devices",
+        "description": "Meters, PV, batteries, cars, chargers and loads, and how they are connected"
+      },
+      "tariffs": {
+        "title": "Tariffs",
+        "description": "What electricity costs to import and what export pays"
+      },
+      "forecasts": {
+        "title": "Forecasts",
+        "description": "Where PV production and consumption forecasts come from"
+      },
+      "people": {
+        "title": "People",
+        "description": "Who lives here: working weekdays, public holidays and cars of each person"
+      },
+      "calendars": {
+        "title": "Calendars",
+        "description": "Home Assistant calendars that set the day types: home office, leave, journeys"
+      },
+      "region": {
+        "title": "Region & language",
+        "description": "Time zone, currency, units, language and country; by default those of Home Assistant"
+      },
+      "connections": {
+        "title": "Connections",
+        "description": "Home Assistant, MQTT and other systems the devices are reached through"
+      },
+      "alerts": {
+        "title": "Alerts",
+        "description": "Which problems raise an alert, and where it is sent: Home Assistant, a phone"
+      },
+      "system": {
+        "title": "System",
+        "description": "Optimizer, control loop and dry run, web server and logging"
+      },
+      "comparisonProfiles": {
+        "title": "Comparison profiles",
+        "description": "The houses without Nornwatt the savings are compared with: the built-in levels and your own"
+      },
+      "secrets": {
+        "title": "Secrets",
+        "description": "Passwords and tokens kept in secrets.yaml"
+      },
+      "file": {
+        "title": "config.yaml",
+        "description": "The whole configuration as text, for what the other pages do not cover"
+      },
+      "colours": {
+        "title": "Colours",
+        "description": "The colour of Solar, Batteries, Cars and the other groups, the same on every display"
+      },
+      "interface": {
+        "title": "User interface",
+        "description": "Theme and how the app behaves inside Home Assistant, for this device"
+      },
+      "backup": {
+        "title": "Backup & move",
+        "description": "Export this installation, or import one from another add-on channel or machine"
+      }
+    }
+  }
+}

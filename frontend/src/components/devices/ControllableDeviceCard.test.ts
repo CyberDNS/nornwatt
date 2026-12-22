@@ -8,6 +8,7 @@ vi.mock('plotly.js-basic-dist-min', () => ({
 }))
 globalThis.ResizeObserver ??= class { observe() {} disconnect() {} } as any
 
+import { i18n } from '@/i18n'
 import ControllableDeviceCard from './ControllableDeviceCard.vue'
 
 const step = (h: number, kw: number) => ({
@@ -30,6 +31,7 @@ async function mount(device: any) {
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:p(.*)*', component: { render: () => null } }] })
   const app = createApp({ render: () => h(ControllableDeviceCard, { device }) })
   app.use(router)
+  app.use(i18n)
   app.mount(el)
   await router.isReady()
   await nextTick()

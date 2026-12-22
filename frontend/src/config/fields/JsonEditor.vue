@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 import { readableError } from '../../api'
+import { t } from '../../i18n'
 import { valueOf } from './dom'
 
 // Raw editor (JSON text) for values that have no dedicated editor.
@@ -19,17 +20,17 @@ watch(() => props.modelValue, (v) => {
   try { current = text.value.trim() ? JSON.parse(text.value) : undefined } catch { return }
   if (JSON.stringify(current) !== JSON.stringify(v ?? undefined)) text.value = pretty(v)
 }, { immediate: true })
-function onInput(t: string) {
-  text.value = t
-  if (!t.trim()) { error.value = null; emit('update:modelValue', undefined); return }
+function onInput(raw: string) {
+  text.value = raw
+  if (!raw.trim()) { error.value = null; emit('update:modelValue', undefined); return }
   try {
-    const v: unknown = JSON.parse(t)
+    const v: unknown = JSON.parse(raw)
     const isMap = v !== null && typeof v === 'object' && !Array.isArray(v)
-    if (props.kind === 'list' && !Array.isArray(v)) { error.value = 'Expected a list: [ … ]'; return }
-    if (props.kind === 'dict' && !isMap) { error.value = 'Expected a mapping: { … }'; return }
+    if (props.kind === 'list' && !Array.isArray(v)) { error.value = t('settings.json.expectedList'); return }
+    if (props.kind === 'dict' && !isMap) { error.value = t('settings.json.expectedMap'); return }
     error.value = null
     emit('update:modelValue', v)
-  } catch (e) { error.value = 'Not valid JSON: ' + readableError(e) }
+  } catch (e) { error.value = t('settings.json.invalid', { error: readableError(e) }) }
 }
 </script>
 
