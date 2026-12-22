@@ -200,7 +200,7 @@ def parse_schedule(cfg: Mapping[str, Any],
     for i, period in enumerate(periods):
         where = f"periods[{i + 1}]"
         if not isinstance(period, Mapping):
-            errors.append(f"{where}: must be a mapping with name and price_eur_per_kwh")
+            errors.append(f"{where}: must be a mapping with name and price_per_kwh")
             continue
         name = str(period.get("name") or "").strip()
         if not name:
@@ -209,9 +209,9 @@ def parse_schedule(cfg: Mapping[str, Any],
         elif name in names:
             errors.append(f"{where}: period name {name!r} is used twice")
         where = f"period {name!r}"
-        price = period.get("price_eur_per_kwh")
+        price = period.get("price_per_kwh")
         if not isinstance(price, (int, float)) or isinstance(price, bool):
-            errors.append(f"{where}: price_eur_per_kwh is required")
+            errors.append(f"{where}: price_per_kwh is required")
             price = 0.0
         idx = len(names)
         names.append(name)

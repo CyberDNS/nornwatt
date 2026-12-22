@@ -21,6 +21,7 @@ from ...core.models import (
     ForecastQuantity,
     StorageConstraints,
 )
+from ...core.money_scale import money_scale
 from ...core.optimizer import OptimizationContext
 from ...core.plan_schedule import aligned_plan_period, next_plan_run
 from ...core.regional import site_zone
@@ -402,6 +403,7 @@ class PlanningMixin:
             gap_eur=solve.gap_eur if solve is not None else None,
             gap=solve.gap if solve is not None else None,
             dropped_car_goals=plan.solve.dropped_car_goals if plan.solve is not None else (),
+            money_scale=money_scale(f.import_price for f in plan.flows),
         )
 
         _log.info("New plan: %d intents  horizon=%s  (cap=%s)  outlook=%s (%d steps)",

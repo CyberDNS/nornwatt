@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+from ..core import regional
 from .topics import _DISC, _PRICE_ATTR_TOPIC, _PRICE_TOPIC, _SITE_DEVICE, _STATUS_TOPIC
 
 
 def _price_discovery_configs() -> list[tuple[str, dict]]:
-    """Current import price (with the curve as attributes) and effective price."""
+    """Current import price (with the curve as attributes) and effective price,
+    in the installation's currency per kWh."""
     common = {
         "device": _SITE_DEVICE,
         "state_topic": _PRICE_TOPIC,
         "availability_topic": _STATUS_TOPIC,
-        "unit_of_measurement": "EUR/kWh",
+        "unit_of_measurement": f"{regional.current().currency}/kWh",
         "state_class": "measurement",
         "suggested_display_precision": 3,
         "icon": "mdi:cash-clock",

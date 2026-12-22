@@ -38,7 +38,7 @@ def open_by_group(
     """What waits at the end of a slot, per savings group (of *groups* when
     given) from its ``held``::
 
-        {group: {"kind", "eur": open money, "kwh", "cost_eur",
+        {group: {"kind", "open": open money, "kwh", "cost_eur",
                  "delta": device unit or None, "since": ISO or None,
                  "entries": {key: same, for one car or device}}}
 
@@ -49,13 +49,13 @@ def open_by_group(
         gid = _group_of(key, e)
         if groups is not None and gid not in groups:
             continue
-        one = {"kind": e.get("kind"), "eur": float(e.get("open_eur") or 0.0),
+        one = {"kind": e.get("kind"), "open": float(e.get("open_eur") or 0.0),
                "kwh": float(e.get("kwh") or 0.0), "cost_eur": float(e.get("cost_eur") or 0.0),
                "delta": e.get("delta"), "since": e.get("since")}
-        g = out.setdefault(gid, {**one, "eur": 0.0, "kwh": 0.0, "cost_eur": 0.0, "delta": None,
+        g = out.setdefault(gid, {**one, "open": 0.0, "kwh": 0.0, "cost_eur": 0.0, "delta": None,
                                  "since": None, "entries": {}})
         g["entries"][key] = one
-        for field_ in ("eur", "kwh", "cost_eur"):
+        for field_ in ("open", "kwh", "cost_eur"):
             g[field_] += one[field_]
         if one["delta"] is not None:
             g["delta"] = (g["delta"] or 0.0) + float(one["delta"])
@@ -71,7 +71,7 @@ def open_by_kind(
     out = dict.fromkeys(KINDS, 0.0)
     for g in open_by_group(held, groups).values():
         if g["kind"] in out:
-            out[g["kind"]] += g["eur"]
+            out[g["kind"]] += g["open"]
     return out
 
 
@@ -79,7 +79,7 @@ def open_total(
     held: Mapping[str, Mapping[str, Any]] | None, groups: AbstractSet[str] | None = None,
 ) -> float:
     """All open money (€) at the end of a slot, of *groups* when given."""
-    return sum(g["eur"] for g in open_by_group(held, groups).values())
+    return sum(g["open"] for g in open_by_group(held, groups).values())
 
 
 def _booked(row: Mapping[str, Any], groups: AbstractSet[str] | None) -> float:
@@ -176,7 +176,7 @@ def saved_figures(
         out.append({
             "days": days, "start": start.isoformat(),
             "saved": saved_series(rows, start, step_minutes, groups)["saved"],
-            "open": sum(g["eur"] for g in held_now.values()),
+            "open": sum(g["open"] for g in held_now.values()),
             "open_by_kind": open_by_kind(held, groups),
             "held_by_group": {gid: {k: v for k, v in g.items() if k != "entries"}
                               for gid, g in held_now.items()},

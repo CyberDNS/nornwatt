@@ -81,7 +81,7 @@ def timeline() -> dict:
 
 STATUS = {
     "configuration": {"state": "running", "problems": [], "devices": 1, "homeassistant": None},
-    "timestamp": NOW.isoformat(), "planning": False, "grid_power_w": 300.0, "current_price_eur_per_kwh": 0.3,
+    "timestamp": NOW.isoformat(), "planning": False, "grid_power_w": 300.0, "current_price_per_kwh": 0.3,
     "control": {"bat": "active"}, "setpoints": [], "ledger": [],
     "devices": [{"device_id": "bat", "label": "Home battery", "category": "battery", "purpose": "storage",
                  "power_w": 0.0, "soc_pct": 40.0, "available": True, "is_virtual": False, "control": "active",

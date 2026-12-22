@@ -6,14 +6,15 @@ import { series, withAlpha } from '../../lib/chartTheme'
 import { learnedDeviceId } from '../../lib/deviceLinks'
 import { dayStart, fmt, fmtDateTime } from '../../lib/format'
 import { learnedStatus, pricePlanUse } from '../../lib/learned'
+import { priceHover, priceScale, priceValueMwh } from '../../lib/money'
 import { hoverX, plotFormat, plotTime } from '../../lib/plotTime'
 import PlotlyChart from '../PlotlyChart'
 
 // The learned spot price forecast (an entry of /api/learned with kind
 // "price"): the estimates for the days after the published prices with the
 // range most errors stayed in, and how far off it was, per day ahead, on the
-// days whose prices are published by now.  The API gives EUR/MWh; shown in
-// ct/kWh like every other price.
+// days whose prices are published by now.  The API gives prices per MWh;
+// shown per kWh in the unit of every other price (ct/kWh).
 const props = defineProps<{ id: string }>()
 const item = ref<LearnedPrice | null>(null)
 const error = ref('')
@@ -44,25 +45,27 @@ async function refit() {
   }
 }
 
-const ct = (eurMwh: number | null | undefined) => (eurMwh == null ? null : eurMwh / 10)
+const ct = (perMwh: number | null | undefined) => priceValueMwh(perMwh)
+const scale = computed(() => priceScale())
 const status = computed(() => learnedStatus(item.value))
 // Whether the last plan used the estimates drawn here.
 const planUse = computed(() => pricePlanUse(item.value))
 // Not used: the curve is dimmed and named so, without its range.
 const dimmed = computed(() => planUse.value.used === false)
 const fittedAt = computed(() => (item.value?.model?.fitted_at ? fmtDateTime(item.value.model.fitted_at) : '—'))
-const hover = () => `${hoverX('dayTime')}  %{y:.1f} ct/kWh<extra>%{fullData.name}</extra>`
+const hover = () => `${hoverX('dayTime')}  ${priceHover()}<extra>%{fullData.name}</extra>`
 
 const forecastTraces = computed(() => {
   const f = item.value?.forecast
   if (!f) return []
   const c = series()
+  const HOVER = hover()
   const est = f.estimates ?? []
   const x = est.map(e => plotTime(e.t))
   const banded = est.some(e => e.low != null)
   return [
     { name: 'Published', mode: 'lines', x: (f.published ?? []).map(p => plotTime(p.t)),
-      y: (f.published ?? []).map(p => ct(p.price)), line: { color: c.import, shape: 'hv' }, hovertemplate: hover() },
+      y: (f.published ?? []).map(p => ct(p.price)), line: { color: c.import, shape: 'hv' }, hovertemplate: HOVER },
     ...(banded && !dimmed.value
       ? [
           { name: 'low', mode: 'lines', x, y: est.map(e => ct(e.low)), line: { width: 0, shape: 'hv' },
@@ -73,7 +76,7 @@ const forecastTraces = computed(() => {
       : []),
     { name: dimmed.value ? 'Estimated, not used by the plan' : 'Estimated', mode: 'lines', x, y: est.map(e => ct(e.price)),
       opacity: dimmed.value ? 0.35 : 1,
-      line: { color: c.import, dash: 'dot', shape: 'hv' }, hovertemplate: hover() },
+      line: { color: c.import, dash: 'dot', shape: 'hv' }, hovertemplate: HOVER },
   ]
 })
 
@@ -101,6 +104,7 @@ const recentTraces = computed(() => {
   const recent = item.value?.recent ?? []
   if (!recent.length) return []
   const c = series()
+  const HOVER = hover()
   const x: string[] = []
   const real: (number | null)[] = []
   const lead1: (number | null)[] = []
@@ -115,11 +119,11 @@ const recentTraces = computed(() => {
     })
   }
   return [
-    { name: 'Published', mode: 'lines', x, y: real, line: { color: c.import, shape: 'hv' }, hovertemplate: hover() },
+    { name: 'Published', mode: 'lines', x, y: real, line: { color: c.import, shape: 'hv' }, hovertemplate: HOVER },
     { name: 'Estimated 1 day ahead', mode: 'lines', x, y: lead1, connectgaps: false,
-      line: { color: c.export, dash: 'dot', shape: 'hv' }, hovertemplate: hover() },
+      line: { color: c.export, dash: 'dot', shape: 'hv' }, hovertemplate: HOVER },
     { name: 'Estimated 2 days ahead', mode: 'lines', x, y: lead2, connectgaps: false,
-      line: { color: c.solar, dash: 'dot', shape: 'hv' }, hovertemplate: hover() },
+      line: { color: c.solar, dash: 'dot', shape: 'hv' }, hovertemplate: HOVER },
   ]
 })
 const xaxis = () => ({ type: 'date', tickformat: plotFormat('dayTime') })
@@ -149,7 +153,7 @@ const usesAuction = computed(() => (item.value?.forecast?.estimates ?? []).some(
       <div class="row2">
         <div class="subpanel">
           <h3>Spot price, published and estimated ({{ item.zone }})</h3>
-          <PlotlyChart :traces="forecastTraces" :layout="{ yaxis: { title: 'ct/kWh' }, xaxis: xaxis() }" height="260px" data-testid="price-forecast-chart" />
+          <PlotlyChart :traces="forecastTraces" :layout="{ yaxis: { title: scale.perKwh }, xaxis: xaxis() }" height="260px" data-testid="price-forecast-chart" />
           <div class="footnote">
             The spot price of the bidding zone, without fees and taxes. Each tariff that follows it gets its
             estimated prices from these.
@@ -178,16 +182,16 @@ const usesAuction = computed(() => (item.value?.forecast?.estimates ?? []).some(
               <tr v-for="r in rows" :key="r.lead">
                 <td>{{ leadName(r.lead) }}</td>
                 <td>
-                  <template v-if="r.days">± {{ fmt(r.mae, 1) }} ct ({{ fmt(r.pct, 0) }} %) · {{ r.days }} {{ r.days === 1 ? 'day' : 'days' }}</template>
+                  <template v-if="r.days">± {{ fmt(r.mae, scale.short) }} {{ scale.unit }} ({{ fmt(r.pct, 0) }} %) · {{ r.days }} {{ r.days === 1 ? 'day' : 'days' }}</template>
                   <template v-else>not yet</template>
                 </td>
-                <td>{{ r.repeat == null ? '—' : `± ${fmt(r.repeat, 1)} ct` }}</td>
-                <td>{{ r.trained == null ? '—' : `± ${fmt(r.trained, 1)} ct` }}</td>
+                <td>{{ r.repeat == null ? '—' : `± ${fmt(r.repeat, scale.short)} ${scale.unit}` }}</td>
+                <td>{{ r.trained == null ? '—' : `± ${fmt(r.trained, scale.short)} ${scale.unit}` }}</td>
               </tr>
             </tbody>
           </table>
           <div class="footnote">
-            Mean error per quarter hour in ct/kWh. Measured: the first estimate made for a day against the
+            Mean error per quarter hour in {{ scale.perKwh }}. Measured: the first estimate made for a day against the
             prices published for it later, over the last 90 days. Repeating the last day: what the estimate
             without this forecast would have been off by on the same days.
           </div>
@@ -196,7 +200,7 @@ const usesAuction = computed(() => (item.value?.forecast?.estimates ?? []).some(
 
       <div v-if="recentTraces.length" class="subpanel">
         <h3>The last days: published and what was estimated before</h3>
-        <PlotlyChart :traces="recentTraces" :layout="{ yaxis: { title: 'ct/kWh' }, xaxis: { type: 'date', tickformat: plotFormat('date') } }" height="260px" />
+        <PlotlyChart :traces="recentTraces" :layout="{ yaxis: { title: scale.perKwh }, xaxis: { type: 'date', tickformat: plotFormat('date') } }" height="260px" />
       </div>
     </template>
   </div>

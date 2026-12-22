@@ -15,6 +15,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from ..core import regional
 from ..core.appearance import lenient_section
 from ..core.config_schema import (
     COLLECTIONS,
@@ -57,8 +58,10 @@ def plugin_entry_errors(
     *,
     scope: str = "",
     common: Mapping[str, ParamSpec] | None = None,
+    currency: str | None = None,
 ) -> list[str]:
-    """Problems of one tariff or forecast configuration."""
+    """Problems of one tariff or forecast configuration.  *currency*: the
+    installation's (None: the current one, ``core/regional``)."""
     if not isinstance(cfg, Mapping):
         return [f"{where}: must be a mapping with a 'type'"]
     type_name = cfg.get("type")
@@ -75,11 +78,16 @@ def plugin_entry_errors(
         errors.extend(f"{where}: {p}" for p in _direction_errors(info, values, specs))
     if not errors and info.validator is not None:
         errors.extend(f"{where}: {p}" for p in info.validator(values))
+    if info.currency_problem is not None:
+        why = info.currency_problem(currency or regional.current().currency)
+        if why:
+            errors.append(f"{where}: {why}")
     # Nested plugin configurations (a learned forecast's fallback).
     for name, spec in specs.items():
         if spec.plugin and isinstance(values.get(name), Mapping):
             errors.extend(plugin_entry_errors(f"{where}: {name}", values[name], spec.plugin,
-                                              scope="device" if spec.plugin == "forecast" else ""))
+                                              scope="device" if spec.plugin == "forecast" else "",
+                                              currency=currency))
     return errors
 
 
@@ -153,6 +161,9 @@ def validate_sections(raw: Mapping[str, Any]) -> list[str]:
             errors.extend(f"{name}: learning: {p}" for p in
                           check_fields(learning, LEARNING_OPTIONS, what="option"))
 
+    # The currency this file runs with: its own regional settings, else what
+    # Home Assistant reported (a price source in another one is a problem).
+    currency = regional.resolve(raw.get("regional"), regional.current().homeassistant).currency
     for name, collection in COLLECTIONS.items():
         entries = _entries(raw.get(name))
         if entries is None:
@@ -161,7 +172,7 @@ def validate_sections(raw: Mapping[str, Any]) -> list[str]:
         for entry_id, cfg in entries.items():
             errors.extend(plugin_entry_errors(
                 f"{name}: {entry_id}", cfg, collection.plugin_kind,
-                scope=collection.scope, common=collection.common,
+                scope=collection.scope, common=collection.common, currency=currency,
             ))
     if isinstance(raw.get("calendars"), Mapping):
         household = raw.get("household") if isinstance(raw.get("household"), Mapping) else {}

@@ -4,6 +4,7 @@ import type { Direction } from './useConfig'
 import { computed, ref } from 'vue'
 import EntryForm from './EntryForm.vue'
 import { useConfig, tariffDirection } from './useConfig'
+import { currencySymbol } from '../lib/money'
 
 // A section whose entries are configured through plugins: list + form.
 // Tariffs are listed in two sections, purchase and feed-in (`direction`),
@@ -62,10 +63,10 @@ function facts(e: ConfigEntry): string[] {
   }
   if (isTariffs.value) {
     // Power charges live under "More settings": name them in the row.
-    const charges = (e.settings.power_charges ?? []) as ({ type?: string, threshold_kw?: number, eur_per_kw_month?: number } | null)[]
+    const charges = (e.settings.power_charges ?? []) as ({ type?: string, threshold_kw?: number, price_per_kw_month?: number } | null)[]
     for (const pc of charges) {
       if (pc?.type === 'power_threshold') out.push(`Power charge above ${pc.threshold_kw} kW`)
-      else if (pc?.type === 'monthly_peak') out.push(`Month peak ${pc.eur_per_kw_month} €/kW`)
+      else if (pc?.type === 'monthly_peak') out.push(`Month peak ${pc.price_per_kw_month} ${currencySymbol()}/kW`)
     }
   }
   return out

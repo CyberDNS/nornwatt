@@ -147,13 +147,15 @@ class AlertService:
 
     def plan_made(
         self, *, hit_time_limit: bool, gap_eur: float | None = None, gap: float | None = None,
-        dropped_car_goals: Iterable[str] = (),
+        dropped_car_goals: Iterable[str] = (), money_scale: float = 1.0,
     ) -> None:
-        """A plan was made; *gap_eur* / *gap*: what it left unproven (euros,
-        share of its cost); *dropped_car_goals*: the cars (asset ids) whose
-        charging goal it had to leave out to be solvable."""
+        """A plan was made; *gap_eur* / *gap*: what it left unproven (in the
+        installation's currency, share of its cost); *dropped_car_goals*: the
+        cars (asset ids) whose charging goal it had to leave out to be
+        solvable; *money_scale*: its factor on euro amounts
+        (``core/money_scale``)."""
         self._failed_runs, self._last_error = 0, ""
-        if hit_time_limit and time_limit_counts(gap_eur, gap):
+        if hit_time_limit and time_limit_counts(gap_eur, gap, money_scale):
             self._time_limit_runs += 1
             self._time_limit_gap = (gap_eur, gap)
         else:
@@ -228,6 +230,11 @@ class AlertService:
             holiday_problems=tuple(
                 (p.display, why) for p in getattr(getattr(app, "_day_types", None), "people", ())
                 if (why := holiday_problem(p.country, p.region))
+            ),
+            tariff_problems=tuple(
+                (tariff_id, why)
+                for tariff_id, tariff in sorted(getattr(app, "_tariffs", {}).items())
+                if isinstance(why := getattr(tariff, "price_problem", None), str) and why
             ),
             unbound_power_sensors=tuple(
                 (sid, app._label(sid), entity)

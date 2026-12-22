@@ -78,8 +78,8 @@ def _storage_constraint(
 ) -> StorageConstraints:
     p = {**(defaults or {}), **spec.params}
     cycle_life = p.get("cycle_life")
-    purchase_price = p.get("purchase_price_eur")
-    margin = p.get("trade_margin_eur_per_kwh")
+    purchase_price = p.get("purchase_price")
+    margin = p.get("trade_margin_per_kwh")
     return StorageConstraints(
         device_id=spec.id,
         capacity_kwh=float(p["capacity_kwh"]),

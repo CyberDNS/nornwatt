@@ -4,7 +4,7 @@ import { computed, nextTick, onMounted, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import SavingsTimeline from './SavingsTimeline.vue'
 import { useSavings } from '../../composables/useSavings'
-import { fmtEur } from '../../lib/format'
+import { fmtMoney } from '../../lib/money'
 import { figureWords, toneClass, windowName } from '../../lib/savings'
 import { useSavingsProfiles } from '../../stores/savingsProfile'
 import { rangeWords } from '../../lib/savingsRange'
@@ -50,7 +50,7 @@ const rows = computed(() => shown.value.map(m => ({
     const f = figures.value.find(x => x.days === days)
     return { days, name: windowName(days) === 'today' ? 'Today' : `Last ${windowName(days)}`, words: figureWords(f?.by_group?.[m.id] ?? 0) }
   }),
-  open: fmtEur(figures.value.find(x => x.days === 1)?.held_by_group?.[m.id]?.eur ?? 0, true),
+  open: fmtMoney(figures.value.find(x => x.days === 1)?.held_by_group?.[m.id]?.open ?? 0, true),
 })))
 // The batteries' saving is net of their wear; this is that part of it over the
 // range shown, as on the Savings page (+ = cycled less than without Nornwatt).
@@ -96,7 +96,7 @@ watch([loaded, ids], async () => {
     <p v-if="group === 'batteries'" class="footnote">
       All batteries together: the saving is accounted for the storage as a whole.
       <span v-if="wear != null" data-testid="device-savings-wear">
-        Of which battery wear {{ rangeWords(savingsRange) === 'today' ? 'today' : 'over the ' + rangeWords(savingsRange) }}: <b :class="wear > 0 ? 'ok' : wear < 0 ? 'bad' : ''">{{ fmtEur(wear, true) }}</b>
+        Of which battery wear {{ rangeWords(savingsRange) === 'today' ? 'today' : 'over the ' + rangeWords(savingsRange) }}: <b :class="wear > 0 ? 'ok' : wear < 0 ? 'bad' : ''">{{ fmtMoney(wear, true) }}</b>
         (each kWh stored costs the share of the purchase price that the capacity lost over the rated cycles
         stands for, in both houses; the plan's minimum gain for a trade is no cost and not in it;
         − = the real batteries were cycled more than those without Nornwatt).

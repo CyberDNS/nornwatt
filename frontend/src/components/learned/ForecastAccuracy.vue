@@ -4,7 +4,7 @@ import { computed } from 'vue'
 import { series } from '../../lib/chartTheme'
 import { colours } from '../../stores/appearance'
 import {
-  accuracyTraces, dailyTraces, deviationText, rangeText, UNIT,
+  accuracyTraces, dailyTraces, deviationText, rangeText, unitOf,
 } from '../../lib/forecastAccuracy'
 import InfoHint from '../InfoHint.vue'
 import PlotlyChart from '../PlotlyChart'
@@ -54,7 +54,7 @@ const hasForecast = computed(() => props.lead != null
 const figure = computed(() => deviationText(props.data, props.metric, props.lead))
 const inRange = computed(() => (props.metric === 'price' ? rangeText(props.data, props.lead) : ''))
 const LAYOUT = computed(() => ({
-  yaxis: { title: UNIT[props.metric], rangemode: props.metric === 'price' ? 'normal' : 'tozero' },
+  yaxis: { title: unitOf(props.metric), rangemode: props.metric === 'price' ? 'normal' : 'tozero' },
   xaxis: byDay.value
     // A tick a day, a week apart over a month.
     ? { type: 'date', dtick: 86_400_000 * ((props.data?.days ?? 7) > 14 ? 7 : 1), tickformat: plotFormat('dayOverDate') }

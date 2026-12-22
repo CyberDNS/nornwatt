@@ -15,8 +15,10 @@ from typing import TYPE_CHECKING
 from fastapi import FastAPI, Request
 from fastapi.responses import StreamingResponse
 
+from ..core import regional
 from ..core.appearance import palette_payload
 from ..core.control import LiveSituation
+from ..core.field_names import neutral
 from ..plugins import registry as plugin_registry
 from ..version import version_info
 from .plan_inputs import _virtual_forecast_power_w
@@ -167,6 +169,8 @@ def mount_status_api(api: FastAPI, app: Application) -> None:
         return {
             "configuration": app.configuration_state(),
             "appearance": app.appearance_state(),
+            # ISO 4217 code: every amount and price of the API is in it.
+            "currency": regional.current().currency,
             "timestamp": now.isoformat(),
             "planning": app._plan_active_count > 0,
             "grid_power_w": grid_power_w,
@@ -226,7 +230,7 @@ def mount_status_api(api: FastAPI, app: Application) -> None:
                     return
                 try:
                     payload = await _status_payload()
-                    yield f"event: status\ndata: {json.dumps(payload)}\n\n"
+                    yield f"event: status\ndata: {json.dumps(neutral(payload))}\n\n"
                 except Exception:  # noqa: BLE001
                     _log.debug("SSE status payload failed", exc_info=True)
                 if app._plan_seq != last_plan_seq:
@@ -276,6 +280,8 @@ def mount_status_api(api: FastAPI, app: Application) -> None:
                 **app._device_relations(spec),
             })
         return {
+            # ISO 4217 code: every amount and price of the API is in it.
+            "currency": regional.current().currency,
             "devices": devices,
             "storage_constraints": [
                 {

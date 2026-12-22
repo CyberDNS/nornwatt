@@ -11,12 +11,12 @@ from typing import TYPE_CHECKING, Any
 
 from fastapi import FastAPI, HTTPException
 from fastapi.encoders import jsonable_encoder
-from fastapi.responses import JSONResponse
 
 from ..core import regional
 from ..core.device_model import DeviceCategory
 from ..core.timeutil import as_utc
 from ..storage.sqlite import HISTORY_5M_RETENTION
+from .field_names import NeutralJSONResponse
 from .timeline import (
     NoDevices,
     UnknownDevice,
@@ -86,7 +86,7 @@ def mount_history_api(api: FastAPI, app: Application) -> None:
         return await app._energy_flows(start_, max(end_, start_))
 
     @api.get("/api/learned")
-    async def get_learned(summary: bool = False, device_id: str | None = None) -> JSONResponse:
+    async def get_learned(summary: bool = False, device_id: str | None = None) -> NeutralJSONResponse:
         """Diagnostics of every learned model: consumption forecasts (model,
         training days, forecast) and thermal models of threshold devices
         (``kind: "thermal"``: parameters, fit quality, measured vs. model).
@@ -124,7 +124,7 @@ def mount_history_api(api: FastAPI, app: Application) -> None:
             ]
         out = [await diag(entry, not summary) for entry in learners]
         # Several hundred kB for all models: encode off the event loop.
-        return JSONResponse(await asyncio.to_thread(jsonable_encoder, out))
+        return NeutralJSONResponse(await asyncio.to_thread(jsonable_encoder, out))
 
     @api.post("/api/learned/{forecast_id}/refit")
     async def refit_learned(forecast_id: str) -> dict:
@@ -340,7 +340,7 @@ def mount_history_api(api: FastAPI, app: Application) -> None:
         its thresholds), ``intended_kw`` (what the plan wanted in the
         past, execution log), ``pv_forecast_kw`` (a PV system's, when it
         is the only one), ``forecast_kw`` (a consumer's learned
-        consumption forecast) and ``price`` (€/kWh) with its
+        consumption forecast) and ``price`` (per kWh) with its
         ``price_source``: ``actual`` (paid), ``day_ahead`` or
         ``estimated``.  The price is of the device's own tariff when it
         is billed separately, else of the default tariff (``tariff``;

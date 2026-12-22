@@ -118,6 +118,28 @@ def _keep_comment_lines(node: CommentedMap, key: Any) -> None:
         node.ca.items[keys[i - 1]] = [None, None, tok, None]
 
 
+def _rename_keys(node: Any, new: Any, renamed: Mapping[str, str]) -> None:
+    """Rename the keys of *node* (old → new in *renamed*) where *new* has the
+    new key instead of the old one, in their place and with their comments,
+    so ``_merge`` finds them unchanged; nested mappings and lists too."""
+    if isinstance(node, CommentedMap) and isinstance(new, Mapping):
+        for old, key in renamed.items():
+            if old in node and old not in new and key in new and key not in node:
+                pos = list(node).index(old)
+                value = node[old]
+                comment = node.ca.items.pop(old, None)
+                del node[old]
+                node.insert(pos, key, value)
+                if comment is not None:
+                    node.ca.items[key] = comment
+        for key, value in new.items():
+            if key in node:
+                _rename_keys(node[key], value, renamed)
+    elif isinstance(node, CommentedSeq) and isinstance(new, (list, tuple)):
+        for item, value in zip(node, new, strict=False):
+            _rename_keys(item, value, renamed)
+
+
 def _merge_seq(node: CommentedSeq, new: list[Any] | tuple[Any, ...]) -> None:
     """Make the list *node* equal to *new*, keeping unchanged items (and
     their comments) in place."""
@@ -324,12 +346,14 @@ class ConfigDocument:
 
     # -- editing (returns the new text; nothing is written) ------------------
 
-    def with_entry(self, collection: str, entry_id: str, entry: Mapping[str, Any]) -> str:
+    def with_entry(self, collection: str, entry_id: str, entry: Mapping[str, Any],
+                   renamed: Mapping[str, str] | None = None) -> str:
         """The file text with *entry_id* of *collection* set to *entry*
-        (added when new)."""
+        (added when new).  *renamed*: keys that were renamed (old → new), kept
+        in their place with their comments (a migration)."""
         coll = self._collection(collection)
         if entry_id in coll.nodes:
-            new = self._replace(coll, entry_id, entry)
+            new = self._replace(coll, entry_id, entry, renamed)
         else:
             if not _ID_RE.match(entry_id):
                 raise ConfigStoreError(
@@ -475,7 +499,8 @@ class ConfigDocument:
             for line in out
         ]
 
-    def _replace(self, coll: _Collection, entry_id: str, entry: Mapping[str, Any]) -> str:
+    def _replace(self, coll: _Collection, entry_id: str, entry: Mapping[str, Any],
+                 renamed: Mapping[str, str] | None = None) -> str:
         node, span = coll.nodes[entry_id], coll.spans[entry_id]
         if self.entry(coll.name, entry_id) == dict(entry):
             return self.text
@@ -484,6 +509,8 @@ class ConfigDocument:
             # Keep the position of 'id' (first key by convention).
             new = {"id": node.get("id", entry_id), **new}
         _drop_trailing_comments(node)
+        if renamed:
+            _rename_keys(node, new, renamed)
         _merge(node, new)
         original = self._lines[span.start:span.end]
 

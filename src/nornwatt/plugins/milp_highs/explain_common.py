@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from ...assets.ev import EvChargingGoal, EvTopOff
+from ...core import money
 from ...core.models import StorageConstraints, ThresholdConstraints
 from ...core.reason_time import time_marker
 from .threshold_terms import ShownPath
@@ -43,7 +44,8 @@ class PlanExplanation:
 
 
 def _eur(v: float) -> str:
-    return f"-€{-v:.2f}" if v < -0.005 else f"€{abs(v):.2f}"
+    """An amount in the installation's currency: "€0.35", "SEK 0.35"."""
+    return money.amount(v)
 
 
 def _when(ts: datetime) -> str:
@@ -53,7 +55,8 @@ def _when(ts: datetime) -> str:
 
 
 def _price(v: float, estimated: bool) -> str:
-    """"€0.35/kWh", or "estimated €0.35/kWh" when the price is not published."""
+    """"€0.35/kWh" (in the installation's currency), or "estimated €0.35/kWh"
+    when the price is not published."""
     return f"estimated {_eur(v)}/kWh" if estimated else f"{_eur(v)}/kWh"
 
 

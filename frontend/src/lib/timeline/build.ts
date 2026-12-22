@@ -6,6 +6,7 @@
 import type { Axis, Lane, SeriesContext, SeriesDescriptor, TimelineData, Trace } from './types'
 import { withAlpha } from '../chartTheme'
 import { shownUnit, toShownIn } from '../format'
+import { priceScale } from '../money'
 import { dayTickStops, plotFormat, plotTime } from '../plotTime'
 import { expectedAsPlan, powerColor, seg } from './series'
 import { cycleMarks } from '../cycle'
@@ -210,7 +211,7 @@ export function buildLanes(
       traces.push({ ...t, yaxis: ref(priceAxis) })
     }
     shown.push(price!.descriptor)
-    layout[key(priceAxis)] = { title: 'ct/kWh', domain: frame.price, anchor: 'x', nticks: 3, zeroline: false }
+    layout[key(priceAxis)] = { title: priceScale().perKwh, domain: frame.price, anchor: 'x', nticks: 3, zeroline: false }
     // Which tariff's price (a heat pump on its own tariff shows its own).
     if (price!.data.tariff.label) {
       annotations.push({ x: 0, xref: 'paper', xanchor: 'left', xshift: 4, y: frame.price![1], yref: 'paper', yanchor: 'top',

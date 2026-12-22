@@ -6,4 +6,4 @@ export const fetchPlan = () => call<Plan>('/api/plan')
 export const fetchControllable = () => call<ControllableResponse>('/api/controllable')
 export const triggerPlanRefresh = () => call<Ok>('/api/plan/refresh', { method: 'POST' })
 export const setLedgerBasis = (deviceId: string, basis: number) =>
-  call<Ok>(`/api/ledger/set_basis?device_id=${encodeURIComponent(deviceId)}&cost_basis_eur_per_kwh=${basis}`, { method: 'POST' })
+  call<Ok>(`/api/ledger/set_basis?device_id=${encodeURIComponent(deviceId)}&cost_basis_per_kwh=${basis}`, { method: 'POST' })

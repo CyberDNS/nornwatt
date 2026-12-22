@@ -3,26 +3,27 @@
 // each held-for-later lane means and how its open money reads, and the
 // change bars of the timeline.  Every figure comes from the server.
 import { addDays, startOfDay, zoneOffset } from '../regional'
-import { daysFrom, fmt, fmtEur, fmtSigned, fmtTime, fmtWeekday, shownUnit, toShownDiff } from '../format'
+import { daysFrom, fmtSigned, fmtTime, fmtWeekday, shownUnit, toShownDiff } from '../format'
+import { fmtMoney, minorUnit, roundsToZero } from '../money'
 
-/** Within this much of zero (€) a figure reads "about even". */
-export const EVEN_EUR = 0.10
+/** Within this much of zero (ten minor units: 0.10 €, 10 Ft) a figure reads "about even". */
+export const evenWithin = (): number => 10 * minorUnit()
 
 export type Tone = 'gain' | 'loss' | 'even'
 
 /** A saved figure in words: "+3.20 €", "−1.10 €" or "about even". */
 export function savedWords(v: number | null | undefined): { text: string, tone: Tone | null } {
   if (v == null) return { text: '—', tone: null }
-  if (Math.abs(v) <= EVEN_EUR) return { text: 'about even', tone: 'even' }
-  return { text: fmtEur(v, true), tone: v > 0 ? 'gain' : 'loss' }
+  if (Math.abs(v) <= evenWithin()) return { text: 'about even', tone: 'even' }
+  return { text: fmtMoney(v, true), tone: v > 0 ? 'gain' : 'loss' }
 }
 
-/** A saved figure for a figure or a table cell: within 10 cents of zero the
+/** A saved figure for a figure or a table cell: within ten minor units of zero the
  *  amount plainly in the neutral colour ("0.04 €"), as a phrase does not fit
  *  a narrow column. */
 export function figureWords(v: number | null | undefined): { text: string, tone: Tone | null } {
   const w = savedWords(v)
-  return w.tone === 'even' ? { text: fmtEur(v as number), tone: 'even' } : w
+  return w.tone === 'even' ? { text: fmtMoney(v as number), tone: 'even' } : w
 }
 
 /** The CSS class of a figure's tone (`ok` / `bad`, as gainClass). */
@@ -31,10 +32,10 @@ export function toneClass(tone: Tone | null): string {
 }
 
 /** The open money of one group (`held_by_group`): what one house paid
- *  ahead of the other (€, > 0: the real house paid first), for how many kWh
+ *  ahead of the other (in the currency, > 0: the real house paid first), for how many kWh
  *  (< 0: the real house is behind), a device's difference in its own unit and
  *  since when. */
-export interface Open { kind: LaneKind, eur: number, kwh: number, cost_eur: number, delta?: number | null, since?: string | null }
+export interface Open { kind: LaneKind, open: number, kwh: number, cost: number, delta?: number | null, since?: string | null }
 
 /** One window's figure as the server gives it (`/api/savings` `figures`):
  *  the settled saving and, beside it, never in it, the money still open. */
@@ -102,28 +103,21 @@ export function laneTitle(kind: LaneKind): string {
   return LANES[kind].title
 }
 
-/** The tick format of the € axis: whole euros once it spans 2 € or more. */
-export function eurTickFormat(values: (number | null | undefined)[]): string {
-  const known = values.filter((v): v is number => v != null && Number.isFinite(v))
-  if (!known.length) return '.2f'
-  return Math.max(0, ...known) - Math.min(0, ...known) >= 2 ? ',.0f' : '.2f'
-}
-
 /** A lane series of the timeline (`lanes[].series[]`), per step: the open
- *  money (€), the kWh it waits for, a device's difference in its own unit
+ *  money, the kWh it waits for, a device's difference in its own unit
  *  and since when (ISO, null when nothing is open). */
 export interface LaneSeries {
   id: string
   label: string
   unit?: string | null
-  eur: number[]
+  open: number[]
   kwh: number[]
   delta?: (number | null)[]
   since?: (string | null)[]
 }
 
 /** A lane of the timeline: its kind, its total open money per step and its series. */
-export interface Lane { kind: LaneKind, eur: number[], series: LaneSeries[] }
+export interface Lane { kind: LaneKind, open: number[], series: LaneSeries[] }
 
 /** A number with its sign, a real minus and *digits* decimals. */
 export function signed(v: number, digits: number): string {
@@ -132,13 +126,13 @@ export function signed(v: number, digits: number): string {
 
 /** The value a lane shows at "now": the money open in it. */
 export function nowLabel(lane: Lane): string {
-  return `${signed(lane.eur.at(-1) ?? 0, 2)} €`
+  return fmtMoney(lane.open.at(-1) ?? 0, true)
 }
 
 /** Who paid first, in the crosshair's words (> 0: the real house). */
 export const PAID_FIRST = { real: 'paid ahead', uncontrolled: 'paid ahead without Nornwatt' }
 
-/** Below this (€ and kWh) nothing is open. */
+/** Below this (kWh) nothing is open; money: what rounds to zero. */
 const OPEN_EMPTY = 0.005
 
 /** Since when, briefly: "since 13:15" today, "since Mon 13:15" before. */
@@ -153,11 +147,11 @@ export function sinceWords(iso: string | null | undefined, now: Date = new Date(
  *  · 6.0 kWh · since 13:15"; a device adds its difference in its own unit.
  *  Nothing open: "Car nothing open".  No forecast in it. */
 export function openWords(s: LaneSeries, k: number, name: string = s.label, now?: Date): string {
-  const eur = s.eur[k] ?? 0
+  const open = s.open[k] ?? 0
   const kwh = s.kwh[k] ?? 0
-  if (Math.abs(eur) < OPEN_EMPTY && Math.abs(kwh) < OPEN_EMPTY) return `${name} nothing open`
-  const who = eur >= 0 ? PAID_FIRST.real : PAID_FIRST.uncontrolled
-  const parts = [`${name} ${fmt(Math.abs(eur), 2)} € ${who}`, `${signed(kwh, 1)} kWh`]
+  if (roundsToZero(open) && Math.abs(kwh) < OPEN_EMPTY) return `${name} nothing open`
+  const who = open >= 0 ? PAID_FIRST.real : PAID_FIRST.uncontrolled
+  const parts = [`${name} ${fmtMoney(Math.abs(open))} ${who}`, `${signed(kwh, 1)} kWh`]
   const delta = s.delta?.[k]
   if (delta != null) parts.push(`${signed(toShownDiff(s.unit, delta), 1)} ${shownUnit(s.unit)}`.trim())
   const since = sinceWords(s.since?.[k], now)

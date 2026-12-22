@@ -101,30 +101,23 @@ export function fmtKwh(kwh: number | null | undefined): string {
   return `${fmt(kwh, abs < 10 ? 2 : abs < 100 ? 1 : 0)} kWh`
 }
 
-/** 0.2840 €/kWh → "28.40 ct". */
-export function fmtPrice(eurPerKwh: number | null | undefined): string {
-  return eurPerKwh == null ? DASH : `${fmt(Number(eurPerKwh) * 100, 2)} ct`
-}
-
-/** An amount of money: "−0.54 €"; *signed* adds "+" to gains.  Less than half a cent is "0.00 €". */
-export function fmtEur(v: number | null | undefined, signed = false): string {
-  if (v == null) return DASH
-  const s = `${fmt(Math.abs(v), 2)} €`
-  if (v < -0.005) return `${MINUS}${s}`
-  return (signed && v > 0.005 ? '+' : '') + s
-}
-
-/** The colour class of a gain or loss: nothing when it rounds to zero. */
-export function gainClass(v: number | null | undefined): string {
-  if (v == null || Math.abs(v) < 0.005) return ''
-  return v > 0 ? 'ok' : 'bad'
-}
-
 /** "1.2 MB", "830 kB", "512 B". */
 export function fmtSize(bytes: number): string {
   if (bytes < 1000) return `${fmt(bytes)} B`
   if (bytes < 1_000_000) return `${fmt(Math.round(bytes / 1000))} kB`
   return `${fmt(bytes / 1_000_000, 1)} MB`
+}
+
+/** A currency's narrow symbol ("€", "kr") and its decimals (2; 0 for HUF) as
+ *  the browser knows them; null when *code* is not a currency (lib/money). */
+export function currencyInfo(code: string): { symbol: string, decimals: number } | null {
+  try {
+    const f = new Intl.NumberFormat('en', { style: 'currency', currency: code, currencyDisplay: 'narrowSymbol' })
+    const symbol = f.formatToParts(1).find(p => p.type === 'currency')?.value ?? code
+    return { symbol, decimals: f.resolvedOptions().maximumFractionDigits ?? 2 }
+  } catch {
+    return null
+  }
 }
 
 // ── Durations and relative times ────────────────────────────────────────────

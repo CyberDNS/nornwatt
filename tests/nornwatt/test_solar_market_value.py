@@ -274,7 +274,7 @@ def test_only_a_feed_in_tariff() -> None:
     errors = validate_sections({"tariffs": {
         "a": {"type": "solar_market_value", "zone": "DE-LU", "token": "t"},
         "b": {"type": "solar_market_value", "direction": "export", "zone": "DE-LU", "token": "t",
-              "offset_eur_per_kwh": -0.004, "no_payment_at_negative_prices": True},
+              "offset_per_kwh": -0.004, "no_payment_at_negative_prices": True},
         "c": {"type": "solar_market_value", "direction": "export", "zone": "XX", "token": "t"},
     }})
     text = "\n".join(errors)

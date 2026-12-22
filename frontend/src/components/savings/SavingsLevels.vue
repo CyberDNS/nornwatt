@@ -5,9 +5,8 @@ import { fetchSavingsLevels } from '../../api'
 import { isDark } from '../../composables/useTheme'
 import { series, withAlpha } from '../../lib/chartTheme'
 import { chartColors } from '../../stores/appearance'
-import { fmtEur } from '../../lib/format'
+import { currencySymbol, fmtMoney, moneyTickFormat } from '../../lib/money'
 import { dayTickStops, plotTime } from '../../lib/plotTime'
-import { eurTickFormat } from '../../lib/savings'
 import { SAVINGS_RANGES } from '../../lib/savingsRange'
 import { chooseRange, savingsRange } from '../../stores/savingsRange'
 import type { Range } from '../../lib/savingsRange'
@@ -89,7 +88,7 @@ const layout = computed(() => {
       spikethickness: 1, spikedash: 'solid', spikecolor: c.neutral,
       tickformatstops: dayTickStops(),
     },
-    yaxis: { title: { text: '€', standoff: 4 }, tickformat: eurTickFormat(all), zeroline: true, nticks: 5 },
+    yaxis: { title: { text: currencySymbol(), standoff: 4 }, tickformat: moneyTickFormat(all), zeroline: true, nticks: 5 },
   }
 })
 
@@ -120,13 +119,13 @@ const legend = computed(() => {
               <span class="swatch" :style="{ background: s.colour }" />{{ s.label }}
               <InfoHint :label="`About ${s.label}`">{{ s.help }}</InfoHint>
             </td>
-            <td :class="(s.final ?? 0) < 0 ? 'bad' : ''">{{ fmtEur(s.final ?? 0, true) }}</td>
-            <td class="muted">{{ fmtEur(s.open ?? 0, true) }}</td>
+            <td :class="(s.final ?? 0) < 0 ? 'bad' : ''">{{ fmtMoney(s.final ?? 0, true) }}</td>
+            <td class="muted">{{ fmtMoney(s.open ?? 0, true) }}</td>
           </tr>
           <tr class="total-row" data-testid="savings-level-total">
             <td>Total, against "{{ data.total.against }}"</td>
-            <td>{{ fmtEur(data.total.final ?? 0, true) }}</td>
-            <td class="muted">{{ fmtEur(data.total.open ?? 0, true) }}</td>
+            <td>{{ fmtMoney(data.total.final ?? 0, true) }}</td>
+            <td class="muted">{{ fmtMoney(data.total.open ?? 0, true) }}</td>
           </tr>
         </tbody>
       </table>

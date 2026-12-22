@@ -8,7 +8,7 @@ import { startOfToday } from '../lib/plotTime'
 import { chosenProfile } from '../stores/savingsProfile'
 import { usePolling } from './usePolling'
 
-/** The saved figure of a window of local days, today included (€). */
+/** The saved figure of a window of local days, today included (in the currency). */
 export interface SavingWindow { days: number, saving: number | null }
 
 /** The windows "Saved by planning" shows: today, 3 and 7 days. */
@@ -38,11 +38,11 @@ export function tariffRow(t: { label: string, devices: string[] }): { title: str
 export function useToday() {
   const energy = ref<{ solar: number, imported: number, exported: number, used: number } | null>(null)
   const tariffs = ref<TariffUse[]>([])
-  /** Today's cost so far (€). */
+  /** Today's cost so far (in the currency). */
   const cost = ref<number | null>(null)
   /** The saved figure of today, the last 3 and the last 7 days. */
   const savings = ref<SavingWindow[]>([])
-  /** The money held for later now (€): paid by one house before the other,
+  /** The money held for later  now (in the currency): paid by one house before the other,
    *  not in the saved figures; null before the first figures. */
   const open = ref<number | null>(null)
   const loaded = ref(false)

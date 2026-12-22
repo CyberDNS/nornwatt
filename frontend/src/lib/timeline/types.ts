@@ -63,11 +63,11 @@ export interface Row {
    *  or pause still holds, and that the device is on. */
   cycle_hold?: number | null
   cycle_on?: number | null
-  /** Import price (€/kWh). */
+  /** Import price (per kWh, in the currency). */
   price?: number | null
   price_source?: PriceSource | null
   /** An estimated price of the learned price forecast: the range 8 of 10
-   *  real prices landed in (€/kWh). */
+   *  real prices landed in (per kWh). */
   price_low?: number | null
   price_high?: number | null
   /** The plan's reason and mode for the step. */

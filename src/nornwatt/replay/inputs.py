@@ -24,6 +24,7 @@ from typing import Any
 
 from pydantic import TypeAdapter
 
+from ..core.field_names import internal
 from ..core.models import TariffPoint
 from ..core.optimizer import OptimizationContext
 from ..core.tariff import TariffModel, direction_of
@@ -165,7 +166,9 @@ def dump_inputs(context: OptimizationContext, site: dict[str, Any] | None = None
 
 
 def load_inputs(data: dict[str, Any]) -> tuple[OptimizationContext, dict[str, Any]]:
-    """The context and the site of recorded inputs (see ``dump_inputs``)."""
+    """The context and the site of recorded inputs (see ``dump_inputs``), as
+    recorded or as the API serves them (currency-neutral names)."""
+    data = internal(data)
     version = data.get("format_version")
     if version != FORMAT_VERSION:
         raise ValueError(f"recorded inputs of format {version}; this version reads {FORMAT_VERSION}")

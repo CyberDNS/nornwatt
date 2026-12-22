@@ -392,7 +392,7 @@ class EvMqttPublisher:
         self, totals: dict[str, float], planned: dict[str, float | None] | None = None,
         entity_id: str = _FIRST_ENTITY,
     ) -> None:
-        """Publish a profile's cumulative savings totals (€,
+        """Publish a profile's cumulative savings totals (in the currency,
         ``_SAVINGS_SENSORS``) and what the active plan expects of today and
         tomorrow (``_PLANNED_SENSORS``; None: not known)."""
         if not self._savings_kpis:

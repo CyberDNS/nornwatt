@@ -40,7 +40,7 @@ tariffs:
   export_tariff:
     type: flat_rate
     direction: export
-    price_eur_per_kwh: 0.082               # adjust to your actual feed-in rate
+    price_per_kwh: 0.082                   # adjust to your actual feed-in rate
 
   # Household tariff: Tibber dynamic spot pricing billed to the household
   # sub-circuit (Z2), read straight from the Tibber API.
@@ -54,7 +54,7 @@ tariffs:
   # Lower than the household tariff — that's the value of Messkonzept 8.
   heatpump_tariff:
     type: flat_rate
-    price_eur_per_kwh: 0.150               # adjust to your actual Wärmepumpe rate
+    price_per_kwh: 0.150                   # adjust to your actual Wärmepumpe rate
 
 # ---------------------------------------------------------------------------
 # Devices — every meter and load in the energy system

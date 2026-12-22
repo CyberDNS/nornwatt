@@ -104,10 +104,10 @@ def _figure(days: int, saved: float, by_group: dict) -> dict:
     since = (_now() - timedelta(hours=2)).isoformat()
     return {"days": days, "start": _now().isoformat(), "saved": saved, "open": 0.77,
             "open_by_kind": {"batteries": 0.5, "car": 0.3, "device": -0.03},
-            "held_by_group": {"batteries": {"kind": "batteries", "eur": 0.5, "kwh": 2.0, "cost_eur": 0.5,
+            "held_by_group": {"batteries": {"kind": "batteries", "open": 0.5, "kwh": 2.0, "cost": 0.5,
                                             "since": since},
-                              "cp": {"kind": "car", "eur": 0.3, "kwh": 1.5, "cost_eur": 0.3, "since": since},
-                              "aq": {"kind": "device", "eur": -0.03, "kwh": -0.6, "cost_eur": -0.03,
+                              "cp": {"kind": "car", "open": 0.3, "kwh": 1.5, "cost": 0.3, "since": since},
+                              "aq": {"kind": "device", "open": -0.03, "kwh": -0.6, "cost": -0.03,
                                      "delta": 0.8, "since": since}},
             "by_group": by_group}
 
@@ -194,13 +194,13 @@ def _timeline(days: int, n_slots: int) -> dict:
     since = (now - timedelta(hours=2)).isoformat()
     series = lambda sid, label, base, unit=None: {
         "id": sid, "label": label, "unit": unit,
-        "eur": [round(0.25 * base + 0.002 * (i % 30), 4) for i in range(n)],
+        "open": [round(0.25 * base + 0.002 * (i % 30), 4) for i in range(n)],
         "kwh": [base + 0.01 * (i % 30) for i in range(n)],
         "cost": [round(0.25 * base, 4)] * n, "since": [since] * n,
         **({"delta": [0.8] * n} if unit else {}),
     }
     lane = lambda kind, items: {"kind": kind, "series": items,
-                                "eur": [round(sum(x["eur"][i] for x in items), 4) for i in range(n)]}
+                                "open": [round(sum(x["open"][i] for x in items), 4) for i in range(n)]}
     return {
         "groups": GROUPS, "t": t, "saved": saved, "price": [0.30 + 0.05 * (i % 4) for i in range(n)],
         "plan": {"t": plan_t, "price": [0.28] * 96},

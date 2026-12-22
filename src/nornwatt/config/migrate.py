@@ -33,7 +33,12 @@ Steps:
    else uses it, else as a new ``<id>_feed_in`` — and becomes the grid
    meter's ``export_tariff``.
 5. The feed-in settings are removed from the purchase tariffs, and
-   ``flat_rate``'s ``import_price_eur_per_kwh`` is now ``price_eur_per_kwh``.
+   ``flat_rate``'s ``import_price_eur_per_kwh`` is now ``price_per_kwh``.
+
+``migrate_money_keys`` then names the amounts of money without a currency
+(``markup_eur_per_kwh`` → ``markup_per_kwh``, ``MONEY_KEYS``): the
+installation has a currency of its own (``regional.currency``) and the values
+are in it.  Nothing is converted, only the keys are renamed.
 """
 
 from __future__ import annotations
@@ -128,10 +133,12 @@ class _Tariffs:
 def migrate(raw: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
     """*raw* in the current form, and what was changed that the user should
     know (empty when nothing was): the per-car and per-tariff time zones
-    removed (``migrate_time_zones``), purchase and feed-in tariffs separated."""
+    removed (``migrate_time_zones``), purchase and feed-in tariffs separated,
+    the amounts of money named without a currency (``migrate_money_keys``)."""
     raw, zone_notes, _changed = migrate_time_zones(raw)
     raw, notes = _migrate_tariffs(raw)
-    return raw, [*zone_notes, *notes]
+    raw, money_notes = migrate_money_keys(raw)
+    return raw, [*zone_notes, *notes, *money_notes]
 
 
 def _migrate_tariffs(raw: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
@@ -326,7 +333,7 @@ def _migrate_tariffs(raw: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]
         const = old.export_const(tariff_id)
         if const is not None:
             new: dict[str, Any] = {"type": "flat_rate", "direction": "export",
-                                   "price_eur_per_kwh": round(const, 6)}
+                                   "price_per_kwh": round(const, 6)}
         elif cfg.get("type") == "entsoe":
             rule = cfg.get("export") or {}
             new = {"type": "entsoe", "direction": "export"}
@@ -335,7 +342,7 @@ def _migrate_tariffs(raw: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]
                     new[key] = copy.deepcopy(cfg[key])
             for key in ("factor", "offset_eur_per_kwh"):
                 if key in rule:
-                    new[key] = copy.deepcopy(rule[key])
+                    new[MONEY_KEYS.get(key, key)] = copy.deepcopy(rule[key])
         else:  # time_of_use on a base whose feed-in follows the spot price
             own = _num(cfg.get("export_price_eur_per_kwh"))
             base = old.base(tariff_id)
@@ -345,7 +352,7 @@ def _migrate_tariffs(raw: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]
                 return converted[tariff_id]
             # Decide this tariff's place first: in place, it no longer uses its base.
             new = {"type": "time_of_use", "direction": "export"}
-            new["periods"] = [{"name": "feed_in", "price_eur_per_kwh": own, "default": True}]
+            new["periods"] = [{"name": "feed_in", "price_per_kwh": own, "default": True}]
             new_id = place(tariff_id, new)
             new["base"] = convert(base)
             converted[tariff_id] = new_id
@@ -359,17 +366,16 @@ def _migrate_tariffs(raw: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]
         notes.append(f"devices: {grid}: feed-in tariff {feed_in_id!r}")
 
     # -- 5: feed-in settings off the purchase tariffs --------------------------
-    for cfg in tariffs.values():
+    for tariff_id, cfg in tariffs.items():
         if not isinstance(cfg, dict) or tariff_kind(cfg) == "export":
             continue
         kind = cfg.get("type")
         for key in _EXPORT_KEYS.get(kind, ()):
             cfg.pop(key, None)
         if kind == "flat_rate" and "import_price_eur_per_kwh" in cfg:
-            items = [("price_eur_per_kwh" if k == "import_price_eur_per_kwh" else k, v)
-                     for k, v in cfg.items()]
-            cfg.clear()
-            cfg.update(items)
+            notes.append(_renamed_note(f"tariffs: {tariff_id}", "import_price_eur_per_kwh",
+                                       "price_per_kwh", "price_per_kwh" in cfg))
+            _rename(cfg, "import_price_eur_per_kwh", "price_per_kwh")
 
     # Without meters the first tariff of each direction is the site's.
     if grid is None:
@@ -386,6 +392,89 @@ def _migrate_tariffs(raw: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]
                           for did, e in devices]
     elif raw_devices is not None:
         raw["devices"] = dict(devices)
+    return raw, notes
+
+
+# ---------------------------------------------------------------------------
+# Amounts of money without a currency in their names
+# ---------------------------------------------------------------------------
+
+#: Config keys that named the euro: old → new.  The values stay as they are,
+#: in the installation's currency (``regional.currency``).
+MONEY_KEYS = {
+    "price_eur_per_kwh": "price_per_kwh",
+    "markup_eur_per_kwh": "markup_per_kwh",
+    "grid_fee_eur_per_kwh": "grid_fee_per_kwh",
+    "taxes_eur_per_kwh": "taxes_per_kwh",
+    "offset_eur_per_kwh": "offset_per_kwh",
+    "excess_eur_per_kwh": "excess_per_kwh",
+    "eur_per_kw_month": "price_per_kw_month",
+    "purchase_price_eur": "purchase_price",
+    "trade_margin_eur_per_kwh": "trade_margin_per_kwh",
+}
+
+#: Every rename of a key (also the legacy tariff's): ``ConfigDocument.with_entry``
+#: renames these in place, so their position and comments stay.
+RENAMED_KEYS = {**MONEY_KEYS, "import_price_eur_per_kwh": "price_per_kwh"}
+
+#: Where the keys are, below a tariff and below a device: a mapping, or a
+#: list of mappings.
+_TARIFF_PARTS = ("formula", "periods", "power_charges")
+_DEVICE_PARTS = ("params",)
+
+
+def _rename(cfg: dict[str, Any], old: str, new: str) -> None:
+    """*old* of *cfg* renamed to *new*, in its place; dropped when *new* is
+    there already (it wins)."""
+    if new in cfg:
+        del cfg[old]
+        return
+    items = [(new if k == old else k, v) for k, v in cfg.items()]
+    cfg.clear()
+    cfg.update(items)
+
+
+def _renamed_note(where: str, old: str, new: str, both: bool) -> str:
+    if both:
+        return f"{where}: {old!r} removed ({new!r} is set)"
+    return f"{where}: {old!r} is now {new!r}"
+
+
+def _rename_money(cfg: dict[str, Any], where: str, notes: list[str]) -> None:
+    for old, new in MONEY_KEYS.items():
+        if old in cfg:
+            note = _renamed_note(where, old, new, new in cfg)
+            _rename(cfg, old, new)
+            if note not in notes:
+                notes.append(note)
+
+
+def migrate_money_keys(raw: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """*raw* with the amounts of money of tariffs and devices named without a
+    currency (``MONEY_KEYS``), and one note per key and place renamed (empty
+    when nothing was).  Values, ``!secret`` references included, are kept."""
+    def found(entry: Mapping[str, Any], parts: tuple[str, ...]) -> bool:
+        maps = [entry]
+        for part in parts:
+            value = entry.get(part)
+            maps += value if isinstance(value, list) else [value]
+        return any(isinstance(m, Mapping) and not MONEY_KEYS.keys().isdisjoint(m) for m in maps)
+
+    sections = (("tariffs", _TARIFF_PARTS), ("devices", _DEVICE_PARTS))
+    if not any(found(e, parts) for name, parts in sections
+               for _, e in _entries_of(raw.get(name))):
+        return dict(raw), []
+    raw = copy.deepcopy(dict(raw))
+    notes: list[str] = []
+    for name, parts in sections:
+        for entry_id, entry in _entries_of(raw.get(name)):
+            where = f"{name}: {entry_id}"
+            _rename_money(entry, where, notes)
+            for part in parts:
+                value = entry.get(part)
+                for item in value if isinstance(value, list) else [value]:
+                    if isinstance(item, dict):
+                        _rename_money(item, f"{where}: {part}", notes)
     return raw, notes
 
 
@@ -493,7 +582,8 @@ def migrate_document(text: str) -> tuple[str, list[str]]:
                 if doc.entry(collection, entry_id) != entry:
                     doc = ConfigDocument(doc.with_entry(collection, entry_id, entry))
     new, notes = _migrate_tariffs(raw)
-    notes = [*zone_notes, *notes]
+    new, money_notes = migrate_money_keys(new)
+    notes = [*zone_notes, *notes, *money_notes]
     if not notes and not zones_changed:
         return text, []
     if not notes:
@@ -504,7 +594,8 @@ def migrate_document(text: str) -> tuple[str, list[str]]:
         entries = new.get(collection) or {}
         for entry_id, entry in entries.items():
             if doc.entry(collection, entry_id) != entry:
-                doc = ConfigDocument(doc.with_entry(collection, entry_id, entry))
+                doc = ConfigDocument(doc.with_entry(collection, entry_id, entry,
+                                                    renamed=RENAMED_KEYS))
     # Without meters the first tariff of each direction is the site's.
     devices = new.get("devices") or {}
     if not any(_flat(e).get("category") == "meter" for e in devices.values()):

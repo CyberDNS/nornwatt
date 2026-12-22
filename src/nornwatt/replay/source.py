@@ -20,6 +20,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Protocol
 
+from ..core.field_names import internal
 from ..core.models import EnergyPlan
 from ..storage.sqlite.reader import DatabaseReader
 from .inputs import decompress
@@ -168,7 +169,8 @@ def _plan_fields(payload: dict[str, Any]) -> dict[str, Any]:
         )
         for i in payload.get("intents", [])
     ]
-    flows = [PlanFlow.model_validate(f) for f in payload.get("flows", []) if "grid_import_kw" in f]
+    flows = [PlanFlow.model_validate(internal(f)) for f in payload.get("flows", [])
+             if "grid_import_kw" in f]
     return {"step_minutes": payload.get("step_minutes", 15), "intents": intents, "flows": flows}
 
 

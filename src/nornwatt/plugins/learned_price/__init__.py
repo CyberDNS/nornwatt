@@ -28,6 +28,10 @@ Platform (free token), weather forecasts from https://open-meteo.com (free
 for non-commercial use, no account).  The first start fetches the history,
 which takes a few minutes; it is shared with ENTSO-E tariffs of the same zone
 and token (``entsoe/history.py``).
+
+The spot prices it learns from are ENTSO-E's, in euros: in an installation
+with another currency (``core/regional``) the forecast is a config problem and
+is not built (prices are never converted).
 """
 
 from __future__ import annotations
@@ -35,10 +39,11 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from ...core import regional
 from ...core.device_model import ParamSpec
 from ...core.param_spec import spec_value
 from ...core.plugin_registry import BuildContext, PluginRegistry, PluginUnavailable
-from ..entsoe.api import ZONES, zone_eic
+from ..entsoe.api import CURRENCY, ZONES, zone_eic
 
 _log = logging.getLogger(__name__)
 
@@ -74,6 +79,16 @@ SETTINGS = {
 }
 
 
+def currency_problem(currency: str) -> str | None:
+    """Why the forecast cannot be used with the installation's *currency*."""
+    if currency == CURRENCY:
+        return None
+    return (f"The learned price forecast learns from ENTSO-E's day-ahead prices, which are in "
+            f"euros; this installation's currency is {currency}. Remove this forecast: "
+            "without it, the prices after the published ones are estimated from the "
+            "tariff's own prices of the last week.")
+
+
 def register(registry: PluginRegistry) -> None:
     registry.register_forecast(
         "learned_price", _build,
@@ -82,6 +97,7 @@ def register(registry: PluginRegistry) -> None:
                     "the price history and weather forecasts.",
         scopes=("system",),
         settings=SETTINGS,
+        currency_problem=currency_problem,
     )
 
 
@@ -92,6 +108,9 @@ def _build(forecast_id: str, cfg: dict[str, Any], ctx: BuildContext) -> object |
     from .weather import ZoneWeather
     from .zones import ZONE_SPECS
 
+    # At build time too: the currency may have changed since the file was checked.
+    if why := currency_problem(regional.current().currency):
+        raise PluginUnavailable(f"Forecast {forecast_id!r} (learned_price): {why}")
     zone = str(cfg.get("zone") or "").strip().upper()
     eic = zone_eic(zone)
     token = str(cfg.get("token") or "").strip()

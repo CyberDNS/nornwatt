@@ -4,7 +4,7 @@ import { computed, onMounted } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useProjectedSavings } from '../composables/useProjectedSavings'
 import { injectStatus } from '../composables/useStatus'
-import { fmtEur } from '../lib/format'
+import { fmtMoney } from '../lib/money'
 
 // Home, while every device Nornwatt can control is only observed
 // (issue #134): what it would have saved so far with control.
@@ -24,7 +24,7 @@ const saving = computed(() => projected.value?.all_time.real ?? null)
       <span class="font-medium">Nornwatt is observing.</span>
       It plans your devices but controls none of them.
       <template v-if="saving != null">
-        Projected saving so far: <b data-testid="observing-saving">{{ fmtEur(saving) }}</b> (simulated).
+        Projected saving so far: <b data-testid="observing-saving">{{ fmtMoney(saving) }}</b> (simulated).
       </template>
       <template v-else>The projected saving shows here after the first quarter of an hour.</template>
     </div>

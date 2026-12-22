@@ -5,6 +5,7 @@
 // happened in full colour.
 import { withAlpha } from './chartTheme'
 import { fmt } from './format'
+import { fmtPricePerKwh, priceScale } from './money'
 import { hoverX, plotTime } from './plotTime'
 import { TINT } from './timeline/series'
 
@@ -58,9 +59,10 @@ export function pickLead(leads: number[], wanted: number | null | undefined): nu
   return leads.includes(1) ? 1 : leads[0]
 }
 
-/** Prices come in €/kWh and are shown in ct/kWh; energy in kWh. */
-const scale = (m: Metric) => (m === 'price' ? 100 : 1)
-export const UNIT: Record<Metric, string> = { price: 'ct/kWh', solar: 'kWh', load: 'kWh' }
+/** Prices come per kWh and are shown in the price unit (ct/kWh); energy in kWh. */
+const scale = (m: Metric) => (m === 'price' ? priceScale().factor : 1)
+/** The unit of a metric's axis: "ct/kWh", "kWh". */
+export const unitOf = (m: Metric): string => (m === 'price' ? priceScale().perKwh : 'kWh')
 
 /** The one figure of a lead: how far off it was on average. */
 export function deviationText(data: AccuracyData | null, metric: Metric, lead: number | null): string {
@@ -68,7 +70,7 @@ export function deviationText(data: AccuracyData | null, metric: Metric, lead: n
   if (!d || d.value == null || !d.days) return 'Not enough recorded yet'
   const days = `${d.days} ${d.days === 1 ? 'day' : 'days'}`
   return metric === 'price'
-    ? `Off by ${fmt(d.value * 100, 1)} ct/kWh on average · ${days}`
+    ? `Off by ${fmtPricePerKwh(d.value)} on average · ${days}`
     : `Off by ${fmt(d.value, 1)} kWh per day on average · ${days}`
 }
 
@@ -113,8 +115,8 @@ export function accuracyTraces(
   const k = scale(metric)
   const y = (vs: (number | null)[] | undefined) => (vs ?? []).map(v => (v == null ? null : v * k))
   const color = colors[metric]
-  const digits = metric === 'price' ? 1 : 2
-  const hover = (name: string) => `${hoverX('dayDateTime')}  %{y:.${digits}f} ${UNIT[metric]}<extra>${name}</extra>`
+  const digits = metric === 'price' ? priceScale().short : 2
+  const hover = (name: string) => `${hoverX('dayDateTime')}  %{y:.${digits}f} ${unitOf(metric)}<extra>${name}</extra>`
   const out: Record<string, unknown>[] = []
   const range = metric === 'price' && lead != null ? m.range?.[String(lead)] : null
   if (range) {

@@ -15,10 +15,10 @@ function timeline(over: Partial<SavingsTimelineResponse> = {}): SavingsTimelineR
     t: [at(1, 0), at(1, 12), at(2, 0), at(2, 12)], saved: [0, 0.5, 1, -0.2],
     price: [0.2, 0.3, 0.25, 0.3], plan: { t: [at(2, 13), at(3, 0)], price: [0.31, null] },
     lanes: [
-      { kind: 'batteries', eur: [0, 0.1, 0.2, 0], series: [{ id: 'batteries', label: 'Storage', eur: [0, 0.1, 0.2, 0], kwh: [0, 1, 2, 0] }] },
-      { kind: 'car', eur: [0, 0, 0.4, 0.4], series: [
-        { id: 'car_a', label: 'Car A', eur: [0, 0, 0.4, 0.3], kwh: [0, 0, 4, 3] },
-        { id: 'car_b', label: 'Car B', eur: [0, 0, 0, 0.1], kwh: [0, 0, 0, 1] },
+      { kind: 'batteries', open: [0, 0.1, 0.2, 0], series: [{ id: 'batteries', label: 'Storage', open: [0, 0.1, 0.2, 0], kwh: [0, 1, 2, 0] }] },
+      { kind: 'car', open: [0, 0, 0.4, 0.4], series: [
+        { id: 'car_a', label: 'Car A', open: [0, 0, 0.4, 0.3], kwh: [0, 0, 4, 3] },
+        { id: 'car_b', label: 'Car B', open: [0, 0, 0, 0.1], kwh: [0, 0, 0, 1] },
       ] },
     ],
     ...over,

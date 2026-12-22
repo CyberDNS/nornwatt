@@ -11,11 +11,11 @@ from nornwatt.loader.config_validation import validate_sections
 from nornwatt.loader.device_loader import validate_plugins
 
 TARIFFS = {
-    "household": {"type": "flat_rate", "price_eur_per_kwh": 0.30},
-    "heatpump": {"type": "flat_rate", "price_eur_per_kwh": 0.18},
-    "special": {"type": "flat_rate", "price_eur_per_kwh": 0.25},
-    "feed_in": {"type": "flat_rate", "direction": "export", "price_eur_per_kwh": 0.08},
-    "bonus": {"type": "flat_rate", "direction": "export", "price_eur_per_kwh": 0.10},
+    "household": {"type": "flat_rate", "price_per_kwh": 0.30},
+    "heatpump": {"type": "flat_rate", "price_per_kwh": 0.18},
+    "special": {"type": "flat_rate", "price_per_kwh": 0.25},
+    "feed_in": {"type": "flat_rate", "direction": "export", "price_per_kwh": 0.08},
+    "bonus": {"type": "flat_rate", "direction": "export", "price_per_kwh": 0.10},
 }
 _METER = {"category": "meter", "type": "tasmota", "host": "h", "profile": "iskra_mt175"}
 _LOAD = {"category": "consumer", "type": "generic_consumer"}
@@ -135,7 +135,7 @@ def test_a_solar_market_value_is_a_meter_s_export_tariff_only() -> None:
 
 
 def test_power_charges_belong_to_the_site_purchase_tariff() -> None:
-    pc = [{"type": "monthly_peak", "eur_per_kw_month": 4.2}]
+    pc = [{"type": "monthly_peak", "price_per_kw_month": 4.2}]
     tariffs = {**TARIFFS, "heatpump": {**TARIFFS["heatpump"], "power_charges": pc}}
     specs = parse_devices({"grid": {**_METER, "import_tariff": "household"}})
     with pytest.raises(DeviceConfigError, match="tariffs: heatpump: power_charges: only the "

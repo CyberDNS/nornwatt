@@ -2,10 +2,11 @@ import type { RegionalValues } from './regional'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   addDays, dayKey, fmt, fmtAgo, fmtClock, fmtConsumption, fmtDate, fmtDateTime, fmtDateYear, fmtDayDate, fmtDayDateYear, fmtDayTime,
-  fmtDistance, fmtEur, fmtHhmm, fmtHoursShort, fmtIn, fmtInput, fmtKw, fmtKwh, fmtPct, fmtPower, fmtPrice, fmtSigned, fmtStamp,
+  fmtDistance, fmtHhmm, fmtHoursShort, fmtIn, fmtInput, fmtKw, fmtKwh, fmtPct, fmtPower, fmtSigned, fmtStamp,
   fmtTemp, fmtTime, fmtWeekday, fmtWeekdayDay, fmtWhen, fromShown, parseNumber, startOfDay, toShown, toShownDiff, wrapLines,
 } from './format'
 import { hoverX, localDay, plotFormat, plotHour, plotlyLocale, plotSeparators, plotTime, startOfToday } from './plotTime'
+import { fmtMoney, fmtPrice } from './money'
 import { conventionsLocale, fromWall, setRegional } from './regional'
 
 describe('format', () => {
@@ -14,11 +15,6 @@ describe('format', () => {
     expect(fmtPower(2310)).toBe('2.31 kW')
     expect(fmtPower(-1500)).toBe('-1.50 kW')
     expect(fmtPower(null)).toBe('—')
-  })
-
-  it('shows prices in cents', () => {
-    expect(fmtPrice(0.284)).toBe('28.40 ct')
-    expect(fmtPrice(undefined)).toBe('—')
   })
 
   it('shows missing numbers as a dash', () => {
@@ -53,10 +49,6 @@ describe('format', () => {
     expect(fmtKwh(0.836)).toBe('0.84 kWh')
     expect(fmtKwh(12.44)).toBe('12.4 kWh')
     expect(fmtKwh(153.2)).toBe('153 kWh')
-    expect(fmtEur(-0.54)).toBe('−0.54 €')
-    expect(fmtEur(1.2, true)).toBe('+1.20 €')
-    expect(fmtEur(0.004, true)).toBe('0.00 €')
-    expect(fmtEur(-0.004)).toBe('0.00 €')
   })
 
   it('writes dates one way: 24 h, dd.mm., English weekdays', () => {
@@ -123,7 +115,7 @@ describe('the formatting layer with a region', () => {
     expect(fmtPrice(0.284)).toBe('28,40 ct')
     expect(fmtSigned(-1.25, 1)).toBe('−1,3')
     expect(fmtSigned(0.04, 1)).toBe('0,0')
-    expect(fmtEur(-1234.5)).toBe('−1.234,50 €')
+    expect(fmtMoney(-1234.5)).toBe('−1.234,50 €')
     expect(fmtAgo('2026-11-22T11:50:00Z', Date.parse('2026-11-22T12:00:00Z'))).toBe('10 min ago')
     expect(fmtHoursShort(1.5)).toBe('1,5 h')
   })

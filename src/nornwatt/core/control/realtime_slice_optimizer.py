@@ -80,6 +80,10 @@ revenue in the current slot.  It only binds where the plan cannot be fully
 met (a PV-only intent with too little surplus) and decides who gets the PV.
 """
 
+# These amounts (and the small tracking and slew weights below) are in euros:
+# in another currency they are multiplied by the plan's money scale
+# (``core/money_scale``, the ``money_scale`` argument), exactly 1.0 for the euro.
+
 
 @dataclass(frozen=True)
 class StorageSliceInput:
@@ -122,13 +126,17 @@ def optimize_storage_slice(
     import_price_eur_per_kwh: float,
     export_price_eur_per_kwh: float,
     cost_basis_eur_per_kwh: dict[str, float],
+    money_scale: float = 1.0,
 ) -> dict[str, float] | None:
     """Return optimized per-device setpoints in W, or ``None`` on failure.
 
     Positive setpoint means charging, negative means discharging.
     ``grid_power_w`` is the grid power without the storage devices' own
     contribution; ``pv_surplus_w`` is the surplus the storage devices may use.
+    ``money_scale``: factor on the euro-calibrated penalties and margins
+    (``core/money_scale``).
     """
+    m = money_scale
     if not inputs:
         return {}
 
@@ -193,7 +201,7 @@ def optimize_storage_slice(
         value_w = _delivered_value(inp)
         if (
             is_discharge and not inp.export_allowed and value_w is not None
-            and imp_p > value_w + FOLLOW_VALUE_MARGIN_EUR_PER_KWH
+            and imp_p > value_w + m * FOLLOW_VALUE_MARGIN_EUR_PER_KWH
             and max_d > discharge_cap_w[did]
         ):
             # Unforecast load is worth covering (see "Plan fidelity"): up to
@@ -205,7 +213,7 @@ def optimize_storage_slice(
             # The beyond part is priced at its value instead of the plan
             # tracking tie-breaker it also incurs (that would add up to
             # 0.05 €/kWh and keep the battery capped near break-even).
-            beyond_cost += (value_w - DISCHARGE_TRACK_EUR_PER_KWH) * beyond / 1000.0
+            beyond_cost += (value_w - m * DISCHARGE_TRACK_EUR_PER_KWH) * beyond / 1000.0
         else:
             prob += d[did] <= discharge_cap_w[did], f"discharge_cap__{did}"
 
@@ -305,14 +313,14 @@ def optimize_storage_slice(
     for inp in inputs:
         did = inp.device_id
         if inp.planned_w < -1.0:
-            track_cost += DISCHARGE_TRACK_EUR_PER_KWH * (dev_pos[did] + dev_neg[did]) / 1000.0
-            slew_cost += 0.015 * (slew_pos[did] + slew_neg[did]) / 1000.0
+            track_cost += m * DISCHARGE_TRACK_EUR_PER_KWH * (dev_pos[did] + dev_neg[did]) / 1000.0
+            slew_cost += m * 0.015 * (slew_pos[did] + slew_neg[did]) / 1000.0
         else:
-            under_w = PLAN_SHORTFALL_EUR_PER_KWH if inp.planned_w > 1.0 else 0.2
-            track_cost += (0.2 * dev_pos[did] + under_w * dev_neg[did]) / 1000.0
-            slew_cost += 0.08 * (slew_pos[did] + slew_neg[did]) / 1000.0
+            under_w = m * (PLAN_SHORTFALL_EUR_PER_KWH if inp.planned_w > 1.0 else 0.2)
+            track_cost += (m * 0.2 * dev_pos[did] + under_w * dev_neg[did]) / 1000.0
+            slew_cost += m * 0.08 * (slew_pos[did] + slew_neg[did]) / 1000.0
 
-    unmet_cost = 0.0 if unmet_import_w is None else 0.6 * unmet_import_w / 1000.0
+    unmet_cost = 0.0 if unmet_import_w is None else m * 0.6 * unmet_import_w / 1000.0
     prob += grid_cost + track_cost + slew_cost + unmet_cost + beyond_cost, "objective"
 
     status = prob.solve(_solver())

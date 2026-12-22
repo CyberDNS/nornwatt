@@ -90,6 +90,7 @@ from ..models import (
     intent_display_mode,
     resolve_behaviour,
 )
+from ..money_scale import money_scale
 from .grid_limit import GridLimit, GridLimitGuard
 from .ledger import BatteryCostLedger
 from .realtime_slice_optimizer import StorageSliceInput, optimize_storage_slice
@@ -381,6 +382,9 @@ class ControlLoop:
         self._curtail_order: tuple[str, ...] = grid_limit.curtail_order if grid_limit else ()
         self._contributors: list[ControlContributor] = list(contributors or [])
         self._active_plan: EnergyPlan | None = None
+        # Factor on the euro-calibrated amounts of the realtime slice
+        # (core/money_scale), from the active plan's import prices.
+        self._money_scale = 1.0
         self._last_storage_setpoints_w: dict[str, float] = {}
         # Setpoint per device from the most recent tick() / describe_setpoints()
         # (None = no command).  Empty until the first tick with a plan.
@@ -435,6 +439,7 @@ class ControlLoop:
         for the current tick is not affected.
         """
         self._active_plan = plan
+        self._money_scale = money_scale(f.import_price for f in plan.flows)
         _log.info(
             "ControlLoop: new plan  created_at=%s  intents=%d",
             plan.created_at.isoformat(),
@@ -635,6 +640,12 @@ class ControlLoop:
     def active_plan(self) -> EnergyPlan | None:
         """The plan the loop follows right now (None until the first plan)."""
         return self._active_plan
+
+    @property
+    def money_scale(self) -> float:
+        """The active plan's money scale (``core/money_scale``; 1.0 for the
+        euro and without a plan)."""
+        return self._money_scale
 
     @property
     def contributors(self) -> list[ControlContributor]:
@@ -887,6 +898,7 @@ class ControlLoop:
                 import_price_eur_per_kwh=live.current_price_eur_per_kwh,
                 export_price_eur_per_kwh=live.pv_opportunity_price_eur_per_kwh,
                 cost_basis_eur_per_kwh=self._ledger.all_cost_bases(),
+                money_scale=self._money_scale,
             )
             if optimized_storage is None:
                 _log.warning("ControlLoop: realtime slice optimizer infeasible — using legacy capping")
