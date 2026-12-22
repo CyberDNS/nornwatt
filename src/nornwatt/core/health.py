@@ -23,6 +23,8 @@ planning               planning runs fail, or the plan is older than two
 plan_time_limit        planning keeps hitting its time limit
 prices_missing         tomorrow's prices are not there after the usual
                        publication time
+tariff_currency        a tariff's prices are in another currency than the
+                       installation's: they are not used
 pv_forecast_missing    the PV forecast delivers nothing
 price_outlook_missing  the plan has no outlook beyond its horizon although
                        one is set: the spot price forecast does not estimate
@@ -51,6 +53,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
+from . import money
 from .alerts import AlertDef, Finding, Severity, alert_key
 
 CONFIGURATION_NEEDED = "configuration_needed"
@@ -61,6 +64,7 @@ CONNECTION = "connection"
 PLANNING = "planning"
 PLAN_TIME_LIMIT = "plan_time_limit"
 PRICES_MISSING = "prices_missing"
+TARIFF_CURRENCY = "tariff_currency"
 PV_FORECAST_MISSING = "pv_forecast_missing"
 CALENDAR_UNREADABLE = "calendar_unreadable"
 PUBLIC_HOLIDAYS = "public_holidays"
@@ -88,14 +92,16 @@ _TIME_LIMIT_GAP_EUR = 0.25
 _TIME_LIMIT_GAP_SHARE = 0.005
 
 
-def time_limit_counts(gap_eur: float | None, gap: float | None) -> bool:
+def time_limit_counts(gap_eur: float | None, gap: float | None, money_scale: float = 1.0) -> bool:
     """Whether a plan that stopped at the solver's time limit counts towards
-    the "time limit" alert: *gap_eur* (euros) and *gap* (share of the plan's
-    cost) are what it left unproven. Unknown (None) counts; a few cents open
-    is a good plan."""
+    the "time limit" alert: *gap_eur* (in the installation's currency) and
+    *gap* (share of the plan's cost) are what it left unproven. Unknown
+    (None) counts; a few cents open is a good plan.  *money_scale*: the
+    plan's factor on euro amounts (``core/money_scale``)."""
     if gap_eur is None:
         return True
-    return gap_eur > _TIME_LIMIT_GAP_EUR and (gap is None or gap > _TIME_LIMIT_GAP_SHARE)
+    return (gap_eur > money_scale * _TIME_LIMIT_GAP_EUR
+            and (gap is None or gap > _TIME_LIMIT_GAP_SHARE))
 # Planning runs in a row that must fail before it is reported.
 _FAILED_RUNS = 2
 _SOC_JUMP_PCT = 10.0
@@ -267,6 +273,9 @@ class HealthSnapshot:
     holiday_problems: tuple[tuple[str, str], ...] = ()
     """``(person, problem)``: a person whose public holiday country or region
     is not known (``core/ev/public_holidays.problem``)."""
+    tariff_problems: tuple[tuple[str, str], ...] = ()
+    """``(tariff id, problem)``: a tariff whose prices are not used, e.g. in
+    another currency than the installation's (its ``price_problem``)."""
     under_test: frozenset[str] = frozenset()
     """Devices under a self-test (``core/self_test.py``): the test judges
     them, not the "does not follow" check."""
@@ -314,6 +323,8 @@ def catalog(snapshot: HealthSnapshot, settings: HealthSettings) -> list[AlertDef
              for c in snapshot.calendars]
     if snapshot.holiday_problems:
         defs.append(one(PUBLIC_HOLIDAYS, "Public holidays not found"))
+    defs += [one(TARIFF_CURRENCY, f"Tariff {tariff_id} in another currency", tariff_id)
+             for tariff_id, _why in snapshot.tariff_problems]
     defs += [one(POWER_SENSOR_UNBOUND, f"{label} has a power sensor that is not used", sid)
              for sid, label, _entity in snapshot.unbound_power_sensors
              if sid not in settings.ignore_devices]
@@ -324,7 +335,7 @@ def _unproven_text(p: PlanningHealth) -> str:
     if p.time_limit_gap_eur is None:
         return ""
     share = f" ({p.time_limit_gap * 100:.1f} %)" if p.time_limit_gap is not None else ""
-    return (f"The latest plan left about {p.time_limit_gap_eur:.2f} € of its cost "
+    return (f"The latest plan left about {p.time_limit_gap_eur:.2f} {money.sign()} of its cost "
             f"unproven{share}. ")
 
 
@@ -353,6 +364,7 @@ class HealthChecks:
         findings += self._plausibility(snapshot)
         findings += self._calendars(snapshot)
         findings += self._public_holidays(snapshot)
+        findings += self._tariff_problems(snapshot)
         ignore = self.settings.ignore_devices
         return [f for f in findings if f.device_id is None or f.device_id not in ignore]
 
@@ -673,6 +685,15 @@ class HealthChecks:
             f"{who}. Choose the country and region again under Settings, People.",
             link="/settings/people",
         )]
+
+    @staticmethod
+    def _tariff_problems(snapshot: HealthSnapshot) -> list[Finding]:
+        return [Finding(
+            TARIFF_CURRENCY, Severity.WARNING,
+            f"The prices of tariff {tariff_id} are not used",
+            f"{why} Until then the plan has no prices from this tariff.",
+            device_id=tariff_id, clear_after_s=0.0, link="/settings/tariffs",
+        ) for tariff_id, why in snapshot.tariff_problems]
 
     def _plausibility(self, snapshot: HealthSnapshot) -> list[Finding]:
         findings = []

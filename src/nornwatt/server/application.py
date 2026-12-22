@@ -126,6 +126,7 @@ from .app.tariff_zones import TariffZonesMixin
 from .backup_api import mount_backup_api
 from .calendars import CalendarSync, mount_calendar_api
 from .config_api import mount_config_api
+from .field_names import NeutralJSONResponse
 from .history_api import mount_history_api
 from .mcp_tools import mount_mcp_server
 from .plan_api import mount_plan_api
@@ -695,7 +696,8 @@ class Application(
                     await stack.enter_async_context(mcp.session_manager.run())
                 yield
 
-        api = FastAPI(title="Nornwatt", version=version_label(), lifespan=lifespan)
+        api = FastAPI(title="Nornwatt", version=version_label(), lifespan=lifespan,
+                      default_response_class=NeutralJSONResponse)
         mount_status_api(api, self)
         mount_plan_api(api, self)
         mount_savings_api(api, self)

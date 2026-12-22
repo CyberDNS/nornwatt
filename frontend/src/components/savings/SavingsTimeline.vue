@@ -25,7 +25,7 @@ import RangeButtons from '../RangeButtons.vue'
 // The savings timeline: the settled saving as a line up to now, its change
 // per day or hour as bars in a lane of their own, the money held for later
 // (paid by one house before the other, not yet booked) in a lane per kind of
-// controlled device, each on its own € scale and shown also when nothing is
+// controlled device, each on its own money scale and shown also when nothing is
 // open, and the import price in a quiet strip that runs on into the active
 // plan's prices; nothing else is forecast.  Every lane has its title in a
 // row of its own above it; the cars' row names each car with its colour.

@@ -2,6 +2,7 @@
 // → "+ Add period", "Remove period") and the title of an item's card.
 
 import type { ParamSpec, Specs } from '../../api'
+import { withCurrency } from '../../lib/money'
 
 type Spec = ParamSpec | null | undefined
 
@@ -23,7 +24,7 @@ export const capitalize = (s: string): string => (s ? s.charAt(0).toUpperCase() 
 // value of a `name` field; empty when nothing is filled in yet.
 export function summaryOf(itemSpec: Spec, value: unknown): string {
   const v = (value && typeof value === 'object' ? value : {}) as Record<string, unknown>
-  const template = typeof itemSpec?.summary === 'string' ? itemSpec.summary : ''
+  const template = typeof itemSpec?.summary === 'string' ? withCurrency(itemSpec.summary) : ''
   if (template) {
     const keys = [...template.matchAll(/\{(\w+)\}/g)].map(m => m[1])
     if (keys.some(k => v[k] == null || v[k] === '')) return v.name != null && v.name !== '' ? String(v.name) : ''

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
-  fmt, fmtAgo, fmtDate, fmtDateTime, fmtDateYear, fmtDayDate, fmtDayDateYear, fmtDayTime, fmtEur, fmtKw, fmtKwh, fmtPct, fmtPower,
-  fmtPrice, fmtStamp, fmtTime, fmtWeekday, fmtWeekdayDay, fmtWhen, wrapLines,
+  fmt, fmtAgo, fmtDate, fmtDateTime, fmtDateYear, fmtDayDate, fmtDayDateYear, fmtDayTime, fmtKw, fmtKwh, fmtPct, fmtPower,
+  fmtStamp, fmtTime, fmtWeekday, fmtWeekdayDay, fmtWhen, wrapLines,
 } from './format'
 import { localDay, plotHour, plotTime, startOfToday } from './plotTime'
 
@@ -11,11 +11,6 @@ describe('format', () => {
     expect(fmtPower(2310)).toBe('2.31 kW')
     expect(fmtPower(-1500)).toBe('-1.50 kW')
     expect(fmtPower(null)).toBe('—')
-  })
-
-  it('shows prices in cents', () => {
-    expect(fmtPrice(0.284)).toBe('28.40 ct')
-    expect(fmtPrice(undefined)).toBe('—')
   })
 
   it('shows missing numbers as a dash', () => {
@@ -50,10 +45,6 @@ describe('format', () => {
     expect(fmtKwh(0.836)).toBe('0.84 kWh')
     expect(fmtKwh(12.44)).toBe('12.4 kWh')
     expect(fmtKwh(153.2)).toBe('153 kWh')
-    expect(fmtEur(-0.54)).toBe('−0.54 €')
-    expect(fmtEur(1.2, true)).toBe('+1.20 €')
-    expect(fmtEur(0.004, true)).toBe('0.00 €')
-    expect(fmtEur(-0.004)).toBe('0.00 €')
   })
 
   it('writes dates one way: 24 h, dd.mm., English weekdays', () => {

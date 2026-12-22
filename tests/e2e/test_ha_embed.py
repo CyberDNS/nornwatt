@@ -31,7 +31,7 @@ FRONTEND = Path(__file__).resolve().parents[2] / "src" / "nornwatt" / "frontend"
 
 STATUS = {
     "timestamp": "2026-11-22T12:00:00+00:00", "planning": False, "dry_run": False,
-    "grid_power_w": 420.0, "current_price_eur_per_kwh": 0.31, "pv_opportunity_price_eur_per_kwh": 0.08,
+    "grid_power_w": 420.0, "current_price_per_kwh": 0.31, "pv_opportunity_price_per_kwh": 0.08,
     "devices": [
         {"device_id": "grid", "label": "Grid meter", "category": "meter", "power_w": 420.0, "available": True},
         {"device_id": "pv", "label": "PV", "category": "pv", "power_w": -1500.0, "available": True},
@@ -39,7 +39,7 @@ STATUS = {
          "available": True},
     ],
     "setpoints": [],
-    "ledger": [{"device_id": "bat", "stored_energy_kwh": 5.5, "capacity_kwh": 10.0, "cost_basis_eur_per_kwh": 0.12}],
+    "ledger": [{"device_id": "bat", "stored_energy_kwh": 5.5, "capacity_kwh": 10.0, "cost_basis_per_kwh": 0.12}],
 }
 
 # What ha-panel-app does with the messages of the framed app (HA frontend,

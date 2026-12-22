@@ -47,13 +47,13 @@ export interface LedgerEntry {
   device_id: string
   stored_energy_kwh: number
   capacity_kwh: number
-  cost_basis_eur_per_kwh: number
+  cost_basis_per_kwh: number
   /** What the energy in the battery cost to store (the savings' ledger). */
-  paid_eur_per_kwh?: number | null
+  paid_per_kwh?: number | null
   /** Wear per stored kWh: the share of capacity lost over the rated cycles. */
-  wear_eur_per_kwh?: number
+  wear_per_kwh?: number
   /** What a grid trade must gain per stored kWh before it is planned (no cost). */
-  trade_margin_eur_per_kwh?: number
+  trade_margin_per_kwh?: number
 }
 
 export interface FailSafeEvent {
@@ -91,8 +91,8 @@ export interface PowerChargeStatus {
   month_peak_at: string | null
   /** Average import an interval may have without any power charge. */
   free_kw: number | null
-  thresholds: { threshold_kw: number, excess_eur_per_kwh: number }[]
-  peaks: { eur_per_kw_month: number, minimum_kw: number }[]
+  thresholds: { threshold_kw: number, excess_per_kwh: number }[]
+  peaks: { price_per_kw_month: number, minimum_kw: number }[]
   allowed_import_w: number | null
   planned_import_kw: number | null
   /** Devices held back by the power charges → their setpoint (W). */
@@ -107,6 +107,8 @@ export interface Setpoint {
 
 export interface Status {
   timestamp: string
+  /** The installation's currency (ISO 4217); absent: EUR. */
+  currency?: string
   configuration?: ConfigurationState
   planning?: boolean
   dry_run?: boolean
@@ -114,8 +116,8 @@ export interface Status {
   /** Active alerts of the health checks (#67). */
   alerts?: AlertSummary
   grid_power_w?: number | null
-  current_price_eur_per_kwh?: number | null
-  pv_opportunity_price_eur_per_kwh?: number | null
+  current_price_per_kwh?: number | null
+  pv_opportunity_price_per_kwh?: number | null
   devices?: StatusDevice[]
   setpoints?: Setpoint[]
   /** 'observe' | 'active' per device Nornwatt commands (#134). */
@@ -325,7 +327,7 @@ export interface Ok { status: string, [key: string]: unknown }
 
 export interface SavingsTotals {
   real_cost?: number | null
-  /** Battery wear of the real house and of the one without Nornwatt (€). */
+  /** Battery wear of the real house and of the one without Nornwatt (in the currency). */
   real_wear?: number
   uncontrolled_wear?: number
   saved?: number
@@ -396,7 +398,7 @@ export interface TariffUse {
   /** Loads billed on this tariff apart from the house. */
   devices: string[]
   import_kwh: number
-  cost_eur: number | null
+  cost: number | null
 }
 
 export interface EnergyResponse {
@@ -507,6 +509,8 @@ export interface CollectionSchema {
 
 /** Everything the config UI builds its forms from (/api/config/schema). */
 export interface ConfigSchema {
+  /** The installation's currency (ISO 4217); labels name it `{currency}`. */
+  currency?: string
   categories: CategorySchema[]
   capabilities: { capability: string, title: string }[]
   plugins: PluginInfo[]

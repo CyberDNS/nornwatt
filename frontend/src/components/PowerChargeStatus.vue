@@ -2,6 +2,7 @@
 import type { PowerChargeStatus } from '../api'
 import { computed } from 'vue'
 import { fmt, fmtDateTime, fmtTime } from '../lib/format'
+import { fmtPrice, priceScale } from '../lib/money'
 
 // Power-dependent grid charges (threshold / month peak): the energy drawn in
 // the running 15-minute interval against what it may draw without a charge,
@@ -53,7 +54,7 @@ const peakNote = computed(() => [
       <div v-for="(t, i) in pc.thresholds" :key="'t' + i">
         <dt>Threshold</dt>
         <dd>{{ kw(t.threshold_kw) }}</dd>
-        <span class="link-row-sub">+{{ fmt(t.excess_eur_per_kwh * 100, 1) }} ct per kWh above</span>
+        <span class="link-row-sub">+{{ fmtPrice(t.excess_per_kwh, priceScale().short) }} per kWh above</span>
       </div>
       <div v-if="pc.peaks.length">
         <dt>Peak this month</dt>

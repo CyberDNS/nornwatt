@@ -19,6 +19,7 @@ import { usePageTitle } from '../composables/usePageTitle'
 import { deviceLink, deviceNav, learnedDeviceId } from '../lib/deviceLinks'
 import { energyLine } from '../lib/energy'
 import { fmt, fmtPower } from '../lib/format'
+import { fmtPricePerKwh } from '../lib/money'
 import { learnedHasForecast, learnedTitle } from '../lib/learned'
 import { CONTROL_TITLES, controlLevel, KIND_TITLES } from '../lib/purposes'
 import { navItem } from '../nav'
@@ -187,16 +188,16 @@ const noLearned = computed(() => {
               <div><dt>Stored</dt><dd>{{ fmt(ledger.stored_energy_kwh, 1) }} of {{ fmt(ledger.capacity_kwh, 1) }} kWh</dd></div>
               <div>
                 <dt title="What the energy in the battery cost to store, including the battery's wear for each stored kWh">Paid for the stored energy, incl. wear</dt>
-                <dd data-testid="ledger-paid">{{ ledger.paid_eur_per_kwh == null ? '—' : fmt(ledger.paid_eur_per_kwh * 100, 1) + ' ct/kWh' }}</dd>
+                <dd data-testid="ledger-paid">{{ fmtPricePerKwh(ledger.paid_per_kwh) }}</dd>
               </div>
               <div>
                 <dt title="What the planner holds a stored kWh to be worth: it starts from what was paid and follows the cheapest price the battery could be refilled at; the plan only discharges when that pays off">Value for planning</dt>
                 <dd><LedgerBasis :entry="ledger" :label="device.label ?? id" @saved="refresh" /></dd>
               </div>
-              <div v-if="ledger.wear_eur_per_kwh != null" data-testid="device-wear">
+              <div v-if="ledger.wear_per_kwh != null" data-testid="device-wear">
                 <dt title="The share of the purchase price that the capacity lost over the rated cycles stands for, per kWh stored">Wear per stored kWh</dt>
-                <dd>{{ fmt(ledger.wear_eur_per_kwh * 100, 1) }} ct/kWh
-                  <span v-if="ledger.trade_margin_eur_per_kwh" class="link-row-sub">· trades must gain {{ fmt(ledger.trade_margin_eur_per_kwh * 100, 1) }} ct/kWh more</span>
+                <dd>{{ fmtPricePerKwh(ledger.wear_per_kwh) }}
+                  <span v-if="ledger.trade_margin_per_kwh" class="link-row-sub">· trades must gain {{ fmtPricePerKwh(ledger.trade_margin_per_kwh) }} more</span>
                   <span class="link-row-sub block">Only the capacity lost counts as wear. The margin keeps thin grid trades out of the plan; it is no cost.</span></dd>
               </div>
             </template>

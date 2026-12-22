@@ -12,6 +12,7 @@ import time
 from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 
+from ...core import money
 from ...core.composition import threshold_constraints
 from ...core.config import AppConfig
 from ...core.control import LiveSituation
@@ -89,9 +90,9 @@ class ControlMixin:
             _log.info(
                 "Power charges on tariff %r: %s", tariff_id,
                 ", ".join(
-                    [f"{t.excess_eur_per_kwh:.3f} €/kWh above {t.threshold_kw:g} kW"
+                    [f"{t.excess_eur_per_kwh:.3f} {money.sign()}/kWh above {t.threshold_kw:g} kW"
                      for t in charges.thresholds]
-                    + [f"{p.eur_per_kw_month:.2f} €/kW of the month's peak (min. "
+                    + [f"{p.eur_per_kw_month:.2f} {money.sign()}/kW of the month's peak (min. "
                        f"{p.minimum_kw:g} kW)" for p in charges.peaks]
                 ),
             )

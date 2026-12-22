@@ -3,6 +3,7 @@ import type { ParamSpec } from '../../api'
 import type { Cell, Run } from './tou'
 import { computed } from 'vue'
 import { buildWeek, runs, weekProblems, formatQuarter, DAY_NAMES } from './tou'
+import { currencySymbol } from '../../lib/money'
 
 // The periods of a time-of-use tariff: a card per period (CardListEditor)
 // and below them the resulting week, one bar per weekday coloured by period,
@@ -14,7 +15,7 @@ const props = withDefaults(defineProps<{
 }>(), { modelValue: undefined, selfId: '' })
 defineEmits<{ 'update:modelValue': [value: unknown] }>()
 
-const periods = computed<({ price_eur_per_kwh?: unknown } | null | undefined)[]>(
+const periods = computed<({ price_per_kwh?: unknown } | null | undefined)[]>(
   () => (Array.isArray(props.modelValue) ? props.modelValue : []))
 const week = computed(() => buildWeek(periods.value))
 const problems = computed(() => weekProblems(week.value))
@@ -23,8 +24,8 @@ const days = computed(() => week.value.table.map((day, d) => ({
   runs: runs(day).map(r => ({ ...r, left: (r.start / 96) * 100, width: ((r.end - r.start) / 96) * 100 })),
 })))
 const priceOf = (i: number) => {
-  const p = periods.value[i]?.price_eur_per_kwh
-  return typeof p === 'number' ? `${p} €/kWh` : 'no price'
+  const p = periods.value[i]?.price_per_kwh
+  return typeof p === 'number' ? `${p} ${currencySymbol()}/kWh` : 'no price'
 }
 // Categorical slots in fixed order (see styles: --tou-1 … --tou-8); a 9th
 // period and beyond repeat nothing: they are shown in neutral grey.

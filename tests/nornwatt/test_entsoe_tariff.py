@@ -247,8 +247,8 @@ async def test_time_of_use_grid_fees_on_top() -> None:
     start = datetime(2026, 6, 1, tzinfo=ZoneInfo("Europe/Berlin")).astimezone(UTC)
     spot = EntsoeTariff("spot", _FakeApi(_spot(start, [0.1] * 96)), Formula(vat=0.0))
     schedule, errors = parse_schedule({"periods": [
-        {"name": "low", "price_eur_per_kwh": -0.05, "windows": [{"from": "00:00", "to": "06:00"}]},
-        {"name": "standard", "price_eur_per_kwh": 0.0, "default": True},
+        {"name": "low", "price_per_kwh": -0.05, "windows": [{"from": "00:00", "to": "06:00"}]},
+        {"name": "standard", "price_per_kwh": 0.0, "default": True},
     ]})
     assert schedule is not None, errors
     household = TimeOfUseTariff("household", schedule, base=spot)
@@ -358,9 +358,9 @@ def test_issue_example_loads(tmp_path) -> None:
             zone: DE-LU
             token: abc
             formula:
-              markup_eur_per_kwh: 0.025
-              grid_fee_eur_per_kwh: 0.09
-              taxes_eur_per_kwh: 0.04
+              markup_per_kwh: 0.025
+              grid_fee_per_kwh: 0.09
+              taxes_per_kwh: 0.04
               vat: 0.19
           feed_in:
             type: entsoe

@@ -49,7 +49,7 @@ def mount_savings_api(api: FastAPI, app: Application) -> None:
         rolling window of the last *hours*, totalled and per *bucket*
         (``hour`` / ``day`` / ``week``, local time; default by window
         length).  Also the energy still stored in both houses and the
-        all-time totals.  All values in €.
+        all-time totals.  All values in the installation's currency.
 
         ``totals.saved``: the settled saving (``real``: neutral holding,
         completed comparisons only); ``totals.open`` / ``open_by_kind``:
@@ -174,7 +174,7 @@ def mount_savings_api(api: FastAPI, app: Application) -> None:
         """Every savings slot of comparison profile *profile* (default:
         the first user profile) in ``[start, end)``: ledger-based cost of
         the real and the uncontrolled house, both grid bills and the car
-        part (€).  Naive times are read as UTC; *end* defaults to now."""
+        part (in the installation's currency).  Naive times are read as UTC; *end* defaults to now."""
         start = as_utc(start)
         end = as_utc(end) if end is not None else datetime.now(timezone.utc)
         if end - start > timedelta(days=31):
@@ -238,11 +238,13 @@ def mount_savings_api(api: FastAPI, app: Application) -> None:
     @api.post("/api/ledger/set_basis")
     async def set_ledger_basis(
         device_id: str,
-        cost_basis_eur_per_kwh: float,
+        cost_basis_per_kwh: float,
     ) -> dict:
-        """Override battery ledger basis from the UI and persist it."""
+        """Override battery ledger basis from the UI and persist it (in the
+        installation's currency per kWh)."""
+        cost_basis_eur_per_kwh = cost_basis_per_kwh
         if cost_basis_eur_per_kwh < 0.0:
-            raise HTTPException(status_code=400, detail="cost_basis_eur_per_kwh must be >= 0")
+            raise HTTPException(status_code=400, detail="cost_basis_per_kwh must be >= 0")
 
         sc = next((x for x in app._storage_constraints if x.device_id == device_id), None)
         if sc is None:

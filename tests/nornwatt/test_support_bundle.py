@@ -154,6 +154,7 @@ async def test_full_bundle_has_every_section_anonymised() -> None:
     assert manifest["format_version"] == 1
     assert manifest["sections"] == list(SECTION_IDS)
     assert manifest["report"] == {"what_happened": "Vehicle 1 did not charge"}
+    assert manifest["currency"] == "EUR"
     devices = json.loads(files["devices.json"])
     assert [d["id"] for d in devices] == ["bat", "vehicle_1"]
     assert devices[0] == {"id": "bat", "category": "battery", "type": "sma",

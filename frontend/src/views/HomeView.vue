@@ -16,7 +16,8 @@ import { usePowerFlow } from '../composables/usePowerFlow'
 import { tariffRow, useToday } from '../composables/useToday'
 import { savedWords, toneClass, windowName } from '../lib/savings'
 import { scaleOf, useDeviceRows } from '../composables/useDeviceRows'
-import { fmt, fmtEur } from '../lib/format'
+import { fmt } from '../lib/format'
+import { fmtMoney } from '../lib/money'
 import { PURPOSE_ICONS } from '../lib/purposes'
 import { injectStatus } from '../composables/useStatus'
 
@@ -154,7 +155,7 @@ const tariffRows = computed(() => tariffs.value.map(t => ({ ...t, ...tariffRow(t
             <dt>From own solar</dt>
             <dd>{{ selfSufficiency == null ? '—' : fmt(selfSufficiency * 100, 0) + ' %' }}</dd>
           </div>
-          <div><dt>Cost</dt><dd>{{ fmtEur(cost) }}</dd></div>
+          <div><dt>Cost</dt><dd>{{ fmtMoney(cost) }}</dd></div>
           <div v-if="tariffs.length > 1" class="figures-wide" data-testid="today-tariffs">
             <dt>From the grid, by tariff</dt>
             <table class="tariff-table">
@@ -164,7 +165,7 @@ const tariffRows = computed(() => tariffs.value.map(t => ({ ...t, ...tariffRow(t
                   <span v-if="t.sub" class="link-row-sub">{{ t.sub }}</span>
                 </th>
                 <td>{{ kwh(t.import_kwh) }}</td>
-                <td>{{ fmtEur(t.cost_eur) }}</td>
+                <td>{{ fmtMoney(t.cost) }}</td>
               </tr>
             </table>
           </div>
@@ -181,7 +182,7 @@ const tariffRows = computed(() => tariffs.value.map(t => ({ ...t, ...tariffRow(t
               <span v-if="!savings.length" class="text-muted-foreground text-sm">—</span>
             </dd>
             <dd v-if="open != null && Math.abs(open) >= 0.005" class="link-row-sub saving-open" data-testid="saving-open">
-              Held for later, not counted yet: {{ fmtEur(open, true) }}
+              Held for later, not counted yet: {{ fmtMoney(open, true) }}
             </dd>
           </div>
         </dl>

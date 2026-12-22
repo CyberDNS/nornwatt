@@ -2,6 +2,7 @@
 import type { Row, SeriesDescriptor, TimelineData, Trace } from '../types'
 import { withAlpha } from '../../chartTheme'
 import { plotTime } from '../../plotTime'
+import { fmtPrice, priceHover, priceValue } from '../../money'
 import { socTraces } from './device'
 import { KINDS } from './group'
 import { price } from './price'
@@ -161,11 +162,11 @@ export const housePrice: SeriesDescriptor = {
         for (const r of s.rows) {
           const v = r.prices?.[t.id]
           x.push(plotTime(r.t), plotTime(new Date(new Date(r.t).getTime() + rowMs(s, r)).toISOString()))
-          y.push(v == null ? null : v * 100, v == null ? null : v * 100)
+          y.push(v == null ? null : priceValue(v), v == null ? null : priceValue(v))
         }
       }
       out.push({ name: t.label, mode: 'lines', x, y, line: { color, width: 1.4, dash: 'dot' },
-        hovertemplate: `%{x|${when(d)}}  %{y:.1f} ct/kWh<extra>${t.label}</extra>` })
+        hovertemplate: `%{x|${when(d)}}  ${priceHover()}<extra>${t.label}</extra>` })
     }
     return out
   },
@@ -177,7 +178,7 @@ export function priceNote(d: TimelineData): string {
     if (t.default) return t.label
     const values = d.segments.flatMap(s => s.rows.map(r => r.prices?.[t.id]).filter((v): v is number => v != null))
     const fixed = fixedPrice(values)
-    return fixed != null ? `${t.label} ${(fixed * 100).toFixed(2)} ct, fixed` : `${t.label} (dotted)`
+    return fixed != null ? `${t.label} ${fmtPrice(fixed)}, fixed` : `${t.label} (dotted)`
   })
   return parts.join(' · ')
 }

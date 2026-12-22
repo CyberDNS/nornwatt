@@ -114,17 +114,17 @@ class TestYamlConfigLoader:
             tariffs:
               household:
                 type: flat_rate
-                price_eur_per_kwh: 0.30
+                price_per_kwh: 0.30
               feed_in:
                 type: flat_rate
                 direction: export
-                price_eur_per_kwh: 0.082
+                price_per_kwh: 0.082
         """)
         config_file = tmp_path / "config.yaml"
         config_file.write_text(yaml_text)
 
         cfg = YamlConfigLoader(config_file).load()
-        assert cfg.tariffs["feed_in"]["price_eur_per_kwh"] == pytest.approx(0.082)
+        assert cfg.tariffs["feed_in"]["price_per_kwh"] == pytest.approx(0.082)
         # Without meters: the first tariff of each direction.
         assert (cfg.default_tariff_id, cfg.feed_in_tariff_id) == ("household", "feed_in")
 
@@ -192,13 +192,13 @@ def _messkonzept8_config(tmp_path: Path) -> AppConfig:
           export_tariff:
             type: flat_rate
             direction: export
-            price_eur_per_kwh: 0.082
+            price_per_kwh: 0.082
           household_tariff:
             type: flat_rate
-            price_eur_per_kwh: 0.30
+            price_per_kwh: 0.30
           heatpump_tariff:
             type: flat_rate
-            price_eur_per_kwh: 0.15
+            price_per_kwh: 0.15
 
         devices:
           main_grid_meter:

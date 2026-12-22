@@ -43,8 +43,8 @@ class SavingsViewsMixin:
              "groups": [...],                               # as in /api/savings, those shown
              "t": [ISO end of each step], "saved": [€], "price": [€/kWh],
              "plan": {"t", "price"},                        # the active plan's prices ahead
-             "lanes": [{"kind": "batteries" | "car" | "device", "eur": [€],
-                        "series": [{"id", "label", "unit", "eur": [...], "kwh": [...],
+             "lanes": [{"kind": "batteries" | "car" | "device", "open": [money],
+                        "series": [{"id", "label", "unit", "open": [...], "kwh": [...],
                                     "cost": [...], "delta": [...], "since": [...]}]}],
              "figures": [...]}                              # today, 3 and 7 days
 
@@ -113,8 +113,8 @@ class SavingsViewsMixin:
                 e = next((g["entries"][sid] for g in by_group.values()
                           if sid in g["entries"] and g["entries"][sid]["kind"] == kind), None)
                 if e is None:
-                    out.append(0.0 if field_ in ("eur", "kwh", "cost_eur") else None)
-                elif field_ in ("eur", "kwh", "cost_eur", "delta"):
+                    out.append(0.0 if field_ in ("open", "kwh", "cost_eur") else None)
+                elif field_ in ("open", "kwh", "cost_eur", "delta"):
                     out.append(round(float(e[field_]), 4) if e[field_] is not None else None)
                 else:
                     out.append(e[field_])
@@ -126,13 +126,13 @@ class SavingsViewsMixin:
                 continue
             lane = []
             for sid, info in series_of[kind].items():
-                item = {**info, "eur": values(kind, sid, "eur"), "kwh": values(kind, sid, "kwh"),
+                item = {**info, "open": values(kind, sid, "open"), "kwh": values(kind, sid, "kwh"),
                         "cost": values(kind, sid, "cost_eur"), "since": values(kind, sid, "since")}
                 if kind == "device":
                     item["delta"] = values(kind, sid, "delta")
                 lane.append(item)
             total = [round(open_by_kind(p["held"], ids)[kind], 4) for p in past]
-            lanes.append({"kind": kind, "eur": total, "series": lane})
+            lanes.append({"kind": kind, "open": total, "series": lane})
 
         def iso(points: list[dict[str, Any]]) -> list[str]:
             return [p["end"].isoformat() for p in points]

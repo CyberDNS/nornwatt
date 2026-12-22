@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import timedelta
 from pathlib import Path
 from textwrap import dedent
@@ -84,8 +85,8 @@ def test_flat_rate_with_both_prices_is_split() -> None:
           - {id: m, category: meter, type: tasmota, tariff: grid}
     """)
     assert raw["tariffs"] == {
-        "grid": {"type": "flat_rate", "price_eur_per_kwh": 0.3},
-        "grid_feed_in": {"type": "flat_rate", "direction": "export", "price_eur_per_kwh": 0.08},
+        "grid": {"type": "flat_rate", "price_per_kwh": 0.3},
+        "grid_feed_in": {"type": "flat_rate", "direction": "export", "price_per_kwh": 0.08},
     }
     assert _devices(raw)["m"] == {"id": "m", "category": "meter", "type": "tasmota",
                                   "import_tariff": "grid", "default": True,
@@ -101,7 +102,7 @@ def test_feed_in_only_tariff_on_the_grid_meter_is_converted_in_place() -> None:
           - {id: m, category: meter, type: tasmota, tariff: grid}
     """)
     assert raw["tariffs"]["grid"] == {"type": "flat_rate", "direction": "export",
-                                      "price_eur_per_kwh": 0.082}
+                                      "price_per_kwh": 0.082}
     m = _devices(raw)["m"]
     assert (m["import_tariff"], m["export_tariff"]) == ("household", "grid")
     assert "tariff" not in m
@@ -204,7 +205,7 @@ def test_time_of_use_without_a_base_becomes_a_fixed_feed_in() -> None:
           - {id: grid, category: meter, type: tasmota}
     """)
     assert raw["tariffs"]["household_feed_in"] == {"type": "flat_rate", "direction": "export",
-                                                   "price_eur_per_kwh": 0.075}
+                                                   "price_per_kwh": 0.075}
     assert "export_price_eur_per_kwh" not in raw["tariffs"]["household"]
 
 
@@ -229,10 +230,10 @@ def test_time_of_use_on_a_spot_base_becomes_the_bases_feed_in_plus_its_own() -> 
     """)
     tariffs = raw["tariffs"]
     assert tariffs["spot_feed_in"] == {"type": "entsoe", "direction": "export", "zone": "DE-LU",
-                                       "token": "t", "factor": 0.9, "offset_eur_per_kwh": -0.005}
+                                       "token": "t", "factor": 0.9, "offset_per_kwh": -0.005}
     assert tariffs["household_feed_in"] == {
         "type": "time_of_use", "direction": "export",
-        "periods": [{"name": "feed_in", "price_eur_per_kwh": 0.01, "default": True}],
+        "periods": [{"name": "feed_in", "price_per_kwh": 0.01, "default": True}],
         "base": "spot_feed_in",
     }
     assert "export" not in tariffs["spot"]
@@ -259,7 +260,7 @@ def test_time_of_use_on_a_base_without_own_feed_in_takes_the_bases() -> None:
     ({"type": "spot", "factor": 1.0}, {"type": "entsoe", "direction": "export", "zone": "NL",
                                        "token": "t", "factor": 1.0}),
     ({"type": "fixed", "price_eur_per_kwh": 0.07},
-     {"type": "flat_rate", "direction": "export", "price_eur_per_kwh": 0.07}),
+     {"type": "flat_rate", "direction": "export", "price_per_kwh": 0.07}),
     ({"type": "none"}, None),
 ])
 def test_entsoe_feed_in(export: dict, expected: dict | None) -> None:
@@ -299,7 +300,7 @@ def test_a_migrated_config_is_left_as_it_is() -> None:
 
 
 def test_a_new_config_is_left_as_it_is() -> None:
-    raw = {"tariffs": {"household": {"type": "flat_rate", "price_eur_per_kwh": 0.3}},
+    raw = {"tariffs": {"household": {"type": "flat_rate", "price_per_kwh": 0.3}},
            "devices": [{"id": "grid", "category": "meter", "type": "tasmota"}]}
     assert migrate(raw) == (raw, [])
 
@@ -352,3 +353,131 @@ def test_the_server_rewrites_the_file_once_with_a_backup(tmp_path: Path) -> None
     # A second start finds nothing to do.
     app._migrate_config_file()
     assert len(list((tmp_path / BACKUP_DIR).iterdir())) == 1
+
+
+# ---------------------------------------------------------------------------
+# Amounts of money without a currency in their names (``migrate_money_keys``)
+# ---------------------------------------------------------------------------
+
+_EUR_FILE = dedent("""\
+    # My house
+    tariffs:
+      spot:
+        type: entsoe
+        zone: DE-LU
+        token: t
+        formula:
+          markup_eur_per_kwh: 0.025      # supplier margin
+          grid_fee_eur_per_kwh: !secret grid_fee
+          taxes_eur_per_kwh: 0.04
+          vat: 0.19
+        power_charges:
+          - type: power_threshold
+            threshold_kw: 7.0
+            excess_eur_per_kwh: 0.11     # above the Referenzleistung
+          - {type: monthly_peak, eur_per_kw_month: 4.2}
+      feed_in: {type: entsoe, direction: export, zone: DE-LU, token: t, offset_eur_per_kwh: -0.004}
+      heat: {type: flat_rate, price_eur_per_kwh: 0.18}
+      night:
+        type: time_of_use
+        periods:
+          - {name: low, price_eur_per_kwh: 0.2, windows: [{from: "00:00", to: "06:00"}]}
+          - {name: std, price_eur_per_kwh: 0.3, default: true}
+    devices:
+      - id: grid
+        category: meter
+        type: tasmota
+        import_tariff: spot
+        export_tariff: feed_in
+      - id: bat
+        category: battery
+        type: modbus
+        params:
+          capacity_kwh: 5
+          purchase_price_eur: 3500      # without installation
+          cycle_life: 6000
+          trade_margin_eur_per_kwh: 0.02
+""")
+
+
+def test_money_keys_are_renamed_with_their_values() -> None:
+    raw, notes = migrate(yaml.safe_load(_EUR_FILE.replace("!secret grid_fee", "0.09")))
+    tariffs = raw["tariffs"]
+    assert tariffs["spot"]["formula"] == {"markup_per_kwh": 0.025, "grid_fee_per_kwh": 0.09,
+                                          "taxes_per_kwh": 0.04, "vat": 0.19}
+    assert tariffs["spot"]["power_charges"] == [
+        {"type": "power_threshold", "threshold_kw": 7.0, "excess_per_kwh": 0.11},
+        {"type": "monthly_peak", "price_per_kw_month": 4.2}]
+    assert tariffs["feed_in"]["offset_per_kwh"] == -0.004
+    assert tariffs["heat"] == {"type": "flat_rate", "price_per_kwh": 0.18}
+    assert [p["price_per_kwh"] for p in tariffs["night"]["periods"]] == [0.2, 0.3]
+    assert _devices(raw)["bat"]["params"] == {"capacity_kwh": 5, "purchase_price": 3500,
+                                              "cycle_life": 6000, "trade_margin_per_kwh": 0.02}
+    assert "tariffs: spot: formula: 'markup_eur_per_kwh' is now 'markup_per_kwh'" in notes
+    assert "tariffs: heat: 'price_eur_per_kwh' is now 'price_per_kwh'" in notes
+    assert "devices: bat: params: 'purchase_price_eur' is now 'purchase_price'" in notes
+    # One note per key and place, also for the two periods.
+    assert notes.count("tariffs: night: periods: 'price_eur_per_kwh' is now 'price_per_kwh'") == 1
+    assert len(notes) == 10
+    assert migrate(raw) == (raw, [])
+
+
+def test_the_file_keeps_values_secrets_places_and_comments_of_renamed_keys() -> None:
+    new_text, notes = migrate_document(_EUR_FILE)
+    assert len(notes) == 10
+    assert "_eur" not in new_text
+    assert "# My house" in new_text
+    assert "markup_per_kwh: 0.025" in new_text and "# supplier margin" in new_text
+    assert "purchase_price: 3500" in new_text and "# without installation" in new_text
+    assert "# above the Referenzleistung" in new_text
+    doc = ConfigDocument(new_text)
+    formula = doc.entry("tariffs", "spot")["formula"]
+    assert formula["grid_fee_per_kwh"] == {"!secret": "grid_fee"}
+    assert list(formula) == ["markup_per_kwh", "grid_fee_per_kwh", "taxes_per_kwh", "vat"]
+    assert list(doc.entry("bat")["params"]) == ["capacity_kwh", "purchase_price", "cycle_life",
+                                                "trade_margin_per_kwh"]
+    assert migrate_document(new_text) == (new_text, [])
+
+
+def test_a_config_with_the_new_keys_is_left_as_it_is() -> None:
+    new_text, _ = migrate_document(_EUR_FILE)
+    assert migrate(yaml.safe_load(new_text.replace("!secret grid_fee", "0.09")))[1] == []
+
+
+def test_with_the_old_and_the_new_key_the_new_one_stays() -> None:
+    raw, notes = migrate({
+        "tariffs": {"heat": {"type": "flat_rate", "price_eur_per_kwh": 0.1,
+                             "price_per_kwh": 0.2}},
+        "devices": [{"id": "grid", "category": "meter", "type": "tasmota"}],
+    })
+    assert raw["tariffs"]["heat"] == {"type": "flat_rate", "price_per_kwh": 0.2}
+    assert notes == ["tariffs: heat: 'price_eur_per_kwh' removed ('price_per_kwh' is set)"]
+
+
+def test_the_oldest_form_ends_with_the_new_keys() -> None:
+    old = """\
+        tariffs:
+          grid:
+            type: flat_rate
+            import_price_eur_per_kwh: 0.3   # all day
+            export_price_eur_per_kwh: 0.08
+            default: true
+          spot:
+            type: entsoe
+            zone: NL
+            token: t
+            formula: {markup_eur_per_kwh: 0.02}
+            export: {type: spot, offset_eur_per_kwh: -0.005}
+        devices:
+          - {id: m, category: meter, type: tasmota, tariff: grid}
+    """
+    raw = _migrated(old)
+    assert raw["tariffs"]["grid"] == {"type": "flat_rate", "price_per_kwh": 0.3}
+    assert raw["tariffs"]["grid_feed_in"] == {"type": "flat_rate", "direction": "export",
+                                              "price_per_kwh": 0.08}
+    assert raw["tariffs"]["spot"]["formula"] == {"markup_per_kwh": 0.02}
+    assert migrate(raw) == (raw, [])
+    new_text, notes = migrate_document(dedent(old))
+    assert "tariffs: grid: 'import_price_eur_per_kwh' is now 'price_per_kwh'" in notes
+    assert "_eur" not in new_text
+    assert re.search(r"price_per_kwh: 0.3 +# all day", new_text)

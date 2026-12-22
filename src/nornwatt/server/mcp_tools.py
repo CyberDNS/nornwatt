@@ -5,8 +5,9 @@ through the FastAPI app itself, so the MCP view can never drift from what the
 API and the web UI show — and can never change anything.  Access control is
 the one of the REST API (see ``remote_access``).
 
-Times are ISO 8601; without an offset they are read as UTC.  All money is €,
-energy kWh, power W unless a field name says otherwise.
+Times are ISO 8601; without an offset they are read as UTC.  All money is in
+the installation's currency (``currency`` of get_status / get_config, an ISO
+4217 code), energy kWh, power W unless a field name says otherwise.
 """
 
 from __future__ import annotations
@@ -25,6 +26,9 @@ _READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempoten
 _INSTRUCTIONS = """\
 Read-only view of a running Nornwatt (home energy optimizer: batteries,
 EV chargers, PV, dynamic tariffs). Nothing here changes the installation.
+All money (prices per kWh, costs, savings, ledger values) is in the
+installation's currency: 'currency' of get_status and get_config (ISO 4217
+code, e.g. EUR or SEK); nothing is converted.
 
 Good starting points:
 - get_status: live grid power, prices, device states, current setpoints.
@@ -69,8 +73,8 @@ slot records ('held', per group: batteries, each car by vehicle, each
 heating/cooling device) at its end: 'kwh' (energy the real house holds
 beyond the uncontrolled one, negative = behind; for a device the energy its
 thermostat needs to catch up, 'delta' the value difference in the device's
-unit), 'cost_eur' (what that energy cost, real minus uncontrolled),
-'open_eur' (the cost difference set aside and not booked yet: > 0 the real
+unit), 'cost' (what that energy cost, real minus uncontrolled),
+'open' (the cost difference set aside and not booked yet: > 0 the real
 house paid in advance, < 0 the uncontrolled one did; for a device only what
 belongs to the head start, energy beyond it has no counterpart and is booked
 as it occurs) and 'since' (since when it holds in that direction). Open money
@@ -141,7 +145,7 @@ def build_mcp_server(api: FastAPI) -> MCPServer:
         'tomorrow 17:00', else the weekday; a price it quotes that is not
         published yet says 'estimated'), the
         constraints limiting it ('binding_constraints') and, for batteries,
-        the value of one more kWh stored ('energy_value_eur_per_kwh').
+        the value of one more kWh stored ('energy_value_per_kwh').
         'device_forced': the battery does this on its own whatever it is
         sent (it calibrates its state of charge); the plan only counts on it.
         'outlook': the flows of the days after the plan in coarse steps
@@ -172,7 +176,7 @@ def build_mcp_server(api: FastAPI) -> MCPServer:
         comparisons only); 'open' / 'open_by_kind': money one house paid ahead
         of the other, not booked yet, at the end. 'figures': saved for today,
         the last 3 and 7 days, per group in 'by_group', with what is open now
-        ('open', 'open_by_kind', 'held_by_group': eur, kwh, cost_eur, delta,
+        ('open', 'open_by_kind', 'held_by_group': open, kwh, cost, delta,
         since); 'window': the same figure for *days*, per group (null for a rolling
         *hours* window). 'days': saved and open (at the day's end) per local day for
         the last week, and 'planned' for today and the days the plan reaches.
@@ -274,14 +278,14 @@ def build_mcp_server(api: FastAPI) -> MCPServer:
     @mcp.tool(annotations=_READ_ONLY)
     async def get_ledger() -> dict[str, Any]:
         """Per battery: stored energy, the planner's value of a stored kWh
-        ('cost_basis_eur_per_kwh': starts from what was paid and follows the
+        ('cost_basis_per_kwh': starts from what was paid and follows the
         cheapest price the battery could be refilled at; the plan discharges
         only above it) and what the energy in it really cost to store
-        ('paid_eur_per_kwh': what get_savings charges a used kWh with,
+        ('paid_per_kwh': what get_savings charges a used kWh with,
         battery wear included).  The
         two differ; compare savings with 'paid', plans with 'cost_basis'.
-        'wear_eur_per_kwh': the battery's wear per stored kWh (share of
-        capacity lost over the rated cycles); 'trade_margin_eur_per_kwh':
+        'wear_per_kwh': the battery's wear per stored kWh (share of
+        capacity lost over the rated cycles); 'trade_margin_per_kwh':
         what a grid trade must gain per stored kWh beyond losses and wear
         before the plan makes it (a planning hurdle, no cost)."""
         return await get("/api/ledger")

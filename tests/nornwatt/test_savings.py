@@ -971,9 +971,9 @@ class TestServerWiring:
                 (before,) = (await c.get("/api/ledger")).json()
                 app._savings.state.real["bat"] = Ledger(4.0, 2.32)     # bought at 0.58
                 (row,) = (await c.get("/api/ledger")).json()
-            assert before["paid_eur_per_kwh"] is None                  # nothing booked yet
-            assert row["cost_basis_eur_per_kwh"] == pytest.approx(0.20)
-            assert row["paid_eur_per_kwh"] == pytest.approx(0.58)
+            assert before["paid_per_kwh"] is None                  # nothing booked yet
+            assert row["cost_basis_per_kwh"] == pytest.approx(0.20)
+            assert row["paid_per_kwh"] == pytest.approx(0.58)
         finally:
             await app._storage.stop()
 
@@ -1097,7 +1097,7 @@ class TestServerWiring:
             assert figures[1]["by_group"] == {"batteries": pytest.approx(0.05)}
             assert figures[1]["open"] == pytest.approx(0.40)
             group = figures[1]["held_by_group"]["batteries"]
-            assert group["eur"] == pytest.approx(0.40) and group["kwh"] == pytest.approx(2.0)
+            assert group["open"] == pytest.approx(0.40) and group["kwh"] == pytest.approx(2.0)
             assert group["since"] == midnight.isoformat()
             assert "expected" not in figures[1]
             assert timeline["figures"] == today["figures"]          # Home = Savings
@@ -1108,8 +1108,8 @@ class TestServerWiring:
             assert timeline["plan"] == {"t": [], "price": []}
             (lane,) = timeline["lanes"]
             assert lane["kind"] == "batteries"
-            assert lane["eur"] == [0.1, 0.4]
-            assert lane["series"][0]["eur"] == [0.1, 0.4]
+            assert lane["open"] == [0.1, 0.4]
+            assert lane["series"][0]["open"] == [0.1, 0.4]
             assert lane["series"][0]["kwh"] == [2.0, 2.0]
             assert lane["series"][0]["since"] == [None, midnight.isoformat()]
             # Groups: only those asked for; no battery group, no lane.
@@ -1176,8 +1176,8 @@ class TestServerWiring:
             async with httpx.AsyncClient(transport=transport, base_url="http://ea") as c:
                 timeline = (await c.get("/api/savings/timeline", params={"days": 3})).json()
             (lane,) = timeline["lanes"]
-            assert lane["kind"] == "batteries" and lane["series"][0]["eur"] == [0.0]
-            assert lane["eur"] == [0.0]
+            assert lane["kind"] == "batteries" and lane["series"][0]["open"] == [0.0]
+            assert lane["open"] == [0.0]
             assert timeline["saved"] == [0.0]
             assert [f["saved"] for f in timeline["figures"]] == [0.0, 0.0, 0.0]
         finally:

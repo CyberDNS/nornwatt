@@ -1,6 +1,7 @@
 import type { ComputedRef, InjectionKey, Ref, WatchSource } from 'vue'
 import type { ConfigDevice, ConfigEntity, ConfigFile, ConfigKind, ConfigResult, ConfigSchema, ConfigSecret, PluginInfo } from '../api'
 import { ref, computed, provide, inject, watch, onUnmounted } from 'vue'
+import { currency, setCurrency, withCurrencyDeep } from '../lib/money'
 import { loadAppearance } from '../stores/appearance'
 import {
   fetchConfigSchema, fetchConfigFile, fetchConfigEntities,
@@ -54,9 +55,18 @@ export function provideConfig(): ConfigContext {
   const entities = ref<ConfigEntity[]>([])
   const error = ref<string | null>(null)
 
+  // The schema as the server sent it: its labels name money as `{currency}`,
+  // filled in with the installation's currency for the forms.
+  let rawSchema: ConfigSchema | null = null
+  watch(currency, () => { if (rawSchema) schema.value = withCurrencyDeep(rawSchema) })
+
   async function load() {
     try {
-      if (!schema.value) schema.value = await fetchConfigSchema()
+      if (!rawSchema) {
+        rawSchema = await fetchConfigSchema()
+        setCurrency(rawSchema.currency)
+        schema.value = withCurrencyDeep(rawSchema)
+      }
       file.value = await fetchConfigFile()
       error.value = null
     } catch (e) {

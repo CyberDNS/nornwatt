@@ -64,11 +64,11 @@ _WINDOW = ParamSpec(dict, fields={
                                 "From runs over midnight"),
 })
 
-_PERIOD = ParamSpec(dict, summary="{name} · {price_eur_per_kwh} €/kWh", fields={
+_PERIOD = ParamSpec(dict, summary="{name} · {price_per_kwh} {currency}/kWh", fields={
     "name": ParamSpec(str, required=True, label="Name",
                       description="Your name for the period, e.g. day or night"),
-    "price_eur_per_kwh": ParamSpec(float, required=True, label="Price (€/kWh)",
-                                   description="What a kWh costs in this period"),
+    "price_per_kwh": ParamSpec(float, required=True, label="Price ({currency}/kWh)",
+                               description="What a kWh costs in this period"),
     "default": ParamSpec(bool, label="All other times", widget="exclusive",
                          description="The period whose price applies whenever no time window "
                                      "covers the time. Without one, the windows must cover "
@@ -85,18 +85,18 @@ _SEASON = ParamSpec(dict, summary="{from} – {to}", fields={
                                 "next year"),
     "periods": ParamSpec(dict, required=True, values=ParamSpec(float),
                          keys=ParamSpec(str, label="Period", choices_from=("periods", "name")),
-                         label="Prices (€/kWh)", item_label="price",
+                         label="Prices ({currency}/kWh)", item_label="price",
                          description="The price of each period during this season. Periods "
                                      "left out keep their usual price"),
 })
 
 #: What a new time-of-use tariff starts with: day/night with cheap weekends.
 _EXAMPLE_PERIODS = [
-    {"name": "night", "price_eur_per_kwh": 0.24, "windows": [
+    {"name": "night", "price_per_kwh": 0.24, "windows": [
         {"days": ["mon-fri"], "from": "22:00", "to": "06:00"},
         {"days": ["sat", "sun"], "all_day": True},
     ]},
-    {"name": "day", "price_eur_per_kwh": 0.32, "default": True},
+    {"name": "day", "price_per_kwh": 0.32, "default": True},
 ]
 
 

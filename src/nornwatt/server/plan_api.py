@@ -9,12 +9,12 @@ from datetime import UTC, date, datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import JSONResponse
 
 from ..core.models import EnergyPlan, ev_current_mode, ev_step_mode, intent_display_mode
 from ..core.reason_time import render_reason
 from ..core.timeutil import as_utc
 from ..replay.inputs import decompress as decompress_inputs
+from .field_names import NeutralJSONResponse
 from .forecast_accuracy import build_forecast_accuracy
 from .plan_inputs import _collect_forecasts, _infer_effective_horizon
 from .timeline import expected_json as _expected_json
@@ -143,14 +143,14 @@ def mount_plan_api(api: FastAPI, app: Application) -> None:
         )
 
     @api.get("/api/plan/snapshot/inputs")
-    async def get_plan_snapshot_inputs(at: datetime) -> JSONResponse:
+    async def get_plan_snapshot_inputs(at: datetime) -> NeutralJSONResponse:
         """The optimizer's inputs of the plan made at exactly *at* (its
         ``created_at``): the context it was solved from, to make it again
         (``replay``, #68).  404 for plans from before inputs were recorded."""
         blob = await app._storage.load_plan_inputs(as_utc(at))
         if blob is None:
             raise HTTPException(status_code=404, detail="no recorded inputs for this plan")
-        return JSONResponse(decompress_inputs(blob))
+        return NeutralJSONResponse(decompress_inputs(blob))
 
     @api.get("/api/execution")
     async def get_execution(
@@ -209,7 +209,7 @@ def mount_plan_api(api: FastAPI, app: Application) -> None:
     async def get_forecast_accuracy(days: int = 7) -> dict:
         """How well the forecasts the planner used worked, over the last
         *days* local days (today so far included), per hour (``t``):
-        ``price`` (import price of the default tariff, €/kWh), ``solar``
+        ``price`` (import price of the default tariff, per kWh), ``solar``
         (production, kWh) and ``load`` (consumption Nornwatt does not
         control: household, consumers and separately billed loads;
         batteries, cars and the devices it schedules left out), each

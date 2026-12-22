@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import { buildWeek, parseTime, weekProblems } from './tou'
 import { hasNestedFields, itemLabelOf, summaryOf } from './items'
+import { setCurrency } from '../../lib/money'
 
 const DAY_NIGHT = [
-  { name: 'night', price_eur_per_kwh: 0.24, windows: [
+  { name: 'night', price_per_kwh: 0.24, windows: [
     { days: ['mon-fri'], from: '22:00', to: '06:00' }, { days: ['sat', 'sun'], all_day: true }] },
-  { name: 'day', price_eur_per_kwh: 0.32, default: true },
+  { name: 'day', price_per_kwh: 0.32, default: true },
 ]
 
 describe('time-of-use week', () => {
@@ -46,10 +47,19 @@ describe('item names', () => {
     expect(itemLabelOf({ label: 'Charge curve (kW)' }, 'row')).toBe('row')
   })
   it('fills the summary template once its fields are set', () => {
-    const spec = { summary: '{name} · {price_eur_per_kwh} €/kWh' }
-    expect(summaryOf(spec, { name: 'day', price_eur_per_kwh: 0.3 })).toBe('day · 0.3 €/kWh')
+    const spec = { summary: '{name} · {price_per_kwh} {currency}/kWh' }
+    expect(summaryOf(spec, { name: 'day', price_per_kwh: 0.3 })).toBe('day · 0.3 €/kWh')
     expect(summaryOf(spec, { name: 'day' })).toBe('day')
     expect(summaryOf(spec, {})).toBe('')
+  })
+  it('fills {currency} with the installation\'s currency, not as a field', () => {
+    const spec = { summary: '{name} · {price_per_kwh} {currency}/kWh' }
+    setCurrency('SEK')
+    try {
+      expect(summaryOf(spec, { name: 'day', price_per_kwh: 1.5 })).toBe('day · 1.5 kr/kWh')
+    } finally {
+      setCurrency('EUR')
+    }
   })
 })
 

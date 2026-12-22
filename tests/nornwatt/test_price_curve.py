@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from nornwatt.core import regional
 from nornwatt.core.config import MqttConfig
 from nornwatt.core.price_curve import (
     PriceCurveHistory,
@@ -18,6 +19,7 @@ from nornwatt.core.price_curve import (
 )
 from nornwatt.mqtt.price_entities import _price_discovery_configs
 from nornwatt.mqtt.publisher import EvMqttPublisher
+from nornwatt.mqtt.savings_entities import _savings_discovery_configs
 from nornwatt.mqtt.topics import _PRICE_ATTR_TOPIC, _PRICE_TOPIC
 
 T0 = datetime(2026, 11, 15, 12, 0, tzinfo=timezone.utc)
@@ -104,7 +106,25 @@ def test_price_discovery_configs() -> None:
     assert price["json_attributes_topic"] == _PRICE_ATTR_TOPIC
     assert "json_attributes_topic" not in eff
     assert price["state_topic"] == eff["state_topic"] == _PRICE_TOPIC
-    assert price["unit_of_measurement"] == "EUR/kWh"
+    assert price["unit_of_measurement"] == eff["unit_of_measurement"] == "EUR/kWh"
+
+
+def test_price_sensors_carry_the_installations_currency() -> None:
+    regional.use(regional.resolve({"currency": "SEK"}))
+    configs = dict(_price_discovery_configs())
+    price = configs["homeassistant/sensor/nw_electricity_price/config"]
+    assert price["unit_of_measurement"] == "SEK/kWh"
+    # The entity keeps its id.
+    assert price["unique_id"] == "nw_electricity_price"
+
+
+def test_savings_sensors_carry_the_installations_currency() -> None:
+    before = {topic: cfg for topic, cfg in _savings_discovery_configs()}
+    regional.use(regional.resolve({"currency": "SEK"}))
+    after = {topic: cfg for topic, cfg in _savings_discovery_configs()}
+    assert {c["unit_of_measurement"] for c in before.values()} == {"EUR"}
+    assert {c["unit_of_measurement"] for c in after.values()} == {"SEK"}
+    assert [c["unique_id"] for c in after.values()] == [c["unique_id"] for c in before.values()]
 
 
 async def test_publisher_queues_curve_then_dedups_state() -> None:

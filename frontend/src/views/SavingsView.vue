@@ -9,7 +9,8 @@ import SavingsLevels from '../components/savings/SavingsLevels.vue'
 import SavingsTimeline from '../components/savings/SavingsTimeline.vue'
 import { savingsLink } from '../lib/deviceLinks'
 import type { Open } from '../lib/savings'
-import { fmt, fmtDateTime, fmtEur, fmtKwh } from '../lib/format'
+import { fmt, fmtDateTime, fmtKwh } from '../lib/format'
+import { fmtMoney, roundsToZero } from '../lib/money'
 import { figureWords, sinceWords, toneClass, windowName } from '../lib/savings'
 import { rangeWords, savedHeader } from '../lib/savingsRange'
 import { savingsRange } from '../stores/savingsRange'
@@ -41,7 +42,7 @@ const byGroup = computed(() => groups.value.map(g => ({
 /** What the open money waits for: kWh, for heating & cooling also the
  *  device's own difference, and since when. */
 function heldText(held: Open | null, unit: string | null | undefined): string {
-  if (!held || (Math.abs(held.kwh ?? 0) < 0.005 && Math.abs(held.eur ?? 0) < 0.005)) return ''
+  if (!held || (Math.abs(held.kwh ?? 0) < 0.005 && roundsToZero(held.open ?? 0))) return ''
   const parts = [fmtKwh(held.kwh)]
   if (held.delta != null && unit) parts.push(`${held.delta > 0 ? '+' : ''}${fmt(held.delta, 1)} ${unit}`)
   const since = sinceWords(held.since)
@@ -49,7 +50,7 @@ function heldText(held: Open | null, unit: string | null | undefined): string {
   return parts.join(' · ')
 }
 
-// Within 10 cents of zero the amount is shown plainly in the neutral colour
+// Within ten minor units (10 cents) of zero the amount is shown plainly in the neutral colour
 // ("0.04 €"), not as words: a phrase does not fit the narrow table columns.
 const words = figureWords
 const money = (v: number | null | undefined) => (v == null ? '—' : words(v).text)
@@ -82,7 +83,7 @@ const money = (v: number | null | undefined) => (v == null ? '—' : words(v).te
           </div>
         </dl>
         <p v-if="week" class="panel-hint open-line" data-testid="savings-open">
-          Held for later, not counted yet: {{ fmtEur(week.open, true) }}
+          Held for later, not counted yet: {{ fmtMoney(week.open, true) }}
         </p>
         <p v-else-if="loaded" class="panel-hint" style="margin:0">
           Savings are booked per 15-minute slot by comparing the real house with the same house without
@@ -104,9 +105,9 @@ const money = (v: number | null | undefined) => (v == null ? '—' : words(v).te
         </div>
         <RouterLink v-for="g in byGroup" :key="g.id" :to="savingsLink(g)" class="link-row" :data-testid="`savings-group-${g.id}`">
           <span class="link-row-main">{{ g.label }}<span v-if="g.wear != null" class="savings-sub block"
-              data-testid="savings-breakdown-wear">of which wear {{ fmtEur(g.wear, true) }}</span></span>
+              data-testid="savings-breakdown-wear">of which wear {{ fmtMoney(g.wear, true) }}</span></span>
           <span class="link-row-value" :class="toneClass(words(g.saved).tone)">{{ words(g.saved).text }}</span>
-          <span class="link-row-value">{{ money(g.held?.eur ?? 0) }}<span v-if="heldText(g.held, g.unit)"
+          <span class="link-row-value">{{ money(g.held?.open ?? 0) }}<span v-if="heldText(g.held, g.unit)"
               class="savings-sub block held-sub" data-testid="savings-breakdown-held">{{ heldText(g.held, g.unit) }}</span></span>
           <ChevronRight class="link-row-chevron" />
         </RouterLink>

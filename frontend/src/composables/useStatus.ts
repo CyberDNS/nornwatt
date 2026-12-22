@@ -5,6 +5,7 @@ import type { InjectionKey, Ref } from 'vue'
 import type { Status } from '../api'
 import { inject, onMounted, onUnmounted, provide, ref } from 'vue'
 import { fetchStatus, readableError, streamUrl } from '../api'
+import { setCurrency } from '../lib/money'
 import { setConfigured } from '../stores/appearance'
 import { deviceLabels, planning, planVersion } from '../stores/status'
 
@@ -35,6 +36,7 @@ export function useStatus(): StatusContext & { loading: Ref<boolean> } {
     deviceLabels.value = Object.fromEntries(
       (s.devices ?? []).map(d => [d.device_id, d.label ?? d.device_id]))
     setConfigured(s.appearance)
+    setCurrency(s.currency)
   }
 
   async function refresh() {

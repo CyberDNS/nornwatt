@@ -180,6 +180,10 @@ class ServicePluginInfo:
     time windows); returns the problems.  Only run when the settings are valid."""
     directions: tuple[str, ...] = ()
     """Tariffs: ``import`` (purchase) and / or ``export`` (feed-in)."""
+    currency_problem: Callable[[str], str | None] | None = None
+    """For a plugin whose prices come in one currency only: why it cannot be
+    used in an installation with the given currency (None: it can).  Prices
+    are never converted; the loader reports it as a config problem."""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -396,17 +400,19 @@ class PluginRegistry:
         title: str = "",
         validator: Callable[[Mapping[str, Any]], list[str]] | None = None,
         directions: tuple[str, ...] = ("import",),
+        currency_problem: Callable[[str], str | None] | None = None,
     ) -> None:
         """Register *factory* for tariffs with ``type: <type_name>``.
 
         *directions*: what the type can be — ``import`` (a purchase tariff)
         and / or ``export`` (a feed-in tariff).  Settings for one direction
-        only say so with ``when={"direction": …}``.
+        only say so with ``when={"direction": …}``.  *currency_problem*: see
+        ``ServicePluginInfo``.
         """
         self._tariff[type_name] = factory
         self._tariff_info[type_name] = ServicePluginInfo(
             type_name, settings, description, title=title, validator=validator,
-            directions=tuple(directions),
+            directions=tuple(directions), currency_problem=currency_problem,
         )
 
     def register_forecast(
@@ -418,16 +424,19 @@ class PluginRegistry:
         description: str = "",
         scopes: tuple[str, ...] = ("system", "device"),
         title: str = "",
+        currency_problem: Callable[[str], str | None] | None = None,
     ) -> None:
         """Register *factory* for forecast providers with ``type: <type_name>``.
 
         *scopes*: where it can be used — ``"system"`` (the top-level
         ``forecasts:`` section, e.g. PV generation) and / or ``"device"``
-        (a consumer's ``forecast:``).
+        (a consumer's ``forecast:``).  *currency_problem*: see
+        ``ServicePluginInfo``.
         """
         self._forecast[type_name] = factory
         self._forecast_info[type_name] = ServicePluginInfo(
-            type_name, settings, description, tuple(scopes), title
+            type_name, settings, description, tuple(scopes), title,
+            currency_problem=currency_problem,
         )
 
     def tariff_infos(self) -> list[ServicePluginInfo]:

@@ -79,6 +79,7 @@ class ModelBuilder:
         forced_charge_w: dict[str, float] | None = None,
         relax_direction: bool = False,
         price_caution: tuple[list[float], list[float]] | None = None,
+        money_scale: float = 1.0,
     ) -> None:
         """Construct the PuLP problem and return (problem, variables dict).
 
@@ -127,6 +128,9 @@ class ModelBuilder:
             pays on top of the import price, and what grid-bought energy
             used in the slot is worth less (see "Estimated prices" in the
             module docstring).  None = no caution.
+        money_scale:
+            Factor on the euro-calibrated amounts of the model (penalties,
+            tie-breaks; ``core/money_scale``): 1.0 for the euro.
         """
         self.n_steps = n_steps
         self.step_h = step_h
@@ -156,6 +160,7 @@ class ModelBuilder:
         self.forced_charge_w = forced_charge_w
         self.relax_direction = relax_direction
         self.price_caution = price_caution
+        self.money_scale = money_scale
         self.step_min = step_min
 
     def build(self) -> tuple[pulp.LpProblem, dict]:
@@ -475,7 +480,8 @@ class ModelBuilder:
                     f"grid_limit__{t}",
                 )
         grid_limit_cost = (
-            _GRID_LIMIT_PENALTY_EUR_PER_KWH / _WH * pulp.lpSum(limit_excess.values())
+            self.money_scale * _GRID_LIMIT_PENALTY_EUR_PER_KWH / _WH
+            * pulp.lpSum(limit_excess.values())
             if limit_excess else 0
         )
 
@@ -500,6 +506,7 @@ class ModelBuilder:
         prob, s_imp = self.prob, self.s_imp
         sec_p, self_wh, sg, site_net_load_wh = self.sec_p, self.self_wh, self.sg, self.site_net_load_wh
         terminal_split, terminal_value_basis = self.terminal_split, self.terminal_value_basis
+        m = self.money_scale   # euro-calibrated amounts below (core/money_scale)
         # Grid cost: p_imp/p_exp are €/Wh, g_imp/g_exp are Wh → product is €.
         grid_cost = pulp.lpSum(
             p_imp[t] * g_imp[t] - p_exp[t] * g_exp[t] for t in T
@@ -632,7 +639,7 @@ class ModelBuilder:
         sorted_by_deg = sorted(batteries, key=lambda sc: sc.degradation_cost_per_kwh)
         if len(sorted_by_deg) >= 2:
             pb = sorted_by_deg[0].device_id   # cheapest-to-wear battery
-            priority_tiebreak = 1e-5 / _WH * pulp.lpSum(e[(pb, t)] for t in T)
+            priority_tiebreak = m * 1e-5 / _WH * pulp.lpSum(e[(pb, t)] for t in T)
         else:
             priority_tiebreak = 0
 
@@ -646,7 +653,7 @@ class ModelBuilder:
         no_grid_ids = [sc.device_id for sc in batteries if sc.no_grid_charge]
         flexible_ids = [sc.device_id for sc in batteries if not sc.no_grid_charge]
         if no_grid_ids and flexible_ids:
-            pv_priority_tiebreak = 1e-4 / _WH * pulp.lpSum(
+            pv_priority_tiebreak = m * 1e-4 / _WH * pulp.lpSum(
                 pulp.lpSum(c[(b, t)] for b in flexible_ids)
                 - pulp.lpSum(c[(b, t)] for b in no_grid_ids)
                 for t in T
@@ -658,7 +665,7 @@ class ModelBuilder:
         # Tiny penalty on grid-sourced EV slots so the solver labels a slot
         # PV whenever the surplus cap alone would satisfy it (without this,
         # ev_grid=1 is free and labels become arbitrary when ev ≤ surplus).
-        ev_grid_tiebreak = 1e-3 * pulp.lpSum(ev_grid.values()) if ev_grid else 0
+        ev_grid_tiebreak = m * 1e-3 * pulp.lpSum(ev_grid.values()) if ev_grid else 0
 
         # EV urgency tiebreak: a tiny cost growing with slot index on phase-1
         # EV energy, so among equally priced slots the earliest wins. Without
@@ -668,11 +675,11 @@ class ModelBuilder:
         # of delay: large enough to clear the solver's gap for multi-kWh
         # shifts, small enough that a genuinely cheaper later slot still wins.
         ev_urgency = (
-            2e-8 * pulp.lpSum(t * ev[(g, t)] for (g, t) in ev_on)
+            m * 2e-8 * pulp.lpSum(t * ev[(g, t)] for (g, t) in ev_on)
             if ev_on else 0
         )
 
-        self_grid_cost = pulp.lpSum(_SELF_GRID_PREMIUM * v for v in sg.values()) if sg else 0
+        self_grid_cost = pulp.lpSum(m * _SELF_GRID_PREMIUM * v for v in sg.values()) if sg else 0
 
         prob += (
             grid_cost
@@ -762,7 +769,8 @@ class ModelBuilder:
                     stop = pulp.LpVariable(f"ev_stop__{goal.asset_id}__{t}", lowBound=0, upBound=min_wh)
                     prob += stop <= min_wh * ev_grid[key], f"ev_stop_grid__{goal.asset_id}__{t}"
                     ev_stop[key] = stop
-                    stop_cost.append((max(0.0, prices[t]) + _EV_STOP_EUR_PER_KWH) / _WH * stop)
+                    stop_cost.append(
+                        (max(0.0, prices[t]) + self.money_scale * _EV_STOP_EUR_PER_KWH) / _WH * stop)
                     floor = floor - stop
                 prob += ev[key] >= floor, f"ev_min__{goal.asset_id}__{t}"
                 prob += ev[key] <= max_wh * ev_on[key], f"ev_max__{goal.asset_id}__{t}"
@@ -789,6 +797,7 @@ class ModelBuilder:
         ev_soc: dict[tuple[str, int], pulp.LpVariable] = {}
         ev_miss: dict[tuple[str, str], pulp.LpVariable] = {}
         journey_cost = []
+        miss_price = self.money_scale * _EV_TARGET_MISS_EUR_PER_KWH
         for goal in active_ev_goals:
             steps = journeys.get(goal.asset_id)
             if steps is None:
@@ -812,7 +821,7 @@ class ModelBuilder:
                 if use > 0:
                     unmet = pulp.LpVariable(f"ev_unmet__{a}__{t}", lowBound=0)
                     ev_miss[(a, f"unmet__{t}")] = unmet
-                    journey_cost.append(_EV_TARGET_MISS_EUR_PER_KWH / _WH * unmet)
+                    journey_cost.append(miss_price / _WH * unmet)
                     balance = balance + unmet
                 prob += soc == balance, f"ev_soc_balance__{a}__{t}"
                 ev_soc[(a, t)] = soc
@@ -824,17 +833,17 @@ class ModelBuilder:
                 floors.append((
                     "target0", _step_ending_by(starts, dur, goal.phase2_start_time),
                     min(goal.target_soc_pct, goal.charge_limit_soc_pct),
-                    _EV_TARGET_MISS_EUR_PER_KWH,
+                    miss_price,
                 ))
             floors += [
                 (f"target{k + 1}", _step_ending_by(starts, dur, target.by),
-                 target.soc_pct, _EV_TARGET_MISS_EUR_PER_KWH)
+                 target.soc_pct, miss_price)
                 for k, target in enumerate(goal.journey.targets)
             ]
             if goal.journey.reserve_soc_pct > 0:
                 floors += [
                     (f"reserve{k}", _step_containing(starts, dur, trip.arrive),
-                     goal.journey.reserve_soc_pct, _EV_RESERVE_MISS_EUR_PER_KWH)
+                     goal.journey.reserve_soc_pct, self.money_scale * _EV_RESERVE_MISS_EUR_PER_KWH)
                     for k, trip in enumerate(goal.journey.trips)
                 ]
             for name, t, soc_pct, price in floors:
@@ -1002,7 +1011,8 @@ class ModelBuilder:
             prob.setObjective(prob.objective - pulp.lpSum(ahead_value))
         if ev_late:
             prob.setObjective(
-                prob.objective + _EV_TARGET_MISS_EUR_PER_KWH / _WH * pulp.lpSum(ev_late.values())
+                prob.objective + self.money_scale * _EV_TARGET_MISS_EUR_PER_KWH / _WH
+                * pulp.lpSum(ev_late.values())
             )
 
         # Tight per-step big-M (Wh): max possible grid import = consumption surplus
@@ -1236,7 +1246,8 @@ class ModelBuilder:
         if start:
             # Tie-break: of two plans that cost the same (the slots round a
             # run up to whole steps either way), the one with fewer starts.
-            prob.setObjective(prob.objective + _START_TIEBREAK_EUR * pulp.lpSum(start.values()))
+            prob.setObjective(prob.objective + self.money_scale * _START_TIEBREAK_EUR
+                              * pulp.lpSum(start.values()))
         self.ambients, self.models, self.prob, self.start = ambients, models, prob, start
 
     def _threshold_run_times(self) -> None:

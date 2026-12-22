@@ -75,7 +75,7 @@ tariffs:
   feed_in:
     type: flat_rate
     direction: export
-    price_eur_per_kwh: 0.082
+    price_per_kwh: 0.082
   # Tibber spot price.
   household:
     type: tibber
@@ -91,9 +91,9 @@ tariffs:
   #   zone: DE-LU                      # BE, NL, AT, FR, DK1, SE3, …
   #   token: !secret entsoe_token
   #   formula:
-  #     markup_eur_per_kwh: 0.025      # supplier margin
-  #     grid_fee_eur_per_kwh: 0.09
-  #     taxes_eur_per_kwh: 0.04        # levies, electricity tax
+  #     markup_per_kwh: 0.025          # supplier margin
+  #     grid_fee_per_kwh: 0.09
+  #     taxes_per_kwh: 0.04            # levies, electricity tax
   #     vat: 0.19                      # fraction: 0.19 = 19 %
   # The spot price as feed-in tariff: spot × factor + offset (no fees or VAT).
   # feed_in:
@@ -102,11 +102,11 @@ tariffs:
   #   zone: DE-LU
   #   token: !secret entsoe_token
   #   factor: 1.0
-  #   offset_eur_per_kwh: -0.004       # e.g. a marketing fee
+  #   offset_per_kwh: -0.004           # e.g. a marketing fee
   # A fixed rate, e.g. a separately metered heat pump (Messkonzept 8).
   heatpump:
     type: flat_rate
-    price_eur_per_kwh: 0.178
+    price_per_kwh: 0.178
   # Fixed prices by time of day, weekday and season (day/night tariff).
   # A window's times apply to each listed day: mon-fri 22:00-06:00 covers
   # 00:00-06:00 and 22:00-24:00 Monday to Friday.  Times on quarter hours.
@@ -116,12 +116,12 @@ tariffs:
   #   type: time_of_use
   #   periods:
   #     - name: night
-  #       price_eur_per_kwh: 0.24
+  #       price_per_kwh: 0.24
   #       windows:
   #         - { days: [mon-fri], from: "22:00", to: "06:00" }
   #         - { days: [sat, sun], all_day: true }
   #     - name: day
-  #       price_eur_per_kwh: 0.32
+  #       price_per_kwh: 0.32
   #       default: true              # everything no window covers
   #   seasons:                       # optional: other prices in a date range
   #     - { from: "11-01", to: "02-28", periods: { day: 0.34 } }
@@ -132,9 +132,9 @@ tariffs:
   #   type: time_of_use
   #   base: household
   #   periods:
-  #     - { name: low, price_eur_per_kwh: -0.06, windows: [{ from: "00:00", to: "06:00" }] }
-  #     - { name: high, price_eur_per_kwh: 0.04, windows: [{ days: [mon-fri], from: "17:00", to: "21:00" }] }
-  #     - { name: standard, price_eur_per_kwh: 0.0, default: true }
+  #     - { name: low, price_per_kwh: -0.06, windows: [{ from: "00:00", to: "06:00" }] }
+  #     - { name: high, price_per_kwh: 0.04, windows: [{ days: [mon-fri], from: "17:00", to: "21:00" }] }
+  #     - { name: standard, price_per_kwh: 0.0, default: true }
   # Power-dependent charges on the default meter's purchase tariff
   # (power_charges:), billed on
   # the 15-minute average import at the grid connection.  The plan keeps
@@ -151,16 +151,16 @@ tariffs:
   #   power_charges:
   #     - type: power_threshold
   #       threshold_kw: 7.0            # your Referenzleistung
-  #       excess_eur_per_kwh: 0.11     # extra per kWh above it (see your grid operator)
+  #       excess_per_kwh: 0.11         # extra per kWh above it (see your grid operator)
   #
   # Belgium (Flanders), capacity tariff: per kW of the month's highest
   # quarter-hour average, billed at least on 2.5 kW.
   # household:
   #   type: flat_rate
-  #   price_eur_per_kwh: 0.30
+  #   price_per_kwh: 0.30
   #   power_charges:
   #     - type: monthly_peak
-  #       eur_per_kw_month: 4.20       # yearly kW price / 12, see your grid operator
+  #       price_per_kw_month: 4.20     # yearly kW price / 12, see your grid operator
   #       minimum_kw: 2.5
 
 # ---------------------------------------------------------------------------
@@ -405,7 +405,7 @@ devices:
       # charge_loss_w: 0              # fixed loss (W) of the inverter while charging
       # discharge_loss_w: 0           # … and while discharging
       # efficiency: learned           # plan with the learned round trip (default: configured)
-      # purchase_price_eur: 3500      # with cycle_life: wear cost per kWh cycled
+      # purchase_price: 3500          # with cycle_life: wear cost per kWh cycled
       # cycle_life: 6000
       # no_grid_charge: true          # charge from PV surplus only
       # own_meter: grid_connection    # savings: without Nornwatt it regulates at the grid

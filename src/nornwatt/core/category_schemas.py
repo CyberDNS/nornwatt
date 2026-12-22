@@ -168,8 +168,8 @@ _BATTERY_PARAMS = {
                     "max power at every SoC, or at the power Nornwatt measured at each SoC: "
                     "most batteries charge slower when nearly full, and many discharge "
                     "slower when nearly empty"),
-    "purchase_price_eur": ParamSpec(
-        float, label="Purchase price (€)", minimum=0,
+    "purchase_price": ParamSpec(
+        float, label="Purchase price ({currency})", minimum=0,
         description="What the battery cost, without installation. With the cycle life it "
                     "gives the wear cost of every kWh stored"),
     "cycle_life": ParamSpec(
@@ -183,15 +183,16 @@ _BATTERY_PARAMS = {
                     "after the rated cycles, e.g. 70 % for \"6,000 cycles to 70 %\". Only "
                     "the capacity lost counts as wear: the battery keeps working and keeps "
                     "its value afterwards"),
-    "trade_margin_eur_per_kwh": ParamSpec(
-        float, default=0.05, label="Minimum gain per stored kWh for a trade (€/kWh)",
+    "trade_margin_per_kwh": ParamSpec(
+        float, default=0.05, label="Minimum gain per stored kWh for a trade ({currency}/kWh)",
         minimum=0,
         description="How much a battery trade must earn per stored kWh, after losses and "
                     "wear, before the plan makes it: charging from the grid to use the energy "
                     "later. It keeps out trades whose gain is too thin to arrive when the day "
                     "differs from the forecast. It is not a cost and is not counted in the "
                     "savings, and storing PV surplus does not need it. Left empty: 0.05 for a "
-                    "battery with a purchase price and cycle life, none without"),
+                    "battery with a purchase price and cycle life (in euros; in another currency "
+                    "the same at the level of its prices), none without"),
     "no_grid_charge": ParamSpec(
         bool, default=False, label="Charge from PV only",
         description="The battery is only charged from PV surplus, never from the grid"),

@@ -5,6 +5,7 @@
 import type { ControllableDevice } from '../api'
 import { meaning, series } from './chartTheme'
 import { wrapLines } from './format'
+import { priceHover, priceValue } from './money'
 import { plotTime } from './plotTime'
 
 type Trace = Record<string, unknown>
@@ -94,8 +95,8 @@ export function planTraces(device: ControllableDevice): PlanTraces {
   if (priceSteps.length) {
     traces.push({
       type: 'scatter', mode: 'lines', yaxis: 'y3', line: { color: PRICE_COLOR, width: 1, shape: 'hv' },
-      x: priceSteps.map(s => plotTime(s.ts)), y: priceSteps.map(s => (s.price ?? 0) * 100),
-      hovertemplate: '%{x|%H:%M}  %{y:.1f} ct/kWh<extra>Price</extra>',
+      x: priceSteps.map(s => plotTime(s.ts)), y: priceSteps.map(s => priceValue(s.price ?? 0)),
+      hovertemplate: `%{x|%H:%M}  ${priceHover()}<extra>Price</extra>`,
     })
   }
   return { traces, hasSoc: socSteps.length > 0, hasValue: valueSteps.length > 0, hasPrice: priceSteps.length > 0 }

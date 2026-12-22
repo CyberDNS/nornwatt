@@ -29,7 +29,7 @@ CONFIG = """\
 tariffs:
   grid:
     type: flat_rate
-    price_eur_per_kwh: 0.30
+    price_per_kwh: 0.30
 
 devices:
   - id: grid_meter

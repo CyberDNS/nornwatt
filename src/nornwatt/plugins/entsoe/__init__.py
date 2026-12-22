@@ -35,26 +35,32 @@ Time-variable grid fees go on top with a ``time_of_use`` tariff whose
 ``type: solar_market_value`` is a feed-in tariff paid at the month's solar
 market value (spot price weighted by the zone's solar generation), estimated
 from the same data; see ``solar_value``.
+
+ENTSO-E publishes the day-ahead prices of every zone in euros.  Prices are
+never converted: in an installation with another currency (``core/regional``)
+both tariff types are a config problem (``tariff_currency_problem``), and so
+is the learned price forecast built on the same prices.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-from ...core.device_model import ParamSpec
+from ...core import regional
+from ...core.device_model import DeviceConfigError, ParamSpec
 from ...core.plugin_registry import BuildContext, PluginRegistry, PluginUnavailable
-from .api import ZONES, zone_eic
+from .api import CURRENCY, ZONES, zone_eic
 
 _FORMULA = ParamSpec(dict, label="Price formula", when={"direction": "import"}, fields={
-    "markup_eur_per_kwh": ParamSpec(float, default=0.0, label="Supplier markup (€/kWh)",
-                                    description="What your supplier adds to every kWh, before "
-                                                "VAT. It is in your contract"),
-    "grid_fee_eur_per_kwh": ParamSpec(float, default=0.0, label="Grid fee (€/kWh)",
-                                      description="Grid charge for every kWh, before VAT, from "
-                                                  "your bill"),
-    "taxes_eur_per_kwh": ParamSpec(float, default=0.0, label="Taxes and levies (€/kWh)",
-                                   description="Electricity tax and levies for every kWh, "
-                                               "before VAT, from your bill"),
+    "markup_per_kwh": ParamSpec(float, default=0.0, label="Supplier markup ({currency}/kWh)",
+                                description="What your supplier adds to every kWh, before "
+                                            "VAT. It is in your contract"),
+    "grid_fee_per_kwh": ParamSpec(float, default=0.0, label="Grid fee ({currency}/kWh)",
+                                  description="Grid charge for every kWh, before VAT, from "
+                                              "your bill"),
+    "taxes_per_kwh": ParamSpec(float, default=0.0, label="Taxes and levies ({currency}/kWh)",
+                               description="Electricity tax and levies for every kWh, "
+                                           "before VAT, from your bill"),
     "vat": ParamSpec(float, default=0.0, minimum=0, maximum=1, label="VAT",
                      description="As a fraction (0.19 = 19 %). It is applied to the spot price "
                                  "and the three amounts above"),
@@ -67,9 +73,10 @@ _FEED_IN = {
     "factor": ParamSpec(float, default=1.0, label="Share of the spot price", when=_EXPORT,
                         description="The feed-in price is the spot price times this, plus the "
                                     "offset. 1.0 is the full spot price"),
-    "offset_eur_per_kwh": ParamSpec(float, default=0.0, label="Offset (€/kWh)", when=_EXPORT,
-                                    description="Added to the feed-in price. A fee is "
-                                                "negative, e.g. -0.01 for a marketing fee"),
+    "offset_per_kwh": ParamSpec(float, default=0.0, label="Offset ({currency}/kWh)",
+                                when=_EXPORT,
+                                description="Added to the feed-in price. A fee is "
+                                            "negative, e.g. -0.01 for a marketing fee"),
 }
 
 
@@ -99,10 +106,10 @@ SOLAR_MARKET_VALUE_TARIFF_SETTINGS = {
                         description="The feed-in price is the solar market value "
                                     "times this, plus the offset. 1.0 is the full "
                                     "value"),
-    "offset_eur_per_kwh": ParamSpec(float, default=0.0, label="Offset (€/kWh)",
-                                    description="Added to the feed-in price. A fee is "
-                                                "negative, e.g. -0.004 for a "
-                                                "marketing fee"),
+    "offset_per_kwh": ParamSpec(float, default=0.0, label="Offset ({currency}/kWh)",
+                                description="Added to the feed-in price. A fee is "
+                                            "negative, e.g. -0.004 for a "
+                                            "marketing fee"),
     "no_payment_at_negative_prices": ParamSpec(
         bool, default=False, label="No payment at negative spot prices",
         description="Feed-in pays nothing in quarter hours with a negative spot "
@@ -110,6 +117,31 @@ SOLAR_MARKET_VALUE_TARIFF_SETTINGS = {
                     "applies to systems commissioned from 25 February 2025 on"),
     "api_url": _API_URL,
 }
+
+
+def tariff_currency_problem(currency: str) -> str | None:
+    """Why an ENTSO-E tariff cannot be used with the installation's
+    *currency* (None: it can)."""
+    if currency == CURRENCY:
+        return None
+    return (f"ENTSO-E publishes day-ahead prices in euros; this installation's currency is "
+            f"{currency}. Use a tariff in {currency} (Tibber, fixed price or time of use).")
+
+
+def solar_value_currency_problem(currency: str) -> str | None:
+    """Why the solar market value cannot be used with *currency*."""
+    if currency == CURRENCY:
+        return None
+    return (f"The solar market value is worked out from ENTSO-E's day-ahead prices, which are "
+            f"in euros; this installation's currency is {currency}. Use a feed-in tariff in "
+            f"{currency} (fixed price or time of use).")
+
+
+def _check_currency(tariff_id: str, problem: str | None) -> None:
+    """At build time (the currency may have changed since the file was
+    checked, e.g. reported by Home Assistant): the same problem as the loader's."""
+    if problem:
+        raise DeviceConfigError([f"tariffs: {tariff_id}: {problem}"])
 
 
 def register(registry: PluginRegistry) -> None:
@@ -121,6 +153,7 @@ def register(registry: PluginRegistry) -> None:
                     "tariff: the spot price times a factor plus an offset.",
         directions=("import", "export"),
         settings=ENTSOE_TARIFF_SETTINGS,
+        currency_problem=tariff_currency_problem,
     )
     registry.register_tariff(
         "solar_market_value", _build_solar_value_tariff,
@@ -131,6 +164,7 @@ def register(registry: PluginRegistry) -> None:
                     "30 days are used.",
         directions=("export",),
         settings=SOLAR_MARKET_VALUE_TARIFF_SETTINGS,
+        currency_problem=solar_value_currency_problem,
     )
 
 
@@ -144,6 +178,7 @@ def _build_tariff(tariff_id: str, cfg: dict[str, Any], ctx: BuildContext) -> obj
     from .history import get_history
     from .tariff import EntsoeTariff, FeedIn, Formula
 
+    _check_currency(tariff_id, tariff_currency_problem(regional.current().currency))
     token = str(cfg.get("token") or "").strip()
     if not token:
         raise PluginUnavailable(f"Tariff {tariff_id!r} (entsoe): 'token' is required")
@@ -156,16 +191,16 @@ def _build_tariff(tariff_id: str, cfg: dict[str, Any], ctx: BuildContext) -> obj
     feed_in = None
     if cfg.get("direction") == "export":
         feed_in = FeedIn(factor=_float(cfg, "factor", 1.0),
-                         offset_eur_per_kwh=_float(cfg, "offset_eur_per_kwh", 0.0))
+                         offset_eur_per_kwh=_float(cfg, "offset_per_kwh", 0.0))
     api_url = str(cfg.get("api_url") or "").strip() or None
     return EntsoeTariff(
         tariff_id=tariff_id,
         api=get_api(token, eic, api_url),
         history=get_history(token, eic, zone, ctx.data_dir, api_url),
         formula=Formula(
-            markup_eur_per_kwh=_float(f, "markup_eur_per_kwh", 0.0),
-            grid_fee_eur_per_kwh=_float(f, "grid_fee_eur_per_kwh", 0.0),
-            taxes_eur_per_kwh=_float(f, "taxes_eur_per_kwh", 0.0),
+            markup_eur_per_kwh=_float(f, "markup_per_kwh", 0.0),
+            grid_fee_eur_per_kwh=_float(f, "grid_fee_per_kwh", 0.0),
+            taxes_eur_per_kwh=_float(f, "taxes_per_kwh", 0.0),
             vat=_float(f, "vat", 0.0),
         ),
         feed_in=feed_in,
@@ -179,6 +214,7 @@ def _build_solar_value_tariff(tariff_id: str, cfg: dict[str, Any],
     from .solar_value import SolarMarketValueTariff
     from .tariff import EntsoeTariff, FeedIn
 
+    _check_currency(tariff_id, solar_value_currency_problem(regional.current().currency))
     token = str(cfg.get("token") or "").strip()
     if not token:
         raise PluginUnavailable(f"Tariff {tariff_id!r} (solar_market_value): 'token' is required")
@@ -197,6 +233,6 @@ def _build_solar_value_tariff(tariff_id: str, cfg: dict[str, Any],
     return SolarMarketValueTariff(
         tariff_id, spot,
         factor=_float(cfg, "factor", 1.0),
-        offset_eur_per_kwh=_float(cfg, "offset_eur_per_kwh", 0.0),
+        offset_eur_per_kwh=_float(cfg, "offset_per_kwh", 0.0),
         no_payment_at_negative_prices=bool(cfg.get("no_payment_at_negative_prices")),
     )

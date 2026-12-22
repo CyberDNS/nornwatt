@@ -27,6 +27,7 @@ from typing import Any
 
 import yaml
 
+from ..core import regional
 from ..core.regional import site_zone
 from . import age
 from .anonymise import Anonymiser
@@ -160,6 +161,8 @@ async def collect(
             "platform": system.platform,
             "home_assistant": system.ha_version,
             "configuration": system.configuration,
+            # Every amount and price of the bundle is in it.
+            "currency": regional.current().currency,
         }))
 
     if "devices" in want:
@@ -240,6 +243,7 @@ async def collect(
         "created_at": _iso(datetime.now(UTC)),
         "nornwatt": system.version.get("version"),
         "window": window,
+        "currency": regional.current().currency,
         "sections": [s for s in SECTION_IDS if s in want],
         "anonymised": {"placeholders": request.placeholders},
         "log_level": logging.getLevelName(request.log_level),
