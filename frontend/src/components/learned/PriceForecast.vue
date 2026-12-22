@@ -2,6 +2,8 @@
 import type { LearnedPrice } from '../../api'
 import { computed, onMounted, ref } from 'vue'
 import { fetchLearned, readableError, refitLearned } from '../../api'
+import { t } from '../../i18n'
+import { backendText } from '../../i18n/backend'
 import { series, withAlpha } from '../../lib/chartTheme'
 import { learnedDeviceId } from '../../lib/deviceLinks'
 import { dayStart, fmt, fmtDateTime } from '../../lib/format'
@@ -64,17 +66,22 @@ const forecastTraces = computed(() => {
   const x = est.map(e => plotTime(e.t))
   const banded = est.some(e => e.low != null)
   return [
+<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
     { name: 'Published', mode: 'lines', x: (f.published ?? []).map(p => plotTime(p.t)),
       y: (f.published ?? []).map(p => ct(p.price)), line: { color: c.import, shape: 'hv' }, hovertemplate: HOVER },
+=======
+    { name: t('learning.price.chart.published'), mode: 'lines', x: (f.published ?? []).map(p => plotTime(p.t)),
+      y: (f.published ?? []).map(p => ct(p.price)), line: { color: c.import, shape: 'hv' }, hovertemplate: hover() },
+>>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
     ...(banded && !dimmed.value
       ? [
           { name: 'low', mode: 'lines', x, y: est.map(e => ct(e.low)), line: { width: 0, shape: 'hv' },
             hoverinfo: 'skip', showlegend: false },
-          { name: 'Where 8 of 10 prices landed', mode: 'lines', x, y: est.map(e => ct(e.high)),
+          { name: t('learning.price.chart.range'), mode: 'lines', x, y: est.map(e => ct(e.high)),
             line: { width: 0, shape: 'hv' }, fill: 'tonexty', fillcolor: withAlpha(c.import, 0.18), hoverinfo: 'skip' },
         ]
       : []),
-    { name: dimmed.value ? 'Estimated, not used by the plan' : 'Estimated', mode: 'lines', x, y: est.map(e => ct(e.price)),
+    { name: dimmed.value ? t('learning.price.chart.estimatedNotUsed') : t('learning.price.chart.estimated'), mode: 'lines', x, y: est.map(e => ct(e.price)),
       opacity: dimmed.value ? 0.35 : 1,
       line: { color: c.import, dash: 'dot', shape: 'hv' }, hovertemplate: HOVER },
   ]
@@ -97,7 +104,11 @@ const rows = computed(() => {
     }
   })
 })
-const leadName = (lead: number) => (lead === 1 ? '1st day' : lead === 2 ? '2nd day' : lead === 3 ? '3rd day' : `${lead}th day`)
+const leadName = (lead: number) => {
+  if (lead === 1) return t('learning.price.lead.first')
+  if (lead === 2) return t('learning.price.lead.second')
+  return lead === 3 ? t('learning.price.lead.third') : t('learning.price.lead.nth', { n: lead })
+}
 
 // The last days: the real prices and what was estimated one and two days ahead.
 const recentTraces = computed(() => {
@@ -119,88 +130,115 @@ const recentTraces = computed(() => {
     })
   }
   return [
+<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
     { name: 'Published', mode: 'lines', x, y: real, line: { color: c.import, shape: 'hv' }, hovertemplate: HOVER },
     { name: 'Estimated 1 day ahead', mode: 'lines', x, y: lead1, connectgaps: false,
       line: { color: c.export, dash: 'dot', shape: 'hv' }, hovertemplate: HOVER },
     { name: 'Estimated 2 days ahead', mode: 'lines', x, y: lead2, connectgaps: false,
       line: { color: c.solar, dash: 'dot', shape: 'hv' }, hovertemplate: HOVER },
+=======
+    { name: t('learning.price.chart.published'), mode: 'lines', x, y: real, line: { color: c.import, shape: 'hv' }, hovertemplate: hover() },
+    { name: t('learning.price.chart.estimated1'), mode: 'lines', x, y: lead1, connectgaps: false,
+      line: { color: c.export, dash: 'dot', shape: 'hv' }, hovertemplate: hover() },
+    { name: t('learning.price.chart.estimated2'), mode: 'lines', x, y: lead2, connectgaps: false,
+      line: { color: c.solar, dash: 'dot', shape: 'hv' }, hovertemplate: hover() },
+>>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
   ]
 })
 const xaxis = () => ({ type: 'date', tickformat: plotFormat('dayTime') })
 // Days ENTSO-E already lists the prices of an earlier auction for.
 const usesAuction = computed(() => (item.value?.forecast?.estimates ?? []).some(e => e.source === 'auction'))
+/** The note under the chart: what the price is, and where its first days come from. */
+const chartNote = computed(() => {
+  const parts = [t('learning.price.note.spot')]
+  if (usesAuction.value) parts.push(t('learning.price.note.auction'))
+  if (item.value?.status === 'learning') parts.push(t('learning.price.note.learning'))
+  else if (item.value?.status === 'weekly_mean') parts.push(t('learning.price.note.weeklyMean'))
+  return parts.join(' ')
+})
 </script>
 
 <template>
   <div class="learned" data-testid="price-forecast">
     <div v-if="error" class="ev-error">{{ error }}</div>
-    <div v-if="!item && !error" class="text-muted-foreground py-2 text-sm">Loading…</div>
+    <div v-if="!item && !error" class="text-muted-foreground py-2 text-sm">{{ $t('learning.view.loading') }}</div>
     <template v-if="item">
       <div class="learn-head">
         <span :class="['pill', status.cls]">{{ status.text }}</span>
         <span class="learn-spacer"></span>
-        <span class="stamp">Fitted {{ fittedAt }}</span>
+        <span class="stamp">{{ $t('learning.head.fitted', { at: fittedAt }) }}</span>
         <button class="btn btn-neutral" :disabled="busy" @click="refit">
-          {{ busy ? 'Refitting…' : 'Refit now' }}
+          {{ busy ? $t('learning.head.refitting') : $t('learning.head.refit') }}
         </button>
       </div>
-      <div v-if="item.last_error" class="footnote">Last update failed: {{ item.last_error }}</div>
+      <div v-if="item.last_error" class="footnote">{{ $t('learning.price.lastError', { error: backendText(item.last_error) }) }}</div>
       <div v-if="planUse.used === false" class="plan-notice" data-testid="price-plan-use">
-        <strong>{{ planUse.text }}.</strong>{{ planUse.reason ? ` ${planUse.reason}.` : '' }}
-        The curve below is not the model's estimate the plan could hold energy for.
+        <strong>{{ planUse.text }}.</strong>
+        {{ planUse.reason ? $t('learning.price.notUsedReason', { reason: backendText(planUse.reason) }) : $t('learning.price.notUsed') }}
       </div>
 
       <div class="row2">
         <div class="subpanel">
+<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
           <h3>Spot price, published and estimated ({{ item.zone }})</h3>
           <PlotlyChart :traces="forecastTraces" :layout="{ yaxis: { title: scale.perKwh }, xaxis: xaxis() }" height="260px" data-testid="price-forecast-chart" />
+=======
+          <h3>{{ $t('learning.price.chartTitle', { zone: item.zone }) }}</h3>
+          <PlotlyChart :traces="forecastTraces" :layout="{ yaxis: { title: 'ct/kWh' }, xaxis: xaxis() }" height="260px" data-testid="price-forecast-chart" />
+>>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
           <div class="footnote">
-            The spot price of the bidding zone, without fees and taxes. Each tariff that follows it gets its
-            estimated prices from these.
-            <template v-if="usesAuction">
-              The first estimated days are the prices of an earlier auction that ENTSO-E already lists for
-              them; the days after come from the model.
-            </template>
-            <template v-if="item.status === 'learning'">
-              The history is still being fetched (two years, in steps; this can take up to half an hour after
-              the first start). Until the model is fitted, days without an earlier auction are estimated with
-              the mean of the last week per time of day.
-            </template>
-            <template v-else-if="item.status === 'weekly_mean'">
-              Estimated with the mean of the last week per time of day: the model with weather forecasts is
-              not available for this zone.
-            </template>
+            {{ chartNote }}
           </div>
         </div>
         <div class="subpanel">
-          <h3>How far off it was</h3>
+          <h3>{{ $t('learning.price.accuracyTitle') }}</h3>
           <table data-testid="price-forecast-accuracy">
             <thead>
-              <tr><th>After the published days</th><th>Measured</th><th>Repeating the last day</th><th>On the days learned from</th></tr>
+              <tr>
+                <th>{{ $t('learning.price.col.after') }}</th><th>{{ $t('learning.accuracy.chart.measured') }}</th>
+                <th>{{ $t('learning.price.col.repeating') }}</th><th>{{ $t('learning.price.col.trained') }}</th>
+              </tr>
             </thead>
             <tbody>
               <tr v-for="r in rows" :key="r.lead">
                 <td>{{ leadName(r.lead) }}</td>
                 <td>
+<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
                   <template v-if="r.days">± {{ fmt(r.mae, scale.short) }} {{ scale.unit }} ({{ fmt(r.pct, 0) }} %) · {{ r.days }} {{ r.days === 1 ? 'day' : 'days' }}</template>
                   <template v-else>not yet</template>
                 </td>
                 <td>{{ r.repeat == null ? '—' : `± ${fmt(r.repeat, scale.short)} ${scale.unit}` }}</td>
                 <td>{{ r.trained == null ? '—' : `± ${fmt(r.trained, scale.short)} ${scale.unit}` }}</td>
+=======
+                  <template v-if="r.days">{{ $t('learning.price.measured', { error: fmt(r.mae, 1), pct: fmt(r.pct, 0), n: r.days }, r.days) }}</template>
+                  <template v-else>{{ $t('learning.price.notYet') }}</template>
+                </td>
+                <td>{{ r.repeat == null ? '—' : $t('learning.price.error', { error: fmt(r.repeat, 1) }) }}</td>
+                <td>{{ r.trained == null ? '—' : $t('learning.price.error', { error: fmt(r.trained, 1) }) }}</td>
+>>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
               </tr>
             </tbody>
           </table>
           <div class="footnote">
+<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
             Mean error per quarter hour in {{ scale.perKwh }}. Measured: the first estimate made for a day against the
             prices published for it later, over the last 90 days. Repeating the last day: what the estimate
             without this forecast would have been off by on the same days.
+=======
+            {{ $t('learning.price.accuracyFootnote') }}
+>>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
           </div>
         </div>
       </div>
 
       <div v-if="recentTraces.length" class="subpanel">
+<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
         <h3>The last days: published and what was estimated before</h3>
         <PlotlyChart :traces="recentTraces" :layout="{ yaxis: { title: scale.perKwh }, xaxis: { type: 'date', tickformat: plotFormat('date') } }" height="260px" />
+=======
+        <h3>{{ $t('learning.price.recentTitle') }}</h3>
+        <PlotlyChart :traces="recentTraces" :layout="{ yaxis: { title: 'ct/kWh' }, xaxis: { type: 'date', tickformat: plotFormat('date') } }" height="260px" />
+>>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
       </div>
     </template>
   </div>

@@ -25,6 +25,9 @@ describe('calendar rules', () => {
     expect(cleanRule({ match: 'calendar', title: 'x', day_type: 'away', calendar: 'calendar.a' }))
       .toEqual({ match: 'calendar', day_type: 'away', calendar: 'calendar.a' })
     expect(ruleCondition({ match: 'contains', title: 'x', day_type: 'away' })).toBe('Title contains “x”')
+    expect(ruleCondition({ title: 'x', day_type: 'away' })).toBe('Title is “x”')
+    expect(ruleCondition({ match: 'calendar', title: 'x', day_type: 'away' })).toBe('Every event in the calendar')
+    expect(ruleProblem({ match: 'regex', title: 'a'.repeat(201), day_type: 'home_office' })).toBe('At most 200 characters')
   })
 
   it('moves a rule up and down within the list', () => {

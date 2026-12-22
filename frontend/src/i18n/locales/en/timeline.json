@@ -1,0 +1,157 @@
+{
+  "timeline": {
+    "title": "Timeline",
+    "about": "About this chart",
+    "layers": "Layers",
+    "loading": "Loading…",
+    "empty": "Nothing recorded or planned in this range yet.",
+    "combined": "Combined",
+    "showLargest": "Show the {n} largest | Show the {n} largest",
+    "showAll": "Show all {n} devices | Show all {n} devices",
+    "hiddenLanes": "The Combined lane counts all {n} devices; {hidden} with the least energy in this range have no lane of their own until you show all. | The Combined lane counts all {n} devices; {hidden} with the least energy in this range have no lane of their own until you show all.",
+    "derived": "This consumer has no meter of its own. Shown is what is left of the measured consumption after the consumers with their own meter, per hour, from Home Assistant.",
+    "derivedGroup": "Some of these consumers have no meter of their own. Shown for them is what is left of the measured consumption after the consumers with their own meter, per hour, from Home Assistant.",
+    "namedNote": "{name}: {note}",
+    "range": {
+      "short": "Short",
+      "shortTitle": "The last 12 hours and the plan",
+      "mid": "Mid",
+      "midTitle": "The last 7 days, the plan and the outlook",
+      "long": "Long",
+      "longTitle": "Energy per day over the last 12 months",
+      "plan": "Plan",
+      "planTitle": "The last hours, the plan and the outlook"
+    },
+    "step": {
+      "day": "Energy per day.",
+      "hourlyValues": "Hourly values.",
+      "fiveMinutes": "5-minute averages, the plan in its own steps.",
+      "hourly": "Hourly averages."
+    },
+    "hint": {
+      "plan": "What the house does by group: the household with solar as a line over it, the batteries (charging up, discharging down, the level on the right), the cars and heating and cooling, each in a lane of its own; a lane's title opens its page.",
+      "house": "Consumption, stacked by what it is for, with solar as a line over it: the part under the line is what solar covers. The house takes solar first; what solar has left charges the batteries (the Battery lane, charging up, discharging down, the level on the right) or goes to the grid.",
+      "looks": "Full colour: measured · lighter: plan.",
+      "looksOutlook": "Full colour: measured · lighter: plan · lightest: outlook, on estimated prices.",
+      "price": "The price strip shows the import price.",
+      "priceTariffs": "The price strip shows the import price; a tariff of its own with a fixed price is named with it.",
+      "zoom": "Drag to move in time, pinch or Ctrl + scroll to zoom, double-click to see everything.",
+      "expectedAsPlan": "A device Nornwatt does not control shows what it is expected to consume as its plan (“Expected (not controlled)”)."
+    },
+    "part": {
+      "now": "now",
+      "measured": "measured",
+      "plan": "plan",
+      "ahead": "ahead",
+      "outlook": "outlook"
+    },
+    "axis": {
+      "value": "value"
+    },
+    "priceOf": "Price · {tariff}",
+    "expected": "expected",
+    "carExpected": "{car} expected",
+    "consumed": "Consumed",
+    "partEnergy": "{part} · {what}",
+    "layer": {
+      "power": "Power",
+      "intended": "Plan vs. measured",
+      "soc": "State of charge",
+      "carSoc": "Car charge level",
+      "temperature": "Temperature",
+      "pvForecast": "Solar forecast",
+      "forecast": "Expected consumption",
+      "price": "Price",
+      "priceRange": "Price range",
+      "consumption": "Consumption",
+      "battery": "Battery",
+      "grid": "Grid"
+    },
+    "series": {
+      "measured": "Measured",
+      "plan": "Plan",
+      "outlook": "Outlook",
+      "outlookHover": "Outlook (estimated prices)",
+      "expectedNotControlled": "Expected (not controlled)",
+      "expectedOutlook": "Expected outlook (not controlled)",
+      "expectedOutlookHover": "Expected (not controlled), estimated prices",
+      "plannedThen": "Planned then",
+      "plannedThenHover": "What the plan wanted",
+      "forecastThen": "Forecast then",
+      "forecastThenHover": "Forecast of the day before",
+      "solarForecast": "Solar forecast",
+      "solarOutlook": "Solar outlook",
+      "solarOutlookHover": "Solar forecast (outlook)",
+      "expectedConsumption": "Expected consumption"
+    },
+    "soc": {
+      "name": "State of charge",
+      "planned": "Planned state of charge",
+      "outlook": "Outlook state of charge"
+    },
+    "carSoc": {
+      "name": "Car charge level",
+      "planned": "Planned car charge level",
+      "outlook": "Outlook car charge level"
+    },
+    "target": {
+      "weekly": "Weekly target",
+      "override": "Day override",
+      "journey": "Journey",
+      "other": "Target",
+      "aboveLimit": "{name} · above the {limit} % limit: topped off just before",
+      "chargeLimit": "Charge limit",
+      "chargeLimitAt": "Charge limit {limit} %"
+    },
+    "arrival": {
+      "name": "Expected plugged in",
+      "hover": "Expected plugged in · {how}",
+      "likely": "{pct} % likely",
+      "assumed": "assumed"
+    },
+    "value": {
+      "temperature": "Temperature",
+      "value": "Value",
+      "expectedTemperature": "Expected temperature",
+      "expectedValue": "Expected value",
+      "expected": "Expected"
+    },
+    "house": {
+      "household": "Household",
+      "heating": "Heating and cooling",
+      "cars": "Cars",
+      "solar": "Solar",
+      "charge": "Battery charging",
+      "discharge": "Battery discharging",
+      "import": "From the grid",
+      "export": "To the grid",
+      "partPlan": "{part}, plan",
+      "partOutlook": "{part}, outlook"
+    },
+    "lane": {
+      "householdSolar": "Household and solar",
+      "consumptionSolar": "Consumption and solar",
+      "batteries": "Batteries"
+    },
+    "tariff": {
+      "fixed": "{tariff} {price} ct, fixed",
+      "dotted": "{tariff} (dotted)"
+    },
+    "price": {
+      "paid": "Paid",
+      "dayAhead": "Day-ahead price",
+      "estimated": "Estimated price",
+      "ofTariff": "{price} · {tariff}",
+      "range": "range {low}–{high} ct/kWh",
+      "rangeName": "Where 8 of 10 prices landed"
+    },
+    "estimate": {
+      "spotForecast": "Dotted: estimated by the learned price forecast; 8 of 10 of its estimates landed inside the shaded range.",
+      "spotForecastNoRange": "Dotted: estimated by the learned price forecast.",
+      "spotWeeklyMean": "Dotted: estimated from the mean of the last week, until the price forecast is fitted.",
+      "weeklyMean": "Dotted: estimated from the mean of the last week.",
+      "dailyRepeat": "Dotted: estimated by repeating the last day, flattened.",
+      "unknown": "Dotted: estimated, not published yet."
+    }
+  }
+}

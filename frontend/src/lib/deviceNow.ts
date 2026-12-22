@@ -4,16 +4,39 @@
 // row for a battery, a car, a heating or cooling load and an appliance, so
 // every card of devices reads alike.
 import type { Charger, ControllableDevice, DevicePlan, StatusDevice, Vehicle, VehicleGoal } from '../api'
+import { t } from '../i18n'
 import { fmt, fmtIn, fmtWhen } from './format'
 
-/** What the plan calls a mode, as the device does it. */
-export const MODE: Record<string, string> = {
-  run: 'running', charge_from_grid: 'charging from the grid', charge_from_pv: 'charging from solar',
-  charge_phase2: 'charging', force_charging: 'charging at full power', discharge: 'discharging',
-  grid_feed_in: 'feeding into the grid', idle: 'idle', standby: 'idle', no_plan: 'idle',
+/** A plan mode by its name, as the plan's pill shows it ("charge from
+ *  grid"); a mode the UI does not know is shown as the server names it. */
+const MODE_NAME: Record<string, () => string> = {
+  run: () => t('devices.mode.run'),
+  charge_from_grid: () => t('devices.mode.chargeFromGrid'),
+  charge_from_pv: () => t('devices.mode.chargeFromPv'),
+  charge_phase2: () => t('devices.mode.chargePhase2'),
+  force_charging: () => t('devices.mode.forceCharging'),
+  discharge: () => t('devices.mode.discharge'),
+  grid_feed_in: () => t('devices.mode.gridFeedIn'),
+  idle: () => t('devices.mode.idle'),
+  standby: () => t('devices.mode.standby'),
+  no_plan: () => t('devices.mode.noPlan'),
 }
 
-export const modeText = (m: string | null | undefined): string => MODE[m ?? ''] ?? (m ?? 'unknown').replace(/_/g, ' ')
+export function modeName(m: string | null | undefined): string {
+  if (m == null) return t('devices.mode.unknown')
+  return MODE_NAME[m]?.() ?? m.replace(/_/g, ' ')
+}
+
+/** A device starting what the plan calls a mode (one that draws or gives power). */
+const STARTS: Record<string, () => string> = {
+  run: () => t('devices.change.starts.run'),
+  charge_from_grid: () => t('devices.change.starts.chargeFromGrid'),
+  charge_from_pv: () => t('devices.change.starts.chargeFromPv'),
+  charge_phase2: () => t('devices.change.starts.chargePhase2'),
+  force_charging: () => t('devices.change.starts.forceCharging'),
+  discharge: () => t('devices.change.starts.discharge'),
+  grid_feed_in: () => t('devices.change.starts.gridFeedIn'),
+}
 
 export type NowKind = 'battery' | 'car' | 'heating' | 'appliance' | 'solar' | 'charger' | 'meter'
 
@@ -58,18 +81,18 @@ export interface DeviceNowRow {
 
 /** "in 25 min", "in 2 h", "in 3.5 h". */
 export function inText(minutes: number): string {
-  if (minutes < 60) return `in ${Math.max(1, Math.round(minutes))} min`
+  if (minutes < 60) return t('devices.change.inMinutes', { n: Math.max(1, Math.round(minutes)) })
   const h = minutes / 60
-  return `in ${h < 10 && Math.round(h * 2) % 2 ? fmt(Math.round(h * 2) / 2, 1) : fmt(Math.round(h), 0)} h`
+  return t('devices.change.inHours', { n: h < 10 && Math.round(h * 2) % 2 ? fmt(Math.round(h * 2) / 2, 1) : fmt(Math.round(h), 0) })
 }
 
 const CHARGING = ['charge_from_grid', 'charge_from_pv', 'charge_phase2', 'force_charging']
 const GIVING = ['discharge', 'grid_feed_in']
 
 function stopVerb(current: string | null | undefined): string {
-  if (current && CHARGING.includes(current)) return 'stops charging'
-  if (current && GIVING.includes(current)) return 'stops discharging'
-  return 'goes idle'
+  if (current && CHARGING.includes(current)) return t('devices.change.stopsCharging')
+  if (current && GIVING.includes(current)) return t('devices.change.stopsDischarging')
+  return t('devices.change.goesIdle')
 }
 
 /** What a device does in a plan mode (as the server's display_activity):
@@ -83,8 +106,8 @@ export function activity(mode: string | null | undefined): 'charging' | 'giving'
 /** A change of plan in words: "starts charging from the grid", "stops
  *  charging", "goes idle" (from *before*, the mode it leaves). */
 export function changeText(mode: string | null | undefined, before: string | null | undefined): string {
-  const what = modeText(mode)
-  return what === 'idle' || activity(mode) === 'off' ? stopVerb(before) : `starts ${what}`
+  const starts = activity(mode) === 'off' ? undefined : STARTS[mode ?? '']
+  return starts ? starts() : stopVerb(before)
 }
 
 /** The plan's next change of a controllable entry: "starts charging from
@@ -94,7 +117,7 @@ export function nextChange(entry: Entry, now: Date = new Date()): string | null 
   const n = entry?.plan?.next_change
   if (!n || n.in_minutes == null) return null
   const at = fmtWhen(new Date(now.getTime() + n.in_minutes * 60_000), now)
-  return `${changeText(n.mode, entry?.plan?.current_mode)} ${at} · ${inText(n.in_minutes)}`
+  return t('devices.change.next', { change: changeText(n.mode, entry?.plan?.current_mode), at, after: inText(n.in_minutes) })
 }
 
 /** What a row reads of a device's entry of /api/controllable (where it has one). */
@@ -110,7 +133,7 @@ type Box = Pick<Charger, 'plugged'> & { session?: { guest?: boolean } | null }
 
 const W = 10
 const kw = (v: unknown) => (typeof v === 'number' && v > 0 ? v * 1000 : null)
-const idle: Badge = { text: 'Idle', tone: 'off', icon: 'idle' }
+const idle = (): Badge => ({ text: t('devices.badge.idle'), tone: 'off', icon: 'idle' })
 
 function row(d: StatusDevice, kind: NowKind, extra: Partial<DeviceNowRow>): DeviceNowRow {
   return {
@@ -124,8 +147,8 @@ function row(d: StatusDevice, kind: NowKind, extra: Partial<DeviceNowRow>): Devi
 export function batteryNow(d: StatusDevice, entry?: Entry, now?: Date): DeviceNowRow {
   const w = d.power_w ?? 0
   const badge: Badge = w > W
-    ? { text: 'Charging', tone: 'on', icon: 'charge' }
-    : w < -W ? { text: 'Discharging', tone: 'on', icon: 'discharge' } : idle
+    ? { text: t('devices.badge.charging'), tone: 'on', icon: 'charge' }
+    : w < -W ? { text: t('devices.badge.discharging'), tone: 'on', icon: 'discharge' } : idle()
   return row(d, 'battery', {
     badges: [badge], active: Math.abs(w) > W, powerW: w,
     maxW: kw(entry?.max_charge_kw), maxOutW: kw(entry?.max_discharge_kw),
@@ -140,10 +163,12 @@ export function heatingNow(d: StatusDevice, entry?: Entry, now?: Date): DeviceNo
   const w = (estimated ? d.forecast_power_w : d.power_w) ?? 0
   const on = w > W
   const badge: Badge = !on
-    ? idle
+    ? idle()
     : entry?.direction === 'reduces'
-      ? { text: 'Cooling', tone: 'on', icon: 'cool' }
-      : entry?.direction === 'increases' ? { text: 'Heating', tone: 'on', icon: 'heat' } : { text: 'Running', tone: 'on', icon: 'run' }
+      ? { text: t('devices.badge.cooling'), tone: 'on', icon: 'cool' }
+      : entry?.direction === 'increases'
+        ? { text: t('devices.badge.heating'), tone: 'on', icon: 'heat' }
+        : { text: t('devices.badge.running'), tone: 'on', icon: 'run' }
   return row(d, 'heating', {
     badges: [badge], active: on, powerW: w, estimated, maxW: kw(entry?.rated_power_kw),
     value: entry?.current_value != null ? fmtIn(entry.current_value, entry.unit, 1) : null,
@@ -158,7 +183,7 @@ export function applianceNow(d: StatusDevice, entry?: Entry, now?: Date): Device
   const w = (estimated ? d.forecast_power_w : d.power_w) ?? 0
   const on = w > 5
   return row(d, 'appliance', {
-    badges: [on ? { text: 'Running', tone: 'on', icon: 'run' } : idle], active: on, powerW: w, estimated,
+    badges: [on ? { text: t('devices.badge.running'), tone: 'on', icon: 'run' } : idle()], active: on, powerW: w, estimated,
     next: nextChange(entry, now),
   })
 }
@@ -169,21 +194,21 @@ export function carNow(ev: Car, entry?: Entry, now: Date = new Date()): DeviceNo
   const w = ev.power_w ?? 0
   const charging = w > 50
   const badges: Badge[] = []
-  if (charging) badges.push({ text: 'Charging', tone: 'on', icon: 'charge' })
+  if (charging) badges.push({ text: t('devices.badge.charging'), tone: 'on', icon: 'charge' })
   badges.push(ev.connected
-    ? { text: ev.charger_label ?? 'Plugged in', tone: 'info', icon: 'plug' }
-    : { text: 'Not plugged in', tone: 'muted', icon: 'unplug' })
+    ? { text: ev.charger_label ?? t('devices.badge.pluggedIn'), tone: 'info', icon: 'plug' }
+    : { text: t('devices.badge.notPluggedIn'), tone: 'muted', icon: 'unplug' })
   const force = ev.force_charge ? ev.force_charge.target_soc_pct ?? ev.charge_limit_soc_pct ?? null : null
   const goal = ev.force_charge
-    ? `charging now to ${fmt(force, 0)} %`
+    ? t('devices.car.chargingNowTo', { pct: fmt(force, 0) })
     : ev.goal?.target_soc_pct != null && ev.goal?.target_by
-      ? `${fmt(ev.goal.target_soc_pct, 0)} % by ${fmtWhen(ev.goal.target_by, now)}`
+      ? t('devices.car.goal', { pct: fmt(ev.goal.target_soc_pct, 0), by: fmtWhen(ev.goal.target_by, now) })
       : null
   // The plan cannot bring the car to its goal by the deadline.
   const expected = ev.goal?.expected_soc_pct
   const short = ev.goal?.target_soc_pct != null && typeof expected === 'number' ? ev.goal.target_soc_pct - expected : 0
   const warning = ev.connected && !ev.force_charge && short >= 1
-    ? `will miss its goal: ${fmt(expected, 0)} % at ${fmtWhen(ev.goal?.target_by ?? now, now)} (${fmt(short, 0)} % short)`
+    ? t('devices.car.willMiss', { pct: fmt(expected, 0), at: fmtWhen(ev.goal?.target_by ?? now, now), short: fmt(short, 0) })
     : null
   return {
     id: ev.vehicle_id, label: ev.label ?? ev.vehicle_id, kind: 'car', badges, active: charging,
@@ -198,7 +223,7 @@ export function solarNow(d: StatusDevice): DeviceNowRow {
   const w = Math.abs(d.power_w ?? 0)
   const on = w > W
   return row(d, 'solar', {
-    badges: [on ? { text: 'Producing', tone: 'on', icon: 'sun' } : idle], active: on, powerW: -w,
+    badges: [on ? { text: t('devices.badge.producing'), tone: 'on', icon: 'sun' } : idle()], active: on, powerW: -w,
   })
 }
 
@@ -208,13 +233,13 @@ export function solarNow(d: StatusDevice): DeviceNowRow {
 export function chargerNow(d: StatusDevice, box?: Box | null): DeviceNowRow {
   const w = d.power_w ?? 0
   const charging = w > 50
-  const badges: Badge[] = [charging ? { text: 'Charging', tone: 'on', icon: 'charge' } : idle]
+  const badges: Badge[] = [charging ? { text: t('devices.badge.charging'), tone: 'on', icon: 'charge' } : idle()]
   if (box) {
     badges.push(!box.plugged
-      ? { text: 'No car plugged in', tone: 'muted', icon: 'unplug' }
+      ? { text: t('devices.badge.noCarPluggedIn'), tone: 'muted', icon: 'unplug' }
       : box.session?.guest
-        ? { text: 'Guest car plugged in', tone: 'info', icon: 'plug' }
-        : { text: 'Car plugged in', tone: 'info', icon: 'plug' })
+        ? { text: t('devices.badge.guestCarPluggedIn'), tone: 'info', icon: 'plug' }
+        : { text: t('devices.badge.carPluggedIn'), tone: 'info', icon: 'plug' })
   }
   return row(d, 'charger', { badges, active: charging, powerW: w })
 }
@@ -225,8 +250,8 @@ export function meterNow(d: StatusDevice): DeviceNowRow {
   const badges: Badge[] = d.category !== 'meter' || d.power_w == null
     ? []
     : w > W
-      ? [{ text: 'Importing', tone: 'on', icon: 'import' }]
-      : w < -W ? [{ text: 'Exporting', tone: 'on', icon: 'export' }] : [idle]
+      ? [{ text: t('devices.badge.importing'), tone: 'on', icon: 'import' }]
+      : w < -W ? [{ text: t('devices.badge.exporting'), tone: 'on', icon: 'export' }] : [idle()]
   return row(d, 'meter', { badges, active: Math.abs(w) > W, powerW: w })
 }
 
@@ -249,13 +274,14 @@ export function nowRow(d: StatusDevice, purpose: string, entry?: Entry, now?: Da
  *  calculated, it has no meter of its own.  *labelOf*: a device's name. */
 export function factBadges(d: Facts, opts: { resting?: boolean, labelOf?: (id: string) => string } = {}): Badge[] {
   const facts: Badge[] = []
-  if (d.available === false && !opts.resting) facts.push({ text: 'Not responding', tone: 'warn', icon: 'alert' })
-  if (d.control === 'observe') facts.push({ text: 'Observing', tone: 'muted', icon: 'observe' })
+  if (d.available === false && !opts.resting) facts.push({ text: t('devices.badge.notResponding'), tone: 'warn', icon: 'alert' })
+  if (d.control === 'observe') facts.push({ text: t('devices.badge.observing'), tone: 'muted', icon: 'observe' })
   if (d.controlled_by) {
-    facts.push({ text: `Through ${opts.labelOf?.(d.controlled_by) ?? d.controlled_by}`, tone: 'muted', icon: 'through' })
+    const name = opts.labelOf?.(d.controlled_by) ?? d.controlled_by
+    facts.push({ text: t('devices.badge.through', { name }), tone: 'muted', icon: 'through' })
   }
-  if (d.calculated_from) facts.push({ text: 'Calculated', tone: 'muted', icon: 'calculated' })
-  else if (d.is_virtual) facts.push({ text: 'No meter of its own', tone: 'muted', icon: 'estimated' })
+  if (d.calculated_from) facts.push({ text: t('devices.badge.calculated'), tone: 'muted', icon: 'calculated' })
+  else if (d.is_virtual) facts.push({ text: t('devices.badge.noMeter'), tone: 'muted', icon: 'estimated' })
   return facts
 }
 
@@ -272,14 +298,14 @@ export function guestNow(chargers: Charger[], powerW?: (chargerId: string) => nu
   const w = at ? powerW?.(at.charger_id) ?? at.power_w ?? 0 : 0
   const charging = w > 50
   const badges: Badge[] = []
-  if (charging) badges.push({ text: 'Charging', tone: 'on', icon: 'charge' })
+  if (charging) badges.push({ text: t('devices.badge.charging'), tone: 'on', icon: 'charge' })
   badges.push(at
     ? { text: at.label, tone: 'info', icon: 'plug' }
     : expected
-      ? { text: `Expected at ${expected.label}`, tone: 'muted', icon: 'plug' }
-      : { text: 'Not here', tone: 'muted', icon: 'unplug' })
+      ? { text: t('devices.badge.expectedAt', { charger: expected.label }), tone: 'muted', icon: 'plug' }
+      : { text: t('devices.badge.notHere'), tone: 'muted', icon: 'unplug' })
   return {
-    id: 'guest', label: 'Guest car', kind: 'car', active: charging, powerW: w, estimated: false, badges,
+    id: 'guest', label: t('devices.car.guest'), kind: 'car', active: charging, powerW: w, estimated: false, badges,
     maxW: null, maxOutW: null, socPct: null, targetPct: null, value: null, goal: null, next: null, warning: null,
   }
 }

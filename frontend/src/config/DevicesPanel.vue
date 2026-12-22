@@ -2,11 +2,14 @@
 import type { ConfigDevice } from '../api'
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { t } from '../i18n'
+import { backendText } from '../i18n/backend'
 import DeviceForm from './DeviceForm.vue'
+import type { Notice } from './notice'
 import { useConfig } from './useConfig'
 
 // The devices of config.yaml grouped by category; a row opens the device's form.
-const emit = defineEmits<{ notice: [message: string | null] }>()
+const emit = defineEmits<{ notice: [message: Notice | null] }>()
 
 const cfg = useConfig()
 /** The device (null: a new one, of *category*) while a form is open. */
@@ -21,16 +24,21 @@ const groups = computed(() => (cfg.schema.value?.categories ?? [])
 // What a row says about the device's connections.
 function links(d: ConfigDevice): string[] {
   const out: string[] = []
-  if (d.category === 'meter' && !d.metered_by) out.push('grid connection')
-  if (d.metered_by) out.push(`behind ${name(d.metered_by)}`)
-  if (d.controlled_by) out.push(`controlled by ${name(d.controlled_by)}`)
-  if (d.included_in) out.push(`included in ${name(d.included_in)}`)
-  if (d.params?.default_vehicle) out.push(`default vehicle ${name(String(d.params.default_vehicle))}`)
+  if (d.category === 'meter' && !d.metered_by) out.push(t('settings.devices.link.grid'))
+  if (d.metered_by) out.push(t('settings.devices.link.behind', { name: name(d.metered_by) }))
+  if (d.controlled_by) out.push(t('settings.devices.link.controlledBy', { name: name(d.controlled_by) }))
+  if (d.included_in) out.push(t('settings.devices.link.includedIn', { name: name(d.included_in) }))
+  if (d.params?.default_vehicle) out.push(t('settings.devices.link.defaultVehicle', { name: name(String(d.params.default_vehicle)) }))
   const controls = cfg.file.value?.devices.find(o => o.controlled_by === d.id)
-  if (controls) out.push(`controls ${name(controls.id)}`)
-  if (d.default) out.push('default meter')
-  if (d.import_tariff) out.push(`${d.category === 'meter' ? 'purchase' : 'own purchase'} tariff ${d.import_tariff}`)
-  if (d.export_tariff) out.push(`${d.category === 'meter' ? 'feed-in' : 'own feed-in'} tariff ${d.export_tariff}`)
+  if (controls) out.push(t('settings.devices.link.controls', { name: name(controls.id) }))
+  if (d.default) out.push(t('settings.devices.link.defaultMeter'))
+  const meter = d.category === 'meter'
+  if (d.import_tariff) {
+    out.push(t(meter ? 'settings.devices.link.purchase' : 'settings.devices.link.ownPurchase', { tariff: d.import_tariff }))
+  }
+  if (d.export_tariff) {
+    out.push(t(meter ? 'settings.devices.link.feedIn' : 'settings.devices.link.ownFeedIn', { tariff: d.export_tariff }))
+  }
   return out
 }
 function open(device: ConfigDevice | null, category: string | null = null) {
@@ -38,7 +46,7 @@ function open(device: ConfigDevice | null, category: string | null = null) {
   editing.value = { device, category }
   window.scrollTo({ top: 0 })
 }
-function done(message: string) {
+function done(message: Notice) {
   editing.value = null
   emit('notice', message)
 }
@@ -60,16 +68,16 @@ watch(() => [route.query.device, all.value.length] as const, ([id]) => {
               @done="done" @cancel="editing = null" />
   <template v-else>
     <div class="cfg-toolbar">
-      <span class="cfg-hint">Everything in the house: meters, PV, batteries, cars, chargers, loads.</span>
+      <span class="cfg-hint">{{ $t('settings.devices.hint') }}</span>
       <span class="ev-actions-spacer"></span>
-      <button class="btn btn-primary" @click="open(null)">+ Add device</button>
+      <button class="btn btn-primary" @click="open(null)">{{ $t('settings.devices.add') }}</button>
     </div>
     <div v-for="g in groups" :key="g.category" class="panel full">
       <div class="cfg-group-head">
-        <h2>{{ g.title }}</h2>
-        <span class="cfg-hint">{{ g.description }}</span>
+        <h2>{{ backendText(g.title) }}</h2>
+        <span class="cfg-hint">{{ backendText(g.description) }}</span>
         <span class="ev-actions-spacer"></span>
-        <button class="btn btn-neutral cfg-mini" :aria-label="'Add ' + g.title" @click="open(null, g.category)">+ Add</button>
+        <button class="btn btn-neutral cfg-mini" :aria-label="$t('settings.devices.addOfCategory', { category: backendText(g.title) })" @click="open(null, g.category)">{{ $t('settings.devices.addShort') }}</button>
       </div>
       <div class="cfg-list">
         <button v-for="d in g.devices" :key="d.id" type="button" class="cfg-row" @click="open(d)">
@@ -78,14 +86,14 @@ watch(() => [route.query.device, all.value.length] as const, ([id]) => {
             <span class="ev-device-id">{{ d.id }}</span>
           </span>
           <span class="cfg-row-meta">
-            <span class="pill cfg-type">{{ cfg.pluginTitle('device', d.type ?? '') }}</span>
-            <span v-if="d.imported" class="pill pill-warn">Energy dashboard</span>
+            <span class="pill cfg-type">{{ backendText(cfg.pluginTitle('device', d.type ?? '')) }}</span>
+            <span v-if="d.imported" class="pill pill-warn">{{ $t('settings.devices.energyDashboard') }}</span>
             <span v-for="l in links(d)" :key="l" class="cfg-link">{{ l }}</span>
           </span>
-          <span class="cfg-row-edit">{{ d.imported ? 'View' : 'Edit' }} ›</span>
+          <span class="cfg-row-edit">{{ d.imported ? $t('settings.actions.view') : $t('settings.actions.edit') }}</span>
         </button>
       </div>
     </div>
-    <div v-if="!groups.length" class="panel full" style="color:var(--muted-foreground)">No devices yet — start with the meter at the grid connection.</div>
+    <div v-if="!groups.length" class="panel full" style="color:var(--muted-foreground)">{{ $t('settings.devices.empty') }}</div>
   </template>
 </template>

@@ -2,6 +2,8 @@
 import type { ParamSpec } from '../../api'
 import { computed, inject } from 'vue'
 import NumberInput from '../../components/NumberInput.vue'
+import { t } from '../../i18n'
+import { backendText } from '../../i18n/backend'
 import { fmtInput, toShownIn } from '../../lib/format'
 import { checkedOf, valueOf } from './dom'
 import { defaultMark, inheritedPlaceholder } from './inherited'
@@ -34,12 +36,14 @@ const quantity = computed(() => specQuantity(unit.value))
 const placeholder = computed(() => {
   const d = props.spec.default
   if (kind.value === 'number' && typeof d === 'number' && !props.spec.default_note) {
-    return `default: ${fmtInput(quantity.value ? toShownIn(unit.value, d) : d, 4)}`
+    return t('settings.field.defaultValue', { value: fmtInput(quantity.value ? toShownIn(unit.value, d) : d, 4) })
   }
   return inheritedPlaceholder(props.spec)
 })
 const mark = computed(() => defaultMark(props.spec))
 const label = computed(() => props.ariaLabel ?? undefined)
+/** How a choice reads. */
+const choiceLabel = (c: string) => (props.spec.choice_labels?.[c] != null ? backendText(props.spec.choice_labels[c]) : c)
 /** Choices shown but not offered, each with the reason. */
 const disabled = computed(() => (props.spec.choice_disabled ?? {}) as Record<string, string>)
 const set = (v: unknown) => emit('update:modelValue', v)
@@ -72,22 +76,22 @@ function setText(t: string) {
   <div v-if="kind === 'segmented'" class="cfg-segmented" role="radiogroup" :aria-label="label">
     <button v-for="c in spec.choices" :key="c" type="button" role="radio" :aria-checked="(modelValue ?? spec.default) === c"
             :class="['cfg-segment', { 'is-on': (modelValue ?? spec.default) === c }]" @click="set(c)">
-      {{ spec.choice_labels?.[c] ?? c }}
+      {{ choiceLabel(c) }}
     </button>
   </div>
   <select v-else-if="kind === 'choice'" :value="modelValue ?? spec.default ?? ''" :aria-label="label"
           @change="pick(valueOf($event))">
-    <option v-if="spec.default == null" value="">{{ spec.required ? '— choose' : '— not set' }}</option>
-    <option v-for="c in spec.choices" :key="c" :value="c" :disabled="!!disabled[c]">{{ spec.choice_labels?.[c] ?? c }}{{ c === spec.default ? mark : '' }}{{ disabled[c] ? ` (${disabled[c]})` : '' }}</option>
-    <option v-if="modelValue != null && !spec.choices?.includes(String(modelValue))" :value="modelValue">{{ modelValue }} (invalid)</option>
+    <option v-if="spec.default == null" value="">{{ spec.required ? $t('settings.choose') : $t('settings.notSet') }}</option>
+    <option v-for="c in spec.choices" :key="c" :value="c" :disabled="!!disabled[c]">{{ choiceLabel(c) }}{{ c === spec.default ? mark : '' }}{{ disabled[c] ? ` (${backendText(disabled[c])})` : '' }}</option>
+    <option v-if="modelValue != null && !spec.choices?.includes(String(modelValue))" :value="modelValue">{{ $t('settings.field.invalid', { value: String(modelValue) }) }}</option>
   </select>
   <input v-else-if="kind === 'checkbox'" type="checkbox" class="cfg-check" :checked="!!(modelValue ?? spec.default)" :aria-label="label"
          @change="set(checkedOf($event) ? true : undefined)" />
   <select v-else-if="kind === 'bool'" :value="String(modelValue ?? spec.default ?? '')" :aria-label="label"
           @change="pick(valueOf($event) === '' ? '' : valueOf($event) === 'true')">
-    <option v-if="spec.default == null" value="">— not set</option>
-    <option value="true">yes{{ spec.default === true ? mark : '' }}</option>
-    <option value="false">no{{ spec.default === false ? mark : '' }}</option>
+    <option v-if="spec.default == null" value="">{{ $t('settings.notSet') }}</option>
+    <option value="true">{{ $t('settings.field.yes') }}{{ spec.default === true ? mark : '' }}</option>
+    <option value="false">{{ $t('settings.field.no') }}{{ spec.default === false ? mark : '' }}</option>
   </select>
   <NumberInput v-else-if="kind === 'number' && (modelValue == null || typeof modelValue === 'number')"
                :model-value="numeric" :quantity="quantity" :decimals="quantity ? 2 : 6" :aria-label="label"

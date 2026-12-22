@@ -2,6 +2,8 @@
 // A device kept between two thresholds (aquarium, fridge, AC): how fast its
 // value drifts while idle and moves while running.
 import { computed } from 'vue'
+import { t } from '../../i18n'
+import { backendText } from '../../i18n/backend'
 import PlotlyChart from '../PlotlyChart'
 import { fmt, fmtSigned, fmtUpTo, shownUnit, toShownDiff, toShownIn } from '../../lib/format'
 import { fitColours } from '../../lib/learned/colours'
@@ -20,10 +22,12 @@ const diff = (v: number | null | undefined, decimals: number) =>
   (v == null ? '—' : fmt(toShownDiff(props.item.unit, v), decimals))
 /** A signed rate in the device's unit per hour. */
 const rate = (v: number | null | undefined) =>
-  (v == null ? '—' : `${fmtSigned(toShownDiff(props.item.unit, v), 3)} ${tUnit.value}/h`)
+  (v == null ? '—' : t('learning.thermal.perHour', { value: fmtSigned(toShownDiff(props.item.unit, v), 3), unit: tUnit.value }))
 const thermalModes = computed(() => Object.keys(props.item.rates?.running_per_h ?? {}))
-const MODE_NAMES: Record<string, string> = { cool: 'Cooling', heat: 'Heating' }
-const modeName = (m: string) => MODE_NAMES[m] ?? m
+const modeName = (m: string) => {
+  if (m === 'cool') return t('learning.thermal.mode.cool')
+  return m === 'heat' ? t('learning.thermal.mode.heat') : m
+}
 // Start-up loss: the running time (and energy) each start loses.
 const startLoss = computed(() => props.item.start_loss ?? null)
 const startLossModes = computed(() => Object.entries(startLoss.value?.modes ?? {}))
@@ -31,14 +35,15 @@ const thermalForm = computed(() => {
   const m = model.value
   if (!m) return '—'
   if (m.form === 'ambient') {
-    return `Pulled towards ambient at ${fmt(m.a * 100, 1)} %/h of the gap`
-      + (m.ambient_mean != null ? ` (rates at ${val(m.ambient_mean, 1)} ${tUnit.value} ambient)` : '')
+    const rate = fmt(m.a * 100, 1)
+    return m.ambient_mean != null
+      ? t('learning.thermal.form.ambientAt', { rate, value: val(m.ambient_mean, 1), unit: tUnit.value })
+      : t('learning.thermal.form.ambient', { rate })
   }
   if (m.form === 'equilibrium' && m.equilibrium != null) {
-    return `Drifts towards ${val(m.equilibrium, 1)} ${tUnit.value} at ${fmt(m.a * 100, 1)} %/h of the gap`
-      + ' (learned from the device\'s own history, no ambient input)'
+    return t('learning.thermal.form.equilibrium', { value: val(m.equilibrium, 1), unit: tUnit.value, rate: fmt(m.a * 100, 1) })
   }
-  return 'Constant rates (no ambient input)'
+  return t('learning.thermal.form.constant')
 })
 // "equilibrium" form: the value the device drifts towards while off, how
 // fast (share of the gap per hour, and its time constant), and the drift
@@ -54,110 +59,115 @@ const relax = computed(() => {
     at: r.drift_at ?? [],
   }
 })
+// The footnote's sentences after the first: how the drift grows towards the
+// edges of the band, and what a start costs.
+const footnoteMore = computed(() => {
+  const parts: string[] = []
+  if (relax.value) {
+    parts.push(t('learning.thermal.footnote.relax', { value: val(relax.value.equilibrium, 1), unit: tUnit.value }))
+  }
+  if (startLoss.value?.learned) {
+    const named = startLossModes.value.length > 1
+    const modes = startLossModes.value.map(([m, l]) => {
+      const values = { mode: modeName(m).toLowerCase(), dead: fmt(l.dead_time_min, 0), coast: fmt(l.coast_min, 0) }
+      return named ? t('learning.thermal.footnote.startLossModeNamed', values) : t('learning.thermal.footnote.startLossMode', values)
+    })
+    parts.push(t('learning.thermal.footnote.startLoss', { modes: modes.join(' ') }))
+  }
+  return parts.join(' ')
+})
 const traces = computed(() => thermalTraces(props.item.series ?? [], props.item.unit ?? '', fitColours()))
 const layout = computed(() => thermalLayout(props.item, fitColours()))
 </script>
 
 <template>
   <div class="subpanel">
-    <h3>Measured and model</h3>
+    <h3>{{ $t('learning.thermal.chartTitle') }}</h3>
     <PlotlyChart v-if="traces.length" :traces="traces" :layout="layout" height="340px" />
-    <p v-else class="panel-hint">No measurements to compare the model with yet.</p>
+    <p v-else class="panel-hint">{{ $t('learning.thermal.noMeasurements') }}</p>
     <div class="footnote">
-      Shaded: share of each 15 minutes the device ran. Dashed lines: thresholds
-      {{ fmtUpTo(toShownIn(item.unit, item.bottom_threshold), 2) }}–{{ fmtUpTo(toShownIn(item.unit, item.top_threshold), 2) }} {{ tUnit }}.
+      {{ $t('learning.thermal.chartFootnote', {
+        low: fmtUpTo(toShownIn(item.unit, item.bottom_threshold), 2), high: fmtUpTo(toShownIn(item.unit, item.top_threshold), 2), unit: tUnit,
+      }) }}
     </div>
   </div>
 
   <div class="kpis">
     <div class="card">
-      <div class="k">Idle (drift){{ relax ? ` at ${val(item.rates.reference_value, 2)} ${tUnit}` : '' }}</div>
+      <div class="k">{{ relax ? $t('learning.thermal.idleAt', { value: val(item.rates.reference_value, 2), unit: tUnit }) : $t('learning.thermal.idle') }}</div>
       <div class="v">{{ rate(item.rates.drift_per_h) }}</div>
-      <div class="savings-sub">configured {{ rate(item.configured.drift_per_h) }}</div>
+      <div class="savings-sub">{{ $t('learning.thermal.configured', { rate: rate(item.configured.drift_per_h) }) }}</div>
     </div>
     <template v-if="relax">
       <div class="card" data-testid="thermal-equilibrium">
-        <div class="k">Drifts towards</div>
+        <div class="k">{{ $t('learning.thermal.driftsTowards') }}</div>
         <div class="v">{{ val(relax.equilibrium, 1) }} {{ tUnit }}</div>
         <div class="savings-sub">
-          <template v-for="(p, i) in relax.at.filter((_, k) => k !== 1)" :key="p.value">{{ i ? ' · ' : '' }}{{ rate(p.drift_per_h) }} at {{ val(p.value, 2) }} {{ tUnit }}</template></div>
+          <template v-for="(p, i) in relax.at.filter((_, k) => k !== 1)" :key="p.value">{{ i ? ' · ' : '' }}{{ $t('learning.thermal.driftAt', { rate: rate(p.drift_per_h), value: val(p.value, 2), unit: tUnit }) }}</template></div>
       </div>
       <div class="card" data-testid="thermal-relax-rate">
-        <div class="k">Relaxation rate</div>
-        <div class="v">{{ fmt(relax.rate * 100, 1) }} %/h</div>
-        <div class="savings-sub">of the gap to {{ val(relax.equilibrium, 1) }} {{ tUnit }}<template
-          v-if="relax.hours != null"> · time constant {{ fmt(relax.hours, 0) }} h</template></div>
+        <div class="k">{{ $t('learning.thermal.relaxRate') }}</div>
+        <div class="v">{{ $t('learning.thermal.pctPerHour', { value: fmt(relax.rate * 100, 1) }) }}</div>
+        <div class="savings-sub">{{ relax.hours != null
+          ? $t('learning.thermal.gapToTime', { value: val(relax.equilibrium, 1), unit: tUnit, hours: fmt(relax.hours, 0) })
+          : $t('learning.thermal.gapTo', { value: val(relax.equilibrium, 1), unit: tUnit }) }}</div>
       </div>
     </template>
     <div class="card" v-for="m in thermalModes" :key="m">
-      <div class="k">{{ modeName(m) }} (net)</div>
+      <div class="k">{{ $t('learning.thermal.net', { mode: modeName(m) }) }}</div>
       <div class="v">{{ rate(item.rates.running_per_h[m]) }}</div>
       <div class="savings-sub" v-if="item.configured.running_per_h[m] != null">
-        configured {{ rate(item.configured.running_per_h[m]) }}</div>
+        {{ $t('learning.thermal.configured', { rate: rate(item.configured.running_per_h[m]) }) }}</div>
     </div>
     <template v-if="startLoss">
       <div class="card" v-for="[m, l] in startLossModes" :key="'loss-' + m" data-testid="thermal-start-loss">
-        <div class="k">Start-up loss{{ startLossModes.length > 1 ? ' · ' + modeName(m) : '' }}</div>
-        <div class="v">{{ fmt(l.minutes, 1) }} min of running</div>
+        <div class="k">{{ startLossModes.length > 1 ? $t('learning.thermal.startLossMode', { mode: modeName(m) }) : $t('learning.thermal.startLoss') }}</div>
+        <div class="v">{{ $t('learning.thermal.startLossMinutes', { minutes: fmt(l.minutes, 1) }) }}</div>
         <div class="savings-sub">
-          {{ fmt(l.kwh * 1000, 0) }} Wh per start · from {{ l.starts }} starts</div>
+          {{ $t('learning.thermal.startLossSub', { wh: fmt(l.kwh * 1000, 0), starts: l.starts }) }}</div>
       </div>
       <div class="card" v-if="!startLoss.learned" data-testid="thermal-start-loss">
-        <div class="k">Start-up loss</div>
-        <div class="v">Not learned yet</div>
-        <div class="savings-sub" v-if="startLoss.reason">{{ startLoss.reason }}</div>
+        <div class="k">{{ $t('learning.thermal.startLoss') }}</div>
+        <div class="v">{{ $t('learning.thermal.notLearned') }}</div>
+        <div class="savings-sub" v-if="startLoss.reason">{{ backendText(startLoss.reason) }}</div>
       </div>
     </template>
     <div class="card">
-      <div class="k">Typical error</div>
+      <div class="k">{{ $t('learning.typicalError') }}</div>
       <template v-if="model.horizon_error != null">
         <div class="v" data-testid="thermal-error">± {{ diff(model.horizon_error, 2) }} {{ tUnit }}</div>
-        <div class="savings-sub">predicting {{ fmt(model.horizon_h, 0) }} h ahead</div>
+        <div class="savings-sub">{{ $t('learning.thermal.predicting', { hours: fmt(model.horizon_h, 0) }) }}</div>
       </template>
       <template v-else>
-        <div class="v">{{ model.rmse == null ? '—' : diff(model.rmse, 3) + ' ' + tUnit + '/h' }}</div>
-        <div class="savings-sub">of the rate in one 15-min step (mostly the sensor's resolution)</div>
+        <div class="v">{{ model.rmse == null ? '—' : $t('learning.thermal.perHour', { value: diff(model.rmse, 3), unit: tUnit }) }}</div>
+        <div class="savings-sub">{{ $t('learning.thermal.rmseSub') }}</div>
       </template>
     </div>
   </div>
 
   <details class="learn-details">
-    <summary>How the model works</summary>
+    <summary>{{ $t('learning.howItWorks') }}</summary>
     <div class="kpis">
       <div class="card learn-wide">
-        <div class="k">Form</div>
+        <div class="k">{{ $t('learning.thermal.form.title') }}</div>
         <div class="v learn-formula">{{ thermalForm }}</div>
       </div>
       <div class="card">
-        <div class="k">Windows used</div>
+        <div class="k">{{ $t('learning.thermal.windowsUsed') }}</div>
         <div class="v">{{ model.windows || '—' }}</div>
         <div class="savings-sub" v-if="model.windows">
-          {{ model.off_windows }} idle · {{ Object.values(model.on_windows ?? {}).reduce((a, b) => a + b, 0) }} running · {{ model.outliers }} outliers</div>
+          {{ $t('learning.thermal.windowsSub', {
+            idle: model.off_windows, running: Object.values(model.on_windows ?? {}).reduce((a, b) => a + b, 0), outliers: model.outliers,
+          }) }}</div>
       </div>
     </div>
     <div class="footnote">
-      The model line in the chart runs on its own from the measured value, restarted every 6 hours, so it
-      shows how far the learned rates drift from reality.
-      Learned from <code>{{ item.entities.value }}</code>
-      and <code>{{ Object.values(item.entities.modes).join(', ') }}</code>
-      <template v-if="item.entities.ambient"> with ambient <code>{{ item.entities.ambient }}</code></template>.
-      The planner uses these rates; until a model is learned it uses the configured ones.
-      <template v-if="relax">
-        While off, the value drifts the faster the farther it is from {{ val(relax.equilibrium, 1) }} {{ tUnit }},
-        so holding it at the edge of its band takes more running than in the middle. The planner counts
-        that, so it pre-cools or pre-heats only as far as the price difference pays for, and the savings'
-        thermostat drifts the same way.
-      </template>
-      <template v-if="startLoss?.learned">
-        Start-up loss: after a start the device needs a while before it acts
-        <template v-for="[m, l] in startLossModes" :key="'dead-' + m">
-          ({{ startLossModes.length > 1 ? modeName(m).toLowerCase() + ': ' : '' }}{{ fmt(l.dead_time_min, 0) }} min),
-          and it acts on for {{ fmt(l.coast_min, 0) }} min after a stop;
-        </template>
-        the difference is the running time each start loses. The planner counts it on every start, so it only
-        makes a short run when the price difference pays for it, and the savings' thermostat pays it too.
-        A switch-on under a minute is no start.
-      </template>
+      <i18n-t :keypath="item.entities.ambient ? 'learning.thermal.footnote.mainAmbient' : 'learning.thermal.footnote.main'" scope="global">
+        <template #value><code>{{ item.entities.value }}</code></template>
+        <template #modes><code>{{ Object.values(item.entities.modes).join(', ') }}</code></template>
+        <template #ambient><code>{{ item.entities.ambient }}</code></template>
+      </i18n-t>
+      {{ footnoteMore }}
     </div>
   </details>
 </template>

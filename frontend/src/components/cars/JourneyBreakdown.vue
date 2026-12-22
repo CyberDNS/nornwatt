@@ -5,7 +5,7 @@
 import { computed, ref, watch } from 'vue'
 import { clearEvJourney, readableError, setEvJourney } from '../../api'
 import { dayNote, distanceText, journeyLines, reachText, type Journey } from '../../lib/journey'
-import { distanceUnit, fmtDayDate, fmtDistance, fmtHhmm } from '../../lib/format'
+import { distanceUnit, fmt, fmtDayDate, fmtDistance, fmtHhmm } from '../../lib/format'
 import { localDay } from '../../lib/plotTime'
 import NumberInput from '../NumberInput.vue'
 
@@ -80,15 +80,14 @@ async function forget() {
     <div class="journey-head">
       <span class="journey-when">{{ when }}</span>
       <span v-if="journey.title" class="journey-title">{{ journey.title }}</span>
-      <span v-if="!journey.complete" class="pill pill-warn" data-testid="journey-incomplete">distance missing</span>
+      <span v-if="!journey.complete" class="pill pill-warn" data-testid="journey-incomplete">{{ $t('cars.journey.distanceMissing') }}</span>
       <span v-else-if="journey.target_soc_pct != null" class="journey-target">
-        {{ journey.target_soc_pct }} % by {{ fmtHhmm(journey.departure_hhmm) }}
+        {{ $t('cars.journey.target', { pct: fmt(journey.target_soc_pct), time: fmtHhmm(journey.departure_hhmm) }) }}
       </span>
     </div>
 
     <p v-if="!journey.complete" class="journey-ask">
-      The event's title has no distance. Enter it so that Nornwatt can work out the charge
-      the car needs; until then the day keeps its usual target.
+      {{ $t('cars.journey.ask') }}
     </p>
 
     <dl class="journey-lines">
@@ -106,26 +105,28 @@ async function forget() {
 
     <div class="journey-edit">
       <label class="journey-field">
-        <span>Distance</span>
+        <span>{{ $t('cars.journey.distance') }}</span>
         <NumberInput v-model="distance" quantity="distance" :decimals="1" :placeholder="distanceUnit()"
                      :disabled="busy" data-testid="journey-distance" /> {{ distanceUnit() }}
       </label>
-      <div class="journey-switch" role="group" aria-label="Distance covered">
+      <div class="journey-switch" role="group" :aria-label="$t('cars.journey.covered')">
         <button type="button" :class="['btn', roundTrip ? 'btn-neutral' : 'btn-primary']" :disabled="busy"
-                data-testid="journey-one-way" @click="roundTrip = false">One way</button>
+                data-testid="journey-one-way" @click="roundTrip = false">{{ $t('cars.journey.oneWay') }}</button>
         <button type="button" :class="['btn', roundTrip ? 'btn-primary' : 'btn-neutral']" :disabled="busy"
-                data-testid="journey-round-trip" @click="roundTrip = true">There and back</button>
+                data-testid="journey-round-trip" @click="roundTrip = true">{{ $t('cars.journey.roundTrip') }}</button>
       </div>
       <label class="journey-field">
-        <span>Departure</span>
+        <span>{{ $t('cars.journey.departure') }}</span>
         <input v-model="departure" type="time" :disabled="busy" />
       </label>
       <button class="btn btn-primary" :disabled="busy || !dirty || !distance" data-testid="journey-save"
-              @click="save">Save</button>
-      <button v-if="entered" class="btn btn-neutral" :disabled="busy" @click="forget">Use the event's</button>
+              @click="save">{{ $t('cars.journey.save') }}</button>
+      <button v-if="entered" class="btn btn-neutral" :disabled="busy" @click="forget">{{ $t('cars.journey.useEvent') }}</button>
     </div>
     <p v-if="distanceText(journey) == null && distance" class="journey-note">
-      {{ roundTrip ? `${fmtDistance(distance, 1)} there and back = ${fmtDistance(distance * 2, 1)}` : `${fmtDistance(distance, 1)} one way` }}
+      {{ roundTrip
+        ? $t('cars.journey.roundTripNote', { distance: fmtDistance(distance, 1), total: fmtDistance(distance * 2, 1) })
+        : $t('cars.journey.oneWayNote', { distance: fmtDistance(distance, 1) }) }}
     </p>
     <p v-if="error" class="ev-error">{{ error }}</p>
   </div>

@@ -2,18 +2,26 @@
 import type { ConfigDevice, ParamSpec, Specs } from '../api'
 import type { Binding, Connection, DeviceFormModel } from './deviceFormModel'
 import { computed, reactive, watch } from 'vue'
+import { t } from '../i18n'
+import { backendText } from '../i18n/backend'
 import FormShell from './FormShell.vue'
 import HistoryImportSection from './HistoryImportSection.vue'
 import { newDevice } from './deviceFormModel'
+import { type Notice, notice } from './notice'
 import { useConfig, useConfigForm, clone } from './useConfig'
 import { useDevicePreset } from './useDevicePreset'
 import { useDeviceTariffs } from './useDeviceTariffs'
 import { useOnPowerHint } from './useOnPowerHint'
 
-const CONNECTIONS: Record<Connection, { label: string, description: string }> = {
-  metered_by:    { label: 'Behind meter', description: 'Its power is part of what this meter reads. Builds the metering tree used for tariffs and costs.' },
-  controlled_by: { label: 'Controlled by', description: 'The switch that executes this device\'s plan.' },
-  included_in:   { label: 'Included in', description: 'A consumer whose meter already contains this load.' },
+// The config.yaml key (and value) a field writes, shown as code.
+function yamlKey(key: string, value?: string): string {
+  return value ? `${key}: ${value}` : key
+}
+
+const CONNECTIONS: Record<Connection, () => { label: string, description: string }> = {
+  metered_by:    () => ({ label: t('settings.device.connection.meteredBy'), description: t('settings.device.connection.meteredByHint') }),
+  controlled_by: () => ({ label: t('settings.device.connection.controlledBy'), description: t('settings.device.connection.controlledByHint') }),
+  included_in:   () => ({ label: t('settings.device.connection.includedIn'), description: t('settings.device.connection.includedInHint') }),
 }
 
 // Form for one device.  Every part is a SchemaForm over specs from
@@ -27,7 +35,7 @@ const props = withDefaults(defineProps<{
   /** The preselected category of a new device. */
   category?: string | null
 }>(), { device: null, category: null })
-const emit = defineEmits<{ done: [message: string], cancel: [] }>()
+const emit = defineEmits<{ done: [message: Notice], cancel: [] }>()
 
 interface Capability { cap: string, required: boolean, provided: boolean, bindable: boolean }
 
@@ -61,20 +69,19 @@ watch(controlled, (yes) => {
   if (!yes) form.control = null
   else if (isNew && form.control == null) form.control = 'observe'
 }, { immediate: true })
-const controlSpec: ParamSpec = {
-  kind: 'str', label: 'Control', default: 'active', choices: ['observe', 'active'],
-  choice_labels: { observe: 'Observe only', active: 'Control it' },
-  description: 'Observe only: Nornwatt plans this device and shows what it would do and save, '
-    + 'but sends it nothing. Control it: Nornwatt sends the commands.',
-}
+const controlSpec = computed<ParamSpec>(() => ({
+  kind: 'str', label: t('settings.device.control.label'), default: 'active', choices: ['observe', 'active'],
+  choice_labels: { observe: t('settings.device.control.observe'), active: t('settings.device.control.active') },
+  description: t('settings.device.control.hint'),
+}))
 
 const { presets, preset, chosenPreset, applyPreset } = useDevicePreset(form)
 
 // Basics as specs, so they render like every other field.
 const basics = computed<{ label: ParamSpec, color: ParamSpec }>(() => ({
-  label:  { kind: 'str', label: 'Name', description: 'Shown in the UI and in Home Assistant' },
+  label:  { kind: 'str', label: t('settings.device.name'), description: t('settings.device.nameHint') },
   // The device's colour (core/appearance): "Automatic" or a swatch.
-  color:  { ...(schema.value.device_color ?? { kind: 'str', label: 'Colour', widget: 'swatch' }), automatic: true },
+  color:  { ...(schema.value.device_color ?? { kind: 'str', label: t('settings.device.colour'), widget: 'swatch' }), automatic: true },
 }))
 
 const { isMeter, gridConnection, tariffSpecs, tariffValues, setTariffs, moreSpecs, moreValues, setMore } = useDeviceTariffs(form)
@@ -105,7 +112,7 @@ function setBinding(cap: string, value: Binding | undefined) {
 
 const connectionSpecs = computed<Specs>(() => Object.fromEntries(
   Object.entries(categorySchema.value?.connections ?? {}).map(([conn, cats]) =>
-    [conn, { kind: 'str', ref: cats, ...CONNECTIONS[conn as Connection] }])))
+    [conn, { kind: 'str', ref: cats, ...CONNECTIONS[conn as Connection]() }])))
 const connections = computed(() => Object.keys(connectionSpecs.value) as Connection[])
 const connectionValues = computed(() => Object.fromEntries(connections.value.map(k => [k, form[k] ?? undefined])))
 function setConnections(v: Partial<Record<Connection, string>> | undefined) {
@@ -121,8 +128,8 @@ const showLearning = computed(() => !!learningKind.value || form.learning !== tr
 
 const idProblem = computed(() => {
   if (!isNew || !form.id) return null
-  if (!/^[a-z][a-z0-9_]*$/.test(form.id)) return 'Lower-case letters, digits and "_", starting with a letter.'
-  if (cfg.devices.value.some(d => d.id === form.id)) return 'This id is already used.'
+  if (!/^[a-z][a-z0-9_]*$/.test(form.id)) return t('settings.id.pattern')
+  if (cfg.devices.value.some(d => d.id === form.id)) return t('settings.id.used')
   return null
 })
 const ready = () => !readOnly && !!form.id && !!form.category && !!form.type && !idProblem.value
@@ -133,82 +140,85 @@ const state = useConfigForm({
 if (!isNew && !readOnly) state.check()
 
 async function save() {
-  if (await state.save()) emit('done', `${form.label || form.id} ${isNew ? 'added' : 'saved'} and applied.`)
+  if (!await state.save()) return
+  const name = form.label || form.id
+  emit('done', isNew
+    ? notice(t('settings.notice.deviceAdded', { name }), t('settings.notice.deviceAddedSaved', { name }))
+    : notice(t('settings.notice.deviceSaved', { name }), t('settings.notice.deviceSavedSaved', { name })))
 }
 async function remove() {
-  if (await state.remove()) emit('done', `${form.label || form.id} removed.`)
+  if (await state.remove()) emit('done', notice(t('settings.notice.deviceRemoved', { name: form.label || form.id })))
 }
 </script>
 
 <template>
-  <FormShell :title="isNew ? 'New device' : (form.label || form.id)" :form="state" :read-only="readOnly"
-             :save-label="isNew ? 'Add device' : 'Save and apply'" :removable="!isNew && !readOnly"
-             :remove-hint="'Remove ' + form.id + ' from config.yaml? Its history stays in the database.'"
+  <FormShell :title="isNew ? $t('settings.device.new') : (form.label || form.id)" :form="state" :read-only="readOnly"
+             :save-label="isNew ? $t('settings.device.add') : $t('settings.actions.saveAndApply')" :removable="!isNew && !readOnly"
+             :remove-hint="$t('settings.device.removeHint', { id: form.id })"
              @save="save" @remove="remove" @cancel="$emit('cancel')">
     <template #note>
       <p v-if="readOnly" class="cfg-note">
-        Imported from the Home Assistant Energy dashboard — not in config.yaml. Exclude it under
-        System → Energy dashboard import, or add a device with the same sensor to replace it.
+        {{ $t('settings.device.imported') }}
       </p>
     </template>
 
     <section v-if="isNew && presets.length" class="cfg-preset">
-      <h3>Start from a preset</h3>
+      <h3>{{ $t('settings.device.preset.title') }}</h3>
       <div class="cfg-grid">
         <div class="cfg-field">
-          <label class="cfg-label"><span class="cfg-name">Preset</span>
+          <label class="cfg-label"><span class="cfg-name">{{ $t('settings.device.preset.label') }}</span>
             <select v-model="preset.id">
-              <option value="">— none, set up by hand</option>
-              <option v-for="p in presets" :key="p.id" :value="p.id">{{ p.title }}{{ p.verified ? '' : ' (not yet checked)' }}</option>
+              <option value="">{{ $t('settings.device.preset.none') }}</option>
+              <option v-for="p in presets" :key="p.id" :value="p.id">{{ p.verified ? backendText(p.title) : $t('settings.device.preset.unverified', { title: backendText(p.title) }) }}</option>
             </select>
           </label>
           <div v-if="chosenPreset" class="cfg-hint">
-            {{ chosenPreset.integration }} · <a :href="chosenPreset.url" target="_blank" rel="noopener">integration</a>
+            {{ chosenPreset.integration }} · <a :href="chosenPreset.url" target="_blank" rel="noopener">{{ $t('settings.device.preset.integration') }}</a>
           </div>
         </div>
         <div v-for="(v, name) in chosenPreset?.variables ?? {}" :key="name" class="cfg-field">
-          <label class="cfg-label"><span class="cfg-name">{{ v.label }}</span>
+          <label class="cfg-label"><span class="cfg-name">{{ backendText(v.label) }}</span>
             <input type="text" v-model.trim="preset.values[name]" :placeholder="v.example"
                    autocapitalize="off" spellcheck="false" />
           </label>
-          <div class="cfg-hint">e.g. {{ v.example }}</div>
+          <div class="cfg-hint">{{ $t('settings.device.preset.example', { example: v.example }) }}</div>
         </div>
       </div>
       <template v-if="chosenPreset">
-        <p class="cfg-note">{{ chosenPreset.description }}</p>
-        <button type="button" class="btn btn-neutral" @click="applyPreset">Fill in the form</button>
+        <p class="cfg-note">{{ backendText(chosenPreset.description) }}</p>
+        <button type="button" class="btn btn-neutral" @click="applyPreset">{{ $t('settings.device.preset.apply') }}</button>
       </template>
     </section>
 
     <section>
-      <h3>Device</h3>
+      <h3>{{ $t('settings.device.section.device') }}</h3>
       <div class="cfg-grid">
         <div class="cfg-field">
-          <label class="cfg-label"><span class="cfg-name">Kind of device<span class="cfg-req">*</span></span>
+          <label class="cfg-label"><span class="cfg-name">{{ $t('settings.device.category') }}<span class="cfg-req">*</span></span>
             <select v-model="form.category" :disabled="!isNew">
-              <option value="" disabled>— choose</option>
-              <option v-for="c in schema.categories" :key="c.category" :value="c.category">{{ c.title }}</option>
+              <option value="" disabled>{{ $t('settings.choose') }}</option>
+              <option v-for="c in schema.categories" :key="c.category" :value="c.category">{{ backendText(c.title) }}</option>
             </select>
           </label>
-          <div class="cfg-hint">{{ categorySchema?.description }}<template v-if="categorySchema"> · </template><code class="cfg-key">category{{ form.category ? ': ' + form.category : '' }}</code></div>
+          <div class="cfg-hint">{{ backendText(categorySchema?.description) }}<template v-if="categorySchema"> · </template><code class="cfg-key">{{ yamlKey('category', form.category) }}</code></div>
         </div>
         <div class="cfg-field">
-          <label class="cfg-label"><span class="cfg-name">ID<span class="cfg-req">*</span></span>
-            <input type="text" v-model.trim="form.id" :disabled="!isNew" placeholder="e.g. garage_charger"
+          <label class="cfg-label"><span class="cfg-name">{{ $t('settings.id.label') }}<span class="cfg-req">*</span></span>
+            <input type="text" v-model.trim="form.id" :disabled="!isNew" :placeholder="$t('settings.device.idPlaceholder')"
                    autocapitalize="off" spellcheck="false" />
           </label>
           <div v-if="idProblem" class="ev-error">{{ idProblem }}</div>
-          <div v-else class="cfg-hint">{{ isNew ? 'Key for stored data, MQTT and the API. Cannot be changed later.' : 'Cannot be changed: stored data is keyed by it.' }}</div>
+          <div v-else class="cfg-hint">{{ isNew ? $t('settings.device.idHintNew') : $t('settings.device.idHint') }}</div>
         </div>
         <div class="cfg-field">
-          <label class="cfg-label"><span class="cfg-name">Connected through<span class="cfg-req">*</span></span>
+          <label class="cfg-label"><span class="cfg-name">{{ $t('settings.device.type') }}<span class="cfg-req">*</span></span>
             <select v-model="form.type" :disabled="!form.category">
-              <option value="" disabled>— choose</option>
-              <option v-for="p in plugins" :key="p.type" :value="p.type">{{ p.title }}</option>
-              <option v-if="form.type && !plugins.some(p => p.type === form.type)" :value="form.type">{{ form.type }} (not for this kind of device)</option>
+              <option value="" disabled>{{ $t('settings.choose') }}</option>
+              <option v-for="p in plugins" :key="p.type" :value="p.type">{{ backendText(p.title) }}</option>
+              <option v-if="form.type && !plugins.some(p => p.type === form.type)" :value="form.type">{{ $t('settings.device.typeMisfit', { type: form.type }) }}</option>
             </select>
           </label>
-          <div class="cfg-hint">{{ plugin?.description || 'How Nornwatt talks to the device.' }} · <code class="cfg-key">type{{ form.type ? ': ' + form.type : '' }}</code></div>
+          <div class="cfg-hint">{{ plugin?.description ? backendText(plugin.description) : $t('settings.device.typeHint') }} · <code class="cfg-key">{{ yamlKey('type', form.type) }}</code></div>
         </div>
         <SchemaField name="label" :spec="basics.label" :model-value="form.label || undefined" @update:model-value="form.label = $event ?? ''" />
         <SchemaField name="color" :spec="basics.color" :self-id="form.id" :model-value="form.color || undefined" @update:model-value="form.color = $event ?? null" />
@@ -217,24 +227,23 @@ async function remove() {
     </section>
 
     <section v-if="plugin && (!plugin.settings || Object.keys(plugin.settings).length || Object.keys(form.settings).length)">
-      <h3>{{ plugin.title }}</h3>
+      <h3>{{ backendText(plugin.title) }}</h3>
       <SchemaForm v-if="plugin.settings" :specs="plugin.settings" :model-value="form.settings" :self-id="form.id"
                   :key-prefix="form.type + ':'" extras @update:model-value="form.settings = $event ?? {}" />
       <JsonEditor v-else kind="dict" :model-value="form.settings" @update:model-value="form.settings = $event ?? {}" />
     </section>
 
     <section v-if="categorySchema && plugin && capabilities.length">
-      <h3>What it provides</h3>
+      <h3>{{ $t('settings.device.provides.title') }}</h3>
       <p v-if="allBuiltIn" class="cfg-hint">
-        Built into {{ plugin.title }}, nothing to set up:
-        {{ capabilities.map(c => cfg.capabilityTitle(c.cap)).join(', ') }}.
+        {{ $t('settings.device.provides.allBuiltIn', { plugin: backendText(plugin.title), list: capabilities.map(c => backendText(cfg.capabilityTitle(c.cap))).join(', ') }) }}
       </p>
       <div v-else class="cfg-caps">
         <div v-for="c in capabilities" :key="c.cap" class="cfg-cap">
           <div class="cfg-cap-name">
-            {{ cfg.capabilityTitle(c.cap) }}<span v-if="c.required" class="cfg-req" title="required">*</span>
-            <span v-if="c.provided" class="pill pill-ok" :title="'Delivered by ' + plugin.title + ' itself'">built in</span>
-            <span v-else-if="!c.bindable" class="pill pill-off">not possible with {{ plugin.title }}</span>
+            {{ backendText(cfg.capabilityTitle(c.cap)) }}<span v-if="c.required" class="cfg-req" :title="$t('settings.required')">*</span>
+            <span v-if="c.provided" class="pill pill-ok" :title="$t('settings.device.provides.deliveredBy', { plugin: backendText(plugin.title) })">{{ $t('settings.device.provides.builtIn') }}</span>
+            <span v-else-if="!c.bindable" class="pill pill-off">{{ $t('settings.device.provides.notPossible', { plugin: backendText(plugin.title) }) }}</span>
             <code class="cfg-key">{{ c.cap }}</code>
           </div>
           <SchemaForm v-if="c.bindable" :specs="bindingSpecs(c)" :model-value="form.capabilities[c.cap]"
@@ -244,49 +253,52 @@ async function remove() {
     </section>
 
     <section v-if="categorySchema && Object.keys(categorySchema.params).length">
-      <h3>Parameters</h3>
+      <h3>{{ $t('settings.device.section.parameters') }}</h3>
       <p v-if="form.category === 'meter'" class="cfg-hint">{{ gridConnection
-        ? 'This meter is behind no other meter, so it is the grid connection.'
-        : 'A sub-meter. The grid connection limit is set on the meter that is behind no other.' }}</p>
+        ? $t('settings.device.meter.grid')
+        : $t('settings.device.meter.sub') }}</p>
       <SchemaForm :specs="paramSpecs" :model-value="form.params" :self-id="form.id"
                   :context="{ metered_by: form.metered_by }"
                   :key-prefix="form.category + ':'" @update:model-value="form.params = $event ?? {}" />
       <p v-if="powerBound" class="cfg-hint" data-testid="on-power-hint">
-        <b>Power while on:</b> {{ onPowerHint ?? 'learned from the power sensor once the switch has run a few times; this value is only the start.' }}
+        <i18n-t keypath="settings.device.onPower.line" scope="global">
+          <template #label><b>{{ $t('settings.device.onPower.label') }}</b></template>
+          <template #hint>{{ onPowerHint ?? $t('settings.device.onPower.none') }}</template>
+        </i18n-t>
       </p>
     </section>
 
     <section v-if="Object.keys(connectionSpecs).length">
-      <h3>Connections</h3>
+      <h3>{{ $t('settings.device.section.connections') }}</h3>
       <SchemaForm :specs="connectionSpecs" :model-value="connectionValues" :self-id="form.id" @update:model-value="setConnections" />
     </section>
 
     <section v-if="isMeter">
-      <h3>Tariffs</h3>
-      <p class="cfg-hint">The devices behind this meter are billed on its tariffs.</p>
+      <h3>{{ $t('settings.device.section.tariffs') }}</h3>
+      <p class="cfg-hint">{{ $t('settings.device.meter.tariffs') }}</p>
       <SchemaForm :specs="tariffSpecs" :model-value="tariffValues" :self-id="form.id" @update:model-value="setTariffs" />
     </section>
 
     <section v-if="showForecast || showLearning">
-      <h3>Forecast and learning</h3>
+      <h3>{{ $t('settings.device.section.forecast') }}</h3>
       <div class="cfg-grid">
         <div v-if="showLearning" class="cfg-field cfg-wide">
-          <div class="cfg-label" role="group" aria-label="learning">
-            <span class="cfg-name">Learning</span>
+          <div class="cfg-label" role="group" :aria-label="$t('settings.device.learning.group')">
+            <span class="cfg-name">{{ $t('settings.device.learning.label') }}</span>
             <LearningEditor :kind="learningKind" :model-value="form.learning" @update:model-value="form.learning = $event ?? true" />
           </div>
           <div class="cfg-hint">{{ learningKind === 'thermal_load'
-            ? 'Learn how fast the temperature changes while running and while off; the configured rates are used until a model is fitted.'
+            ? $t('settings.device.learning.thermal')
             : isBaseline
-              ? 'The baseline\'s forecast is always learned, from the history Nornwatt keeps of it. Only the temperature, weather, days and exclusion options apply here.'
-              : 'Learn the consumption forecast from the device\'s power sensor in Home Assistant.' }}</div>
+              ? $t('settings.device.learning.baseline')
+              : $t('settings.device.learning.consumer') }}</div>
         </div>
         <div v-if="showForecast" class="cfg-field cfg-wide">
-          <div class="cfg-label" role="group" aria-label="forecast">
-            <span class="cfg-name">Forecast</span>
+          <div class="cfg-label" role="group" :aria-label="$t('settings.device.forecast.group')">
+            <span class="cfg-name">{{ $t('settings.device.forecast.label') }}</span>
             <PluginEditor kind="forecast" scope="device" optional :model-value="form.forecast ?? undefined" @update:model-value="form.forecast = $event ?? null" />
           </div>
-          <div class="cfg-hint">An explicit forecast for this consumer. With learning on, a static profile here is the fallback until a model is fitted.</div>
+          <div class="cfg-hint">{{ $t('settings.device.forecast.hint') }}</div>
         </div>
       </div>
     </section>

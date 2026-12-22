@@ -1,0 +1,483 @@
+{
+  "settings": {
+    "title": "Settings",
+    "loading": "Loading…",
+    "unreadable": "The settings pages need a config.yaml they can read. Fix it below (the problem is listed above); then the other settings pages are back.",
+    "index": {
+      "label": "Settings categories"
+    },
+    "none": "— none",
+    "choose": "— choose",
+    "notSet": "— not set",
+    "required": "required",
+    "actions": {
+      "saveAndApply": "Save and apply",
+      "applying": "Applying…",
+      "writing": "Writing config.yaml and applying it…",
+      "noChanges": "No changes.",
+      "valid": "✓ valid",
+      "cancel": "Cancel",
+      "back": "Back",
+      "remove": "Remove",
+      "removeConfirm": "Remove it from config.yaml?",
+      "yesRemove": "Yes, remove",
+      "keep": "Keep",
+      "save": "Save",
+      "discard": "Discard",
+      "edit": "Edit ›",
+      "view": "View ›"
+    },
+    "notice": {
+      "done": "✓ {text}",
+      "waiting": "{text} It takes effect once the problems listed above are fixed.",
+      "deviceAdded": "{name} added and applied.",
+      "deviceAddedSaved": "{name} added.",
+      "deviceSaved": "{name} saved and applied.",
+      "deviceSavedSaved": "{name} saved.",
+      "deviceRemoved": "{name} removed.",
+      "section": "{title} saved and applied.",
+      "sectionSaved": "{title} saved.",
+      "sectionRestart": "{title} saved and applied. Restart the add-on for {names} to take effect.",
+      "sectionRestartSaved": "{title} saved. Restart the add-on for {names} to take effect.",
+      "text": "config.yaml saved and applied.",
+      "textSaved": "config.yaml saved."
+    },
+    "id": {
+      "label": "ID",
+      "pattern": "Lower-case letters, digits and \"_\", starting with a letter.",
+      "used": "This id is already used."
+    },
+    "device": {
+      "new": "New device",
+      "add": "Add device",
+      "removeHint": "Remove {id} from config.yaml? Its history stays in the database.",
+      "imported": "Imported from the Home Assistant Energy dashboard — not in config.yaml. Exclude it under System → Energy dashboard import, or add a device with the same sensor to replace it.",
+      "preset": {
+        "title": "Start from a preset",
+        "label": "Preset",
+        "none": "— none, set up by hand",
+        "unverified": "{title} (not yet checked)",
+        "integration": "integration",
+        "example": "e.g. {example}",
+        "apply": "Fill in the form"
+      },
+      "section": {
+        "device": "Device",
+        "parameters": "Parameters",
+        "connections": "Connections",
+        "tariffs": "Tariffs",
+        "forecast": "Forecast and learning"
+      },
+      "category": "Kind of device",
+      "idPlaceholder": "e.g. garage_charger",
+      "idHintNew": "Key for stored data, MQTT and the API. Cannot be changed later.",
+      "idHint": "Cannot be changed: stored data is keyed by it.",
+      "type": "Connected through",
+      "typeMisfit": "{type} (not for this kind of device)",
+      "typeHint": "How Nornwatt talks to the device.",
+      "name": "Name",
+      "nameHint": "Shown in the UI and in Home Assistant",
+      "colour": "Colour",
+      "control": {
+        "label": "Control",
+        "observe": "Observe only",
+        "active": "Control it",
+        "hint": "Observe only: Nornwatt plans this device and shows what it would do and save, but sends it nothing. Control it: Nornwatt sends the commands."
+      },
+      "connection": {
+        "meteredBy": "Behind meter",
+        "meteredByHint": "Its power is part of what this meter reads. Builds the metering tree used for tariffs and costs.",
+        "controlledBy": "Controlled by",
+        "controlledByHint": "The switch that executes this device's plan.",
+        "includedIn": "Included in",
+        "includedInHint": "A consumer whose meter already contains this load."
+      },
+      "provides": {
+        "title": "What it provides",
+        "allBuiltIn": "Built into {plugin}, nothing to set up: {list}.",
+        "deliveredBy": "Delivered by {plugin} itself",
+        "builtIn": "built in",
+        "notPossible": "not possible with {plugin}"
+      },
+      "meter": {
+        "grid": "This meter is behind no other meter, so it is the grid connection.",
+        "sub": "A sub-meter. The grid connection limit is set on the meter that is behind no other.",
+        "tariffs": "The devices behind this meter are billed on its tariffs."
+      },
+      "onPower": {
+        "line": "{label} {hint}",
+        "label": "Power while on:",
+        "none": "learned from the power sensor once the switch has run a few times; this value is only the start.",
+        "optional": "{label}, optional"
+      },
+      "learning": {
+        "group": "learning",
+        "label": "Learning",
+        "thermal": "Learn how fast the temperature changes while running and while off; the configured rates are used until a model is fitted.",
+        "baseline": "The baseline's forecast is always learned, from the history Nornwatt keeps of it. Only the temperature, weather, days and exclusion options apply here.",
+        "consumer": "Learn the consumption forecast from the device's power sensor in Home Assistant."
+      },
+      "forecast": {
+        "group": "forecast",
+        "label": "Forecast",
+        "hint": "An explicit forecast for this consumer. With learning on, a static profile here is the fallback until a model is fitted."
+      }
+    },
+    "devices": {
+      "hint": "Everything in the house: meters, PV, batteries, cars, chargers, loads.",
+      "add": "+ Add device",
+      "addShort": "+ Add",
+      "addOfCategory": "Add {category}",
+      "energyDashboard": "Energy dashboard",
+      "empty": "No devices yet — start with the meter at the grid connection.",
+      "link": {
+        "grid": "grid connection",
+        "behind": "behind {name}",
+        "controlledBy": "controlled by {name}",
+        "includedIn": "included in {name}",
+        "defaultVehicle": "default vehicle {name}",
+        "controls": "controls {name}",
+        "defaultMeter": "default meter",
+        "purchase": "purchase tariff {tariff}",
+        "ownPurchase": "own purchase tariff {tariff}",
+        "feedIn": "feed-in tariff {tariff}",
+        "ownFeedIn": "own feed-in tariff {tariff}"
+      }
+    },
+    "entry": {
+      "idHintNew": "Other parts of the configuration refer to it by this id.",
+      "idHint": "Cannot be changed.",
+      "removeHint": "Remove {id} from config.yaml?",
+      "tariff": {
+        "new": "New tariff",
+        "add": "Add tariff",
+        "added": "tariff {id} added and applied.",
+        "addedSaved": "tariff {id} added.",
+        "saved": "tariff {id} saved and applied.",
+        "savedSaved": "tariff {id} saved.",
+        "removed": "tariff {id} removed."
+      },
+      "feedIn": {
+        "new": "New feed-in tariff",
+        "add": "Add feed-in tariff",
+        "added": "feed-in tariff {id} added and applied.",
+        "addedSaved": "feed-in tariff {id} added.",
+        "saved": "feed-in tariff {id} saved and applied.",
+        "savedSaved": "feed-in tariff {id} saved.",
+        "removed": "feed-in tariff {id} removed."
+      },
+      "forecast": {
+        "new": "New forecast",
+        "add": "Add forecast",
+        "added": "forecast {id} added and applied.",
+        "addedSaved": "forecast {id} added.",
+        "saved": "forecast {id} saved and applied.",
+        "savedSaved": "forecast {id} saved.",
+        "removed": "forecast {id} removed."
+      }
+    },
+    "collection": {
+      "addForecast": "+ Add forecast",
+      "empty": "Nothing configured yet.",
+      "fact": "{label}: {value}"
+    },
+    "tariffs": {
+      "purchaseTitle": "Purchase tariffs",
+      "feedInTitle": "Feed-in tariffs",
+      "purchaseHint": "What a kWh drawn from the grid costs.",
+      "feedInHint": "What a kWh fed into the grid pays.",
+      "addPurchase": "+ Add purchase tariff",
+      "addFeedIn": "+ Add feed-in tariff",
+      "unused": "not used",
+      "unusedHint": "No meter or device names it",
+      "powerThreshold": "Power charge above {kw} kW",
+      "monthlyPeak": "Month peak {eur} €/kW",
+      "use": {
+        "paysFeedIn": "pays the feed-in",
+        "defaultMeter": "default meter",
+        "meters": "meter {names} | meters {names}",
+        "devices": "{n} device of their own | {n} devices of their own",
+        "baseOf": "base of {names}"
+      },
+      "device": {
+        "fromMeterBehind": "— from the meter it is behind ({tariff})",
+        "fromMeter": "— from its meter ({tariff})",
+        "purchase": "Purchase tariff",
+        "purchaseHint": "What a kWh drawn from the grid costs for the devices behind this meter. Left empty: the tariff of the meter it is behind",
+        "feedIn": "Feed-in tariff",
+        "feedInGridHint": "What every kWh fed into the grid pays",
+        "feedInSubHint": "The plan and the savings use only the feed-in tariff of the grid connection for now; on a sub-meter it is checked and kept for later",
+        "defaultMeter": "Default meter",
+        "defaultMeterHint": "Devices behind no meter (e.g. chargers, loads without \"Behind meter\") are billed on the tariffs of this meter. Without a default meter: those of the grid connection",
+        "purchaseOverride": "Purchase tariff (override)",
+        "purchaseOverrideHint": "Only for special cases: bill this device on another purchase tariff than its meter's. Usually the meter it is behind sets the tariff (e.g. a difference meter for a heat pump)",
+        "feedInOverride": "Feed-in tariff (override)",
+        "feedInOverrideHint": "Only for special cases, as the purchase tariff",
+        "haDiscovery": "Show in Home Assistant",
+        "haDiscoveryHint": "Publish this device's readings to Home Assistant over MQTT"
+      }
+    },
+    "section": {
+      "supervisorHa": "✓ Connected to Home Assistant (this installation) automatically. Fill in a Home Assistant connection below only to use another Home Assistant."
+    },
+    "text": {
+      "title": "config.yaml",
+      "loadError": "Could not read config.yaml: {error}",
+      "note": "The whole configuration as text. The other settings pages edit the same file. {secret} refers to a value under Secrets.",
+      "secretRef": "!secret name",
+      "goToLine": "Go to line {line}",
+      "undo": "Undo changes"
+    },
+    "secrets": {
+      "hint": "Passwords and tokens live in secrets.yaml; the configuration refers to them by name. Values can be set and replaced here, but are never shown.",
+      "add": "+ Add secret",
+      "new": "New secret",
+      "newValueFor": "New value for {name}",
+      "namePlaceholder": "name, e.g. tibber_token",
+      "name": "Secret name",
+      "valuePlaceholder": "value",
+      "value": "Secret value",
+      "newValuePlaceholder": "new value for {name}",
+      "saving": "Saving…",
+      "save": "Save secret",
+      "reapplied": "If the configuration uses this secret, it is applied again with the new value.",
+      "missing": "missing — set a value",
+      "fromEnv": "from environment",
+      "fromEnvHint": "An environment variable of this name overrides secrets.yaml",
+      "unused": "not used",
+      "change": "Change value",
+      "set": "Set value",
+      "empty": "No secrets yet.",
+      "needed": "Name and value are needed.",
+      "exists": "A secret with this name exists — choose it from the list.",
+      "saved": "Secret {name} saved.",
+      "removed": "Secret {name} removed.",
+      "inFile": "in config.yaml",
+      "inFileHint": "The value is written in config.yaml itself",
+      "keep": "— keep as it is",
+      "missingName": "{name} (missing)",
+      "newOption": "+ New secret…",
+      "stored": "Stored in secrets.yaml. The value is never shown again.",
+      "moveOut": "Choose or create a secret to move it out of config.yaml."
+    },
+    "calendars": {
+      "saved": "Calendars saved and applied. They are read again now, back as far as they go.",
+      "savedWaiting": "Calendars saved. They are read again now, back as far as they go.",
+      "step": {
+        "select": "Select calendars",
+        "titles": "What the titles mean",
+        "rules": "Rules and their order"
+      },
+      "intro": "Nornwatt reads the calendars you select in Home Assistant and turns their events into day types: a home office day, a day off, a journey. Calendars are only read, never changed. Events no rule matches are ignored, and of a matched event only its title, date and day type are kept.",
+      "addPeople": "Add people first ›",
+      "select": {
+        "title": "Which calendars describe your days?",
+        "hint": "A work calendar with home office entries, a shared family calendar, one per person. Pick whose days each one describes.",
+        "next": "Next: the titles"
+      },
+      "titles": {
+        "title": "What do these titles mean?",
+        "hint": "The titles that occur more than once over the last year and the coming months, most frequent first. Pick a day type for those that say something about the day; the rest can stay undecided or be hidden.",
+        "next": "Next: rules and order"
+      },
+      "rules": {
+        "title": "Rules",
+        "hint": "Each title you mapped is a rule. Add rules on part of a title, a regular expression, or a whole calendar (\"every event here is leave\"), and put them in order."
+      },
+      "unsaved": "Unsaved changes.",
+      "readEvery": "Read every {n} min and after every change.",
+      "reading": "Reading…",
+      "readNow": "Read now",
+      "calendarLink": "Calendar ›"
+    },
+    "interface": {
+      "note": "These settings are stored in this browser and apply to this device only.",
+      "appearance": "Appearance",
+      "theme": {
+        "label": "Theme",
+        "system": "Like the device",
+        "light": "Light",
+        "dark": "Dark",
+        "hint": "\"Like the device\" follows the light or dark mode of the operating system."
+      },
+      "kiosk": {
+        "label": "Use the whole screen in Home Assistant",
+        "hint": "Opened from the Home Assistant sidebar, Nornwatt hides Home Assistant's own sidebar and header and shows its menu instead. The \"Home Assistant\" button at the bottom of the menu brings Home Assistant's sidebar back. Turn this off to keep both side by side.",
+        "notInHa": "Not opened inside Home Assistant right now (or Home Assistant is older than 2026.2), so this has no effect here."
+      }
+    },
+    "history": {
+      "title": "Past data from Home Assistant",
+      "baselineHint": "Optional, for learning and charts. The baseline has no sensor of its own: name the sensor of the {whole} behind the household meter. Nornwatt takes off, hour by hour, what the devices with their own meter consumed, and imports what is left (up to 2 years back). The result is first compared with the baseline Nornwatt calculates itself: a sensor that does not fit is refused.",
+      "wholeConsumption": "whole consumption",
+      "hint": "Optional, for learning and charts. Imports this device's hourly history from Home Assistant once (up to 2 years back), so learning starts with data instead of from zero. Nornwatt keeps measuring the device as before; this is only about the time before. The entities are first compared with what Nornwatt measures itself: a wrong entity is refused, an inverted sign is corrected.",
+      "useOwn": "Use this device's entities",
+      "wholeBehindMeter": "Whole consumption behind the meter",
+      "checkAgain": "Check again",
+      "importNow": "Import now",
+      "remove": "Remove imported data",
+      "state": {
+        "imported": "Imported",
+        "waiting": "Waiting",
+        "pending": "Pending",
+        "refused": "Not imported",
+        "removed": "Removed",
+        "nothing": "Nothing to import",
+        "error": "Error"
+      }
+    },
+    "field": {
+      "defaultValue": "default: {value}",
+      "default": "(default)",
+      "fromHa": "(from Home Assistant)",
+      "withDefault": "{label} (default)",
+      "invalid": "{value} (invalid)",
+      "unknown": "{value} (unknown)",
+      "yes": "yes",
+      "no": "no",
+      "restart": "needs a restart"
+    },
+    "form": {
+      "more": "More settings",
+      "countSet": "{n} set",
+      "extras": "other settings",
+      "extrasHint": "Keys without a form field, as JSON."
+    },
+    "plugin": {
+      "type": "Type"
+    },
+    "list": {
+      "item": "item",
+      "row": "row",
+      "numbered": "{item} {n}",
+      "add": "+ Add {item}",
+      "remove": "Remove {item}",
+      "removeNumbered": "Remove {item} {n}",
+      "moveUp": "Move up",
+      "moveDown": "Move down",
+      "moveItemUp": "Move {item} up",
+      "moveItemDown": "Move {item} down",
+      "moveNumberedUp": "Move {item} {n} up",
+      "moveNumberedDown": "Move {item} {n} down"
+    },
+    "table": {
+      "cell": "{field}, {item} {n}"
+    },
+    "map": {
+      "key": "name",
+      "item": "entry",
+      "value": "value",
+      "choose": "— choose {key}"
+    },
+    "combo": {
+      "noMatches": "No matches",
+      "narrow": "Type to narrow down …"
+    },
+    "entity": {
+      "search": "Search entities …",
+      "searchDomains": "Search {domains} …",
+      "misfit": "unit {unit} — expected {expected}",
+      "misfitNoUnit": "unit none — expected {expected}",
+      "noMatch": "No matching entity",
+      "notFound": "not found in Home Assistant",
+      "onlyFitting": "Only fitting entities",
+      "showAll": "Show all ({n} more without a fitting unit)",
+      "optionsOf": "Options of {name}",
+      "chooseFirst": "Choose the {key} first to see its options",
+      "chooseOrType": "Choose or type …"
+    },
+    "notify": {
+      "search": "Search notification services …",
+      "noMatch": "No matching notification service",
+      "companionApp": "companion app"
+    },
+    "learning": {
+      "on": "on (default)",
+      "options": "on, with options",
+      "off": "off"
+    },
+    "holidays": {
+      "loadError": "The list of countries could not be loaded: {error}",
+      "search": "Search a country …",
+      "label": "Public holidays of",
+      "noMatch": "No matching country",
+      "region": "Region",
+      "none": "{none}: every working weekday stays a working day.",
+      "next": "Next public holidays:",
+      "nextIn": "Next public holidays in {country}:",
+      "nextInRegion": "Next public holidays in {country}, {region}:",
+      "noneComing": "No public holidays in the coming year."
+    },
+    "date": {
+      "day": "day",
+      "month": "month",
+      "hour": "hour",
+      "minute": "minute",
+      "ofField": "{field}, {part}"
+    },
+    "month": {
+      "jan": "Jan",
+      "feb": "Feb",
+      "mar": "Mar",
+      "apr": "Apr",
+      "may": "May",
+      "jun": "Jun",
+      "jul": "Jul",
+      "aug": "Aug",
+      "sep": "Sep",
+      "oct": "Oct",
+      "nov": "Nov",
+      "dec": "Dec",
+      "dayMonth": "{day} {month}"
+    },
+    "weekdays": {
+      "mon": "Mo",
+      "tue": "Tu",
+      "wed": "We",
+      "thu": "Th",
+      "fri": "Fr",
+      "sat": "Sa",
+      "sun": "Su",
+      "everyDay": "Every day (default)"
+    },
+    "swatch": {
+      "automatic": "Automatic",
+      "automaticNow": "Automatic (now {name})",
+      "default": "Default"
+    },
+    "tou": {
+      "period": "Period {n}",
+      "range": "{day} {from}–{to}",
+      "more": "{list} and {n} more",
+      "twoDefaults": "Only one period can apply at all other times; now: {names}.",
+      "overlap": "{a} and {b} overlap: {slots}.",
+      "overlapOther": "{name} and another period overlap: {slots}.",
+      "gaps": "No price at {slots}: add a time window or choose a period for all other times.",
+      "noPrice": "no price",
+      "segmentNoPrice": "{range}: no price",
+      "segmentOverlap": "{range}: overlapping windows",
+      "segment": "{range}: {name}, {price}",
+      "week": "Resulting week",
+      "allOtherTimes": "{price} · all other times",
+      "overlapLegend": "overlap",
+      "complete": "Every quarter hour of the week has one price. Seasons only change prices, not times."
+    },
+    "profile": {
+      "hour": "from hour",
+      "hourHint": "Local hour this segment starts",
+      "kwh": "kWh until the next row",
+      "kwhHint": "Energy consumed from this hour until the next row (or midnight)",
+      "perDay": "{kwh} kWh per day",
+      "removeDay": "Remove {day}",
+      "segment": "segment",
+      "addLabel": "Add a day type",
+      "add": "+ Add day type…",
+      "fallback": "weekdays / weekends are the fallback for days without their own profile."
+    },
+    "json": {
+      "expectedList": "Expected a list: [ … ]",
+      "expectedMap": "Expected a mapping: {'{'} … {'}'}",
+      "invalid": "Not valid JSON: {error}"
+    }
+  }
+}

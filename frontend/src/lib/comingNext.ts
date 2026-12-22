@@ -5,6 +5,7 @@
 import type { ControllableDevice, PlanStep } from '../api'
 import { deviceLink } from './deviceLinks'
 import { activity, changeText } from './deviceNow'
+import { t } from '../i18n'
 import { fmt } from './format'
 
 export interface Upcoming {
@@ -23,11 +24,12 @@ export interface Upcoming {
 export const COMING_HOURS = 24
 export const COMING_MAX = 10
 
-/** The power of a step in words: " at 4 kW" (nothing without power). */
-function atPower(kw: number | null | undefined): string {
+/** A change with the power of its step: "starts charging at 4 kW"
+ *  (the change alone without power). */
+function atPower(change: string, kw: number | null | undefined): string {
   const v = Math.abs(kw ?? 0)
-  if (v < 0.05) return ''
-  return ` at ${fmt(v, v < 10 ? 1 : 0)} kW`
+  if (v < 0.05) return change
+  return t('devices.change.atPower', { change, power: fmt(v, v < 10 ? 1 : 0) })
 }
 
 /** Every change of one device's plan after *now* and before *until*. */
@@ -35,23 +37,23 @@ function changesOf(d: ControllableDevice, now: Date, until: Date): Upcoming[] {
   const steps: PlanStep[] = [...(d?.plan?.steps ?? [])]
     .sort((a, b) => new Date(a.ts).getTime() - new Date(b.ts).getTime())
   if (!steps.length) return []
-  const t = (s: PlanStep) => new Date(s.ts).getTime()
+  const ms = (s: PlanStep) => new Date(s.ts).getTime()
   // The active step: the last one that has started; what the device does now.
   let i = -1
-  while (i + 1 < steps.length && t(steps[i + 1]) <= now.getTime()) i++
+  while (i + 1 < steps.length && ms(steps[i + 1]) <= now.getTime()) i++
   let mode: string | null = i >= 0 ? steps[i].mode : (d.plan?.current_mode ?? null)
   const out: Upcoming[] = []
   for (i = Math.max(i + 1, 0); i < steps.length; i++) {
     const s = steps[i]
-    if (t(s) >= until.getTime()) break
-    if (t(s) <= now.getTime() || activity(s.mode) === activity(mode)) continue
+    if (ms(s) >= until.getTime()) break
+    if (ms(s) <= now.getTime() || activity(s.mode) === activity(mode)) continue
     const starts = activity(s.mode) !== 'off'
     out.push({
       at: new Date(s.ts),
       deviceId: d.vehicle_id ?? d.device_id,
       label: d.label ?? d.device_id,
       to: deviceLink({ device_id: d.vehicle_id ?? d.device_id, category: d.category }),
-      text: changeText(s.mode, mode) + (starts ? atPower(s.planned_kw) : ''),
+      text: starts ? atPower(changeText(s.mode, mode), s.planned_kw) : changeText(s.mode, mode),
       reason: s.reason ?? null,
     })
     mode = s.mode

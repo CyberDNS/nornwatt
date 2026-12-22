@@ -9,8 +9,9 @@ import { ChevronLeft, ChevronRight } from '@lucide/vue'
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import { fetchCalendar, readableError, setDayCar, setDayType } from '../api'
-import { DAY_TYPE_SOURCES, addDays, isoDate, mondayOf, rangeOf } from '../lib/calendar'
-import { fmtDayDateYear, fmtTime, fmtWeekdayDay, weekdayOfDay } from '../lib/format'
+import { addDays, dayTypeSource, isoDate, mondayOf, rangeOf } from '../lib/calendar'
+import { fmt, fmtDayDateYear, fmtTime, fmtWeekdayDay, weekdayOfDay } from '../lib/format'
+import { t } from '../i18n'
 import { localDay } from '../lib/plotTime'
 
 const WEEKS = 5
@@ -119,10 +120,13 @@ function cellTitle(o: CalendarOwner, d: CalendarDay) {
   const parts = [fmtLong(d.date)]
   if (d.label) {
     const where = d.calendar ? `${calName(d.calendar.calendar)}: ${d.calendar.title}` : d.detail
-    parts.push(`${d.label} (${DAY_TYPE_SOURCES[d.source ?? ''] ?? d.source}${where ? ': ' + where : ''})`)
+    const from = dayTypeSource(d.source)
+    parts.push(where
+      ? t('calendars.cell.typeWhere', { label: d.label, from, where })
+      : t('calendars.cell.type', { label: d.label, from }))
   }
-  if (d.car) parts.push(`Car: ${carName(d.car)}`)
-  if (d.holiday && d.source !== 'holiday') parts.push(`Public holiday: ${d.holiday} (not a working day of ${o.label})`)
+  if (d.car) parts.push(t('calendars.cell.car', { car: carName(d.car) }))
+  if (d.holiday && d.source !== 'holiday') parts.push(t('calendars.cell.holiday', { holiday: d.holiday, owner: o.label }))
   return parts.join('\n')
 }
 </script>
@@ -130,22 +134,24 @@ function cellTitle(o: CalendarOwner, d: CalendarDay) {
 <template>
   <div class="cal-page">
     <p class="panel-hint cal-intro">
-      What kind of day each date is, for each person, the household and each car. A car plans and learns its trips
-      by it. Pick a date, or two dates for a range, and set a type; past dates too, so the history is labelled.
-      <RouterLink v-if="!owners.some(o => o.kind === 'person')" class="section-link" to="/settings/people">Add people ›</RouterLink>
-      <RouterLink class="section-link" to="/settings/calendars">Read from Home Assistant calendars ›</RouterLink>
+      {{ $t('calendars.view.intro') }}
+      <RouterLink v-if="!owners.some(o => o.kind === 'person')" class="section-link" to="/settings/people">{{ $t('calendars.view.addPeople') }}</RouterLink>
+      <RouterLink class="section-link" to="/settings/calendars">{{ $t('calendars.view.readCalendars') }}</RouterLink>
     </p>
 
     <div class="cal-toolbar">
-      <button class="btn btn-neutral btn-icon" aria-label="Earlier" @click="shift(-1)"><ChevronLeft /></button>
-      <button class="btn btn-neutral" @click="toToday">Today</button>
-      <button class="btn btn-neutral btn-icon" aria-label="Later" @click="shift(1)"><ChevronRight /></button>
+      <button class="btn btn-neutral btn-icon" :aria-label="$t('calendars.view.earlier')" @click="shift(-1)"><ChevronLeft /></button>
+      <button class="btn btn-neutral" @click="toToday">{{ $t('calendars.view.today') }}</button>
+      <button class="btn btn-neutral btn-icon" :aria-label="$t('calendars.view.later')" @click="shift(1)"><ChevronRight /></button>
       <span class="cal-span">{{ fmtLong(span.start) }} – {{ fmtLong(span.end) }}</span>
     </div>
 
     <div class="cal-legend">
       <span v-for="t in dayTypes" :key="t.type" :class="['cal-chip', 'dt-' + t.type]">{{ t.label }}</span>
-      <span class="cal-legend-note"><span class="cal-dot" /> entered by hand · <span class="cal-ring" /> from a calendar · lighter: from the working weekdays, holidays or people</span>
+      <span class="cal-legend-note"><i18n-t keypath="calendars.view.legend" scope="global">
+        <template #dot><span class="cal-dot" /></template>
+        <template #ring><span class="cal-ring" /></template>
+      </i18n-t></span>
     </div>
 
     <p v-if="error" class="ev-error">{{ error }}</p>
@@ -188,29 +194,30 @@ function cellTitle(o: CalendarOwner, d: CalendarDay) {
     <div v-if="sel && selOwner" class="panel full cal-editor" data-testid="calendar-editor">
       <div class="cal-editor-title">
         <b>{{ selOwner.label }}</b>:
-        {{ fmtLong(sel.start) }}<template v-if="sel.end !== sel.start"> – {{ fmtLong(sel.end) }} ({{ selDays.length }} days)</template>
-        <span class="cal-editor-hint">· click another date (or shift-click) for a range</span>
+        <template v-if="sel.end !== sel.start">{{ $t('calendars.editor.range', { start: fmtLong(sel.start), end: fmtLong(sel.end), n: fmt(selDays.length) }, selDays.length) }}</template>
+        <template v-else>{{ fmtLong(sel.start) }}</template>
+        <span class="cal-editor-hint">{{ $t('calendars.editor.hint') }}</span>
       </div>
       <div v-if="selDay && selOwner.kind !== 'car'" class="cal-source" data-testid="calendar-source">
         <div>
-          <span class="cal-source-k">From</span>
+          <span class="cal-source-k">{{ $t('calendars.editor.from') }}</span>
           <template v-if="selDay.calendar">
             {{ calName(selDay.calendar.calendar) }}: <b>{{ selDay.calendar.title }}</b>
-            <template v-if="selDay.calendar.start"> at {{ timeOf(selDay.calendar.start) }}</template>
-            <span class="cal-source-rule">(rule {{ selDay.calendar.rule + 1 }})</span>
+            <template v-if="selDay.calendar.start"> {{ $t('calendars.editor.at', { time: timeOf(selDay.calendar.start) }) }}</template>
+            <span class="cal-source-rule">{{ $t('calendars.editor.rule', { n: fmt(selDay.calendar.rule + 1) }) }}</span>
           </template>
-          <template v-else-if="selDay.source">{{ DAY_TYPE_SOURCES[selDay.source] ?? selDay.source }}<template v-if="selDay.detail">: {{ selDay.detail }}</template></template>
-          <template v-else>nothing: no type on this day</template>
+          <template v-else-if="selDay.source">{{ dayTypeSource(selDay.source) }}<template v-if="selDay.detail">: {{ selDay.detail }}</template></template>
+          <template v-else>{{ $t('calendars.editor.nothing') }}</template>
         </div>
         <div v-if="selDay.also?.length" class="cal-source-also">
-          Also matched:
-          <span v-for="m in selDay.also" :key="m.rule + m.title">{{ m.label }} from “{{ m.title }}” (rule {{ m.rule + 1 }})</span>
+          {{ $t('calendars.editor.alsoMatched') }}
+          <span v-for="m in selDay.also" :key="m.rule + m.title">{{ $t('calendars.editor.alsoItem', { label: m.label, title: m.title, n: fmt(m.rule + 1) }) }}</span>
         </div>
-        <div v-if="selDay.calendar && selDay.manual" class="cal-source-also">The entry by hand wins over the calendar.</div>
+        <div v-if="selDay.calendar && selDay.manual" class="cal-source-also">{{ $t('calendars.editor.manualWins') }}</div>
         <label v-if="cars.length && selDay.type" class="cal-car">
-          <span class="cal-source-k">Car</span>
+          <span class="cal-source-k">{{ $t('calendars.editor.car') }}</span>
           <select :value="selDay.car_picked ?? ''" :disabled="busy" data-testid="day-car" @change="pickCar(($event.target as HTMLSelectElement).value)">
-            <option value="">{{ selDay.calendar?.car ? `As the calendar says (${carName(selDay.calendar.car)})` : 'Their usual cars' }}</option>
+            <option value="">{{ selDay.calendar?.car ? $t('calendars.editor.carFromCalendar', { car: carName(selDay.calendar.car) }) : $t('calendars.editor.usualCars') }}</option>
             <option v-for="c in cars" :key="c.id" :value="c.id">{{ c.label }}</option>
           </select>
         </label>
@@ -220,8 +227,8 @@ function cellTitle(o: CalendarOwner, d: CalendarDay) {
                 :class="['btn', 'cal-type-btn', 'dt-' + t.type]" :data-testid="'set-' + t.type"
                 @click="apply(t.type)">{{ t.label }}</button>
         <button type="button" class="btn btn-neutral" :disabled="busy || !selHasManual" data-testid="remove-day-type"
-                @click="apply(null)">Remove entry</button>
-        <button type="button" class="btn btn-neutral" @click="sel = null">Close</button>
+                @click="apply(null)">{{ $t('calendars.editor.remove') }}</button>
+        <button type="button" class="btn btn-neutral" @click="sel = null">{{ $t('calendars.editor.close') }}</button>
       </div>
     </div>
   </div>

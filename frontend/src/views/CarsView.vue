@@ -11,6 +11,7 @@ import { useCars } from '../composables/useCars'
 import { useControllable } from '../composables/useControllable'
 import { carsComingNext, COMING_HOURS } from '../lib/comingNext'
 import { injectStatus } from '../composables/useStatus'
+import { fmt } from '../lib/format'
 
 // The cars at a glance, like Home: each car as one row as on Home with its
 // charger and "charge now", the guest car, and next to them what the cars do
@@ -41,7 +42,7 @@ const timelineDevices = computed(() => cars.value.map(c => ({ device_id: c.vehic
     <div v-if="cars.length" class="group-grid">
       <DeviceTimeline :devices="timelineDevices" class="area-timeline" />
 
-      <section class="panel area-rows" aria-label="Cars" data-testid="cars-rows">
+      <section class="panel area-rows" :aria-label="$t('cars.overview.rowsLabel')" data-testid="cars-rows">
         <CarRow
           v-for="c in carRows" :key="c.ev.vehicle_id" :ev="c.ev" :row="c.row" :to="c.to" :chargers="chargers"
           @refresh="refresh"
@@ -49,28 +50,28 @@ const timelineDevices = computed(() => cars.value.map(c => ({ device_id: c.vehic
         <GuestCard v-if="guest" :chargers="chargers" :row="guest.row" @refresh="refresh" />
       </section>
 
-      <section class="panel area-next" aria-label="Coming next" data-testid="cars-coming-next">
-        <h2>Coming next</h2>
-        <ComingNextList :items="coming.items" :more="coming.more" :now="now" :loaded="loaded" whose="each car's">
-          No car is planned to change its charging in the next {{ COMING_HOURS }} hours.
+      <section class="panel area-next" :aria-label="$t('cars.overview.comingNext')" data-testid="cars-coming-next">
+        <h2>{{ $t('cars.overview.comingNext') }}</h2>
+        <ComingNextList :items="coming.items" :more="coming.more" :now="now" :loaded="loaded" whose="car">
+          {{ $t('cars.overview.nothingComing', { n: fmt(COMING_HOURS) }, COMING_HOURS) }}
         </ComingNextList>
       </section>
 
       <div class="area-saved">
         <DeviceSavings v-if="saved.length" :members="savedMembers" />
         <p v-else class="section-note">
-          Savings are kept per charger, under its default car. No charger has a default car yet.
+          {{ $t('cars.overview.savingsNone') }}
         </p>
       </div>
     </div>
 
     <template v-else-if="loaded">
       <div class="panel empty-state">
-        <h2>No cars yet</h2>
-        <p>Add a vehicle and the charger it uses to plan its charging around prices and PV.</p>
-        <RouterLink class="btn btn-primary" to="/settings/devices">Open device settings</RouterLink>
+        <h2>{{ $t('cars.overview.emptyTitle') }}</h2>
+        <p>{{ $t('cars.overview.emptyText') }}</p>
+        <RouterLink class="btn btn-primary" to="/settings/devices">{{ $t('cars.overview.openSettings') }}</RouterLink>
       </div>
-      <section v-if="guest" class="panel mt-3" aria-label="Guest car" data-testid="cars-rows">
+      <section v-if="guest" class="panel mt-3" :aria-label="$t('cars.overview.guestLabel')" data-testid="cars-rows">
         <GuestCard :chargers="chargers" :row="guest.row" @refresh="refresh" />
       </section>
     </template>

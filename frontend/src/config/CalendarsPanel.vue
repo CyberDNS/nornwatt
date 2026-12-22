@@ -9,8 +9,12 @@ import CalendarPicker from '../components/calendars/CalendarPicker.vue'
 import RuleList from '../components/calendars/RuleList.vue'
 import TitleSuggestions from '../components/calendars/TitleSuggestions.vue'
 import { useCalendarSetup } from '../composables/useCalendarSetup'
+import { t } from '../i18n'
+import { backendText } from '../i18n/backend'
+import { fmt } from '../lib/format'
+import { type Notice, notice } from './notice'
 
-const emit = defineEmits<{ notice: [string | null] }>()
+const emit = defineEmits<{ notice: [Notice | null] }>()
 const s = useCalendarSetup()
 const step = ref(1)
 
@@ -20,25 +24,23 @@ onMounted(async () => {
 })
 
 async function save() {
-  if (await s.save()) emit('notice', 'Calendars saved and applied. They are read again now, back as far as they go.')
+  if (await s.save()) emit('notice', notice(t('settings.calendars.saved'), t('settings.calendars.savedWaiting')))
 }
 async function next() {
   step.value++
   if (step.value === 2 && !s.suggestions.value.length) await s.scan()
 }
 const hasPeople = computed(() => s.owners.value.some(o => o.owner !== 'household'))
-const STEPS = ['Select calendars', 'What the titles mean', 'Rules and their order']
+const STEPS = computed(() => [t('settings.calendars.step.select'), t('settings.calendars.step.titles'), t('settings.calendars.step.rules')])
 </script>
 
 <template>
   <div class="cals">
     <p class="panel-hint cals-intro">
-      Nornwatt reads the calendars you select in Home Assistant and turns their events into day types: a home office day,
-      a day off, a journey. Calendars are only read, never changed. Events no rule matches are ignored, and of a matched
-      event only its title, date and day type are kept.
-      <RouterLink v-if="s.info.value && !hasPeople" class="section-link" to="/settings/people">Add people first ›</RouterLink>
+      {{ $t('settings.calendars.intro') }}
+      <RouterLink v-if="s.info.value && !hasPeople" class="section-link" to="/settings/people">{{ $t('settings.calendars.addPeople') }}</RouterLink>
     </p>
-    <p v-if="s.error.value" class="ev-error">{{ s.error.value }}</p>
+    <p v-if="s.error.value" class="ev-error">{{ backendText(s.error.value) }}</p>
 
     <!-- A guided flow: calendars → what the titles mean → rules and order -->
       <ol class="cals-steps" data-testid="calendar-steps">
@@ -50,44 +52,44 @@ const STEPS = ['Select calendars', 'What the titles mean', 'Rules and their orde
       </ol>
 
       <section v-if="step === 1" class="panel full">
-        <h3>Which calendars describe your days?</h3>
-        <p class="panel-hint">A work calendar with home office entries, a shared family calendar, one per person. Pick whose days each one describes.</p>
+        <h3>{{ $t('settings.calendars.select.title') }}</h3>
+        <p class="panel-hint">{{ $t('settings.calendars.select.hint') }}</p>
         <CalendarPicker :setup="s" />
-        <div class="cals-nav"><button type="button" class="btn btn-primary" :disabled="!s.selected.value.size" @click="next">Next: the titles</button></div>
+        <div class="cals-nav"><button type="button" class="btn btn-primary" :disabled="!s.selected.value.size" @click="next">{{ $t('settings.calendars.select.next') }}</button></div>
       </section>
 
       <section v-if="step === 2" class="panel full">
-        <h3>What do these titles mean?</h3>
-        <p class="panel-hint">The titles that occur more than once over the last year and the coming months, most frequent first. Pick a day type for those that say something about the day; the rest can stay undecided or be hidden.</p>
+        <h3>{{ $t('settings.calendars.titles.title') }}</h3>
+        <p class="panel-hint">{{ $t('settings.calendars.titles.hint') }}</p>
         <TitleSuggestions :setup="s" />
         <div class="cals-nav">
-          <button type="button" class="btn btn-neutral" @click="step = 1">Back</button>
-          <button type="button" class="btn btn-primary" @click="next">Next: rules and order</button>
+          <button type="button" class="btn btn-neutral" @click="step = 1">{{ $t('settings.actions.back') }}</button>
+          <button type="button" class="btn btn-primary" @click="next">{{ $t('settings.calendars.titles.next') }}</button>
         </div>
       </section>
 
       <section v-if="step === 3" class="panel full">
-        <h3>Rules</h3>
-        <p class="panel-hint">Each title you mapped is a rule. Add rules on part of a title, a regular expression, or a whole calendar ("every event here is leave"), and put them in order.</p>
+        <h3>{{ $t('settings.calendars.rules.title') }}</h3>
+        <p class="panel-hint">{{ $t('settings.calendars.rules.hint') }}</p>
         <RuleList :setup="s" />
-        <div class="cals-nav"><button type="button" class="btn btn-neutral" @click="step = 2">Back</button></div>
+        <div class="cals-nav"><button type="button" class="btn btn-neutral" @click="step = 2">{{ $t('settings.actions.back') }}</button></div>
       </section>
 
     <!-- Save -->
     <div class="cals-save panel full" :class="{ dirty: s.dirty.value }">
       <template v-if="s.dirty.value">
-        <span>Unsaved changes.</span>
-        <button type="button" class="btn btn-primary" :disabled="s.busy.value" data-testid="save-calendars" @click="save">Save</button>
-        <button type="button" class="btn btn-neutral" :disabled="s.busy.value" @click="s.reset()">Discard</button>
+        <span>{{ $t('settings.calendars.unsaved') }}</span>
+        <button type="button" class="btn btn-primary" :disabled="s.busy.value" data-testid="save-calendars" @click="save">{{ $t('settings.actions.save') }}</button>
+        <button type="button" class="btn btn-neutral" :disabled="s.busy.value" @click="s.reset()">{{ $t('settings.actions.discard') }}</button>
       </template>
       <template v-else-if="s.draft.value.sources.length">
-        <span class="panel-hint">Read every {{ s.draft.value.read_interval_min ?? 60 }} min and after every change.</span>
+        <span class="panel-hint">{{ $t('settings.calendars.readEvery', { n: fmt(s.draft.value.read_interval_min ?? 60) }) }}</span>
         <button type="button" class="btn btn-neutral" :disabled="s.reading.value" data-testid="read-calendars" @click="s.readNow()">
-          {{ s.reading.value ? 'Reading…' : 'Read now' }}
+          {{ s.reading.value ? $t('settings.calendars.reading') : $t('settings.calendars.readNow') }}
         </button>
-        <RouterLink class="section-link" to="/calendar">Calendar ›</RouterLink>
+        <RouterLink class="section-link" to="/calendar">{{ $t('settings.calendars.calendarLink') }}</RouterLink>
       </template>
-      <p v-for="e in s.errors.value" :key="e" class="ev-error">{{ e }}</p>
+      <p v-for="e in s.errors.value" :key="e" class="ev-error">{{ backendText(e) }}</p>
     </div>
   </div>
 </template>

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { t } from '../../i18n'
 import { DAYS, formatDays, parseDays } from './weekdays'
 
 // Weekdays of a time-of-use window as seven toggles (Mo … Su).  Writes the
@@ -15,7 +16,11 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{ 'update:modelValue': [value: string[] | undefined] }>()
 
 const selected = computed(() => parseDays(props.modelValue, props.unset))
-const labels = DAYS.map(d => d[0].toUpperCase() + d[1])
+// Two letters per day, Monday first.
+const LABELS = [
+  () => t('settings.weekdays.mon'), () => t('settings.weekdays.tue'), () => t('settings.weekdays.wed'), () => t('settings.weekdays.thu'),
+  () => t('settings.weekdays.fri'), () => t('settings.weekdays.sat'), () => t('settings.weekdays.sun'),
+]
 function toggle(i: number) {
   const next = new Set(selected.value ?? [])
   if (next.has(i)) next.delete(i)
@@ -23,7 +28,7 @@ function toggle(i: number) {
   emit('update:modelValue', formatDays(next, props.unset))
 }
 const everyDay = computed(() => props.modelValue == null)
-const defaultTitle = computed(() => (props.unset ? 'Default' : 'Every day (default)'))
+const defaultTitle = computed(() => (props.unset ? t('settings.swatch.default') : t('settings.weekdays.everyDay')))
 </script>
 
 <template>
@@ -31,7 +36,7 @@ const defaultTitle = computed(() => (props.unset ? 'Default' : 'Every day (defau
        :title="everyDay ? defaultTitle : undefined">
     <button v-for="(d, i) in DAYS" :key="d" type="button" class="cfg-weekday"
             :class="{ 'is-on': selected?.has(i) }" :aria-pressed="!!selected?.has(i)" :title="d"
-            @click="toggle(i)">{{ labels[i] }}</button>
-    <span v-if="selected === null" class="cfg-weekdays-bad">{{ JSON.stringify(modelValue) }} (invalid)</span>
+            @click="toggle(i)">{{ LABELS[i]() }}</button>
+    <span v-if="selected === null" class="cfg-weekdays-bad">{{ $t('settings.field.invalid', { value: JSON.stringify(modelValue) }) }}</span>
   </div>
 </template>

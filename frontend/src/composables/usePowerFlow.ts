@@ -3,17 +3,37 @@
 import type { Ref } from 'vue'
 import type { Status } from '../api'
 import { computed } from 'vue'
+import { t } from '../i18n'
 import { purposeOf } from '../lib/purposes'
 
 export const IDLE_W = 10 // below this magnitude a flow is shown as idle
 
 export type FlowTone = 'ok' | 'bad' | 'accent' | 'muted'
 
+/** Which way the power of a tile flows. */
+export type FlowDir = 'producing' | 'importing' | 'exporting' | 'charging' | 'discharging' | 'running' | 'consuming' | 'idle'
+
+/** The words for a direction ("charging"). */
+export function flowDirText(dir: FlowDir): string {
+  return {
+    producing: t('home.flow.state.producing'),
+    importing: t('home.flow.state.importing'),
+    exporting: t('home.flow.state.exporting'),
+    charging: t('home.flow.state.charging'),
+    discharging: t('home.flow.state.discharging'),
+    running: t('home.flow.state.running'),
+    consuming: t('home.flow.state.consuming'),
+    idle: t('home.flow.state.idle'),
+  }[dir]
+}
+
 export interface FlowTile {
   id: 'solar' | 'grid' | 'battery' | 'ev' | 'heating' | 'home'
   label: string
   w: number
-  dir: string
+  dir: FlowDir
+  /** The direction in words. */
+  dirText: string
   tone: FlowTone
 }
 
@@ -44,28 +64,28 @@ export function usePowerFlow(status: Ref<Status | null>) {
     const shownHeating = Math.min(heating, consumed)
     const home = consumed - shownHeating
 
-    const out: FlowTile[] = [
-      { id: 'solar', label: 'Solar', w: Math.abs(pv),
+    const out: Omit<FlowTile, 'dirText'>[] = [
+      { id: 'solar', label: t('home.flow.tile.solar'), w: Math.abs(pv),
         dir: pv < -IDLE_W ? 'producing' : 'idle', tone: pv < -IDLE_W ? 'ok' : 'muted' },
-      { id: 'grid', label: 'Grid', w: Math.abs(grid),
+      { id: 'grid', label: t('home.flow.tile.grid'), w: Math.abs(grid),
         dir: grid > IDLE_W ? 'importing' : grid < -IDLE_W ? 'exporting' : 'idle',
         tone: grid > IDLE_W ? 'bad' : grid < -IDLE_W ? 'ok' : 'muted' },
     ]
     if (categories.value.has('battery')) {
-      out.push({ id: 'battery', label: 'Battery', w: Math.abs(bat),
+      out.push({ id: 'battery', label: t('home.flow.tile.battery'), w: Math.abs(bat),
         dir: bat > IDLE_W ? 'charging' : bat < -IDLE_W ? 'discharging' : 'idle',
         tone: bat > IDLE_W ? 'ok' : bat < -IDLE_W ? 'accent' : 'muted' })
     }
     if (categories.value.has('charger')) {
-      out.push({ id: 'ev', label: 'Cars', w: Math.abs(ev),
+      out.push({ id: 'ev', label: t('home.flow.tile.cars'), w: Math.abs(ev),
         dir: ev > IDLE_W ? 'charging' : 'idle', tone: ev > IDLE_W ? 'ok' : 'muted' })
     }
     if (heaters.length) {
-      out.push({ id: 'heating', label: 'Heating & cooling', w: shownHeating,
+      out.push({ id: 'heating', label: t('home.flow.tile.heating'), w: shownHeating,
         dir: shownHeating > IDLE_W ? 'running' : 'idle', tone: 'muted' })
     }
-    out.push({ id: 'home', label: heaters.length ? 'Household' : 'Home', w: home, dir: 'consuming', tone: 'muted' })
-    return out
+    out.push({ id: 'home', label: heaters.length ? t('home.flow.tile.household') : t('home.flow.tile.home'), w: home, dir: 'consuming', tone: 'muted' })
+    return out.map(tile => ({ ...tile, dirText: flowDirText(tile.dir) }))
   })
 
   /** State of charge over all batteries, by stored energy. */

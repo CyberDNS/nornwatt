@@ -1,21 +1,22 @@
 // Measured against model per day, over the training history (consumption
 // forecast and PV).
+import { t } from '../../i18n'
 import type { FitColours } from './colours'
 import type { LearnedDay, Trace } from './types'
 import { hoverX, plotFormat } from '../plotTime'
 
 /** The ranges of the chart; 0 days: everything. */
 export const DAY_RANGES = [
-  { days: 30,  label: '30 d' },
-  { days: 90,  label: '90 d' },
-  { days: 365, label: '1 y' },
-  { days: 0,   label: 'All' },
-] as const
+  { days: 30,  get label() { return t('common.duration.days', { n: 30 }) } },
+  { days: 90,  get label() { return t('common.duration.days', { n: 90 }) } },
+  { days: 365, get label() { return t('learning.daily.range.year') } },
+  { days: 0,   get label() { return t('learning.daily.range.all') } },
+]
 
 export type DayRange = typeof DAY_RANGES[number]
 
 export const DAILY_LAYOUT = () => ({
-  xaxis: { type: 'date', tickformat: plotFormat('dateShortYear') }, yaxis: { title: 'kWh/day', rangemode: 'tozero' },
+  xaxis: { type: 'date', tickformat: plotFormat('dateShortYear') }, yaxis: { title: t('learning.daily.axis'), rangemode: 'tozero' },
 })
 
 /** The last *rangeDays* days (0: all): the days trained on as a line, the
@@ -33,19 +34,21 @@ export function dailyTraces(allDays: LearnedDay[], rangeDays: number, C: FitColo
     }
   }
   const modelled = days.filter(d => d.model_kwh != null)
+  const actual = t('learning.chart.actual')
+  const model = t('learning.chart.model')
   return [
     {
-      name: 'Actual', type: 'scatter', mode: 'lines', line: { color: C.actual, width: 2 },
+      name: actual, type: 'scatter', mode: 'lines', line: { color: C.actual, width: 2 },
       x: trained.map(d => d.date), y: trained.map(d => d.kwh), connectgaps: false,
-      hovertemplate: `${hoverX('dateYear')} · %{y:.1f} kWh<extra>Actual</extra>`,
+      hovertemplate: `${hoverX('dateYear')} · %{y:.1f} kWh<extra>${actual}</extra>`,
     },
     {
-      name: 'Model', type: 'scatter', mode: 'lines', line: { color: C.model, width: 2 },
+      name: model, type: 'scatter', mode: 'lines', line: { color: C.model, width: 2 },
       x: modelled.map(d => d.date), y: modelled.map(d => d.model_kwh),
-      hovertemplate: `${hoverX('dateYear')} · %{y:.1f} kWh<extra>Model</extra>`,
+      hovertemplate: `${hoverX('dateYear')} · %{y:.1f} kWh<extra>${model}</extra>`,
     },
-    mark('excluded', 'Excluded', { color: C.excluded, size: 7, symbol: 'x-thin-open', line: { width: 1.5 } }),
-    mark('outlier', 'Dropped as outlier', { color: C.outlier, size: 9, symbol: 'diamond-open', line: { width: 2 } }),
-    mark('suspect', 'Snow or fog on the panels', { color: C.excluded, size: 7, symbol: 'x-thin-open', line: { width: 1.5 } }),
-  ].filter(t => t.x.length)
+    mark('excluded', t('learning.chart.excluded'), { color: C.excluded, size: 7, symbol: 'x-thin-open', line: { width: 1.5 } }),
+    mark('outlier', t('learning.chart.outlier'), { color: C.outlier, size: 9, symbol: 'diamond-open', line: { width: 2 } }),
+    mark('suspect', t('learning.daily.suspect'), { color: C.excluded, size: 7, symbol: 'x-thin-open', line: { width: 1.5 } }),
+  ].filter(tr => tr.x.length)
 }

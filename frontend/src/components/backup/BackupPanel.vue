@@ -8,7 +8,12 @@ import {
 } from '../../api'
 import { type BackupReport, canApply, passphraseProblem } from '../../lib/backup'
 import { fileNameOf, formatSize } from '../../lib/support'
-import { fmtStamp } from '../../lib/format'
+import { fmt, fmtStamp } from '../../lib/format'
+import { t } from '../../i18n'
+import { backendText } from '../../i18n/backend'
+
+// Folder in the data folder that keeps the state before an import (a path, not text).
+const PRE_IMPORT = 'pre-import'
 
 interface BackupInfo {
   version: string
@@ -126,7 +131,7 @@ async function waitForRestart() {
     } catch { /* restarting */ }
     await new Promise(r => setTimeout(r, 2000))
   }
-  importErrors.value = ['Nornwatt did not come back within 10 minutes. Look at the add-on log.']
+  importErrors.value = [t('backup.import.noComeback')]
   restarting.value = false
 }
 
@@ -134,7 +139,7 @@ const lastImport = computed(() => {
   const last = info.value?.last_import
   if (!last?.applied_at) return null
   return {
-    from: last.source_version ?? '(unknown version)',
+    from: last.source_version ?? t('backup.unknownVersion'),
     madeAt: last.created_at ? fmtStamp(last.created_at) : null,
     appliedAt: fmtStamp(last.applied_at),
     // Right after the restart: say that it worked.
@@ -157,88 +162,87 @@ onMounted(async () => {
 
 <template>
   <div class="cfg-ui">
-    <div v-if="loadError" class="panel ev-error">Could not load: {{ loadError }}</div>
-    <div v-else-if="!info" class="text-muted-foreground py-4 text-sm">Loading…</div>
+    <div v-if="loadError" class="panel ev-error">{{ $t('backup.loadError', { error: loadError }) }}</div>
+    <div v-else-if="!info" class="text-muted-foreground py-4 text-sm">{{ $t('backup.loading') }}</div>
 
     <template v-else>
       <p class="panel-hint" style="margin:0 0 14px">
-        Move Nornwatt to another add-on channel (dev, edge, stable) or another machine without starting over:
-        export here, import in the other installation. Its plan, savings, history and learned forecasts carry on.
-        This installation runs Nornwatt <strong>{{ info.version }}</strong>.
+        <i18n-t keypath="backup.intro" scope="global">
+          <template #version><strong>{{ info.version }}</strong></template>
+        </i18n-t>
       </p>
 
       <!-- Export -->
       <section class="panel full cfg-form" data-testid="backup-export">
-        <h2>Export this installation</h2>
+        <h2>{{ $t('backup.export.title') }}</h2>
         <p class="cfg-note">
-          One file with the configuration, the secrets and all stored data: history, plans, savings, ledger and
-          learned models. It is always encrypted with a passphrase you choose.
+          {{ $t('backup.export.note') }}
         </p>
         <div class="cfg-grid">
           <label class="cfg-label">
-            <span class="cfg-name">Passphrase</span>
+            <span class="cfg-name">{{ $t('backup.export.passphrase') }}</span>
             <input v-model="exportPass" type="password" autocomplete="new-password" data-testid="backup-export-pass">
           </label>
           <label class="cfg-label">
-            <span class="cfg-name">Passphrase again</span>
+            <span class="cfg-name">{{ $t('backup.export.passphraseAgain') }}</span>
             <input v-model="exportRepeat" type="password" autocomplete="new-password" data-testid="backup-export-repeat">
           </label>
         </div>
         <p class="cfg-hint">
-          At least {{ info.min_passphrase }} characters. Nobody can open the file without it, not even the Nornwatt
-          maintainers. Keep the file safe: it holds your passwords and tokens.
+          {{ $t('backup.export.passphraseHint', { n: fmt(info.min_passphrase) }, info.min_passphrase) }}
         </p>
         <div class="cfg-actions">
           <button type="button" class="btn btn-primary" :disabled="exporting || !!exportProblem"
                   data-testid="backup-export-button" @click="runExport">
-            <Download class="size-4" /> {{ exporting ? 'Exporting…' : 'Export' }}
+            <Download class="size-4" /> {{ exporting ? $t('backup.export.exporting') : $t('backup.export.button') }}
             <Lock class="size-3.5 opacity-80" />
           </button>
           <span v-if="exportPass && exportProblem" class="cfg-hint">{{ exportProblem }}</span>
         </div>
         <p v-if="exportError" class="text-destructive text-sm" role="alert">{{ exportError }}</p>
         <div v-if="exported" class="cfg-notice" role="status" data-testid="backup-exported">
-          ✓ Downloaded {{ exported }}.
+          {{ $t('backup.export.downloaded', { name: exported }) }}
           <span class="block font-normal">
-            Next: install the other Nornwatt, import this file there, and stop this add-on once the import is done.
-            Two running Nornwatts fight over the same devices.
+            {{ $t('backup.export.next') }}
           </span>
         </div>
       </section>
 
       <!-- Import -->
       <section class="panel full cfg-form" data-testid="backup-import">
-        <h2>Import an export</h2>
+        <h2>{{ $t('backup.import.title') }}</h2>
         <p class="cfg-note">
-          Replaces the configuration, the secrets and all data of this installation with those of the export, then
-          restarts Nornwatt. The current state is kept in the folder <code>pre-import</code> of the data folder.
+          <i18n-t keypath="backup.import.note" scope="global">
+            <template #folder><code>{{ PRE_IMPORT }}</code></template>
+          </i18n-t>
         </p>
 
         <div v-if="lastImport && !restarting && !report"
              :class="lastImport.fresh ? 'cfg-notice' : 'cfg-hint'" role="status" data-testid="backup-last-import">
-          <template v-if="lastImport.fresh">✓ Import applied: </template>
-          <template v-else>Last import: </template>
-          the export of Nornwatt {{ lastImport.from }}<template v-if="lastImport.madeAt"> made on
-            {{ lastImport.madeAt }}</template>, applied on {{ lastImport.appliedAt }}.
+          {{ lastImport.madeAt
+            ? $t(lastImport.fresh ? 'backup.last.appliedMade' : 'backup.last.lastMade', { version: lastImport.from, made: lastImport.madeAt, applied: lastImport.appliedAt })
+            : $t(lastImport.fresh ? 'backup.last.applied' : 'backup.last.last', { version: lastImport.from, applied: lastImport.appliedAt }) }}
           <span :class="lastImport.fresh ? 'block font-normal' : ''">
-            The state before it is in <code>pre-import</code>. Stop the installation it came from if it still runs.
+            <i18n-t keypath="backup.last.before" scope="global">
+              <template #folder><code>{{ PRE_IMPORT }}</code></template>
+            </i18n-t>
           </span>
         </div>
 
         <template v-if="restarting">
           <div class="cfg-pending" role="status" data-testid="backup-restarting">
-            <RotateCcw class="size-4 animate-spin" /> Nornwatt is restarting with the imported data…
+            <RotateCcw class="size-4 animate-spin" /> {{ $t('backup.import.restarting') }}
           </div>
         </template>
 
         <template v-else-if="!report">
           <div class="cfg-grid">
             <label class="cfg-label">
-              <span class="cfg-name">Export file</span>
+              <span class="cfg-name">{{ $t('backup.import.file') }}</span>
               <input type="file" :accept="info.extension" data-testid="backup-import-file" @change="onFile">
             </label>
             <label class="cfg-label">
-              <span class="cfg-name">Its passphrase</span>
+              <span class="cfg-name">{{ $t('backup.import.passphrase') }}</span>
               <input v-model="importPass" type="password" autocomplete="off" data-testid="backup-import-pass"
                      @keydown.enter="runCheck">
             </label>
@@ -247,51 +251,51 @@ onMounted(async () => {
             <button type="button" class="btn btn-neutral" :disabled="uploading || !file || !importPass"
                     data-testid="backup-import-check" @click="runCheck">
               <Upload class="size-4" />
-              {{ uploading ? `Uploading and checking… ${Math.round(progress * 100)} %` : 'Check the file' }}
+              {{ uploading ? $t('backup.import.uploading', { percent: fmt(progress * 100) }) : $t('backup.import.check') }}
             </button>
-            <span class="cfg-hint">Nothing changes until you confirm.</span>
+            <span class="cfg-hint">{{ $t('backup.import.nothingChanges') }}</span>
           </div>
         </template>
 
         <div v-if="importErrors.length" class="flex flex-col gap-1 rounded-lg border border-destructive/40 p-3"
              role="alert" data-testid="backup-import-errors">
-          <p class="text-destructive text-sm font-semibold">This export cannot be imported. Nothing was changed.</p>
-          <p v-for="(e, i) in importErrors" :key="i" class="text-destructive text-sm">{{ e }}</p>
+          <p class="text-destructive text-sm font-semibold">{{ $t('backup.import.cannot') }}</p>
+          <p v-for="(e, i) in importErrors" :key="i" class="text-destructive text-sm">{{ backendText(e) }}</p>
         </div>
 
         <template v-if="report?.ok && !restarting">
           <div class="cfg-notice" role="status" data-testid="backup-import-report">
-            ✓ The export can be imported.
+            {{ $t('backup.report.ok') }}
             <span class="block font-normal">
-              Made by Nornwatt {{ report.source_version ?? '(unknown version)' }}<template v-if="madeAt">
-                on {{ madeAt }}</template>: {{ report.files }} files, {{ formatSize(report.size) }}.
+              {{ madeAt
+                ? $t('backup.report.madeOn', { version: report.source_version ?? $t('backup.unknownVersion'), made: madeAt, n: fmt(report.files), size: formatSize(report.size) }, report.files)
+                : $t('backup.report.made', { version: report.source_version ?? $t('backup.unknownVersion'), n: fmt(report.files), size: formatSize(report.size) }, report.files) }}
             </span>
           </div>
           <p v-for="(n, i) in report.notices" :key="i" class="cfg-pending" data-testid="backup-import-notice">
-            {{ n }}
+            {{ backendText(n) }}
           </p>
           <div class="flex gap-2.5 rounded-lg border border-[var(--warning)] bg-[var(--warning-soft)] p-3"
                data-testid="backup-two-instances">
             <TriangleAlert class="mt-0.5 size-5 shrink-0 text-[var(--warning)]" />
             <div class="text-sm">
-              <p class="font-semibold">Stop the installation this export comes from first.</p>
+              <p class="font-semibold">{{ $t('backup.report.stopFirst') }}</p>
               <p>
-                Two running Nornwatts fight over the same devices and Home Assistant entities: setpoints flip
-                back and forth. Stop the old add-on in Home Assistant before you import.
+                {{ $t('backup.report.stopWhy') }}
               </p>
             </div>
           </div>
           <label class="flex items-start gap-2.5">
             <input v-model="confirmedStopped" type="checkbox" class="mt-1" data-testid="backup-confirm-stopped">
-            <span class="text-sm">I have stopped the installation this export comes from.</span>
+            <span class="text-sm">{{ $t('backup.report.confirmStopped') }}</span>
           </label>
           <div class="cfg-actions">
             <button type="button" class="btn btn-danger" :disabled="!applyEnabled"
                     data-testid="backup-apply" @click="apply">
-              <RotateCcw class="size-4" /> {{ applying ? 'Restarting…' : 'Import and restart' }}
+              <RotateCcw class="size-4" /> {{ applying ? $t('backup.report.restarting') : $t('backup.report.apply') }}
             </button>
             <button type="button" class="btn btn-neutral" data-testid="backup-discard" @click="discard">
-              <X class="size-4" /> Cancel
+              <X class="size-4" /> {{ $t('backup.actions.cancel') }}
             </button>
           </div>
         </template>

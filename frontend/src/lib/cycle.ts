@@ -2,7 +2,8 @@
 // freezer) expects now: when its current run or pause likely ends, in words
 // and as marks on a chart.  The data comes from the learned forecast
 // (/api/learned ``cycle``, a device timeline's ``cycle``).
-import { fmtTime } from './format'
+import { t } from '../i18n'
+import { fmt, fmtTime } from './format'
 import { plotTime } from './plotTime'
 import { withAlpha } from './chartTheme'
 
@@ -33,33 +34,40 @@ export interface CycleNow {
  *  for a paused device "likely starts around 08:10 (…), runs about 70 min".
  *  A time the model does not place within the window is "after" its end. */
 export function cycleTimesText(c: CycleNow): string {
-  const verb = c.on ? 'stops' : 'starts'
-  const after = `after ${fmtTime(c.until)}`
+  const after = t('devices.cycle.after', { time: fmtTime(c.until) })
   let text: string
   if (c.end.p50) {
-    text = `likely ${verb} around ${fmtTime(c.end.p50)}`
-    if (c.end.p25) text += ` (${fmtTime(c.end.p25)}–${c.end.p75 ? fmtTime(c.end.p75) : after})`
+    const time = fmtTime(c.end.p50)
+    if (c.end.p25) {
+      const range = { time, from: fmtTime(c.end.p25), to: c.end.p75 ? fmtTime(c.end.p75) : after }
+      text = c.on ? t('devices.cycle.stopsAroundRange', range) : t('devices.cycle.startsAroundRange', range)
+    } else {
+      text = c.on ? t('devices.cycle.stopsAround', { time }) : t('devices.cycle.startsAround', { time })
+    }
   } else {
-    text = c.on ? `likely runs until ${after}` : `likely stays paused until ${after}`
+    const time = fmtTime(c.until)
+    text = c.on ? t('devices.cycle.runsUntil', { time }) : t('devices.cycle.pausedUntil', { time })
   }
-  if (c.on && c.next_start) text += `, next start around ${fmtTime(c.next_start)}`
-  if (!c.on && c.run_min && c.end.p50) text += `, runs about ${c.run_min} min`
+  if (c.on && c.next_start) text = t('devices.cycle.withNextStart', { text, time: fmtTime(c.next_start) })
+  if (!c.on && c.run_min && c.end.p50) text = t('devices.cycle.withRun', { text, n: fmt(c.run_min, 0) })
   return text
 }
 
 /** The short label of the marker: "likely stops ~07:45". */
 export function cycleMarkerText(c: CycleNow): string | null {
-  return c.end.p50 ? `likely ${c.on ? 'stops' : 'starts'} ~${fmtTime(c.end.p50)}` : null
+  if (!c.end.p50) return null
+  const time = fmtTime(c.end.p50)
+  return c.on ? t('devices.cycle.markerStops', { time }) : t('devices.cycle.markerStarts', { time })
 }
 
 /** The crosshair text of a corrected slot: "on/off cycle: 72 % likely still
  *  running", once the current state has probably ended "… likely paused"
  *  or "… likely running again". */
 export function cycleSlotText(on: boolean, hold: number, pOn: number): string {
-  const pct = (p: number) => `${Math.round(p * 100)} %`
-  if (hold >= 0.5) return `on/off cycle: ${pct(hold)} likely still ${on ? 'running' : 'paused'}`
-  if (pOn >= 0.5) return `on/off cycle: ${pct(pOn)} likely ${on ? 'running again' : 'running'}`
-  return `on/off cycle: ${pct(1 - pOn)} likely ${on ? 'paused' : 'paused again'}`
+  const pct = (p: number) => ({ pct: fmt(Math.round(p * 100), 0) })
+  if (hold >= 0.5) return on ? t('devices.cycle.slot.stillRunning', pct(hold)) : t('devices.cycle.slot.stillPaused', pct(hold))
+  if (pOn >= 0.5) return on ? t('devices.cycle.slot.runningAgain', pct(pOn)) : t('devices.cycle.slot.running', pct(pOn))
+  return on ? t('devices.cycle.slot.paused', pct(1 - pOn)) : t('devices.cycle.slot.pausedAgain', pct(1 - pOn))
 }
 
 type Shape = Record<string, unknown>

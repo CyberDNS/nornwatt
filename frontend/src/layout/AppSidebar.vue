@@ -82,7 +82,7 @@ function openHomeAssistant() {
         <SidebarMenuItem v-if="haState.inHomeAssistant">
           <SidebarMenuButton
             class="border-sidebar-border bg-background hover:bg-sidebar-accent border shadow-xs"
-            tooltip="Home Assistant menu" data-testid="ha-menu" @click="openHomeAssistant"
+            :tooltip="$t('shell.sidebar.homeAssistantMenu')" data-testid="ha-menu" @click="openHomeAssistant"
           >
             <HomeAssistantIcon class="text-[#18bcf2]" />
             <span class="font-medium">Home Assistant</span>
@@ -90,11 +90,11 @@ function openHomeAssistant() {
         </SidebarMenuItem>
         <SidebarMenuItem v-if="!isMobile">
           <SidebarMenuButton
-            class="text-muted-foreground" :tooltip="state === 'expanded' ? 'Collapse sidebar' : 'Expand sidebar'"
+            class="text-muted-foreground" :tooltip="state === 'expanded' ? $t('shell.sidebar.collapseSidebar') : $t('shell.sidebar.expandSidebar')"
             @click="toggleSidebar"
           >
             <PanelLeft />
-            <span>Collapse</span>
+            <span>{{ $t('shell.sidebar.collapse') }}</span>
           </SidebarMenuButton>
         </SidebarMenuItem>
       </SidebarMenu>
@@ -104,7 +104,7 @@ function openHomeAssistant() {
         class="text-muted-foreground hover:text-foreground truncate px-2 text-xs tabular-nums group-data-[collapsible=icon]:hidden"
         :title="`Nornwatt ${versionInfo.version}`" data-testid="app-version"
       >
-        v{{ versionInfo.version }}
+        {{ $t('shell.sidebar.version', { version: versionInfo.version }) }}
       </component>
     </SidebarFooter>
     <SidebarRail />

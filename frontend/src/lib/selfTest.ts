@@ -1,5 +1,8 @@
 // Device self-test (#218): labels and texts shared by the self-test panel and
-// the hand-over confirmation of the Control panel.
+// the hand-over confirmation of the Control panel.  The step labels and the
+// messages of a run come from the server (backendText).
+import { t } from '../i18n'
+import { backendText } from '../i18n/backend'
 
 export interface SelfTestStep {
   key: string
@@ -38,10 +41,10 @@ export interface SelfTestInfo {
 }
 
 export const RESULT_TITLES: Record<string, string> = {
-  passed: 'Passed',
-  failed: 'Failed',
-  incomplete: 'Partly tested',
-  stopped: 'Stopped',
+  get passed() { return t('devices.selfTest.result.passed') },
+  get failed() { return t('devices.selfTest.result.failed') },
+  get incomplete() { return t('devices.selfTest.result.incomplete') },
+  get stopped() { return t('devices.selfTest.result.stopped') },
 }
 
 export const RESULT_PILLS: Record<string, string> = {
@@ -52,11 +55,11 @@ export const RESULT_PILLS: Record<string, string> = {
 }
 
 export const STEP_TITLES: Record<string, string> = {
-  pending: 'Waiting',
-  running: 'Running…',
-  passed: 'Passed',
-  failed: 'Failed',
-  not_tested: 'Not tested',
+  get pending() { return t('devices.selfTest.step.pending') },
+  get running() { return t('devices.selfTest.step.running') },
+  get passed() { return t('devices.selfTest.step.passed') },
+  get failed() { return t('devices.selfTest.step.failed') },
+  get not_tested() { return t('devices.selfTest.step.notTested') },
 }
 
 export const STEP_CLASSES: Record<string, string> = {
@@ -67,22 +70,20 @@ export const STEP_CLASSES: Record<string, string> = {
 
 /** What the test does, per kind of device. */
 export const KIND_TEXT: Record<string, string> = {
-  battery: 'Hold, then charge and discharge at up to 1 kW (within the battery\'s limits), up to 2 minutes each. '
-    + 'Charging is skipped when the battery is full, discharging when it is empty or the house uses too little to take it.',
-  charger: 'Needs a car plugged in: start at the minimum current, then a higher current, then stop. '
-    + 'A car taking less than it is offered is no failure.',
-  thermal_load: 'Switches the device on, then off again, up to 2 minutes each.',
+  get battery() { return t('devices.selfTest.kind.battery') },
+  get charger() { return t('devices.selfTest.kind.charger') },
+  get thermal_load() { return t('devices.selfTest.kind.thermalLoad') },
 }
 
 /** A note for the hand-over confirmation: what the last test says, or that there is none. */
 export function handOverNote(info: SelfTestInfo | null): string | null {
   if (!info?.available) return null
   const last = info.last
-  if (!last) return 'This device has not been tested yet. A self-test shows whether it follows what Nornwatt sends before you hand it over.'
+  if (!last) return t('devices.selfTest.handOver.untested')
   if (last.result === 'failed') {
-    const failed = last.steps.filter(s => s.status === 'failed').map(s => s.label.toLowerCase()).join(', ')
-    return `This device failed its last self-test (${failed}). Check its settings on the device page before handing it over.`
+    const steps = last.steps.filter(s => s.status === 'failed').map(s => backendText(s.label).toLowerCase()).join(', ')
+    return t('devices.selfTest.handOver.failed', { steps })
   }
-  if (last.result !== 'passed') return 'The last self-test of this device did not test every command.'
+  if (last.result !== 'passed') return t('devices.selfTest.handOver.incomplete')
   return null
 }

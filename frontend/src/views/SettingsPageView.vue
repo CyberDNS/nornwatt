@@ -2,6 +2,7 @@
 import type { Ref } from 'vue'
 import { computed, inject, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import type { Notice } from '../config/notice'
 import { usePageTitle } from '../composables/usePageTitle'
 import { injectRefresh, injectStatus } from '../composables/useStatus'
 import BackupPanel from '../components/backup/BackupPanel.vue'
@@ -15,6 +16,7 @@ import SectionForm from '../config/SectionForm.vue'
 import TextPanel from '../config/TextPanel.vue'
 import { settingsPage } from '../settings'
 import { configRevision } from '../stores/configState'
+import { t } from '../i18n'
 
 // One settings category.  Changes are checked, written to config.yaml and
 // applied without a restart.
@@ -24,15 +26,15 @@ const page = computed(() => settingsPage(String(route.params.page)))
 // An unknown category (old link, typo): back to the list.
 watch(page, (p) => { if (!p) router.replace('/settings') }, { immediate: true })
 
-usePageTitle(() => page.value?.title, [{ title: 'Settings', to: '/settings' }])
+usePageTitle(() => page.value?.title, () => [{ title: t('settings.title'), to: '/settings' }])
 
-const notice = inject('settingsNotice') as Ref<string | null>
+const notice = inject('settingsNotice') as Ref<Notice | null>
 const refreshStatus = injectRefresh()
 const status = injectStatus()
 // Saved, but not running yet: config.yaml still has problems (listed in the banner).
 const waiting = computed(() => status.value?.configuration?.state === 'configuration_needed')
 
-async function onNotice(message: string | null) {
+async function onNotice(message: Notice | null) {
   notice.value = message
   if (message) {
     configRevision.value++
@@ -40,15 +42,16 @@ async function onNotice(message: string | null) {
   }
 }
 const noticeText = computed(() => {
-  if (!notice.value || !waiting.value) return notice.value
-  return `${notice.value.replace(/ and applied\./, '.')} It takes effect once the problems listed above are fixed.`
+  if (!notice.value) return null
+  if (!waiting.value) return t('settings.notice.done', { text: notice.value.applied })
+  return t('settings.notice.waiting', { text: notice.value.saved })
 })
 </script>
 
 <template>
   <template v-if="page">
     <div v-if="noticeText" class="cfg-notice" :class="{ 'cfg-notice-wait': waiting }" role="status">
-      {{ waiting ? '' : '✓ ' }}{{ noticeText }}
+      {{ noticeText }}
     </div>
 
     <DevicesPanel v-if="page.panel === 'devices'" @notice="onNotice" />

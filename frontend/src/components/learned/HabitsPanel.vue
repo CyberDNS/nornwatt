@@ -31,43 +31,43 @@ const habitTraces = computed(() => buildHabitTraces(props.item.days ?? [], fitCo
 <template>
   <div class="kpis">
     <div class="card">
-      <div class="k">Days learned</div>
+      <div class="k">{{ $t('learning.habits.panel.daysLearned') }}</div>
       <div class="v">{{ model?.days ?? 0 }}</div>
       <div class="savings-sub">
-        {{ model?.confident ? 'enough to plan with' : `${item.min_days} needed to plan with` }}<template
-          v-if="model?.outliers"> · {{ model.outliers }} long {{ model.outliers === 1 ? 'trip' : 'trips' }} left out</template></div>
+        {{ model?.confident ? $t('learning.habits.panel.enough') : $t('learning.habits.panel.needed', { n: item.min_days }) }}<template
+          v-if="model?.outliers"> · {{ $t('learning.habits.panel.longTrips', { n: model.outliers }, model.outliers) }}</template></div>
     </div>
     <div class="card">
-      <div class="k">Predictable to</div>
+      <div class="k">{{ $t('learning.habits.panel.predictable') }}</div>
       <div class="v">{{ model?.mae_kwh == null ? '—' : '± ' + fmt(model.mae_kwh, 1) + ' kWh' }}</div>
-      <div class="savings-sub">per day, against the other days of its weekday</div>
+      <div class="savings-sub">{{ $t('learning.habits.panel.predictableSub') }}</div>
     </div>
     <div class="card" v-if="item.plug_examples?.length">
-      <div class="k">Plugged in at night</div>
-      <div class="savings-sub" style="margin-top:4px">on a workday, coming home with</div>
+      <div class="k">{{ $t('learning.habits.panel.pluggedIn') }}</div>
+      <div class="savings-sub" style="margin-top:4px">{{ $t('learning.habits.panel.comingHome') }}</div>
       <div v-for="e in item.plug_examples" :key="e.soc_pct" style="white-space:nowrap">
         {{ e.soc_pct }} % → <b>{{ fmtShare(e.probability) }}</b>
       </div>
-      <div class="savings-sub" v-if="!model?.plug_slope">not enough evenings yet to tell by the charge level</div>
+      <div class="savings-sub" v-if="!model?.plug_slope">{{ $t('learning.habits.panel.fewEvenings') }}</div>
     </div>
     <div class="card" v-if="model?.kwh_per_km != null">
-      <div class="k">Energy per 100 {{ distanceUnit() }}</div>
+      <div class="k">{{ $t('learning.habits.panel.energyPer100', { unit: distanceUnit() }) }}</div>
       <div class="v">{{ fmt(toShown('consumption', model.kwh_per_km * 100), 1) }} kWh</div>
-      <div class="savings-sub">from the SoC and the odometer<template
-        v-if="model.odometer_days"> · {{ model.odometer_days }} {{ model.odometer_days === 1 ? 'day' : 'days' }} from the odometer alone</template></div>
+      <div class="savings-sub">{{ $t('learning.habits.panel.fromSocOdometer') }}<template
+        v-if="model.odometer_days"> · {{ $t('learning.habits.panel.odometerDays', { n: model.odometer_days }, model.odometer_days) }}</template></div>
     </div>
   </div>
 
   <div class="subpanel">
-    <h3>By weekday</h3>
+    <h3>{{ $t('learning.habits.panel.byWeekday') }}</h3>
     <div class="table-scroll"><table data-testid="habits-weekdays">
       <thead><tr>
-        <th>Day</th><th>Typical</th><th>Busier (P80)</th><th>P95</th>
-        <th>Leaves</th><th>Back</th><th>Plugged in at night</th>
+        <th>{{ $t('learning.forecast.day') }}</th><th>{{ $t('learning.habits.panel.typical') }}</th><th>{{ $t('learning.habits.panel.busier') }}</th><th>{{ $t('learning.habits.panel.p95') }}</th>
+        <th>{{ $t('learning.habits.panel.leaves') }}</th><th>{{ $t('learning.habits.panel.back') }}</th><th>{{ $t('learning.habits.panel.pluggedIn') }}</th>
       </tr></thead>
       <tbody>
         <tr v-for="r in habitRows" :key="r.name">
-          <td>{{ r.name }}<span v-if="r.pooled" title="Too few days of its own: learned from all days of its kind">*</span></td>
+          <td>{{ r.name }}<span v-if="r.pooled" :title="$t('learning.habits.panel.pooled')">*</span></td>
           <td>{{ fmt(r.p50_kwh, 1) }} kWh</td>
           <td>{{ fmt(r.p80_kwh, 1) }} kWh</td>
           <td>{{ fmt(r.p95_kwh, 1) }} kWh</td>
@@ -78,30 +78,25 @@ const habitTraces = computed(() => buildHabitTraces(props.item.days ?? [], fitCo
       </tbody>
     </table></div>
     <div class="footnote">
-      Energy the car's battery used per day. * Too few days of its own yet: learned from all
-      weekdays (Monday to Friday) or the weekend. Leaves and back are the typical (median) times, shown
-      when the car was seen leaving on at least half of those days, or on three of them while it drives on most.
-      <template v-if="weekdayBorrowed">
-        Times and shares marked ↑
-        are borrowed: too few of these days showed them while the car drives on most of them, so they
-        come from all days Monday to Friday, or the weekend (hover for where from).
-      </template>
+      {{ $t('learning.habits.panel.weekdayFootnote') }}
+      <template v-if="weekdayBorrowed">{{ $t('learning.habits.panel.weekdayBorrowed') }}</template>
     </div>
   </div>
 
   <div v-if="dayTypeRows.length" class="subpanel">
-    <h3>By day type</h3>
+    <h3>{{ $t('learning.habits.panel.byDayType') }}</h3>
     <div class="table-scroll"><table data-testid="habits-day-types">
       <thead><tr>
-        <th>Day type</th><th>Weekday</th><th>Days</th><th>Typical</th><th>Busier (P80)</th>
-        <th>Leaves</th><th>Back</th><th>Plugged in at night</th>
+        <th>{{ $t('learning.habits.panel.dayType') }}</th><th>{{ $t('learning.habits.panel.weekday') }}</th><th>{{ $t('learning.dayTypes.panel.days') }}</th>
+        <th>{{ $t('learning.habits.panel.typical') }}</th><th>{{ $t('learning.habits.panel.busier') }}</th>
+        <th>{{ $t('learning.habits.panel.leaves') }}</th><th>{{ $t('learning.habits.panel.back') }}</th><th>{{ $t('learning.habits.panel.pluggedIn') }}</th>
       </tr></thead>
       <tbody>
         <tr v-for="r in dayTypeRows" :key="r.key">
           <td>{{ r.type }}</td>
           <td>{{ r.weekday }}</td>
-          <td>{{ r.days ?? '—' }}<span v-if="r.few_days" style="color:var(--muted-foreground);cursor:help"
-              title="Few days of this type: learned from them with a wide energy spread"> few</span></td>
+          <td>{{ r.days ?? '—' }} <span v-if="r.few_days" style="color:var(--muted-foreground);cursor:help"
+              :title="$t('learning.habits.panel.fewTitle')">{{ $t('learning.habits.panel.few') }}</span></td>
           <template v-if="r.note"><td colspan="5" style="color:var(--muted-foreground)">{{ r.note }}</td></template>
           <template v-else>
             <td>{{ fmt(r.p50_kwh, 1) }} kWh</td>
@@ -114,42 +109,32 @@ const habitTraces = computed(() => buildHabitTraces(props.item.days ?? [], fitCo
       </tbody>
     </table></div>
     <div class="footnote">
-      Learned from the days of each type (Calendar). A day uses its type on its weekday when that
-      has at least three days, else its type over all weekdays, else the weekday model above;
-      a public holiday or day off without learned days has no trip. A type with only two days
-      ("few") is learned from them with a wide spread: its busiest day as P80. Days away or on a
-      journey are not learned from.
-      <template v-if="typeBorrowed">
-        Times and shares marked ↑
-        are borrowed: the car drives on most of these days but too few of them showed the time, so
-        it comes from the next wider level (the type over all weekdays, the weekday, all days of its
-        kind; hover for which).
-      </template>
+      {{ $t('learning.habits.panel.typeFootnote') }}
+      <template v-if="typeBorrowed">{{ $t('learning.habits.panel.typeBorrowed') }}</template>
     </div>
   </div>
 
   <div class="subpanel">
-    <h3>Energy used per day</h3>
+    <h3>{{ $t('learning.habits.panel.energyTitle') }}</h3>
     <PlotlyChart v-if="habitTraces.length" :traces="habitTraces" :layout="HABIT_LAYOUT()" height="300px" />
-    <p v-else class="panel-hint">No complete day of the car's SoC yet.</p>
+    <p v-else class="panel-hint">{{ $t('learning.habits.panel.noDay') }}</p>
   </div>
 
   <p class="section-note" data-testid="habits-plan-note">
-    <template v-if="item.use_in_plan">
-      <b>In the plan:</b> the plan follows the car over the next days, as far as it looks (at most
-      {{ item.settings.lookahead_days }} days after the next target's day): every target of the week, and on
-      each weekday with a usual departure and arrival a trip that uses the energy of {{ quantileText }}.
-      The car charges where that is cheapest over all of them, also ahead of a target or for a day without
-      one, and so that it comes home with {{ fmt(item.settings.reserve_soc_pct, 0) }} % left. The targets
-      stay as you set them. While the car is away, the plan counts on it being plugged in at its usual
-      arrival when that is at least {{ fmt(item.settings.plug_in_threshold_pct, 0) }} % likely, from the
-      charge level it is expected to come home with.
-      <template v-if="!model?.confident">It starts once {{ item.min_days }} days are learned.</template>
-    </template>
-    <template v-else>
-      <b>Not used by the plan.</b> Turn on <i>Plan with the learned driving habits</i> in the
-      <RouterLink class="section-link" :to="{ path: '/settings/devices', query: { device: item.device_id } }">car's settings ›</RouterLink>
-      to plan every target of the week and the trips in between together.
-    </template>
+    <i18n-t v-if="item.use_in_plan" :keypath="model?.confident ? 'learning.habits.planNote.inUse' : 'learning.habits.planNote.inUseStarting'" scope="global">
+      <template #inPlan><b>{{ $t('learning.planNote.inPlan') }}</b></template>
+      <template #days>{{ item.settings.lookahead_days }}</template>
+      <template #quantile>{{ quantileText }}</template>
+      <template #reserve>{{ fmt(item.settings.reserve_soc_pct, 0) }}</template>
+      <template #threshold>{{ fmt(item.settings.plug_in_threshold_pct, 0) }}</template>
+      <template #needed>{{ item.min_days }}</template>
+    </i18n-t>
+    <i18n-t v-else keypath="learning.habits.planNote.notUsed" scope="global">
+      <template #notUsed><b>{{ $t('learning.planNote.notUsed') }}</b></template>
+      <template #setting><i>{{ $t('learning.habits.planNote.setting') }}</i></template>
+      <template #link>
+        <RouterLink class="section-link" :to="{ path: '/settings/devices', query: { device: item.device_id } }">{{ $t('learning.planNote.carSettings') }}</RouterLink>
+      </template>
+    </i18n-t>
   </p>
 </template>

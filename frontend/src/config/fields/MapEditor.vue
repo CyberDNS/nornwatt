@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import type { ParamSpec } from '../../api'
 import { computed, inject, ref, watch } from 'vue'
+import { t } from '../../i18n'
+import { backendText } from '../../i18n/backend'
 import { isEmpty } from '../useConfig'
 import { FORM_SCOPE } from './scope'
 
@@ -15,10 +17,13 @@ const props = withDefaults(defineProps<{
   valueSpec?: ParamSpec
   keySpec?: ParamSpec | null
   modelValue?: unknown
+  /** Default: "name". */
   keyLabel?: string
+  /** Default: "entry". */
   itemLabel?: string
+  /** Default: "value". */
   valueLabel?: string
-}>(), { valueSpec: () => ({ kind: 'any' }), keySpec: null, modelValue: undefined, keyLabel: 'name', itemLabel: 'entry', valueLabel: 'value' })
+}>(), { valueSpec: () => ({ kind: 'any' }), keySpec: null, modelValue: undefined, keyLabel: '', itemLabel: '', valueLabel: '' })
 const emit = defineEmits<{ 'update:modelValue': [value: Record<string, unknown> | undefined] }>()
 
 // Rows are kept locally so a pair can be typed key first, value second.
@@ -48,8 +53,11 @@ const choices = computed<string[] | null>(() => {
 })
 const keyChoices = (i: number) => (choices.value ?? [])
   .filter(c => c === rows.value[i].key || !rows.value.some(r => r.key === c))
-const keyLabelOf = (c: string) => props.keySpec?.choice_labels?.[c] ?? c
-const keyName = computed(() => (props.keySpec?.label || props.keyLabel).toLowerCase())
+const keyLabelOf = (c: string) => (props.keySpec?.choice_labels?.[c] != null ? backendText(props.keySpec.choice_labels[c]) : c)
+const keyText = computed(() => props.keyLabel || t('settings.map.key'))
+const itemText = computed(() => props.itemLabel || t('settings.map.item'))
+const valueText = computed(() => props.valueLabel || t('settings.map.value'))
+const keyName = computed(() => (props.keySpec?.label ? backendText(props.keySpec.label) : keyText.value).toLowerCase())
 /** The entity domains a key may be of (a key that is an entity). */
 const keyDomains = computed(() => (props.keySpec?.domains ?? []) as string[])
 </script>
@@ -57,20 +65,20 @@ const keyDomains = computed(() => (props.keySpec?.domains ?? []) as string[])
 <template>
   <div class="cfg-list-editor">
     <div v-for="(row, i) in rows" :key="i" class="cfg-list-row cfg-map-row">
-      <select v-if="choices" v-model="row.key" :aria-label="keyName + ' ' + (i + 1)" @change="push">
-        <option value="" disabled>— choose {{ keyName }}</option>
+      <select v-if="choices" v-model="row.key" :aria-label="$t('settings.list.numbered', { item: keyName, n: i + 1 })" @change="push">
+        <option value="" disabled>{{ $t('settings.map.choose', { key: keyName }) }}</option>
         <option v-for="c in keyChoices(i)" :key="c" :value="c">{{ keyLabelOf(c) }}</option>
-        <option v-if="row.key && !choices.includes(row.key)" :value="row.key">{{ row.key }} (unknown)</option>
+        <option v-if="row.key && !choices.includes(row.key)" :value="row.key">{{ $t('settings.field.unknown', { value: row.key }) }}</option>
       </select>
       <EntityPicker v-else-if="keySpec?.entity" :model-value="row.key || undefined" :domains="keyDomains"
-                    :aria-label="keyLabel + ' ' + (i + 1)" @update:model-value="row.key = $event ?? ''; push()" />
-      <input v-else type="text" v-model="row.key" :placeholder="keyLabel" :aria-label="keyLabel + ' ' + (i + 1)"
+                    :aria-label="$t('settings.list.numbered', { item: keyText, n: i + 1 })" @update:model-value="row.key = $event ?? ''; push()" />
+      <input v-else type="text" v-model="row.key" :placeholder="keyText" :aria-label="$t('settings.list.numbered', { item: keyText, n: i + 1 })"
              autocapitalize="off" spellcheck="false" @input="push" />
       <span class="cfg-map-arrow">→</span>
-      <FieldInput :spec="valueSpec" :model-value="row.value" :aria-label="valueLabel + ' ' + (i + 1)"
+      <FieldInput :spec="valueSpec" :model-value="row.value" :aria-label="$t('settings.list.numbered', { item: valueText, n: i + 1 })"
                   @update:model-value="row.value = $event; push()" />
-      <button type="button" class="btn btn-danger btn-icon" :title="'Remove ' + itemLabel" :aria-label="'Remove ' + itemLabel + ' ' + (i + 1)" @click="remove(i)">✕</button>
+      <button type="button" class="btn btn-danger btn-icon" :title="$t('settings.list.remove', { item: itemText })" :aria-label="$t('settings.list.removeNumbered', { item: itemText, n: i + 1 })" @click="remove(i)">✕</button>
     </div>
-    <button type="button" class="btn btn-neutral cfg-mini" @click="add">+ Add {{ itemLabel }}</button>
+    <button type="button" class="btn btn-neutral cfg-mini" @click="add">{{ $t('settings.list.add', { item: itemText }) }}</button>
   </div>
 </template>

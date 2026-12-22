@@ -7,6 +7,7 @@
 import type { SavingsTimelineResponse } from '../../api'
 import type { GroupKey } from '../colors'
 import type { Bar, Lane, LaneKind } from './index'
+import { t } from '../../i18n'
 import { withAlpha } from '../chartTheme'
 import { currencySymbol, fmtMoney, fmtPricePerKwh, moneyTickFormat, priceScale, priceValue } from '../money'
 import { dayTickStops, plotTime } from '../plotTime'
@@ -31,7 +32,8 @@ const BOTTOM_PX = 48
  *  lane's title, and the lane the room for it. */
 const LEGEND_PX = 18
 
-export const PRICE_TITLE = 'Import price'
+/** The price strip's title. */
+export const priceTitle = () => t('savings.timeline.importPrice')
 
 /** The colours the chart draws with (lib/chartTheme series()). */
 export interface TimelineColours { saving: string, import: string, neutral: string }
@@ -53,9 +55,9 @@ export function wholeSpan(d: SavingsTimelineResponse | null): number {
  *  there are change bars; *narrow*: a phone. */
 export function timelineRows(d: SavingsTimelineResponse, changeLane: boolean, hourly: boolean, narrow: boolean): TimelineRow[] {
   return [
-    { key: 'saved', title: 'Saved', info: null, px: SAVED_PX },
+    { key: 'saved', title: t('savings.timeline.saved'), info: null, px: SAVED_PX },
     ...(changeLane
-      ? [{ key: 'change', title: `Change per ${hourly ? 'hour' : 'day'}`, info: null, px: BARS_PX }]
+      ? [{ key: 'change', title: hourly ? t('savings.timeline.changePerHour') : t('savings.timeline.changePerDay'), info: null, px: BARS_PX }]
       : []),
     ...d.lanes.map((lane) => {
       const head = lane.kind === 'car' && narrow ? LEGEND_PX : 0
@@ -89,7 +91,7 @@ export function drawnSeries(lane: Lane, colourOf: DeviceColour) {
   return lane.series.map(s => ({
     s,
     colour: colourOf(s.id, KIND_GROUP[lane.kind]),
-    label: lane.series.length > 1 || lane.kind !== 'batteries' ? s.label : 'Batteries',
+    label: lane.series.length > 1 || lane.kind !== 'batteries' ? s.label : t('savings.timeline.batteries'),
   }))
 }
 
@@ -109,19 +111,31 @@ export function timelineTraces(
   // The label's words are made here, per point, rounded as the page rounds:
   // money to its minor unit, kWh to one decimal, prices as everywhere.
   const hover = (texts: (string | null)[]) =>
+<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
     ({ hovertext: texts.map(t => t ?? ''), hovertemplate: '%{hovertext}<extra></extra>' })
   const money = (name: string, ys: (number | null)[]) => ys.map(v => (v == null ? null : `${name} ${fmtMoney(v, true)}`))
+=======
+    ({ hovertext: texts.map(x => x ?? ''), hovertemplate: '%{hovertext}<extra></extra>' })
+  const savedHover = (ys: (number | null)[]) =>
+    ys.map(v => (v == null ? null : t('savings.timeline.savedHover', { amount: signed(v, 2) })))
+>>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
   // Change bars: per day, per hour when the span shown is short, in their own lane.
   if (bars.length) {
     const mine = bars
     const colour = (v: number) => (v >= 0 ? c.saving : c.import)
     out.push({
-      type: 'bar', name: 'Change', yaxis: yRef(1),
+      type: 'bar', name: t('savings.timeline.change'), yaxis: yRef(1),
       x: mine.map(b => plotTime(new Date((b.start.getTime() + b.end.getTime()) / 2).toISOString())),
       width: mine.map(b => (b.end.getTime() - b.start.getTime()) * 0.86),
       y: mine.map(b => b.change),
       marker: { color: mine.map(b => withAlpha(colour(b.change), 0.28)) },
+<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
       ...hover(mine.map(b => `${fmtMoney(b.change, true)} ${hourly ? 'this hour' : 'this day'}`)),
+=======
+      ...hover(mine.map(b => (hourly
+        ? t('savings.timeline.changeThisHour', { amount: signed(b.change, 2) })
+        : t('savings.timeline.changeThisDay', { amount: signed(b.change, 2) })))),
+>>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
     })
   }
   // The saved line: green above zero, red below; up to now only.
@@ -130,8 +144,9 @@ export function timelineTraces(
   for (const [ys, colour] of [[split.above, c.saving], [split.below, c.import]] as const) {
     if (!ys.some(v => v != null && v !== 0)) continue
     out.push({
-      type: 'scatter', mode: 'lines', name: 'Saved', yaxis: 'y', x: sx, y: ys,
+      type: 'scatter', mode: 'lines', name: t('savings.timeline.saved'), yaxis: 'y', x: sx, y: ys,
       line: { color: colour, width: 2.5 }, connectgaps: false, showlegend: false,
+<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
       ...hover(money('Saved', ys)),
     })
   }
@@ -139,6 +154,15 @@ export function timelineTraces(
   if (!out.some(t => t.type === 'scatter')) {
     out.push({ type: 'scatter', mode: 'lines', name: 'Saved', yaxis: 'y', x: d.t.map(plotTime), y: d.t.map(() => 0),
                line: { color: c.neutral, width: 2 }, ...hover(d.t.map(() => `Saved ${fmtMoney(0)}`)) })
+=======
+      ...hover(savedHover(ys)),
+    })
+  }
+  // A line at zero for a window without any change keeps the axis.
+  if (!out.some(x => x.type === 'scatter')) {
+    out.push({ type: 'scatter', mode: 'lines', name: t('savings.timeline.saved'), yaxis: 'y', x: d.t.map(plotTime), y: d.t.map(() => 0),
+               line: { color: c.neutral, width: 2 }, ...hover(savedHover(d.t.map(() => 0))) })
+>>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
   }
   // Held for later: one lane per kind, in money.  Its crosshair: per battery
   // group, car or device the money, who paid first, the kWh, a device's
@@ -151,7 +175,11 @@ export function timelineTraces(
     const lane = row.lane
     const yaxis = yRef(i)
     out.push({
+<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
       type: 'scatter', mode: 'lines', name: `${laneTitle(lane.kind)} (total)`, yaxis, x, y: lane.open,
+=======
+      type: 'scatter', mode: 'lines', name: t('savings.timeline.laneTotal', { lane: laneTitle(lane.kind) }), yaxis, x, y: lane.eur,
+>>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
       line: { width: 0, shape: 'hv' }, fill: 'tozeroy', fillcolor: withAlpha(c.neutral, 0.16),
       showlegend: false, hoverinfo: 'skip',
     })
@@ -167,11 +195,15 @@ export function timelineTraces(
   const raw = [...d.price, ...d.plan.price]
   const prices = raw.map(v => (v == null ? null : priceValue(v)))
   out.push({
-    type: 'scatter', mode: 'lines', name: PRICE_TITLE, yaxis: yRef(rows.length),
+    type: 'scatter', mode: 'lines', name: priceTitle(), yaxis: yRef(rows.length),
     x: [...d.t, ...d.plan.t].map(plotTime),
     y: prices,
     line: { color: withAlpha(c.neutral, 0.9), width: 1.2, shape: 'hv' }, showlegend: false,
+<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
     ...hover(raw.map(v => (v == null ? null : `Price ${fmtPricePerKwh(v)}`))),
+=======
+    ...hover(prices.map(v => (v == null ? null : t('savings.timeline.priceHover', { price: fmt(v, 1) })))),
+>>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
   })
   return out
 }

@@ -7,14 +7,15 @@ import { markPlanning } from '../../stores/status'
 import ChargerSelect from './ChargerSelect.vue'
 import DeviceNow from '../devices/DeviceNow.vue'
 import { guestNow } from '../../lib/deviceNow'
+import { t } from '../../i18n'
 
 // A visitor's car, as a row like each car's (where it is, its power while it
 // charges) with, under it, which charger it uses (until it is unplugged) and how it
 // charges there: PV surplus only, or full power now.  When the guest leaves,
 // the charger's default car and its configured guest mode apply again.
-const MODES = [
-  { id: 'pv_only', label: '☀ PV', title: 'Charge from PV surplus only' },
-  { id: 'instant', label: '⚡ Charge now', title: 'Charge at full power now' },
+const modes = () => [
+  { id: 'pv_only', label: t('cars.guest.pv'), title: t('cars.guest.pvTitle') },
+  { id: 'instant', label: t('cars.chargeNow.open'), title: t('cars.chargeNow.title') },
 ]
 
 const props = withDefaults(defineProps<{
@@ -59,8 +60,8 @@ async function choose(m: string) {
     <DeviceNow :row="nowRow" :scale-w="11000" />
     <div class="car-row-actions ev-actions">
       <ChargerSelect who="guest" :status="status" :chargers="chargers" @refresh="$emit('refresh')" />
-      <div class="guest-modes" role="group" aria-label="How the guest car charges">
-        <button v-for="m in MODES" :key="m.id" type="button" :title="m.title"
+      <div class="guest-modes" role="group" :aria-label="$t('cars.guest.modesLabel')">
+        <button v-for="m in modes()" :key="m.id" type="button" :title="m.title"
                 :class="['guest-mode', { 'is-on': mode === m.id }]" :aria-pressed="mode === m.id"
                 :disabled="busy || !charger" @click="choose(m.id)">{{ m.label }}</button>
       </div>

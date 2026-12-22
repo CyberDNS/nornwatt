@@ -1,5 +1,6 @@
 // The chart of a switched load's power while on: the median of each run
 // against the learned and the configured value.
+import { t } from '../../i18n'
 import type { FitColours } from './colours'
 import type { OnPowerRun, Trace } from './types'
 
@@ -23,16 +24,16 @@ export function onPowerTraces(
   const runs = measuredRuns(item.recent_runs)
   const span = [runs[0]?.start, runs.at(-1)?.start]
   return [{
-    type: 'bar', name: 'Median while running',
+    type: 'bar', name: t('learning.onPower.chart.median'),
     x: runs.map(r => r.start), y: runs.map(r => r.median_w),
     customdata: runs.map(r => Math.round(r.running_h * 60)),
-    hovertemplate: '%{y:.0f} W · %{customdata} min running<extra></extra>',
+    hovertemplate: `${t('learning.onPower.chart.hover', { power: '%{y:.0f} W', minutes: '%{customdata}' })}<extra></extra>`,
     marker: { color: C.actual },
   }, ...(item.learned_w != null ? [{
-    type: 'scatter', mode: 'lines', name: 'Learned', x: span,
+    type: 'scatter', mode: 'lines', name: t('learning.onPower.chart.learned'), x: span,
     y: [item.learned_w, item.learned_w], line: { color: C.model, width: 2 },
   }] : []), ...(item.configured_w != null ? [{
-    type: 'scatter', mode: 'lines', name: 'Configured', x: span,
+    type: 'scatter', mode: 'lines', name: t('learning.onPower.chart.configured'), x: span,
     y: [item.configured_w, item.configured_w],
     line: { color: C.configured, width: 2, dash: 'dot' },
   }] : [])]

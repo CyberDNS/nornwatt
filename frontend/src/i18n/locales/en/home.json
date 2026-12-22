@@ -1,0 +1,126 @@
+{
+  "home": {
+    "firstStart": {
+      "aria": "Get started",
+      "welcome": "Welcome to Nornwatt",
+      "intro": "Nothing is set up yet. Add your devices and Nornwatt starts planning: when to charge the battery and the car, and when to run the loads, at the lowest cost.",
+      "connectedTo": "Connected to {name}",
+      "homeAssistantOptional": "Optional: needed for devices that are in Home Assistant.",
+      "connect": "Connect",
+      "firstDevice": "Add your first device",
+      "firstDeviceHint": "Start with the meter at the grid connection, then PV, battery, car and loads.",
+      "addDevice": "Add a device",
+      "tariff": "Your tariff",
+      "tariffHint": "What electricity costs, so the plan can find the cheap hours.",
+      "addTariff": "Add a tariff"
+    },
+    "now": {
+      "aria": "Power flow",
+      "title": "Right now",
+      "allDevices": "All devices ›",
+      "waiting": "Waiting for the first readings…"
+    },
+    "groups": {
+      "batteries": "Batteries",
+      "cars": "Cars",
+      "heating": "Heating and cooling",
+      "appliances": "Appliances",
+      "nothingRunning": "Nothing is running.",
+      "moreIdle": "{n} more, idle or small"
+    },
+    "house": {
+      "title": "The house",
+      "fullPlan": "Full plan ›"
+    },
+    "today": {
+      "aria": "Today in figures",
+      "title": "Today so far",
+      "solar": "Solar produced",
+      "used": "Used in the house",
+      "fromGrid": "From the grid",
+      "toGrid": "To the grid",
+      "ownSolarHint": "Share of the energy the house took in today that was its own solar production",
+      "ownSolar": "From own solar",
+      "cost": "Cost",
+      "byTariff": "From the grid, by tariff",
+      "tariffTitle": "{label} tariff",
+      "tariffFor": "for {devices}",
+      "saved": "Saved by planning",
+      "savingsLink": "Savings ›",
+      "open": "Held for later, not counted yet: {amount}"
+    },
+    "flow": {
+      "aria": "Power flow of the house",
+      "node": "{label}: {value}, {state}",
+      "batteryCharging": "charging {power}",
+      "batteryDischarging": "discharging {power}",
+      "tile": {
+        "solar": "Solar",
+        "grid": "Grid",
+        "battery": "Battery",
+        "cars": "Cars",
+        "heating": "Heating & cooling",
+        "household": "Household",
+        "home": "Home"
+      },
+      "state": {
+        "producing": "producing",
+        "importing": "importing",
+        "exporting": "exporting",
+        "charging": "charging",
+        "discharging": "discharging",
+        "running": "running",
+        "consuming": "consuming",
+        "idle": "idle"
+      }
+    },
+    "flows": {
+      "aria": "Where the energy went",
+      "title": "Where the energy went",
+      "sub": "what it came from and what it went to",
+      "today": "Today",
+      "yesterday": "Yesterday",
+      "days": "{n} day | {n} days",
+      "none": "No measurements in this period.",
+      "loading": "Loading…",
+      "hourly": "From hourly values: import and export within the same hour cancel out.",
+      "fromBatteries": "From the batteries",
+      "intoBatteries": "Into the batteries",
+      "cameFrom": "Came from",
+      "wentTo": "Went to",
+      "barAria": "{title}: {parts}",
+      "barPart": "{label} {kwh}",
+      "partTitle": "{label}: {kwh} ({share})"
+    },
+    "energy": {
+      "produced": "Produced",
+      "charged": "Charged",
+      "discharged": "Discharged",
+      "imported": "Imported",
+      "exported": "Exported",
+      "consumed": "Consumed",
+      "line": {
+        "produced": "produced {kwh}",
+        "charged": "charged {kwh}",
+        "discharged": "discharged {kwh}",
+        "imported": "imported {kwh}",
+        "exported": "exported {kwh}",
+        "consumed": "consumed {kwh}",
+        "peak": "peak {power}"
+      }
+    },
+    "powerCharges": {
+      "title": "Power charges",
+      "sub": "15-minute average import at the grid connection",
+      "interval": "This interval (until {time})",
+      "intervalEnergy": "{used} kWh of {free} kWh without charge",
+      "free": "Without charge up to",
+      "planned": "plan for this slot {power}",
+      "threshold": "Threshold",
+      "excess": "+{price} ct per kWh above",
+      "peak": "Peak this month",
+      "billedAtLeast": "billed at least {power}",
+      "curtailed": "Held back to stay below it: {devices}"
+    }
+  }
+}

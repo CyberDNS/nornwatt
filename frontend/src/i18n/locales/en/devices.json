@@ -1,0 +1,321 @@
+{
+  "devices": {
+    "mode": {
+      "run": "run",
+      "chargeFromGrid": "charge from grid",
+      "chargeFromPv": "charge from pv",
+      "chargePhase2": "charge phase2",
+      "forceCharging": "force charging",
+      "discharge": "discharge",
+      "gridFeedIn": "grid feed in",
+      "idle": "idle",
+      "standby": "standby",
+      "noPlan": "no plan",
+      "unknown": "unknown"
+    },
+    "change": {
+      "starts": {
+        "run": "starts running",
+        "chargeFromGrid": "starts charging from the grid",
+        "chargeFromPv": "starts charging from solar",
+        "chargePhase2": "starts charging",
+        "forceCharging": "starts charging at full power",
+        "discharge": "starts discharging",
+        "gridFeedIn": "starts feeding into the grid"
+      },
+      "stopsCharging": "stops charging",
+      "stopsDischarging": "stops discharging",
+      "goesIdle": "goes idle",
+      "inMinutes": "in {n} min",
+      "inHours": "in {n} h",
+      "next": "{change} {at} · {after}",
+      "atPower": "{change} at {power} kW"
+    },
+    "badge": {
+      "idle": "Idle",
+      "charging": "Charging",
+      "discharging": "Discharging",
+      "cooling": "Cooling",
+      "heating": "Heating",
+      "running": "Running",
+      "producing": "Producing",
+      "pluggedIn": "Plugged in",
+      "notPluggedIn": "Not plugged in",
+      "noCarPluggedIn": "No car plugged in",
+      "guestCarPluggedIn": "Guest car plugged in",
+      "carPluggedIn": "Car plugged in",
+      "importing": "Importing",
+      "exporting": "Exporting",
+      "notResponding": "Not responding",
+      "observing": "Observing",
+      "through": "Through {name}",
+      "calculated": "Calculated",
+      "noMeter": "No meter of its own",
+      "expectedAt": "Expected at {charger}",
+      "notHere": "Not here"
+    },
+    "car": {
+      "guest": "Guest car",
+      "chargingNowTo": "charging now to {pct} %",
+      "goal": "{pct} % by {by}",
+      "willMiss": "will miss its goal: {pct} % at {at} ({short} % short)"
+    },
+    "selfTest": {
+      "result": {
+        "passed": "Passed",
+        "failed": "Failed",
+        "incomplete": "Partly tested",
+        "stopped": "Stopped"
+      },
+      "step": {
+        "pending": "Waiting",
+        "running": "Running…",
+        "passed": "Passed",
+        "failed": "Failed",
+        "notTested": "Not tested"
+      },
+      "kind": {
+        "battery": "Hold, then charge and discharge at up to 1 kW (within the battery's limits), up to 2 minutes each. Charging is skipped when the battery is full, discharging when it is empty or the house uses too little to take it.",
+        "charger": "Needs a car plugged in: start at the minimum current, then a higher current, then stop. A car taking less than it is offered is no failure.",
+        "thermalLoad": "Switches the device on, then off again, up to 2 minutes each."
+      },
+      "handOver": {
+        "untested": "This device has not been tested yet. A self-test shows whether it follows what Nornwatt sends before you hand it over.",
+        "failed": "This device failed its last self-test ({steps}). Check its settings on the device page before handing it over.",
+        "incomplete": "The last self-test of this device did not test every command."
+      },
+      "title": "Self-test",
+      "notTestedYet": "Not tested yet",
+      "stop": "Stop",
+      "starting": "Starting…",
+      "again": "Test again",
+      "start": "Start self-test",
+      "about": "Checks that the device follows what Nornwatt sends, before you hand it over: Nornwatt sends each command, watches the measured power and hands the device back to its own logic afterwards.",
+      "duration": "It takes a few minutes; the grid connection limit and the power charges still apply.",
+      "switchOk": "The device may be switched on and off for the test",
+      "started": "Started {at}.",
+      "col": {
+        "step": "Step",
+        "sent": "Sent",
+        "measured": "Measured",
+        "reaction": "Reaction",
+        "result": "Result"
+      }
+    },
+    "cycle": {
+      "after": "after {time}",
+      "stopsAround": "likely stops around {time}",
+      "stopsAroundRange": "likely stops around {time} ({from}–{to})",
+      "startsAround": "likely starts around {time}",
+      "startsAroundRange": "likely starts around {time} ({from}–{to})",
+      "runsUntil": "likely runs until after {time}",
+      "pausedUntil": "likely stays paused until after {time}",
+      "withNextStart": "{text}, next start around {time}",
+      "withRun": "{text}, runs about {n} min",
+      "markerStops": "likely stops ~{time}",
+      "markerStarts": "likely starts ~{time}",
+      "slot": {
+        "stillRunning": "on/off cycle: {pct} % likely still running",
+        "stillPaused": "on/off cycle: {pct} % likely still paused",
+        "runningAgain": "on/off cycle: {pct} % likely running again",
+        "running": "on/off cycle: {pct} % likely running",
+        "paused": "on/off cycle: {pct} % likely paused",
+        "pausedAgain": "on/off cycle: {pct} % likely paused again"
+      }
+    },
+    "expected": {
+      "now": "now",
+      "tonight": "tonight",
+      "assumed": "Not plugged in: assumed plugged in from {at} with its {soc} % (no learned driving habits to go by).",
+      "back": "Away: expected back {at} with about {soc} % (its reserve).",
+      "override": "Not plugged in, counted on from {at} for the day override, with about {soc} %.",
+      "overrideLikely": "Not plugged in, counted on from {at} for the day override (by its habits only {p} likely), with about {soc} %.",
+      "habits": "Not plugged in, expected {at}, with about {soc} %.",
+      "habitsLikely": "Not plugged in, expected {at} ({p} likely), with about {soc} %.",
+      "afterSkipped": "Not plugged in, probably not plugged in {evening} ({skippedP}), expected {at}, with about {soc} %.",
+      "afterSkippedLikely": "Not plugged in, probably not plugged in {evening} ({skippedP}), expected {at} ({p} likely), with about {soc} %.",
+      "notCharged": "{text} Nothing is charged until it is really plugged in.",
+      "unlikely": "Not plugged in, probably not plugged in {evening} ({p}) nor on the other evenings the plan reaches: nothing planned.",
+      "noLikelyEvening": "Not plugged in, and no evening the plan reaches is likely: nothing planned.",
+      "awayUntil": "Away until {at}: nothing planned before it is back.",
+      "away": "Away: nothing planned before it is back.",
+      "noTarget": "Not plugged in, and no target, day override or learned need to charge towards: nothing planned.",
+      "chargerTaken": "Not plugged in, and its charger is in use by another car: nothing planned.",
+      "anotherCar": "another car",
+      "chargerClaimed": "Not plugged in: {car} is expected at its charger first.",
+      "noCharger": "Not plugged in, and no charger is assigned to it: nothing planned.",
+      "noSoc": "Not plugged in, and its charge level is unknown: nothing planned.",
+      "notPluggedIn": "Not plugged in: charging is planned once the car is connected."
+    },
+    "purpose": {
+      "generation": "Solar",
+      "storage": "Batteries",
+      "mobility": "Cars and chargers",
+      "heatingCooling": "Heating and cooling",
+      "appliance": "Appliances and other loads",
+      "metering": "Meters and sensors"
+    },
+    "kind": {
+      "pv": "Solar",
+      "battery": "Battery",
+      "vehicle": "Car",
+      "charger": "Charger",
+      "thermalLoad": "Heating or cooling load",
+      "switch": "Switch",
+      "consumer": "Consumer",
+      "meter": "Meter",
+      "sensor": "Sensor"
+    },
+    "control": {
+      "controlled": "Planned and controlled",
+      "observed": "Planned, not controlled",
+      "measured": "Measured only"
+    },
+    "actions": {
+      "cancel": "Cancel",
+      "save": "Save",
+      "saving": "Saving…"
+    },
+    "loading": "Loading…",
+    "today": "Today {today}",
+    "why": "Why?",
+    "openSettings": "Open device settings",
+    "savedTheyLead": "What they saved:",
+    "onlyMeasuredThese": "Nornwatt only measures these devices. It decides nothing here, so there is nothing it could have saved.",
+    "all": {
+      "none": "No devices yet."
+    },
+    "coming": {
+      "title": "Coming next",
+      "moreDevice": "{n} more in the next {hours} hours: each device's page has its whole plan. | {n} more in the next {hours} hours: each device's page has its whole plan.",
+      "moreCar": "{n} more in the next {hours} hours: each car's page has its whole plan. | {n} more in the next {hours} hours: each car's page has its whole plan.",
+      "moreBattery": "{n} more in the next {hours} hours: each battery's page has its whole plan. | {n} more in the next {hours} hours: each battery's page has its whole plan.",
+      "moreAppliance": "{n} more in the next {hours} hours: each appliance's page has its whole plan. | {n} more in the next {hours} hours: each appliance's page has its whole plan."
+    },
+    "batteries": {
+      "title": "Batteries",
+      "noneComing": "No battery is planned to change in the next {hours} hours.",
+      "emptyTitle": "No batteries yet",
+      "emptyText": "Add a home battery to charge it when power is cheap or the sun shines, and use it when power is dear."
+    },
+    "heating": {
+      "title": "Heating and cooling",
+      "nonePlanned": "Nornwatt plans none of these devices. What they are expected to consume is in the timeline as their plan (\"Expected (not controlled)\").",
+      "noneComing": "No heating or cooling device is planned to change in the next {hours} hours.",
+      "emptyTitle": "No heating or cooling yet",
+      "emptyText": "Add a heater, a boiler or an air conditioner, or mark a consumer (a heat pump that is only measured) as heating or cooling in its settings."
+    },
+    "appliances": {
+      "title": "Appliances",
+      "nonePlanned": "Nornwatt only measures these appliances, so there is nothing planned.",
+      "noneComing": "No appliance is planned to change in the next {hours} hours.",
+      "emptyTitle": "No appliances yet",
+      "emptyText": "Add the consumers of the house that have their own meter or plug, so their consumption is forecast one by one."
+    },
+    "card": {
+      "online": "online",
+      "nothingConnected": "nothing connected",
+      "notResponding": "not responding",
+      "observingHint": "Planned, but Nornwatt sends it nothing",
+      "pvMode": "PV mode",
+      "stopped": "stopped",
+      "wouldSend": "would send {setpoint}",
+      "grid": "grid {mark}",
+      "export": "export {mark}"
+    },
+    "controlPanel": {
+      "title": "Control",
+      "controlling": "Controlling",
+      "letControl": "Let Nornwatt control this device",
+      "letControlVia": "Let Nornwatt control {device}",
+      "through": "This device is controlled through {device}; the switch applies to both.",
+      "observingHint": "Nornwatt plans this device and logs what it would send, but sends it nothing: it keeps running on its own logic.",
+      "wouldHaveSaved": "With control it would have saved {amount} since {since} (simulated).",
+      "controllingHint": "Nornwatt sends this device its commands according to the plan.",
+      "confirmActive": "From the next control step (within a minute) Nornwatt takes over this device and sends it commands according to the plan: it may charge, discharge, stop or switch it against its own logic. You can switch back to observing at any time.",
+      "confirmObserve": "Nornwatt stops sending commands and hands the device back to its own logic right away. It keeps planning it and shows what control would have saved.",
+      "startControlling": "Start controlling",
+      "onlyObserve": "Only observe"
+    },
+    "ledger": {
+      "saveFailed": "Could not save the cost basis: {error}",
+      "valueOf": "Value for planning of {name}",
+      "edit": "Edit the value for planning",
+      "editOf": "Edit the value for planning of {name}"
+    },
+    "now": {
+      "power": "Power {power}",
+      "chargeLevel": "Charge level {pct} %"
+    },
+    "plan": {
+      "noCharging": "No charging is planned in the next {hours} hours.",
+      "nothing": "Nothing is planned in the next {hours} hours.",
+      "nextInMinutes": "→ {mode} in {n} min",
+      "nextInHours": "→ {mode} in {n} h"
+    },
+    "page": {
+      "unknown": "Unknown device",
+      "unknownTitle": "Unknown device “{id}”",
+      "unknownText": "It may have been renamed or removed.",
+      "allDevices": "All devices",
+      "kind": "Kind",
+      "device": "Device",
+      "calculated": "Calculated, not measured",
+      "derived": "No meter of its own, derived",
+      "consumptionBehind": "Consumption behind",
+      "minusBatteries": "− battery power of {names}",
+      "takenOff": "Minus the devices with their own meter",
+      "none": "none",
+      "switchedThrough": "Switched through",
+      "powerSensor": "Power sensor",
+      "unbound": "{entity} measures it, but is not bound",
+      "bindIt": "Bind it under Power in the {settings}: the power is then measured, and the power while on is learned instead of configured.",
+      "switchSettings": "switch's settings ›",
+      "stored": "Stored",
+      "storedOf": "{stored} of {capacity} kWh",
+      "paid": "Paid for the stored energy, incl. wear",
+      "paidHint": "What the energy in the battery cost to store, including the battery's wear for each stored kWh",
+      "value": "Value for planning",
+      "valueHint": "What the planner holds a stored kWh to be worth: it starts from what was paid and follows the cheapest price the battery could be refilled at; the plan only discharges when that pays off",
+      "wear": "Wear per stored kWh",
+      "wearHint": "The share of the purchase price that the capacity lost over the rated cycles stands for, per kWh stored",
+      "tradeMargin": "trades must gain {ct} ct/kWh more",
+      "wearNote": "Only the capacity lost counts as wear. The margin keeps thin grid trades out of the plan; it is no cost.",
+      "defaultCar": "Default car",
+      "state": "State",
+      "futureHint": "what is planned and expected",
+      "pastHint": "what it saved and what was learned from it",
+      "plan": "Plan",
+      "forecast": "Forecast",
+      "planLink": "Plan ›",
+      "savedLead": "What it saved:",
+      "savedBatteries": "the batteries are accounted for together, as one storage: which battery took or gave a kilowatt-hour does not change what the house paid.",
+      "batterySavingsLink": "Savings of the batteries ›",
+      "savedCharger": "what charging here saved is shown with the car.",
+      "learned": "What was learned",
+      "learnedLead": "What was learned:",
+      "changeInSettings": "Change this device in Settings ›",
+      "expectedNow": "about {power} expected now (not measured)",
+      "noFuture": {
+        "pv": "Nothing is planned for a PV system: what it is expected to produce is the solar forecast in the timeline above, from the forecast service set up under Settings.",
+        "meter": "A meter is measured, not planned: what it measured is in the timeline above. What is expected to flow through the grid connection is on the Plan page.",
+        "sensor": "A sensor is an input for other devices; nothing is planned for it.",
+        "charger": "Charging is planned for the car that is plugged in here; the plan is on the car's page.",
+        "other": "Nornwatt does not control this device and has no forecast for it yet."
+      },
+      "noSavings": {
+        "notYet": "nothing is booked for this device yet. The first figures appear a few minutes after the start.",
+        "measured": "Nornwatt only measures this device. It decides nothing here, so there is nothing it could have saved."
+      },
+      "noLearned": {
+        "kind": "nothing is learned about this kind of device.",
+        "pv": "the solar forecast is not a learned one. With the learned solar forecast, what Nornwatt found out about the PV system appears here.",
+        "notYet": "nothing is learned about this device yet."
+      }
+    },
+    "unit": {
+      "ctPerKwh": "ct/kWh",
+      "ct": "{ct} ct/kWh"
+    }
+  }
+}

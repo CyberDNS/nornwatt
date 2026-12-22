@@ -60,11 +60,10 @@ const tariffRows = computed(() => tariffs.value.map(t => ({ ...t, ...tariffRow(t
 
 <template>
   <div v-if="firstStart" class="home">
-    <section class="panel full welcome" aria-label="Get started" data-testid="first-start">
-      <h2>Welcome to Nornwatt</h2>
+    <section class="panel full welcome" :aria-label="$t('home.firstStart.aria')" data-testid="first-start">
+      <h2>{{ $t('home.firstStart.welcome') }}</h2>
       <p class="text-muted-foreground text-sm">
-        Nothing is set up yet. Add your devices and Nornwatt starts planning: when to charge
-        the battery and the car, and when to run the loads, at the lowest cost.
+        {{ $t('home.firstStart.intro') }}
       </p>
       <ol class="steps">
         <li>
@@ -73,26 +72,26 @@ const tariffRows = computed(() => tariffs.value.map(t => ({ ...t, ...tariffRow(t
           </span>
           <span class="min-w-0 flex-1">
             <span class="block font-medium">Home Assistant</span>
-            <span v-if="homeAssistant" class="link-row-sub" data-testid="ha-connection">Connected to {{ homeAssistant.label }}</span>
-            <span v-else class="link-row-sub">Optional: needed for devices that are in Home Assistant.</span>
+            <span v-if="homeAssistant" class="link-row-sub" data-testid="ha-connection">{{ $t('home.firstStart.connectedTo', { name: homeAssistant.label }) }}</span>
+            <span v-else class="link-row-sub">{{ $t('home.firstStart.homeAssistantOptional') }}</span>
           </span>
-          <RouterLink v-if="!homeAssistant" to="/settings/connections" class="btn btn-neutral">Connect</RouterLink>
+          <RouterLink v-if="!homeAssistant" to="/settings/connections" class="btn btn-neutral">{{ $t('home.firstStart.connect') }}</RouterLink>
         </li>
         <li>
           <span class="step-mark">2</span>
           <span class="min-w-0 flex-1">
-            <span class="block font-medium">Add your first device</span>
-            <span class="link-row-sub">Start with the meter at the grid connection, then PV, battery, car and loads.</span>
+            <span class="block font-medium">{{ $t('home.firstStart.firstDevice') }}</span>
+            <span class="link-row-sub">{{ $t('home.firstStart.firstDeviceHint') }}</span>
           </span>
-          <RouterLink to="/settings/devices" class="btn btn-primary" data-testid="add-first-device">Add a device</RouterLink>
+          <RouterLink to="/settings/devices" class="btn btn-primary" data-testid="add-first-device">{{ $t('home.firstStart.addDevice') }}</RouterLink>
         </li>
         <li>
           <span class="step-mark">3</span>
           <span class="min-w-0 flex-1">
-            <span class="block font-medium">Your tariff</span>
-            <span class="link-row-sub">What electricity costs, so the plan can find the cheap hours.</span>
+            <span class="block font-medium">{{ $t('home.firstStart.tariff') }}</span>
+            <span class="link-row-sub">{{ $t('home.firstStart.tariffHint') }}</span>
           </span>
-          <RouterLink to="/settings/tariffs" class="btn btn-neutral">Add a tariff</RouterLink>
+          <RouterLink to="/settings/tariffs" class="btn btn-neutral">{{ $t('home.firstStart.addTariff') }}</RouterLink>
         </li>
       </ol>
     </section>
@@ -100,38 +99,38 @@ const tariffRows = computed(() => tariffs.value.map(t => ({ ...t, ...tariffRow(t
   <div v-else class="home">
     <ObservingBanner />
     <div class="home-grid">
-      <section class="panel area-now" aria-label="Power flow">
+      <section class="panel area-now" :aria-label="$t('home.now.aria')">
         <div class="panel-head">
-          <h2>Right now</h2>
-          <RouterLink to="/devices" class="section-link">All devices ›</RouterLink>
+          <h2>{{ $t('home.now.title') }}</h2>
+          <RouterLink to="/devices" class="section-link">{{ $t('home.now.allDevices') }}</RouterLink>
         </div>
         <EnergyFlow v-if="tiles.length" :tiles="tiles" :battery-soc-pct="batterySocPct" />
-        <p v-else class="text-muted-foreground py-10 text-center text-sm">Waiting for the first readings…</p>
+        <p v-else class="text-muted-foreground py-10 text-center text-sm">{{ $t('home.now.waiting') }}</p>
         <div v-if="status?.power_charges" id="power-charges" class="mt-3">
           <PowerChargeStatus :pc="status.power_charges" />
         </div>
       </section>
 
       <div class="group-tiles area-devices" data-testid="group-tiles">
-        <DeviceGroupCard v-if="batteries.length" title="Batteries" :icon="PURPOSE_ICONS.storage" to="/batteries">
+        <DeviceGroupCard v-if="batteries.length" :title="$t('home.groups.batteries')" :icon="PURPOSE_ICONS.storage" to="/batteries">
           <DeviceNow v-for="b in batteries" :key="b.row.id" :row="b.row" :to="b.to" :scale-w="scale(batteries)" />
         </DeviceGroupCard>
         <DeviceGroupCard
-          v-if="cars.length || guest" title="Cars" :icon="PURPOSE_ICONS.mobility" to="/cars"
+          v-if="cars.length || guest" :title="$t('home.groups.cars')" :icon="PURPOSE_ICONS.mobility" to="/cars"
           data-testid="home-cars"
         >
           <DeviceNow v-for="c in carRows" :key="c.row.id" :row="c.row" :to="c.to" :scale-w="11000" />
           <DeviceNow v-if="guest" :row="guest" to="/cars" :scale-w="11000" />
         </DeviceGroupCard>
-        <DeviceGroupCard v-if="heating.length" title="Heating and cooling" :icon="PURPOSE_ICONS.heating_cooling" to="/heating">
+        <DeviceGroupCard v-if="heating.length" :title="$t('home.groups.heating')" :icon="PURPOSE_ICONS.heating_cooling" to="/heating">
           <DeviceNow v-for="h in heating" :key="h.row.id" :row="h.row" :to="h.to" :scale-w="scale(heating)" />
         </DeviceGroupCard>
-        <DeviceGroupCard v-if="appliances.length" title="Appliances" :icon="PURPOSE_ICONS.appliance" to="/appliances">
+        <DeviceGroupCard v-if="appliances.length" :title="$t('home.groups.appliances')" :icon="PURPOSE_ICONS.appliance" to="/appliances">
           <DeviceNow v-for="a in running" :key="a.row.id" :row="a.row" :to="a.to" :scale-w="scale(running)" />
           <template #foot>
             <p class="link-row-sub group-foot">
-              <template v-if="!running.length">Nothing is running.</template>
-              <template v-else-if="appliancesRest > 0">{{ appliancesRest }} more, idle or small</template>
+              <template v-if="!running.length">{{ $t('home.groups.nothingRunning') }}</template>
+              <template v-else-if="appliancesRest > 0">{{ $t('home.groups.moreIdle', { n: fmt(appliancesRest) }) }}</template>
             </p>
           </template>
         </DeviceGroupCard>
@@ -139,25 +138,29 @@ const tariffRows = computed(() => tariffs.value.map(t => ({ ...t, ...tariffRow(t
 
       <DeviceTimeline house class="area-timeline">
         <template #title>
-          <h2>The house</h2>
-          <RouterLink to="/plan" class="section-link house-plan-link">Full plan ›</RouterLink>
+          <h2>{{ $t('home.house.title') }}</h2>
+          <RouterLink to="/plan" class="section-link house-plan-link">{{ $t('home.house.fullPlan') }}</RouterLink>
         </template>
       </DeviceTimeline>
 
-      <section class="panel area-today" aria-label="Today in figures" data-testid="today-figures">
-        <h2>Today so far</h2>
+      <section class="panel area-today" :aria-label="$t('home.today.aria')" data-testid="today-figures">
+        <h2>{{ $t('home.today.title') }}</h2>
         <dl class="figures">
-          <div><dt>Solar produced</dt><dd>{{ kwh(energy?.solar) }}</dd></div>
-          <div><dt>Used in the house</dt><dd>{{ kwh(energy?.used) }}</dd></div>
-          <div><dt>From the grid</dt><dd>{{ kwh(energy?.imported) }}</dd></div>
-          <div><dt>To the grid</dt><dd>{{ kwh(energy?.exported) }}</dd></div>
-          <div title="Share of the energy the house took in today that was its own solar production">
-            <dt>From own solar</dt>
+          <div><dt>{{ $t('home.today.solar') }}</dt><dd>{{ kwh(energy?.solar) }}</dd></div>
+          <div><dt>{{ $t('home.today.used') }}</dt><dd>{{ kwh(energy?.used) }}</dd></div>
+          <div><dt>{{ $t('home.today.fromGrid') }}</dt><dd>{{ kwh(energy?.imported) }}</dd></div>
+          <div><dt>{{ $t('home.today.toGrid') }}</dt><dd>{{ kwh(energy?.exported) }}</dd></div>
+          <div :title="$t('home.today.ownSolarHint')">
+            <dt>{{ $t('home.today.ownSolar') }}</dt>
             <dd>{{ selfSufficiency == null ? '—' : fmt(selfSufficiency * 100, 0) + ' %' }}</dd>
           </div>
+<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
           <div><dt>Cost</dt><dd>{{ fmtMoney(cost) }}</dd></div>
+=======
+          <div><dt>{{ $t('home.today.cost') }}</dt><dd>{{ fmtEur(cost) }}</dd></div>
+>>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
           <div v-if="tariffs.length > 1" class="figures-wide" data-testid="today-tariffs">
-            <dt>From the grid, by tariff</dt>
+            <dt>{{ $t('home.today.byTariff') }}</dt>
             <table class="tariff-table">
               <tr v-for="t in tariffRows" :key="t.tariff_id">
                 <th scope="row">
@@ -171,8 +174,8 @@ const tariffRows = computed(() => tariffs.value.map(t => ({ ...t, ...tariffRow(t
           </div>
           <div class="figures-wide" data-testid="saving-windows">
             <dt class="saving-head">
-              Saved by planning
-              <RouterLink to="/savings" class="section-link">Savings ›</RouterLink>
+              {{ $t('home.today.saved') }}
+              <RouterLink to="/savings" class="section-link">{{ $t('home.today.savingsLink') }}</RouterLink>
             </dt>
             <dd class="saving-row">
               <span v-for="w in savings" :key="w.days" :data-testid="`saving-${w.days}d`">
@@ -182,7 +185,11 @@ const tariffRows = computed(() => tariffs.value.map(t => ({ ...t, ...tariffRow(t
               <span v-if="!savings.length" class="text-muted-foreground text-sm">—</span>
             </dd>
             <dd v-if="open != null && Math.abs(open) >= 0.005" class="link-row-sub saving-open" data-testid="saving-open">
+<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
               Held for later, not counted yet: {{ fmtMoney(open, true) }}
+=======
+              {{ $t('home.today.open', { amount: fmtEur(open, true) }) }}
+>>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
             </dd>
           </div>
         </dl>

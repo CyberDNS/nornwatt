@@ -14,6 +14,7 @@ import { chargerNow, factBadges, withFacts } from '../lib/deviceNow'
 import { energyLine } from '../lib/energy'
 import { PURPOSE_ICONS, PURPOSE_ORDER, PURPOSE_TITLES } from '../lib/purposes'
 import { injectStatus } from '../composables/useStatus'
+import { navItem } from '../nav'
 
 // Every device of the house by what it is for, each as the row Home shows
 // (Home shows a selection, this page all of them); a row opens the device's
@@ -30,10 +31,9 @@ const { today } = useDeviceEnergy()
 
 interface Item { key: string, row: DeviceNowRow, to: string, today: string | null }
 
-/** The group pages (link, as the menu names them); Solar and Meters have none. */
-const GROUP_PAGES: Record<string, [string, string]> = {
-  storage: ['/batteries', 'Batteries'], mobility: ['/cars', 'Cars'],
-  heating_cooling: ['/heating', 'Heating & cooling'], appliance: ['/appliances', 'Appliances'],
+/** The group pages (the menu's item: its link and name); Solar and Meters have none. */
+const GROUP_PAGES: Record<string, string> = {
+  storage: 'batteries', mobility: 'cars', heating_cooling: 'heating', appliance: 'appliances',
 }
 
 // Any device, also a switch that is part of another (not a row of its own).
@@ -71,7 +71,8 @@ const mobility = computed<Item[]>(() => {
 
 const groups = computed(() => PURPOSE_ORDER
   .map(p => ({
-    id: p, title: PURPOSE_TITLES[p], icon: PURPOSE_ICONS[p], to: GROUP_PAGES[p]?.[0] ?? null, link: GROUP_PAGES[p]?.[1] ?? null,
+    id: p, title: PURPOSE_TITLES[p], icon: PURPOSE_ICONS[p],
+    to: navItem(GROUP_PAGES[p] ?? '')?.to ?? null, link: navItem(GROUP_PAGES[p] ?? '')?.title ?? null,
     items: p === 'mobility' ? mobility.value : rowsOf(p).map(r => item(r)),
   }))
   .map(g => ({ ...g, scale: g.id === 'mobility' ? 11000 : scaleOf(g.items) }))
@@ -88,7 +89,7 @@ const groups = computed(() => PURPOSE_ORDER
         <DeviceNow v-for="i in g.items" :key="i.key" :row="i.row" :to="i.to" :scale-w="g.scale" :today="i.today" />
       </DeviceGroupCard>
     </div>
-    <div v-else class="text-muted-foreground py-4 text-sm">{{ status ? 'No devices yet.' : 'Loading…' }}</div>
+    <div v-else class="text-muted-foreground py-4 text-sm">{{ status ? $t('devices.all.none') : $t('devices.loading') }}</div>
   </div>
 </template>
 

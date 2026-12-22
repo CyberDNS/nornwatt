@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { AccuracyData, Metric } from '../../lib/forecastAccuracy'
 import { computed } from 'vue'
+import { t } from '../../i18n'
 import { series } from '../../lib/chartTheme'
 import { colours } from '../../stores/appearance'
 import {
@@ -21,25 +22,12 @@ const props = defineProps<{
   lead: number | null
 }>()
 
-const TEXT: Record<Metric, { title: string; about: string }> = {
-  price: {
-    title: 'Electricity prices',
-    about: 'The import price the plan counted on, against the price that applied in the end. A day ahead the '
-      + 'prices are not published yet: the plan works with an estimate. Where the learned price forecast made '
-      + 'it, the shading is the range it expected 8 of 10 prices in, and an hour outside it is marked.',
-  },
-  solar: {
-    title: 'Solar',
-    about: 'The solar production the plan counted on, against what the PV systems produced.',
-  },
-  load: {
-    title: 'Consumption',
-    about: 'Everything Nornwatt does not control, added together: the household, the consumers with a learned '
-      + 'or a fixed forecast and the loads billed separately, against what they consumed. Batteries, cars and '
-      + 'the devices Nornwatt schedules itself are left out.',
-  },
-}
-const text = computed(() => TEXT[props.metric])
+const TEXT = (): Record<Metric, { title: string; about: string }> => ({
+  price: { title: t('learning.accuracy.price.title'), about: t('learning.accuracy.price.about') },
+  solar: { title: t('learning.accuracy.solar.title'), about: t('learning.accuracy.solar.about') },
+  load: { title: t('learning.accuracy.load.title'), about: t('learning.accuracy.load.about') },
+})
+const text = computed(() => TEXT()[props.metric])
 const colors = () => {
   const c = series()
   const r = colours()
@@ -76,7 +64,7 @@ const LAYOUT = computed(() => ({
     <p v-if="inRange" class="panel-hint accuracy-range" data-testid="accuracy-in-range">{{ inRange }}</p>
     <PlotlyChart v-if="traces.length" :traces="traces" :layout="LAYOUT" height="240px" data-testid="accuracy-chart" />
     <p v-if="data && !hasForecast" class="panel-hint" style="margin:6px 0 0">
-      No forecast recorded for these days yet: the forecast the plan uses is kept from the first night on.
+      {{ $t('learning.accuracy.noForecast') }}
     </p>
   </div>
 </template>

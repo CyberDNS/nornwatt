@@ -1,0 +1,55 @@
+{
+  "backup": {
+    "loadError": "Could not load: {error}",
+    "loading": "Loading…",
+    "intro": "Move Nornwatt to another add-on channel (dev, edge, stable) or another machine without starting over: export here, import in the other installation. Its plan, savings, history and learned forecasts carry on. This installation runs Nornwatt {version}.",
+    "unknownVersion": "(unknown version)",
+    "passphrase": {
+      "tooShort": "At least {n} character. | At least {n} characters.",
+      "differ": "The two passphrases differ."
+    },
+    "export": {
+      "title": "Export this installation",
+      "note": "One file with the configuration, the secrets and all stored data: history, plans, savings, ledger and learned models. It is always encrypted with a passphrase you choose.",
+      "passphrase": "Passphrase",
+      "passphraseAgain": "Passphrase again",
+      "passphraseHint": "At least {n} character. Nobody can open the file without it, not even the Nornwatt maintainers. Keep the file safe: it holds your passwords and tokens. | At least {n} characters. Nobody can open the file without it, not even the Nornwatt maintainers. Keep the file safe: it holds your passwords and tokens.",
+      "exporting": "Exporting…",
+      "button": "Export",
+      "downloaded": "✓ Downloaded {name}.",
+      "next": "Next: install the other Nornwatt, import this file there, and stop this add-on once the import is done. Two running Nornwatts fight over the same devices."
+    },
+    "import": {
+      "title": "Import an export",
+      "note": "Replaces the configuration, the secrets and all data of this installation with those of the export, then restarts Nornwatt. The current state is kept in the folder {folder} of the data folder.",
+      "restarting": "Nornwatt is restarting with the imported data…",
+      "file": "Export file",
+      "passphrase": "Its passphrase",
+      "uploading": "Uploading and checking… {percent} %",
+      "check": "Check the file",
+      "nothingChanges": "Nothing changes until you confirm.",
+      "cannot": "This export cannot be imported. Nothing was changed.",
+      "noComeback": "Nornwatt did not come back within 10 minutes. Look at the add-on log."
+    },
+    "last": {
+      "applied": "✓ Import applied: the export of Nornwatt {version}, applied on {applied}.",
+      "appliedMade": "✓ Import applied: the export of Nornwatt {version} made on {made}, applied on {applied}.",
+      "last": "Last import: the export of Nornwatt {version}, applied on {applied}.",
+      "lastMade": "Last import: the export of Nornwatt {version} made on {made}, applied on {applied}.",
+      "before": "The state before it is in {folder}. Stop the installation it came from if it still runs."
+    },
+    "report": {
+      "ok": "✓ The export can be imported.",
+      "made": "Made by Nornwatt {version}: {n} file, {size}. | Made by Nornwatt {version}: {n} files, {size}.",
+      "madeOn": "Made by Nornwatt {version} on {made}: {n} file, {size}. | Made by Nornwatt {version} on {made}: {n} files, {size}.",
+      "stopFirst": "Stop the installation this export comes from first.",
+      "stopWhy": "Two running Nornwatts fight over the same devices and Home Assistant entities: setpoints flip back and forth. Stop the old add-on in Home Assistant before you import.",
+      "confirmStopped": "I have stopped the installation this export comes from.",
+      "restarting": "Restarting…",
+      "apply": "Import and restart"
+    },
+    "actions": {
+      "cancel": "Cancel"
+    }
+  }
+}

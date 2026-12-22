@@ -25,6 +25,7 @@ import { CONTROL_TITLES, controlLevel, KIND_TITLES } from '../lib/purposes'
 import { navItem } from '../nav'
 import { chargerOccupant, chargers, vehicles } from '../stores/inventory'
 import { injectStatus, injectRefresh } from '../composables/useStatus'
+import { t } from '../i18n'
 
 // One device.  Every kind of device has the same page: its timeline on top
 // (measured, plan and outlook on one axis, with the price), then in the order
@@ -61,7 +62,7 @@ const unbound = computed(() => {
 
 const nav = computed(() => deviceNav(device.value))
 usePageTitle(
-  () => device.value?.label ?? (status.value ? 'Unknown device' : ''),
+  () => device.value?.label ?? (status.value ? t('devices.page.unknown') : ''),
   () => {
     const item = navItem(nav.value)
     return item ? [{ title: item.title, to: item.to }] : []
@@ -111,16 +112,16 @@ const level = computed(() => (device.value ? controlLevel(device.value) : 'measu
 // ── why a section has nothing ──
 const noFuture = computed(() => {
   switch (category.value) {
-    case 'pv': return 'Nothing is planned for a PV system: what it is expected to produce is the solar forecast in the timeline above, from the forecast service set up under Settings.'
-    case 'meter': return 'A meter is measured, not planned: what it measured is in the timeline above. What is expected to flow through the grid connection is on the Plan page.'
-    case 'sensor': return 'A sensor is an input for other devices; nothing is planned for it.'
-    case 'charger': return 'Charging is planned for the car that is plugged in here; the plan is on the car\'s page.'
-    default: return 'Nornwatt does not control this device and has no forecast for it yet.'
+    case 'pv': return t('devices.page.noFuture.pv')
+    case 'meter': return t('devices.page.noFuture.meter')
+    case 'sensor': return t('devices.page.noFuture.sensor')
+    case 'charger': return t('devices.page.noFuture.charger')
+    default: return t('devices.page.noFuture.other')
   }
 })
 // A consumer without a meter: what its forecast expects it to draw now.
 const expected = computed(() => (device.value?.is_virtual && device.value.forecast_power_w != null
-  ? `about ${fmtPower(device.value.forecast_power_w)} expected now (not measured)` : null))
+  ? t('devices.page.expectedNow', { power: fmtPower(device.value.forecast_power_w) }) : null))
 // The household baseline: what it is calculated from, by name.
 const calculated = computed(() => {
   const c = device.value?.calculated_from
@@ -131,15 +132,15 @@ const calculated = computed(() => {
 const noSavings = computed(() => {
   if (category.value === 'battery') return null // linked to the batteries together, below
   if (category.value === 'charger') return null
-  if (level.value !== 'measured') return 'nothing is booked for this device yet. The first figures appear a few minutes after the start.'
-  return 'Nornwatt only measures this device. It decides nothing here, so there is nothing it could have saved.'
+  if (level.value !== 'measured') return t('devices.page.noSavings.notYet')
+  return t('devices.page.noSavings.measured')
 })
 const noLearned = computed(() => {
   switch (category.value) {
     case 'meter': case 'sensor': case 'charger':
-      return 'nothing is learned about this kind of device.'
-    case 'pv': return 'the solar forecast is not a learned one. With the learned solar forecast, what Nornwatt found out about the PV system appears here.'
-    default: return 'nothing is learned about this device yet.'
+      return t('devices.page.noLearned.kind')
+    case 'pv': return t('devices.page.noLearned.pv')
+    default: return t('devices.page.noLearned.notYet')
   }
 })
 </script>
@@ -152,116 +153,135 @@ const noLearned = computed(() => {
       <div class="full device-now">
         <DeviceCard :device="device" :note="note" :resting="resting" :today="energyLine(category, today[id])" class="bg-card">
           <dl class="facts">
-            <div><dt>Kind</dt><dd>{{ KIND_TITLES[category ?? ''] ?? 'Device' }}</dd></div>
-            <div><dt>Nornwatt</dt><dd data-testid="control-level">{{ calculated ? 'Calculated, not measured' : device.is_virtual ? 'No meter of its own, derived' : CONTROL_TITLES[level] }}</dd></div>
+            <div><dt>{{ $t('devices.page.kind') }}</dt><dd>{{ KIND_TITLES[category ?? ''] ?? $t('devices.page.device') }}</dd></div>
+            <div><dt>Nornwatt</dt><dd data-testid="control-level">{{ calculated ? $t('devices.page.calculated') : device.is_virtual ? $t('devices.page.derived') : CONTROL_TITLES[level] }}</dd></div>
             <template v-if="calculated">
               <div data-testid="calculated-from">
-                <dt>Consumption behind</dt>
+                <dt>{{ $t('devices.page.consumptionBehind') }}</dt>
                 <dd>
                   {{ calculated.meters.join(', ') }}
                   <span v-if="calculated.solar.length" class="link-row-sub calc-part">+ {{ calculated.solar.join(', ') }}</span>
-                  <span v-if="calculated.batteries.length" class="link-row-sub calc-part"> − battery power of {{ calculated.batteries.join(', ') }}</span>
+                  <span v-if="calculated.batteries.length" class="link-row-sub calc-part"> {{ $t('devices.page.minusBatteries', { names: calculated.batteries.join(', ') }) }}</span>
                 </dd>
               </div>
               <div data-testid="taken-off">
-                <dt>Minus the devices with their own meter</dt>
-                <dd>{{ calculated.takenOff.length ? calculated.takenOff.join(', ') : 'none' }}</dd>
+                <dt>{{ $t('devices.page.takenOff') }}</dt>
+                <dd>{{ calculated.takenOff.length ? calculated.takenOff.join(', ') : $t('devices.page.none') }}</dd>
               </div>
             </template>
             <div v-if="through" data-testid="switched-through">
-              <dt>Switched through</dt>
+              <dt>{{ $t('devices.page.switchedThrough') }}</dt>
               <dd>
                 {{ through.label ?? through.device_id }}
-                <span class="link-row-sub">· {{ fmtPower(through.power_w) }}{{ through.available === false ? ' · not responding' : '' }}</span>
+                <span class="link-row-sub">· {{ fmtPower(through.power_w) }}{{ through.available === false ? ` · ${$t('devices.card.notResponding')}` : '' }}</span>
               </dd>
             </div>
             <div v-if="unbound" data-testid="unbound-power-sensor">
-              <dt>Power sensor</dt>
+              <dt>{{ $t('devices.page.powerSensor') }}</dt>
               <dd>
-                <code>{{ unbound.entity }}</code> measures it, but is not bound
-                <span class="link-row-sub block">Bind it under Power in the
-                  <RouterLink class="section-link" :to="{ path: '/settings/devices', query: { device: unbound.switchId } }">switch's settings ›</RouterLink>:
-                  the power is then measured, and the power while on is learned instead of configured.</span>
+                <i18n-t keypath="devices.page.unbound" scope="global">
+                  <template #entity><code>{{ unbound.entity }}</code></template>
+                </i18n-t>
+                <span class="link-row-sub block"><i18n-t keypath="devices.page.bindIt" scope="global">
+                  <template #settings><RouterLink class="section-link" :to="{ path: '/settings/devices', query: { device: unbound.switchId } }">{{ $t('devices.page.switchSettings') }}</RouterLink></template>
+                </i18n-t></span>
               </dd>
             </div>
             <template v-if="ledger">
-              <div><dt>Stored</dt><dd>{{ fmt(ledger.stored_energy_kwh, 1) }} of {{ fmt(ledger.capacity_kwh, 1) }} kWh</dd></div>
               <div>
+<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
                 <dt title="What the energy in the battery cost to store, including the battery's wear for each stored kWh">Paid for the stored energy, incl. wear</dt>
                 <dd data-testid="ledger-paid">{{ fmtPricePerKwh(ledger.paid_per_kwh) }}</dd>
+=======
+                <dt>{{ $t('devices.page.stored') }}</dt>
+                <dd>{{ $t('devices.page.storedOf', { stored: fmt(ledger.stored_energy_kwh, 1), capacity: fmt(ledger.capacity_kwh, 1) }) }}</dd>
+>>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
               </div>
               <div>
-                <dt title="What the planner holds a stored kWh to be worth: it starts from what was paid and follows the cheapest price the battery could be refilled at; the plan only discharges when that pays off">Value for planning</dt>
+                <dt :title="$t('devices.page.paidHint')">{{ $t('devices.page.paid') }}</dt>
+                <dd data-testid="ledger-paid">{{ ledger.paid_eur_per_kwh == null ? '—' : $t('devices.unit.ct', { ct: fmt(ledger.paid_eur_per_kwh * 100, 1) }) }}</dd>
+              </div>
+              <div>
+                <dt :title="$t('devices.page.valueHint')">{{ $t('devices.page.value') }}</dt>
                 <dd><LedgerBasis :entry="ledger" :label="device.label ?? id" @saved="refresh" /></dd>
               </div>
+<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
               <div v-if="ledger.wear_per_kwh != null" data-testid="device-wear">
                 <dt title="The share of the purchase price that the capacity lost over the rated cycles stands for, per kWh stored">Wear per stored kWh</dt>
                 <dd>{{ fmtPricePerKwh(ledger.wear_per_kwh) }}
                   <span v-if="ledger.trade_margin_per_kwh" class="link-row-sub">· trades must gain {{ fmtPricePerKwh(ledger.trade_margin_per_kwh) }} more</span>
                   <span class="link-row-sub block">Only the capacity lost counts as wear. The margin keeps thin grid trades out of the plan; it is no cost.</span></dd>
+=======
+              <div v-if="ledger.wear_eur_per_kwh != null" data-testid="device-wear">
+                <dt :title="$t('devices.page.wearHint')">{{ $t('devices.page.wear') }}</dt>
+                <dd>{{ $t('devices.unit.ct', { ct: fmt(ledger.wear_eur_per_kwh * 100, 1) }) }}
+                  <span v-if="ledger.trade_margin_eur_per_kwh" class="link-row-sub">· {{ $t('devices.page.tradeMargin', { ct: fmt(ledger.trade_margin_eur_per_kwh * 100, 1) }) }}</span>
+                  <span class="link-row-sub block">{{ $t('devices.page.wearNote') }}</span></dd>
+>>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
               </div>
             </template>
             <div v-if="defaultCar">
-              <dt>Default car</dt>
+              <dt>{{ $t('devices.page.defaultCar') }}</dt>
               <dd><RouterLink class="section-link" :to="'/cars/' + encodeURIComponent(defaultCar.vehicle_id)">{{ defaultCar.label }} ›</RouterLink></dd>
             </div>
-            <div v-if="device.available === false && !resting"><dt>State</dt><dd class="bad">Not responding</dd></div>
+            <div v-if="device.available === false && !resting">
+              <dt>{{ $t('devices.page.state') }}</dt><dd class="bad">{{ $t('devices.badge.notResponding') }}</dd>
+            </div>
           </dl>
         </DeviceCard>
       </div>
       <DeviceControls :device-id="id" @changed="refresh(); loadPlan()" />
     </TimeSection>
 
-    <TimeSection when="future" hint="what is planned and expected">
+    <TimeSection when="future" :hint="$t('devices.page.futureHint')">
       <div v-if="planned" class="full panel" data-testid="device-plan">
-        <h3>Plan</h3>
+        <h3>{{ $t('devices.page.plan') }}</h3>
         <div class="ctrl-list">
           <ControllableDeviceCard :device="planned" :chart="false" />
         </div>
       </div>
       <div v-for="item in forecasts" :key="item.id" class="full panel" data-testid="device-forecast">
-        <h3>Forecast</h3>
+        <h3>{{ $t('devices.page.forecast') }}</h3>
         <LearnedModel :item="item" part="forecast" />
       </div>
       <p v-if="!planned && !forecasts.length && learnedLoaded" class="section-note" data-testid="device-future-none">
         {{ noFuture }}
-        <RouterLink v-if="category === 'pv' || category === 'meter'" class="section-link" to="/plan">Plan ›</RouterLink>
+        <RouterLink v-if="category === 'pv' || category === 'meter'" class="section-link" to="/plan">{{ $t('devices.page.planLink') }}</RouterLink>
         <RouterLink v-if="defaultCar" class="section-link" :to="'/cars/' + encodeURIComponent(defaultCar.vehicle_id)">{{ defaultCar.label }} ›</RouterLink>
       </p>
     </TimeSection>
 
-    <TimeSection when="past" hint="what it saved and what was learned from it">
+    <TimeSection when="past" :hint="$t('devices.page.pastHint')">
       <p v-if="category === 'battery'" id="saved" class="section-note" data-testid="device-savings-link">
-        <b>What it saved:</b> the batteries are accounted for together, as one storage: which battery took or gave a
-        kilowatt-hour does not change what the house paid.
-        <RouterLink class="section-link" to="/batteries#saved">Savings of the batteries ›</RouterLink>
+        <b>{{ $t('devices.page.savedLead') }}</b> {{ $t('devices.page.savedBatteries') }}
+        <RouterLink class="section-link" to="/batteries#saved">{{ $t('devices.page.batterySavingsLink') }}</RouterLink>
       </p>
       <p v-else-if="category === 'charger' && defaultCar" id="saved" class="section-note" data-testid="device-savings-link">
-        <b>What it saved:</b> what charging here saved is shown with the car.
+        <b>{{ $t('devices.page.savedLead') }}</b> {{ $t('devices.page.savedCharger') }}
         <RouterLink class="section-link" :to="'/cars/' + encodeURIComponent(defaultCar.vehicle_id) + '#saved'">{{ defaultCar.label }} ›</RouterLink>
       </p>
       <DeviceSavings v-else :group="id" :reason="noSavings ?? undefined" />
 
       <div v-for="item in learned" id="learned" :key="item.id" class="full panel">
-        <h3>What was learned<span class="link-row-sub"> · {{ learnedTitle(item) }}</span></h3>
+        <h3>{{ $t('devices.page.learned') }}<span class="link-row-sub"> · {{ learnedTitle(item) }}</span></h3>
         <LearnedModel :item="item" part="learned" @refresh="loadLearned" />
       </div>
       <p v-if="learnedLoaded && !learned.length" class="section-note" data-testid="device-learned-none">
-        <b>What was learned:</b> {{ noLearned }}
+        <b>{{ $t('devices.page.learnedLead') }}</b> {{ noLearned }}
       </p>
     </TimeSection>
 
     <p class="footnote">
-      <RouterLink class="section-link" to="/settings/devices">Change this device in Settings ›</RouterLink>
+      <RouterLink class="section-link" to="/settings/devices">{{ $t('devices.page.changeInSettings') }}</RouterLink>
     </p>
   </div>
 
   <div v-else-if="status && !device" class="panel empty-state">
-    <h2>Unknown device “{{ id }}”</h2>
-    <p>It may have been renamed or removed.</p>
-    <RouterLink class="btn btn-neutral" to="/devices">All devices</RouterLink>
+    <h2>{{ $t('devices.page.unknownTitle', { id }) }}</h2>
+    <p>{{ $t('devices.page.unknownText') }}</p>
+    <RouterLink class="btn btn-neutral" to="/devices">{{ $t('devices.page.allDevices') }}</RouterLink>
   </div>
-  <div v-else class="text-muted-foreground py-4 text-sm">Loading…</div>
+  <div v-else class="text-muted-foreground py-4 text-sm">{{ $t('devices.loading') }}</div>
 </template>
 
 <style scoped>

@@ -1,5 +1,7 @@
 // Alerts of the health checks (core/alerts.py, GET /api/alerts): what they
 // look like and how they are worded in the UI.
+import { t } from '../i18n'
+import { backendText } from '../i18n/backend'
 import { fmtDuration } from './format'
 
 export type Severity = 'info' | 'warning' | 'critical'
@@ -50,11 +52,13 @@ export interface AlertsPayload extends AlertSummary {
 
 const RANK: Record<Severity, number> = { info: 0, warning: 1, critical: 2 }
 
-export const SEVERITY_LABEL: Record<Severity, string> = { info: 'Info', warning: 'Warning', critical: 'Critical' }
+export const severityLabel = (s: Severity): string => ({
+  info: t('alerts.severity.info'), warning: t('alerts.severity.warning'), critical: t('alerts.severity.critical'),
+})[s]
 /** "… and above", as the channels are configured. */
-export const SEVERITY_FROM: Record<Severity, string> = {
-  info: 'all alerts', warning: 'warnings and critical alerts', critical: 'critical alerts only',
-}
+export const severityFrom = (s: Severity): string => ({
+  info: t('alerts.severityFrom.info'), warning: t('alerts.severityFrom.warning'), critical: t('alerts.severityFrom.critical'),
+})[s]
 export const SEVERITY_PILL: Record<Severity, string> = { info: 'pill-off', warning: 'pill-warn', critical: 'pill-bad' }
 
 export function atLeast(severity: Severity, minimum: Severity): boolean {
@@ -94,7 +98,8 @@ export function deviceHealth(
     const label = labelOf(def.device_id)
     const row = rows.get(def.device_id) ?? { device_id: def.device_id, label, watched: [], alerts: [] }
     // "SMA Battery not responding" → "not responding"
-    row.watched.push(def.name.startsWith(label) ? def.name.slice(label.length).trim() : def.name)
+    const name = backendText(def.name)
+    row.watched.push(name.startsWith(label) ? name.slice(label.length).trim() : name)
     rows.set(def.device_id, row)
   }
   for (const alert of active) {

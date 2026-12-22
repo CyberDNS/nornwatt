@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { ParamSpec } from '../../api'
 import { computed, inject } from 'vue'
+import { t } from '../../i18n'
 import { useConfig } from '../useConfig'
 import { FORM_SCOPE } from './scope'
 
@@ -33,14 +34,14 @@ const items = computed<{ value: string }[]>(() => {
   return (options[optionsFrom.value?.attribute ?? ''] ?? []).map(o => ({ value: o }))
 })
 const hint = computed(() => (entity.value
-  ? (items.value.length ? `Options of ${entity.value.name || entity.value.entity_id}` : '')
-  : (entityId.value ? '' : `Choose the ${entityKey.value} first to see its options`)))
+  ? (items.value.length ? t('settings.entity.optionsOf', { name: entity.value.name || entity.value.entity_id }) : '')
+  : (entityId.value ? '' : t('settings.entity.chooseFirst', { key: entityKey.value }))))
 </script>
 
 <template>
   <span class="cfg-entity">
     <Combobox :model-value="modelValue" :items="items" :aria-label="ariaLabel"
-              :placeholder="items.length ? 'Choose or type …' : ''"
+              :placeholder="items.length ? $t('settings.entity.chooseOrType') : ''"
               @update:model-value="$emit('update:modelValue', $event)" />
     <span v-if="hint" class="cfg-entity-name">{{ hint }}</span>
   </span>

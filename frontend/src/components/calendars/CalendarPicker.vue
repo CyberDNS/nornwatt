@@ -3,6 +3,7 @@
 // days each describes (a person, or the household for a shared calendar).
 import type { CalendarSetup } from '../../composables/useCalendarSetup'
 import { fmtStamp } from '../../lib/format'
+import { backendText } from '../../i18n/backend'
 
 const props = defineProps<{ setup: CalendarSetup }>()
 const s = props.setup
@@ -17,8 +18,8 @@ const fmt = (iso: string | null | undefined) => (iso ? fmtStamp(iso) : '')
 <template>
   <div class="cp-list" data-testid="calendar-picker">
     <p v-if="!s.calendars.value.length" class="panel-hint">
-      Home Assistant has no calendar entities{{ s.info.value?.connected === false ? ', or is not connected' : '' }}.
-      Any calendar integration works (CalDAV, Google, Microsoft 365, a local calendar, …).
+      {{ s.info.value?.connected === false ? $t('calendars.picker.noneOffline') : $t('calendars.picker.none') }}
+      {{ $t('calendars.picker.anyIntegration') }}
     </p>
     <div v-for="c in s.calendars.value" :key="c.entity" class="cp-row" :data-testid="'cal-src-' + c.entity">
       <label class="cp-check">
@@ -30,15 +31,15 @@ const fmt = (iso: string | null | undefined) => (iso ? fmtStamp(iso) : '')
         </span>
       </label>
       <label v-if="s.selected.value.has(c.entity)" class="cp-owner">
-        <span>Days of</span>
-        <select :value="ownerOf(c.entity)" :aria-label="'Owner of ' + c.name"
+        <span>{{ $t('calendars.picker.daysOf') }}</span>
+        <select :value="ownerOf(c.entity)" :aria-label="$t('calendars.picker.ownerOf', { name: c.name })"
                 @change="s.setOwner(c.entity, ($event.target as HTMLSelectElement).value)">
           <option v-for="o in s.owners.value" :key="o.owner" :value="o.id">{{ o.label }}</option>
         </select>
       </label>
-      <span v-if="c.status?.error" class="cp-status cp-bad" :title="c.status.error">Cannot be read: {{ c.status.error }}</span>
-      <span v-else-if="c.status?.last_ok" class="cp-status">Read {{ fmt(c.status.last_ok) }}</span>
-      <span v-else-if="c.selected && !c.in_home_assistant" class="cp-status cp-bad">Not in Home Assistant</span>
+      <span v-if="c.status?.error" class="cp-status cp-bad" :title="backendText(c.status.error)">{{ $t('calendars.picker.cannotRead', { error: backendText(c.status.error) }) }}</span>
+      <span v-else-if="c.status?.last_ok" class="cp-status">{{ $t('calendars.picker.read', { when: fmt(c.status.last_ok) }) }}</span>
+      <span v-else-if="c.selected && !c.in_home_assistant" class="cp-status cp-bad">{{ $t('calendars.picker.notInHa') }}</span>
     </div>
   </div>
 </template>

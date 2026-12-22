@@ -1,0 +1,120 @@
+{
+  "calendars": {
+    "household": "Household",
+    "source": {
+      "manual": "entered by hand",
+      "calendar": "calendar",
+      "holiday": "public holiday",
+      "default": "working weekday",
+      "household": "household",
+      "people": "from its people",
+      "named": "assigned to this car"
+    },
+    "view": {
+      "intro": "What kind of day each date is, for each person, the household and each car. A car plans and learns its trips by it. Pick a date, or two dates for a range, and set a type; past dates too, so the history is labelled.",
+      "addPeople": "Add people ›",
+      "readCalendars": "Read from Home Assistant calendars ›",
+      "earlier": "Earlier",
+      "today": "Today",
+      "later": "Later",
+      "legend": "{dot} entered by hand · {ring} from a calendar · lighter: from the working weekdays, holidays or people"
+    },
+    "cell": {
+      "type": "{label} ({from})",
+      "typeWhere": "{label} ({from}: {where})",
+      "car": "Car: {car}",
+      "holiday": "Public holiday: {holiday} (not a working day of {owner})"
+    },
+    "editor": {
+      "range": "{start} – {end} ({n} days)",
+      "hint": "· click another date (or shift-click) for a range",
+      "from": "From",
+      "at": "at {time}",
+      "rule": "(rule {n})",
+      "nothing": "nothing: no type on this day",
+      "alsoMatched": "Also matched:",
+      "alsoItem": "{label} from “{title}” (rule {n})",
+      "manualWins": "The entry by hand wins over the calendar.",
+      "car": "Car",
+      "carFromCalendar": "As the calendar says ({car})",
+      "usualCars": "Their usual cars",
+      "remove": "Remove entry",
+      "close": "Close"
+    },
+    "picker": {
+      "none": "Home Assistant has no calendar entities.",
+      "noneOffline": "Home Assistant has no calendar entities, or is not connected.",
+      "anyIntegration": "Any calendar integration works (CalDAV, Google, Microsoft 365, a local calendar, …).",
+      "daysOf": "Days of",
+      "ownerOf": "Owner of {name}",
+      "cannotRead": "Cannot be read: {error}",
+      "read": "Read {when}",
+      "notInHa": "Not in Home Assistant"
+    },
+    "rule": {
+      "kind": {
+        "equals": "Title is",
+        "contains": "Title contains",
+        "startsWith": "Title starts with",
+        "regex": "Title matches the regular expression",
+        "calendar": "Every event in the calendar"
+      },
+      "condition": {
+        "equals": "Title is “{title}”",
+        "contains": "Title contains “{title}”",
+        "startsWith": "Title starts with “{title}”",
+        "regex": "Title matches the regular expression “{title}”"
+      },
+      "problem": {
+        "dayType": "Pick a day type",
+        "calendar": "Pick the calendar",
+        "title": "Enter the title to match",
+        "tooLong": "At most {n} characters",
+        "regex": "Not a valid regular expression: {error}"
+      },
+      "match": "Match",
+      "regex": "Regular expression",
+      "title": "Title",
+      "regexPlaceholder": "e.g. ^(wfh{'|'}remote)\\b",
+      "calendar": "Calendar",
+      "everyCalendar": "Every selected calendar",
+      "dayType": "Day type",
+      "car": "Car",
+      "personsCars": "The person's cars",
+      "reading": "Reading…",
+      "matches": "Matches {n} event | Matches {n} events",
+      "matchesNone": "Matches no event",
+      "span": "from {from} to {to}",
+      "more": "and {n} more",
+      "use": "Use this rule",
+      "cancel": "Cancel"
+    },
+    "rules": {
+      "none": "No rules yet: events are ignored until a rule matches them.",
+      "everyCalendar": "every selected calendar",
+      "up": "Up",
+      "down": "Down",
+      "edit": "Edit",
+      "remove": "Remove",
+      "add": "Add a rule",
+      "order": "Where several rules match the same person and day, the one higher in the list wins."
+    },
+    "titles": {
+      "reading": "Reading the calendars…",
+      "readAgain": "Read again",
+      "find": "Find frequent titles",
+      "showIgnored": "Show the {n} that mean nothing",
+      "noRepeats": "No title occurs more than once.",
+      "title": "Title",
+      "events": "Events",
+      "means": "Means",
+      "meaningOf": "Meaning of {title}",
+      "undecided": "Not decided",
+      "nothing": "Means nothing"
+    },
+    "holidays": {
+      "none": "No public holidays",
+      "nationalOnly": "National holidays only"
+    }
+  }
+}

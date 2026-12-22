@@ -1,0 +1,102 @@
+{
+  "shell": {
+    "header": {
+      "breadcrumb": "Breadcrumb",
+      "recalculating": "Recalculating plan…",
+      "planning": "Planning…"
+    },
+    "sidebar": {
+      "homeAssistantMenu": "Home Assistant menu",
+      "collapse": "Collapse",
+      "collapseSidebar": "Collapse sidebar",
+      "expandSidebar": "Expand sidebar",
+      "version": "v{version}",
+      "mobileTitle": "Sidebar",
+      "mobileDescription": "Displays the mobile sidebar.",
+      "toggle": "Toggle Sidebar"
+    },
+    "sheet": {
+      "close": "Close"
+    },
+    "statusBar": {
+      "label": "Live status",
+      "solarProducing": "Solar · producing",
+      "solarIdle": "Solar · idle",
+      "solarShort": "Solar",
+      "gridImporting": "Grid · importing",
+      "gridExporting": "Grid · exporting",
+      "gridIdle": "Grid · idle",
+      "gridShort": "Grid",
+      "importing": "importing",
+      "exporting": "exporting",
+      "batteryIdle": "Battery · idle",
+      "batteryCharging": "Battery · charging",
+      "batteryDischarging": "Battery · discharging",
+      "batteryChargingPower": "Battery · charging {power}",
+      "batteryDischargingPower": "Battery · discharging {power}",
+      "batteryShort": "Battery",
+      "charging": "charging",
+      "discharging": "discharging",
+      "carsCharging": "Cars · charging",
+      "carsIdle": "Cars · idle",
+      "carsShort": "Cars",
+      "heatingRunning": "Heating & cooling · running",
+      "heatingIdle": "Heating & cooling · idle",
+      "heatingShort": "Heating",
+      "consuming": "{label} · consuming",
+      "noLiveData": "No live data",
+      "loading": "Loading…",
+      "importPrice": "Import price",
+      "price": "Price",
+      "perKwh": "{price} / kWh",
+      "exportPricePerKwh": "Export price / kWh",
+      "alerts": "alert | alerts",
+      "dryRunTitle": "Dry run: devices are not being controlled",
+      "dryRun": "Dry run",
+      "offline": "offline",
+      "updated": "updated {ago}",
+      "connecting": "connecting…"
+    },
+    "timeSection": {
+      "now": "Now",
+      "future": "Future",
+      "past": "Past"
+    },
+    "observing": {
+      "title": "Nornwatt is observing.",
+      "body": "It plans your devices but controls none of them.",
+      "projected": "Projected saving so far: {amount} (simulated).",
+      "waiting": "The projected saving shows here after the first quarter of an hour.",
+      "switchOn": "Switch control on per device ›"
+    },
+    "rangeButtons": {
+      "label": "Time range"
+    },
+    "infoHint": {
+      "label": "Explanation"
+    },
+    "chart": {
+      "showAll": "Show all"
+    },
+    "savingsRange": {
+      "today": "Today",
+      "days": "{n} d",
+      "year": "{n} y",
+      "todayWords": "today",
+      "lastDays": "last {n} day | last {n} days",
+      "savedToday": "Saved today",
+      "savedLastDays": "Saved, last {n} day | Saved, last {n} days"
+    },
+    "charger": {
+      "empty": "no car plugged in",
+      "guest": "guest car plugged in",
+      "car": "{car} plugged in",
+      "unknownCar": "car plugged in"
+    },
+    "errors": {
+      "notReachable": "Server not reachable",
+      "notReachableBecause": "Server not reachable: {reason}",
+      "uploadTooLarge": "The file is too large for something between the browser and Nornwatt, for example a proxy or the add-on's connection through Home Assistant (413). Update the add-on to its latest version, or raise the upload limit of the proxy in front of Nornwatt."
+    }
+  }
+}

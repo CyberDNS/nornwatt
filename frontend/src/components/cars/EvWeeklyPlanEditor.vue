@@ -2,6 +2,7 @@
 import type { EvWeeklyTarget } from '../../api'
 import { ref } from 'vue'
 import NumberInput from '../NumberInput.vue'
+import { weekdayName } from '../../lib/format'
 
 // A car's weekly charge plan: per weekday whether it has a target, the
 // target and the time it is due.  The card saves the rows edited here.
@@ -11,8 +12,6 @@ const props = defineProps<{
   busy?: boolean
 }>()
 defineEmits<{ save: [weekly: EvWeeklyTarget[]] }>()
-
-const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
 
 const rows = ref<EvWeeklyTarget[]>(props.weekly.map(r => ({ ...r })))
 const dirty = ref(false)
@@ -30,7 +29,7 @@ const edited = (): EvWeeklyTarget[] => rows.value.map(r => ({
       <div v-for="row in rows" :key="row.weekday" class="ev-weekly-row">
         <label class="ev-weekly-day">
           <input type="checkbox" v-model="row.enabled" :disabled="busy" @change="dirty = true" />
-          {{ WEEKDAYS[row.weekday - 1] }}
+          {{ weekdayName(row.weekday % 7, false) }}
         </label>
         <NumberInput v-model="row.target_soc_pct" :decimals="0"
           :disabled="busy || !row.enabled" @input="dirty = true" />
@@ -39,7 +38,7 @@ const edited = (): EvWeeklyTarget[] => rows.value.map(r => ({
           :disabled="busy || !row.enabled" @input="dirty = true" />
       </div>
       <div class="ev-weekly-actions">
-        <button class="btn btn-primary" :disabled="busy || !dirty" @click="$emit('save', edited())">Save weekly plan</button>
+        <button class="btn btn-primary" :disabled="busy || !dirty" @click="$emit('save', edited())">{{ $t('cars.weekly.save') }}</button>
       </div>
     </div>
   </div>

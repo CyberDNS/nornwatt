@@ -4,10 +4,16 @@ import { computed, nextTick, onMounted, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import SavingsTimeline from './SavingsTimeline.vue'
 import { useSavings } from '../../composables/useSavings'
+<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
 import { fmtMoney } from '../../lib/money'
 import { figureWords, toneClass, windowName } from '../../lib/savings'
+=======
+import { fmt, fmtEur } from '../../lib/format'
+import { figureWords, toneClass, windowTitle } from '../../lib/savings'
+import { t } from '../../i18n'
+import { backendText } from '../../i18n/backend'
+>>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
 import { useSavingsProfiles } from '../../stores/savingsProfile'
-import { rangeWords } from '../../lib/savingsRange'
 import { savingsRange } from '../../stores/savingsRange'
 
 // What savings groups saved, the Savings page's timeline limited to them: one
@@ -25,14 +31,16 @@ const props = withDefaults(defineProps<{
   group?: string | null
   /** Several groups on one timeline, each with a row of figures. */
   members?: Member[] | null
-  title?: string
+  /** The section's title; "What it saved" by default. */
+  title?: string | null
   /** The id of the section, for links from the Savings page (#saved). */
   anchor?: string
   /** Why there is nothing to show, for a device without a savings group. */
   reason?: string | null
-}>(), { group: null, members: null, title: 'What it saved', anchor: 'saved', reason: null })
+}>(), { group: null, members: null, title: null, anchor: 'saved', reason: null })
 
 const route = useRoute()
+const heading = computed(() => props.title ?? t('savings.device.title'))
 const { loaded, load, figures, groups, totals } = useSavings()
 onMounted(() => load())
 
@@ -48,7 +56,7 @@ const rows = computed(() => shown.value.map(m => ({
   ...m,
   figures: WINDOWS.map(days => {
     const f = figures.value.find(x => x.days === days)
-    return { days, name: windowName(days) === 'today' ? 'Today' : `Last ${windowName(days)}`, words: figureWords(f?.by_group?.[m.id] ?? 0) }
+    return { days, name: windowTitle(days), words: figureWords(f?.by_group?.[m.id] ?? 0) }
   }),
   open: fmtMoney(figures.value.find(x => x.days === 1)?.held_by_group?.[m.id]?.open ?? 0, true),
 })))
@@ -69,7 +77,7 @@ watch([loaded, ids], async () => {
 
 <template>
   <div v-if="loaded && shown.length" :id="anchor" class="full panel" data-testid="device-savings">
-    <div class="panel-head"><h3>{{ title }}</h3></div>
+    <div class="panel-head"><h3>{{ heading }}</h3></div>
     <SavingsTimeline :groups="ids" />
     <div class="savings-rows">
       <component :is="m.to ? RouterLink : 'div'" v-for="m in rows" :key="m.id" :id="m.anchor" :to="m.to" class="savings-row"
@@ -81,7 +89,7 @@ watch([loaded, ids], async () => {
             <dd :class="toneClass(f.words.tone)">{{ f.words.text }}</dd>
           </div>
           <div class="savings-row-open" data-testid="device-savings-open">
-            <dt>Held for later</dt>
+            <dt>{{ $t('savings.held.title') }}</dt>
             <dd>{{ m.open }}</dd>
           </div>
         </dl>
@@ -90,21 +98,40 @@ watch([loaded, ids], async () => {
     </div>
     <ul v-if="behaviour.length" class="savings-behaviour" data-testid="device-savings-profile">
       <li v-for="b in behaviour" :key="b.device_id">
-        Compared with <template v-if="profile">“{{ profile.name }}”</template><template v-else>the house without Nornwatt</template>: there <b>{{ b.label }}</b> {{ b.text }}
+        <i18n-t v-if="profile" keypath="savings.device.behaviourProfile" scope="global">
+          <template #profile>{{ backendText(profile.name) }}</template>
+          <template #device><b>{{ b.label }}</b></template>
+          <template #text>{{ backendText(b.text) }}</template>
+        </i18n-t>
+        <i18n-t v-else keypath="savings.device.behaviourDefault" scope="global">
+          <template #device><b>{{ b.label }}</b></template>
+          <template #text>{{ backendText(b.text) }}</template>
+        </i18n-t>
       </li>
     </ul>
     <p v-if="group === 'batteries'" class="footnote">
-      All batteries together: the saving is accounted for the storage as a whole.
+      {{ $t('savings.device.batteriesTogether') }}
       <span v-if="wear != null" data-testid="device-savings-wear">
+<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
         Of which battery wear {{ rangeWords(savingsRange) === 'today' ? 'today' : 'over the ' + rangeWords(savingsRange) }}: <b :class="wear > 0 ? 'ok' : wear < 0 ? 'bad' : ''">{{ fmtMoney(wear, true) }}</b>
         (each kWh stored costs the share of the purchase price that the capacity lost over the rated cycles
         stands for, in both houses; the plan's minimum gain for a trade is no cost and not in it;
         − = the real batteries were cycled more than those without Nornwatt).
+=======
+        <i18n-t v-if="savingsRange.days === 1" keypath="savings.device.wearToday" scope="global">
+          <template #amount><b :class="wear > 0 ? 'ok' : wear < 0 ? 'bad' : ''">{{ fmtEur(wear, true) }}</b></template>
+        </i18n-t>
+        <i18n-t v-else keypath="savings.device.wearOver" :plural="savingsRange.days" scope="global">
+          <template #n>{{ fmt(savingsRange.days) }}</template>
+          <template #amount><b :class="wear > 0 ? 'ok' : wear < 0 ? 'bad' : ''">{{ fmtEur(wear, true) }}</b></template>
+        </i18n-t>
+        {{ $t('savings.device.wearExplain') }}
+>>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
       </span>
     </p>
   </div>
   <p v-else-if="loaded && reason" :id="anchor" class="section-note" data-testid="device-savings-none">
-    <b>{{ title }}:</b> {{ reason }}
+    <b>{{ $t('savings.device.noneTitle', { title: heading }) }}</b> {{ reason }}
   </p>
 </template>
 

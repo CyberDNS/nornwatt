@@ -1,0 +1,77 @@
+{
+  "support": {
+    "loadError": "Could not load the support page: {error}",
+    "loading": "Loading…",
+    "intro": "Something doesn't work as expected? Describe it here, download a support bundle and open a problem report on GitHub with the bundle attached. The bundle holds what is needed to understand and replay the problem, with passwords, tokens, addresses and names removed. Nothing is sent from here: you see the bundle before you share it.",
+    "category": {
+      "plan": "Plan",
+      "control": "Control",
+      "savings": "Savings",
+      "device": "A device",
+      "ui": "Web UI",
+      "other": "Something else"
+    },
+    "report": {
+      "title": "1 · What happened?",
+      "summary": "Short summary",
+      "summaryPlaceholder": "e.g. the battery charged from the grid at the evening peak",
+      "category": "Which part?",
+      "whatHappened": "What happened?",
+      "expected": "What did you expect?"
+    },
+    "window": {
+      "title": "When?",
+      "from": "From",
+      "to": "To",
+      "lastHours": "Last {n} h",
+      "lastDays": "Last {n} day | Last {n} days",
+      "choose": "Choose a start and an end.",
+      "endAfterStart": "The end must be after the start.",
+      "atMostDays": "At most {n} day. | At most {n} days.",
+      "upToNow": "{window} and up to now"
+    },
+    "logs": {
+      "none": "Nornwatt has no log lines in memory yet.",
+      "since": "Log lines are kept in memory since {when} (the last restart): earlier ones are not in the bundle."
+    },
+    "logLevel": {
+      "debug": "Debug",
+      "info": "Info",
+      "warning": "Warning",
+      "error": "Error"
+    },
+    "bundle": {
+      "title": "2 · Support bundle",
+      "choose": "Choose what goes into the bundle. Everything is anonymised.",
+      "logLevel": "Log lines from level",
+      "placeholders": "{name} (recommended)",
+      "placeholdersName": "Replace names",
+      "placeholdersHint": "Home Assistant entity ids, device labels and car names become {entity}, {label}, {vehicle}. Passwords, tokens, keys, IP addresses, host names, coordinates and serial numbers are always removed.",
+      "placeholderLabel": "Label 1",
+      "placeholderVehicle": "Vehicle 1",
+      "encrypt": "{name} (recommended)",
+      "encryptName": "Encrypt for the Nornwatt maintainers",
+      "encryptHint": "GitHub issues are public. Encrypted, the bundle can be attached there and only the maintainers can open it. Without encryption anyone can read the (anonymised) bundle.",
+      "collecting": "Collecting…",
+      "preview": "Show what is shared",
+      "making": "Making the bundle…",
+      "download": "Download bundle",
+      "downloaded": "Downloaded {name}"
+    },
+    "preview": {
+      "files": "The bundle holds these files ({size} before compression):",
+      "filesEncrypted": "The bundle holds these files ({size} before compression, then encrypted):",
+      "outOfDate": "Out of date: show it again to see the current choice ({size} before compression):",
+      "outOfDateEncrypted": "Out of date: show it again to see the current choice ({size} before compression, then encrypted):",
+      "summary": "Summary",
+      "notText": "Not text: shown by name and size only.",
+      "truncated": "Shown in part; the bundle holds all of it."
+    },
+    "issue": {
+      "title": "3 · Report it on GitHub",
+      "hint": "Opens a new problem report with your description, the version ({version}) and the time filled in. Sign in to GitHub, drag the downloaded bundle into the \"Support bundle\" field, check the text and submit.",
+      "open": "Open problem report on GitHub",
+      "downloadFirst": "Download the bundle first to attach it."
+    }
+  }
+}

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createApp, nextTick } from 'vue'
+import { i18n } from '@/i18n'
 import BackupPanel from './BackupPanel.vue'
 
 const pending = {
@@ -25,6 +26,7 @@ async function mounted() {
   const el = document.createElement('div')
   document.body.appendChild(el)
   const app = createApp(BackupPanel)
+  app.use(i18n)
   app.mount(el)
   for (let i = 0; i < 5; i++) await nextTick()
   await new Promise(r => setTimeout(r, 0))

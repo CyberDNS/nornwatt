@@ -12,6 +12,8 @@ import { chooseRange, savingsRange } from '../../stores/savingsRange'
 import type { Range } from '../../lib/savingsRange'
 import { hoverText, splitSigns, startNote, STEP_COLOUR, spanWords } from '../../lib/savings/levels'
 import InfoHint from '../InfoHint.vue'
+import { t } from '../../i18n'
+import { backendText } from '../../i18n/backend'
 import PlotlyChart from '../PlotlyChart'
 import RangeButtons from '../RangeButtons.vue'
 import { usePolling } from '../../composables/usePolling'
@@ -58,12 +60,12 @@ const traces = computed(() => {
     for (const s of d.steps) {
       const ys = splitSigns(s.saved)[part]
       if (!ys.some(v => v !== 0)) continue
-      out.push({ type: 'scatter', mode: 'lines', name: s.label, x, y: ys, stackgroup: group,
+      out.push({ type: 'scatter', mode: 'lines', name: backendText(s.label), x, y: ys, stackgroup: group,
                  line: { width: 0.5, color: colourOf(s.id) }, fillcolor: withAlpha(colourOf(s.id), 0.55),
                  hoverinfo: 'skip' })
     }
   }
-  out.push({ type: 'scatter', mode: 'lines', name: 'Total', x, y: total,
+  out.push({ type: 'scatter', mode: 'lines', name: t('savings.levels.total'), x, y: total,
              line: { color: isDark.value ? '#e8eaf0' : '#1a1f2b', width: 2 },
              hovertext: total.map((_, k) => hoverText(d.steps, total, k)), hovertemplate: '%{hovertext}<extra></extra>' })
   return out
@@ -97,7 +99,7 @@ const layout = computed(() => {
 const legend = computed(() => {
   const d = data.value
   if (!d) return []
-  return [...d.steps].reverse().map(s => ({ ...s, colour: colourOf(s.id), help: spanWords(s) }))
+  return [...d.steps].reverse().map(s => ({ ...s, label: backendText(s.label), colour: colourOf(s.id), help: spanWords(s) }))
 })
 </script>
 
@@ -111,26 +113,32 @@ const legend = computed(() => {
       </div>
       <table class="levels-table" data-testid="savings-levels-table">
         <thead>
-          <tr><th /><th>Saved</th><th>Still open</th></tr>
+          <tr><th /><th>{{ $t('savings.levels.saved') }}</th><th>{{ $t('savings.levels.stillOpen') }}</th></tr>
         </thead>
         <tbody>
           <tr v-for="s in legend" :key="s.id" :data-testid="`savings-level-${s.id}`">
             <td>
               <span class="swatch" :style="{ background: s.colour }" />{{ s.label }}
-              <InfoHint :label="`About ${s.label}`">{{ s.help }}</InfoHint>
+              <InfoHint :label="$t('savings.about', { name: s.label })">{{ s.help }}</InfoHint>
             </td>
             <td :class="(s.final ?? 0) < 0 ? 'bad' : ''">{{ fmtMoney(s.final ?? 0, true) }}</td>
             <td class="muted">{{ fmtMoney(s.open ?? 0, true) }}</td>
           </tr>
           <tr class="total-row" data-testid="savings-level-total">
+<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
             <td>Total, against "{{ data.total.against }}"</td>
             <td>{{ fmtMoney(data.total.final ?? 0, true) }}</td>
             <td class="muted">{{ fmtMoney(data.total.open ?? 0, true) }}</td>
+=======
+            <td>{{ $t('savings.levels.totalAgainst', { against: backendText(data.total.against) }) }}</td>
+            <td>{{ fmtEur(data.total.final ?? 0, true) }}</td>
+            <td class="muted">{{ fmtEur(data.total.open ?? 0, true) }}</td>
+>>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
           </tr>
         </tbody>
       </table>
     </template>
-    <p v-else-if="loaded && !note" class="panel-hint">No savings recorded yet.</p>
+    <p v-else-if="loaded && !note" class="panel-hint">{{ $t('savings.noneYet') }}</p>
   </div>
 </template>
 

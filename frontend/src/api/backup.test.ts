@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { UPLOAD_TOO_LARGE, uploadBackup } from './backup'
+import { uploadTooLarge, uploadBackup } from './backup'
 
 class FakeXhr {
   static answer = { status: 200, statusText: '', responseText: '' }
@@ -30,14 +30,14 @@ describe('uploadBackup', () => {
     const r = await answer(413, 'Content Too Large', '<html><h1>413 Request Entity Too Large</h1></html>')
     expect(r.ok).toBe(false)
     expect(r.status).toBe(413)
-    expect(r.errors).toEqual([UPLOAD_TOO_LARGE])
+    expect(r.errors).toEqual([uploadTooLarge()])
     expect(r.errors[0]).toContain('too large')
     expect(r.errors[0]).not.toBe('413 Content Too Large')
   })
 
   it('explains a 413 with an empty body', async () => {
     const r = await answer(413, 'Content Too Large', '')
-    expect(r.errors).toEqual([UPLOAD_TOO_LARGE])
+    expect(r.errors).toEqual([uploadTooLarge()])
   })
 
   it('keeps the reasons of a refused import (409)', async () => {

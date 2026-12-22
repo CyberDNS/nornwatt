@@ -8,7 +8,7 @@ defineEmits<{ pick: [range: never] }>()
 </script>
 
 <template>
-  <div class="range-btns" role="group" aria-label="Time range">
+  <div class="range-btns" role="group" :aria-label="$t('shell.rangeButtons.label')">
     <button
       v-for="r in ranges" :key="r.label" type="button"
       :class="['range-btn', active?.label === r.label ? 'active' : '']" :aria-pressed="active?.label === r.label"

@@ -1,6 +1,7 @@
 // A car's planned journey (core/journeys.Journey.to_dict, with the server's
 // day_source and reach): the lines that explain its charge target.
 import { fmt, fmtConsumption, fmtDistance, fmtHhmm, fmtHoursShort, fmtUpTo, toShown } from './format'
+import { t } from '../i18n'
 
 export interface Journey {
   date: string
@@ -42,19 +43,22 @@ const hours = fmtHoursShort
 export function distanceText(j: Journey): string | null {
   if (j.distance_km == null) return null
   return j.round_trip
-    ? `${km(j.distance_km)}, there and back = ${km(j.distance_km * 2)}`
-    : `${km(j.distance_km)}, one way`
+    ? t('cars.journey.distanceRoundTrip', { distance: km(j.distance_km), total: km(j.distance_km * 2) })
+    : t('cars.journey.distanceOneWay', { distance: km(j.distance_km) })
 }
 
-const DISTANCE_FROM: Record<string, string> = { title: 'from the event title', entered: 'entered' }
-const CONSUMPTION_FROM: Record<string, (j: Journey) => string> = {
-  recent: j => `the car's last ${j.consumption.days} days with an odometer`,
-  learned: () => 'learned from all of the car\'s days',
-  setting: () => 'the car\'s setting, nothing learned yet',
+const DISTANCE_FROM: Record<string, () => string> = {
+  title: () => t('cars.journey.fromTitle'), entered: () => t('cars.journey.entered'),
 }
-const DEPARTURE_FROM: Record<string, string> = {
-  event: 'the event\'s start', entered: 'entered', weekly: 'the weekly target\'s time',
-  learned: 'the car\'s usual departure', setting: 'the car\'s setting',
+const CONSUMPTION_FROM: Record<string, (j: Journey) => string> = {
+  recent: j => t('cars.journey.consumptionRecent', { n: fmt(j.consumption.days) }, j.consumption.days),
+  learned: () => t('cars.journey.consumptionLearned'),
+  setting: () => t('cars.journey.consumptionSetting'),
+}
+const DEPARTURE_FROM: Record<string, () => string> = {
+  event: () => t('cars.journey.departureEvent'), entered: () => t('cars.journey.entered'),
+  weekly: () => t('cars.journey.departureWeekly'), learned: () => t('cars.journey.departureLearned'),
+  setting: () => t('cars.journey.departureSetting'),
 }
 
 export interface JourneyLine { label: string, value: string, note?: string }
@@ -64,32 +68,32 @@ export function journeyLines(j: Journey): JourneyLine[] {
   const lines: JourneyLine[] = []
   const dist = distanceText(j)
   lines.push({
-    label: 'Distance',
-    value: dist ?? 'missing',
-    note: j.distance_source ? DISTANCE_FROM[j.distance_source] ?? j.distance_source : undefined,
+    label: t('cars.journey.lineDistance'),
+    value: dist ?? t('cars.journey.missing'),
+    note: j.distance_source ? DISTANCE_FROM[j.distance_source]?.() ?? j.distance_source : undefined,
   })
   lines.push({
-    label: 'Consumption',
+    label: t('cars.journey.lineConsumption'),
     value: fmtConsumption(j.consumption.kwh_per_100km),
     note: (CONSUMPTION_FROM[j.consumption.source] ?? (() => j.consumption.source))(j),
   })
-  if (j.need_kwh != null) lines.push({ label: 'Energy needed', value: `${fmt(Math.round(j.need_kwh))} kWh` })
-  lines.push({ label: 'Reserve on return', value: pct(j.reserve_soc_pct) })
+  if (j.need_kwh != null) lines.push({ label: t('cars.journey.lineEnergy'), value: `${fmt(Math.round(j.need_kwh))} kWh` })
+  lines.push({ label: t('cars.journey.lineReserve'), value: pct(j.reserve_soc_pct) })
   if (j.target_soc_pct != null) {
     lines.push({
-      label: 'Target',
+      label: t('cars.journey.lineTarget'),
       value: pct(j.target_soc_pct),
       note: j.capped && j.need_soc_pct != null
-        ? `needs ${pct(j.need_soc_pct)}: charging on the way will be needed`
+        ? t('cars.journey.capped', { pct: pct(j.need_soc_pct) })
         : j.target_soc_pct > j.charge_limit_soc_pct
-          ? `above the ${pct(j.charge_limit_soc_pct)} charge limit: the rest is charged just before departure`
+          ? t('cars.journey.aboveLimit', { pct: pct(j.charge_limit_soc_pct) })
           : undefined,
     })
   }
   lines.push({
-    label: 'Departure',
+    label: t('cars.journey.lineDeparture'),
     value: fmtHhmm(j.departure_hhmm),
-    note: DEPARTURE_FROM[j.departure_source] ?? j.departure_source,
+    note: DEPARTURE_FROM[j.departure_source]?.() ?? j.departure_source,
   })
   return lines
 }
@@ -98,16 +102,17 @@ export function journeyLines(j: Journey): JourneyLine[] {
 export function reachText(j: Journey): string | null {
   const r = j.reach
   if (!r || j.target_soc_pct == null) return null
-  if (r.kwh <= 0) return `Already at ${pct(r.soc_pct)}: the target is reached.`
-  const need = `${fmt(Math.round(r.kwh))} kWh from ${pct(r.soc_pct)} take about ${hours(r.hours_needed)} at ${fmtUpTo(r.max_charge_kw, 2)} kW`
-  return r.reachable
-    ? `Reachable: ${need}, ${hours(r.hours_left)} left.`
-    : `Not reachable in time: ${need}, only ${hours(r.hours_left)} left.`
+  if (r.kwh <= 0) return t('cars.journey.reached', { pct: pct(r.soc_pct) })
+  const need = {
+    kwh: fmt(Math.round(r.kwh)), pct: pct(r.soc_pct), hours: hours(r.hours_needed),
+    power: fmtUpTo(r.max_charge_kw, 2), left: hours(r.hours_left),
+  }
+  return r.reachable ? t('cars.journey.reachable', need) : t('cars.journey.notReachable', need)
 }
 
 /** What decides the day when it is not the journey (a day override). */
 export function dayNote(j: Journey): string | null {
-  if (j.day_source === 'override') return 'A change for this day comes first: the plan uses it instead.'
-  if (j.day_source === 'skip') return 'This day is skipped: the plan has no target for it.'
+  if (j.day_source === 'override') return t('cars.journey.dayOverride')
+  if (j.day_source === 'skip') return t('cars.journey.daySkipped')
   return null
 }

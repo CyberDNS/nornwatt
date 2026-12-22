@@ -1,5 +1,6 @@
 // The HTTP client of the UI: where the server is, how a call is made and how
 // a refused one reads.  Every module of api/ goes through it.
+import { t } from '../i18n'
 
 // The app root, so API calls work both directly (http://host:8088/) and behind
 // Home Assistant ingress (https://ha-host/api/hassio_ingress/<token>/): the page
@@ -94,7 +95,7 @@ export async function configCall<T = object>(url: string, options?: RequestInit)
   try {
     res = await fetch(apiBase + url, options)
   } catch (e) {
-    return { ok: false, errors: [`Server not reachable: ${readableError(e)}`] } as ConfigResult<T>
+    return { ok: false, errors: [t('shell.errors.notReachableBecause', { reason: readableError(e) })] } as ConfigResult<T>
   }
   let body: unknown = null
   try { body = await res.json() } catch { /* empty or non-JSON body */ }

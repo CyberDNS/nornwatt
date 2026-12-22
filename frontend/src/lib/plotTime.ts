@@ -9,6 +9,8 @@
 //   ("%{y:.1f}") and axes follow the region too.
 import type { Conventions, DatePart, Moment } from './regional'
 import { dayStart, regional, startOfDay, wallString } from './regional'
+import { i18n, t } from '../i18n'
+import { weekdayName } from './format'
 
 /** A timestamp → "2026-07-03 14:30:00" in the installation's zone. */
 export function plotTime(at: Moment): string {
@@ -116,21 +118,39 @@ export function plotSeparators(): string {
   return `${c.decimal}${c.group}`
 }
 
+const WEEK = [0, 1, 2, 3, 4, 5, 6]
+
+/** The month names of the UI's language, January first. */
+function monthNames(): { long: string[], short: string[] } {
+  return {
+    long: [
+      t('common.month.jan'), t('common.month.feb'), t('common.month.mar'), t('common.month.apr'),
+      t('common.month.may'), t('common.month.jun'), t('common.month.jul'), t('common.month.aug'),
+      t('common.month.sep'), t('common.month.oct'), t('common.month.nov'), t('common.month.dec'),
+    ],
+    short: [
+      t('common.monthShort.jan'), t('common.monthShort.feb'), t('common.monthShort.mar'), t('common.monthShort.apr'),
+      t('common.monthShort.may'), t('common.monthShort.jun'), t('common.monthShort.jul'), t('common.monthShort.aug'),
+      t('common.monthShort.sep'), t('common.monthShort.oct'), t('common.monthShort.nov'), t('common.monthShort.dec'),
+    ],
+  }
+}
+
 /** A Plotly locale module with the region's separators and date patterns
- *  and English names (the UI's language); its name changes with them. */
+ *  and the names of the UI's language (the catalogue); its name changes
+ *  with them. */
 export function plotlyLocale(): { moduleType: 'locale', name: string, dictionary: Record<string, string>, format: Record<string, unknown> } {
   const c = regional().conventions
   const dayFirst = c.date[0]?.k === 'd'
   return {
     moduleType: 'locale',
-    name: `nw-${c.locale ?? 'fixed'}`.toLowerCase(),
+    name: `nw-${c.locale ?? 'fixed'}-${i18n.global.locale.value}`.toLowerCase(),
     dictionary: {},
     format: {
-      days: ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'],
-      shortDays: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'],
-      months: ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September',
-               'October', 'November', 'December'],
-      shortMonths: ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'],
+      days: WEEK.map(wd => weekdayName(wd, true)),
+      shortDays: WEEK.map(wd => weekdayName(wd, false)),
+      months: monthNames().long,
+      shortMonths: monthNames().short,
       periods: ['AM', 'PM'],
       dateTime: `%a ${d3Date(c.date)} ${d3Time(c)}`,
       date: d3Date(c.date),

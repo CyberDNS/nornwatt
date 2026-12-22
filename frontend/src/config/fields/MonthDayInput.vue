@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { valueOf } from './dom'
-import { MONTH_LENGTH as LENGTH, MONTHS, parseMonthDay } from './monthDay'
+import { MONTH_LENGTH as LENGTH, MONTH_NUMBERS, monthName, parseMonthDay } from './monthDay'
 
 // A day of the year without the year (MM-DD, e.g. a season's first day) as
 // a day and a month dropdown.  The value is written once both are chosen.  A
@@ -33,14 +33,14 @@ function pick(which: 'day' | 'month', v: string) {
 
 <template>
   <div class="cfg-time" role="group" :aria-label="ariaLabel ?? undefined">
-    <select :value="day" :aria-label="(ariaLabel ? ariaLabel + ', ' : '') + 'day'" @change="pick('day', valueOf($event))">
-      <option value="">day</option>
+    <select :value="day" :aria-label="ariaLabel ? $t('settings.date.ofField', { field: ariaLabel, part: $t('settings.date.day') }) : $t('settings.date.day')" @change="pick('day', valueOf($event))">
+      <option value="">{{ $t('settings.date.day') }}</option>
       <option v-for="d in days" :key="d" :value="d">{{ d }}</option>
     </select>
-    <select :value="month" :aria-label="(ariaLabel ? ariaLabel + ', ' : '') + 'month'" @change="pick('month', valueOf($event))">
-      <option value="">month</option>
-      <option v-for="(m, i) in MONTHS" :key="m" :value="String(i + 1)">{{ m }}</option>
+    <select :value="month" :aria-label="ariaLabel ? $t('settings.date.ofField', { field: ariaLabel, part: $t('settings.date.month') }) : $t('settings.date.month')" @change="pick('month', valueOf($event))">
+      <option value="">{{ $t('settings.date.month') }}</option>
+      <option v-for="m in MONTH_NUMBERS" :key="m" :value="String(m)">{{ monthName(m) }}</option>
     </select>
-    <span v-if="bad" class="cfg-weekdays-bad">{{ modelValue }} (invalid)</span>
+    <span v-if="bad" class="cfg-weekdays-bad">{{ $t('settings.field.invalid', { value: String(modelValue) }) }}</span>
   </div>
 </template>

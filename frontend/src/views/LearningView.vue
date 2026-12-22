@@ -16,6 +16,7 @@ import { usedClassLabels, usesDayTypes } from '../lib/dayClasses'
 import { PURPOSE_ORDER, PURPOSE_TITLES, purposeOf } from '../lib/purposes'
 import { vehicles } from '../stores/inventory'
 import { injectStatus } from '../composables/useStatus'
+import { t } from '../i18n'
 
 // The past, turned into knowledge.  First how well the forecasts the plan
 // works with turned out: prices, solar and the consumption Nornwatt does not
@@ -38,7 +39,11 @@ onMounted(async () => {
 })
 
 // ── forecast against reality ──
-const RANGES = [{ label: '7 days', days: 7 }, { label: '14 days', days: 14 }, { label: '30 days', days: 30 }] as const
+const RANGES = [
+  { get label() { return t('learning.view.range.days', { n: 7 }) }, days: 7 },
+  { get label() { return t('learning.view.range.days', { n: 14 }) }, days: 14 },
+  { get label() { return t('learning.view.range.days', { n: 30 }) }, days: 30 },
+] as const
 const range = ref<(typeof RANGES)[number]>(RANGES[0])
 const accuracy = ref<AccuracyData | null>(null)
 const accuracyError = ref('')
@@ -68,19 +73,19 @@ function purpose(item: LearnedItem): string {
   const device = (status.value?.devices ?? []).find(d => d.device_id === id)
   return device ? purposeOf(device) : 'appliance'
 }
-const ABOUT: Record<string, string> = {
-  generation: 'The PV system learned from its measured production against past weather forecasts: orientation, tilt, peak power, shading and snow. Feeds the solar forecast.',
-  mobility: 'How much energy each car uses per weekday, when it leaves and comes back and how often it is plugged in at night. With it the plan follows each car over the next days: every target of the week and the trips in between. And how the charging power drops as each car fills up, so a top-off takes as long as it really does.',
-  storage: 'Efficiency and constant self-consumption of each battery, from the energy charged and discharged against the change of the stored energy. Tells the planner what shifting and holding energy really costs. And how much power each battery takes and gives at each SoC: most slow down when nearly full.',
-  heating_cooling: 'How much heating and cooling consume per day, from the outdoor temperature and the kind of day; for a heat pump that runs and pauses, its on/off cycle, so the next hours follow whether it runs now; and for the loads Nornwatt runs, how fast their value drifts while idle and moves while running.',
-  appliance: 'Daily energy per consumer from the kind of day, spread over the day with a learned hourly shape; for a device that runs and pauses, such as a freezer, its on/off cycle for the next hours. Feeds the consumption forecast.',
-}
+const ABOUT = (): Record<string, string> => ({
+  generation: t('learning.view.about.generation'),
+  mobility: t('learning.view.about.mobility'),
+  storage: t('learning.view.about.storage'),
+  heating_cooling: t('learning.view.about.heatingCooling'),
+  appliance: t('learning.view.about.appliance'),
+})
 // A price forecast belongs to no device: it has a group and a page of its own.
 const priceItems = computed(() => items.value.filter((i): i is LearnedPrice => i.kind === 'price'))
 const deviceItems = computed(() => items.value.filter(isDeviceModel))
 const PRICE_KIND = LEARNED_KINDS.find(k => k.id === 'price')!
 const groups = computed(() => PURPOSE_ORDER
-  .map(p => ({ id: p, title: PURPOSE_TITLES[p], about: ABOUT[p] ?? '', items: deviceItems.value.filter(i => purpose(i) === p) }))
+  .map(p => ({ id: p, title: PURPOSE_TITLES[p], about: ABOUT()[p] ?? '', items: deviceItems.value.filter(i => purpose(i) === p) }))
   .filter(g => g.items.length))
 
 const counts = computed(() => {
@@ -102,43 +107,39 @@ const name = (item: LearnedItem) => item.label ?? labelOf(learnedDeviceId(item))
   <div>
     <div class="learn-toolbar" data-testid="accuracy-toolbar">
       <div v-if="leadOptions.length" class="learn-toolbar-group">
-        <span class="learn-toolbar-label">Forecast made</span>
-        <RangeButtons :ranges="leadOptions" :active="activeLead" aria-label="Forecast made" data-testid="lead-switch"
+        <span class="learn-toolbar-label">{{ $t('learning.view.forecastMade') }}</span>
+        <RangeButtons :ranges="leadOptions" :active="activeLead" :aria-label="$t('learning.view.forecastMade')" data-testid="lead-switch"
                       @pick="(o: { lead: number }) => (wanted = o.lead)" />
       </div>
-      <RangeButtons :ranges="RANGES" :active="range" class="learn-toolbar-range" aria-label="Days shown" data-testid="accuracy-range"
+      <RangeButtons :ranges="RANGES" :active="range" class="learn-toolbar-range" :aria-label="$t('learning.view.daysShown')" data-testid="accuracy-range"
                     @pick="(r: typeof range) => (range = r)" />
     </div>
-    <div v-if="accuracyError" class="panel ev-error">Could not load the forecasts: {{ accuracyError }}</div>
+    <div v-if="accuracyError" class="panel ev-error">{{ $t('learning.view.accuracyError', { error: accuracyError }) }}</div>
     <ForecastAccuracy
       v-for="m in METRICS" :key="m" :metric="m" :data="accuracy" :lead="lead"
     />
     <p class="panel-hint learn-footnote">
-      Same day: the forecast the day started with, at midnight. 1 day ahead: the forecast made a day earlier,
-      before that day's prices were published; and so on, as far as the plan looks ahead. Each compares what the
-      plan worked with, whatever made the forecast. A day without a recorded forecast stays empty.
+      {{ $t('learning.view.leadFootnote') }}
     </p>
 
-    <div v-if="loading" class="text-muted-foreground py-4 text-sm">Loading…</div>
-    <div v-else-if="error" class="panel ev-error">Could not load the learned models: {{ error }}</div>
+    <div v-if="loading" class="text-muted-foreground py-4 text-sm">{{ $t('learning.view.loading') }}</div>
+    <div v-else-if="error" class="panel ev-error">{{ $t('learning.view.modelsError', { error }) }}</div>
     <div v-else-if="!items.length" class="panel empty-state">
-      <h2>Nothing is learned yet</h2>
+      <h2>{{ $t('learning.view.empty.title') }}</h2>
       <p>
-        Give a consumer a learned forecast, or add a battery or a load kept between two thresholds
-        (aquarium cooler, AC, …), and what Nornwatt learns about it appears here.
+        {{ $t('learning.view.empty.text') }}
       </p>
-      <RouterLink class="btn btn-primary" to="/settings/devices">Open device settings</RouterLink>
+      <RouterLink class="btn btn-primary" to="/settings/devices">{{ $t('learning.view.empty.open') }}</RouterLink>
     </div>
 
     <details v-else class="panel full learn-models" data-testid="learned-models">
       <summary>
-        <h2>Learned models</h2>
-        <span class="link-row-sub">{{ counts.ok }} of {{ counts.total }} in use by the planner</span>
+        <h2>{{ $t('learning.view.models.title') }}</h2>
+        <span class="link-row-sub">{{ $t('learning.view.models.inUse', counts) }}</span>
       </summary>
       <p class="panel-hint" style="margin:0 0 14px">
-        Learned from what was measured: {{ counts.ok }} of {{ counts.total }} models are in use by the planner.
-        Open a device for the charts: what was learned under Past, the forecast it gives under Future.
-        <template v-if="priceItems.length">The price forecast has a page of its own.</template>
+        {{ $t('learning.view.models.hint', counts) }}
+        <template v-if="priceItems.length">{{ $t('learning.view.models.priceHint') }}</template>
       </p>
       <div v-if="priceItems.length" class="learn-group" data-testid="learned-price">
         <h3>{{ PRICE_KIND.title }}</h3>
@@ -160,7 +161,7 @@ const name = (item: LearnedItem) => item.label ?? labelOf(learnedDeviceId(item))
             <span class="link-row-main">{{ name(i) }} <span class="link-row-sub">· {{ learnedTitle(i) }}</span></span>
             <span class="link-row-sub hidden sm:inline">{{ learnedHeadline(i) }}</span>
             <span v-if="usesDayTypes({ day_types: dayTypes(i) })" class="pill pill-day-types" data-testid="day-types-badge"
-                  :title="'Uses day types: ' + usedClassLabels(dayTypes(i)).join(', ')">Day types</span>
+                  :title="$t('learning.view.dayTypes.title', { classes: usedClassLabels(dayTypes(i)).join($t('learning.listSeparator')) })">{{ $t('learning.view.dayTypes.badge') }}</span>
             <span :class="['pill', learnedStatus(i).cls]">{{ learnedStatus(i).text }}</span>
             <ChevronRight class="link-row-chevron" />
           </RouterLink>

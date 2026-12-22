@@ -8,6 +8,7 @@ import DeviceTimeline from '../components/devices/DeviceTimeline.vue'
 import { useDeviceGroup } from '../composables/useDeviceGroup'
 import { COMING_HOURS, devicesComingNext } from '../lib/comingNext'
 import { heatingNow } from '../lib/deviceNow'
+import { fmt } from '../lib/format'
 import { purposeOf } from '../lib/purposes'
 
 // Heating and cooling at a glance, laid out like the Cars page: each device
@@ -31,34 +32,32 @@ const empty = computed(() => loaded.value && statusLoaded.value && !live.value.l
     <div v-if="live.length" class="heating-grid">
       <DeviceTimeline :devices="timelineDevices" class="area-timeline" />
 
-      <section class="panel area-devices" aria-label="Heating and cooling" data-testid="heating-rows">
+      <section class="panel area-devices" :aria-label="$t('devices.heating.title')" data-testid="heating-rows">
         <DeviceNow v-for="h in rows" :key="h.row.id" :row="h.row" :to="h.to" :scale-w="scale" />
       </section>
 
-      <section class="panel area-next" aria-label="Coming next" data-testid="heating-coming-next">
-        <h2>Coming next</h2>
+      <section class="panel area-next" :aria-label="$t('devices.coming.title')" data-testid="heating-coming-next">
+        <h2>{{ $t('devices.coming.title') }}</h2>
         <p v-if="!run.length" class="section-note" data-testid="purpose-plan-none">
-          Nornwatt plans none of these devices. What they are expected to consume is in the timeline
-          as their plan ("Expected (not controlled)").
+          {{ $t('devices.heating.nonePlanned') }}
         </p>
-        <ComingNextList v-else :items="coming.items" :more="coming.more" :now="now" :loaded="loaded" whose="each device's">
-          No heating or cooling device is planned to change in the next {{ COMING_HOURS }} hours.
+        <ComingNextList v-else :items="coming.items" :more="coming.more" :now="now" :loaded="loaded" whose="device">
+          {{ $t('devices.heating.noneComing', { hours: fmt(COMING_HOURS, 0) }) }}
         </ComingNextList>
       </section>
 
       <div class="area-saved">
         <DeviceSavings v-if="run.length" :members="savedMembers" />
         <p v-else class="section-note" data-testid="purpose-savings-none">
-          <b>What they saved:</b> Nornwatt only measures these devices. It decides nothing here, so there is nothing it
-          could have saved.
+          <b>{{ $t('devices.savedTheyLead') }}</b> {{ $t('devices.onlyMeasuredThese') }}
         </p>
       </div>
     </div>
 
     <div v-if="empty" class="panel empty-state">
-      <h2>No heating or cooling yet</h2>
-      <p>Add a heater, a boiler or an air conditioner, or mark a consumer (a heat pump that is only measured) as heating or cooling in its settings.</p>
-      <RouterLink class="btn btn-primary" to="/settings/devices">Open device settings</RouterLink>
+      <h2>{{ $t('devices.heating.emptyTitle') }}</h2>
+      <p>{{ $t('devices.heating.emptyText') }}</p>
+      <RouterLink class="btn btn-primary" to="/settings/devices">{{ $t('devices.openSettings') }}</RouterLink>
     </div>
   </div>
 </template>

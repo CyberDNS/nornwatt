@@ -3,6 +3,7 @@
 // fitted, and the button to fit it again now.
 import { computed, ref } from 'vue'
 import { readableError, refitLearned } from '../../api'
+import { backendText } from '../../i18n/backend'
 import { fmtDateTime } from '../../lib/format'
 import { learnedStatus } from '../../lib/learned'
 import type { LearnedItem } from '../../lib/learned/types'
@@ -39,13 +40,13 @@ const statusPill = computed(() => learnedStatus(props.item))
   <div class="learn-head">
     <span :class="['pill', statusPill.cls]">{{ statusPill.text }}</span>
     <span class="learn-spacer"></span>
-    <span class="stamp">Fitted {{ fittedAt }}</span>
+    <span class="stamp">{{ $t('learning.head.fitted', { at: fittedAt }) }}</span>
     <button class="btn btn-neutral" :disabled="busy" @click="refit">
-      {{ busy ? 'Refitting…' : 'Refit now' }}
+      {{ busy ? $t('learning.head.refitting') : $t('learning.head.refit') }}
     </button>
   </div>
 
   <div v-if="error || item.last_error" class="ev-error" style="margin-bottom:8px">
-    ⚠ {{ error || item.last_error }}
+    ⚠ {{ error || backendText(item.last_error) }}
   </div>
 </template>

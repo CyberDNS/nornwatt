@@ -6,14 +6,15 @@ import { onMounted, ref } from 'vue'
 import type { EvDayTypeTarget } from '../../api'
 import { fetchEvPlan, readableError, saveEvDayTypeTargets } from '../../api'
 import NumberInput from '../NumberInput.vue'
+import { t } from '../../i18n'
 
 const props = defineProps<{ vehicleId: string }>()
 const emit = defineEmits<{ saved: [] }>()
 
-const MODES = [
-  { mode: 'weekly', label: 'Weekly plan' },
-  { mode: 'none', label: 'No deadline' },
-  { mode: 'target', label: 'Own target' },
+const modes = () => [
+  { mode: 'weekly', label: t('cars.dayTypes.modeWeekly') },
+  { mode: 'none', label: t('cars.dayTypes.modeNone') },
+  { mode: 'target', label: t('cars.dayTypes.modeTarget') },
 ]
 
 /** A row of the form: every type has a target to edit, used when its mode is 'target'. */
@@ -27,8 +28,8 @@ const error = ref('')
 async function load() {
   try {
     const plan = await fetchEvPlan(props.vehicleId)
-    rows.value = (plan.day_type_targets ?? []).map(t => ({
-      ...t, target_soc_pct: t.target_soc_pct ?? 80, target_by: t.target_by ?? '07:00',
+    rows.value = (plan.day_type_targets ?? []).map(d => ({
+      ...d, target_soc_pct: d.target_soc_pct ?? 80, target_by: d.target_by ?? '07:00',
     }))
     dirty.value = false
   } catch (e) {
@@ -58,26 +59,25 @@ async function save() {
 <template>
   <div class="dt-targets" data-testid="day-type-targets">
     <p class="panel-hint" style="margin:0 0 8px">
-      The charge target on the days of each type. A change for one day on the strip above comes
-      first, then this, then the weekly plan.
+      {{ $t('cars.dayTypes.hint') }}
     </p>
     <div class="dt-grid">
       <div v-for="row in rows" :key="row.day_type" class="dt-row" :data-testid="'dt-' + row.day_type">
         <span class="dt-name">{{ row.label }}</span>
-        <select v-model="row.mode" :disabled="busy" :aria-label="row.label + ': target'" @change="dirty = true">
-          <option v-for="m in MODES" :key="m.mode" :value="m.mode">{{ m.label }}</option>
+        <select v-model="row.mode" :disabled="busy" :aria-label="$t('cars.dayTypes.targetLabel', { label: row.label })" @change="dirty = true">
+          <option v-for="m in modes()" :key="m.mode" :value="m.mode">{{ m.label }}</option>
         </select>
         <template v-if="row.mode === 'target'">
           <NumberInput v-model="row.target_soc_pct" :decimals="0"
-                 :disabled="busy" :aria-label="row.label + ': SoC'" @input="dirty = true" />
+                 :disabled="busy" :aria-label="$t('cars.dayTypes.socLabel', { label: row.label })" @input="dirty = true" />
           <span class="dt-pct">%</span>
-          <input v-model="row.target_by" type="time" :disabled="busy" :aria-label="row.label + ': by'"
+          <input v-model="row.target_by" type="time" :disabled="busy" :aria-label="$t('cars.dayTypes.byLabel', { label: row.label })"
                  @input="dirty = true">
         </template>
       </div>
     </div>
     <div class="dt-actions">
-      <button class="btn btn-primary" :disabled="busy || !dirty" @click="save">Save targets by day type</button>
+      <button class="btn btn-primary" :disabled="busy || !dirty" @click="save">{{ $t('cars.dayTypes.save') }}</button>
     </div>
     <p v-if="error" class="ev-error">{{ error }}</p>
   </div>

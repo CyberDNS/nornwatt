@@ -1,17 +1,31 @@
 <script setup lang="ts">
 // What the plan changes next (lib/comingNext), in time order: when, which
 // device (a link to its page), what changes, and why in a popover.  The
-// default slot says why there is nothing; *whose*: whose page has the whole
-// plan when there are more changes than shown.
+// default slot says why there is nothing; *whose*: which kind of device's
+// page has the whole plan when there are more changes than shown.
 import type { Upcoming } from '../../lib/comingNext'
 import { Info } from '@lucide/vue'
+import { computed } from 'vue'
 import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui'
 import { RouterLink } from 'vue-router'
 import { COMING_HOURS } from '../../lib/comingNext'
-import { fmtWhen } from '../../lib/format'
+import { fmt, fmtWhen } from '../../lib/format'
+import { t } from '../../i18n'
+import { backendText } from '../../i18n/backend'
 
-withDefaults(defineProps<{ items: Upcoming[], more: number, now: Date, loaded: boolean, whose?: string }>(),
-  { whose: 'each device\'s' })
+const props = withDefaults(defineProps<{
+  items: Upcoming[], more: number, now: Date, loaded: boolean, whose?: 'device' | 'car' | 'battery' | 'appliance'
+}>(), { whose: 'device' })
+
+const moreText = computed(() => {
+  const args = { n: fmt(props.more, 0), hours: fmt(COMING_HOURS, 0) }
+  switch (props.whose) {
+    case 'car': return t('devices.coming.moreCar', args, props.more)
+    case 'battery': return t('devices.coming.moreBattery', args, props.more)
+    case 'appliance': return t('devices.coming.moreAppliance', args, props.more)
+    default: return t('devices.coming.moreDevice', args, props.more)
+  }
+})
 </script>
 
 <template>
@@ -23,12 +37,12 @@ withDefaults(defineProps<{ items: Upcoming[], more: number, now: Date, loaded: b
         {{ c.text }}
       </span>
       <PopoverRoot v-if="c.reason">
-        <PopoverTrigger class="ctrl-why" aria-label="Why?" title="Why?" data-testid="coming-why">
+        <PopoverTrigger class="ctrl-why" :aria-label="$t('devices.why')" :title="$t('devices.why')" data-testid="coming-why">
           <Info :size="15" />
         </PopoverTrigger>
         <PopoverPortal>
           <PopoverContent side="bottom" align="end" :side-offset="4" class="ctrl-reason">
-            {{ c.reason }}
+            {{ backendText(c.reason) }}
           </PopoverContent>
         </PopoverPortal>
       </PopoverRoot>
@@ -38,7 +52,7 @@ withDefaults(defineProps<{ items: Upcoming[], more: number, now: Date, loaded: b
     <slot />
   </p>
   <p v-if="more" class="panel-hint coming-more" data-testid="coming-more">
-    {{ more }} more in the next {{ COMING_HOURS }} hours: {{ whose }} page has its whole plan.
+    {{ moreText }}
   </p>
 </template>
 

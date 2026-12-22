@@ -5,35 +5,36 @@ import { RouterLink } from 'vue-router'
 import InfoHint from '../InfoHint.vue'
 import { useSavingsProfiles } from '../../stores/savingsProfile'
 import { fmtDateYear } from '../../lib/format'
+import { t } from '../../i18n'
+import { backendText } from '../../i18n/backend'
 
 // The profile the figures are compared with: what each device does in it and
 // since when it has data.  Before that there are no figures for it.
 const { shown } = useSavingsProfiles()
 const day = fmtDateYear
-const kindWord = computed(() => shown.value?.kind === 'builtin' ? 'Built-in level' : 'Your profile')
+const kindWord = computed(() => shown.value?.kind === 'builtin' ? t('savings.profiles.summary.builtin') : t('savings.profiles.summary.yours'))
 </script>
 
 <template>
   <div v-if="shown" id="profile" class="panel full" data-testid="savings-profile">
     <div class="profile-head">
-      <h2>Compared with: {{ shown.name }} <InfoHint>
-        <p>The same house, load, PV and prices, with the devices as listed: each on its own, without Nornwatt. Every profile is recorded all the time; choosing one only changes the view.</p>
-        <p>Battery wear counts in both houses. Stored energy is costed when it is used.</p>
+      <h2>{{ $t('savings.profiles.summary.title', { name: backendText(shown.name) }) }} <InfoHint>
+        <p>{{ $t('savings.profiles.summary.help.same') }}</p>
+        <p>{{ $t('savings.profiles.summary.help.wear') }}</p>
       </InfoHint></h2>
       <RouterLink to="/settings/comparison-profiles" class="link-row-action" data-testid="savings-profile-manage">
-        <Settings :size="14" /> Manage profiles
+        <Settings :size="14" /> {{ $t('savings.profiles.summary.manage') }}
       </RouterLink>
     </div>
     <p class="panel-hint profile-meta" data-testid="savings-profile-since">
-      {{ kindWord }} ·
-      <template v-if="shown.pending">being filled from the measurements of the last days…</template>
-      <template v-else-if="shown.since">data since {{ day(shown.since) }}; no data for this profile before</template>
-      <template v-else>no data yet</template>
+      <template v-if="shown.pending">{{ $t('savings.profiles.summary.pending', { kind: kindWord }) }}</template>
+      <template v-else-if="shown.since">{{ $t('savings.profiles.summary.since', { kind: kindWord, day: day(shown.since) }) }}</template>
+      <template v-else>{{ $t('savings.profiles.summary.none', { kind: kindWord }) }}</template>
     </p>
     <ul class="profile-devices">
       <li v-for="d in shown.devices" :key="d.device_id" :data-testid="`savings-profile-device-${d.device_id}`">
         <span class="profile-device-name">{{ d.label }}</span>
-        <span class="profile-device-text" :class="{ absent: d.setting === 'absent' }">{{ d.text }}</span>
+        <span class="profile-device-text" :class="{ absent: d.setting === 'absent' }">{{ backendText(d.text) }}</span>
       </li>
     </ul>
   </div>

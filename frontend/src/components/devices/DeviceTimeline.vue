@@ -15,12 +15,14 @@ import type { PlanGroup } from '../../lib/timeline/series'
 import {
   COMBINED, houseLanes, housePrice, laneSeries, planLanes, price, priceEstimateNote, priceNote, priceRange,
 } from '../../lib/timeline/series'
+import { fmt } from '../../lib/format'
 import { plotTime } from '../../lib/plotTime'
 import { expectedNote } from '../../lib/expected'
 import PlotlyChart from '../PlotlyChart'
 import InfoHint from '../InfoHint.vue'
 import RangeButtons from '../RangeButtons.vue'
 import { usePolling } from '../../composables/usePolling'
+import { t } from '../../i18n'
 
 // Devices on one time axis: what was measured (full colour), now (a line),
 // what the plan does next (lighter) and what its outlook expects (lightest,
@@ -37,13 +39,16 @@ const props = withDefaults(defineProps<{ devices?: Device[], house?: boolean, pl
   { devices: () => [], house: false, plan: null })
 
 interface Range { label: string, view: TimelineView, title: string, focus?: boolean }
+// Their words are getters, read in the language shown.
 const RANGES: Range[] = [
-  { label: 'Short', view: 'short', title: 'The last 12 hours and the plan' },
-  { label: 'Mid', view: 'mid', title: 'The last 7 days, the plan and the outlook' },
-  { label: 'Long', view: 'long', title: 'Energy per day over the last 12 months' },
+  { get label() { return t('timeline.range.short') }, view: 'short', get title() { return t('timeline.range.shortTitle') } },
+  { get label() { return t('timeline.range.mid') }, view: 'mid', get title() { return t('timeline.range.midTitle') } },
+  { get label() { return t('timeline.range.long') }, view: 'long', get title() { return t('timeline.range.longTitle') } },
 ]
 /** The Plan page's own range first: the plan and its outlook after the last hours. */
-const PLAN_RANGE: Range = { label: 'Plan', view: 'mid', title: 'The last hours, the plan and the outlook', focus: true }
+const PLAN_RANGE: Range = {
+  get label() { return t('timeline.range.plan') }, view: 'mid', get title() { return t('timeline.range.planTitle') }, focus: true,
+}
 const FOCUS_BACK_MS = 6 * 3_600_000
 const planMode = computed(() => props.plan != null)
 const ranges = computed(() => (planMode.value ? [PLAN_RANGE, ...RANGES] : RANGES))
@@ -147,7 +152,7 @@ const allLanes = computed<{ device: Lane[], combined: Lane | null, price: Price 
       : []
   })
   // The devices stacked in their colours in the Combined lane.
-  const combined: Lane = { key: 'combined', title: 'Combined', data: d.group, descriptors: COMBINED,
+  const combined: Lane = { key: 'combined', title: t('timeline.combined'), data: d.group, descriptors: COMBINED,
     ctx: { category: kind.value, colors, parts } }
   return { device, combined, price: { data: d.group, descriptor: price, under: [priceRange] } }
 })
@@ -178,7 +183,8 @@ const chart = computed(() => {
     // The few hours back leave no room for "measured" and "now" next to the
     // first lane's title: the line and "plan" after it say where now is.
     const annotations = (built.layout.annotations ?? []) as { text?: string }[]
-    built.layout.annotations = annotations.filter(a => a.text !== 'now' && a.text !== 'measured')
+    const hide = [t('timeline.part.now'), t('timeline.part.measured')]
+    built.layout.annotations = annotations.filter(a => !hide.includes(a.text ?? ''))
   }
   return built
 })
@@ -205,7 +211,7 @@ const expectedNotes = computed(() => {
   const named = houseMode.value || props.devices.length > 1
   return cars.flatMap((c) => {
     const text = expectedNote(c.expected, c.not)
-    return text ? [named ? `${c.label}: ${text}` : text] : []
+    return text ? [named ? t('timeline.namedNote', { name: c.label, note: text }) : text] : []
   })
 })
 /** A device Nornwatt does not control: ahead, its plan is what it is expected to consume. */
@@ -214,10 +220,12 @@ const forecastAhead = computed(() => data.value?.devices.some(t => expectedAsPla
 const stepHint = computed(() => {
   const d = primary.value
   if (!d) return ''
-  if (d.view === 'long') return 'Energy per day.'
-  if (d.derived) return 'Hourly values.'
-  return d.view === 'short' ? '5-minute averages, the plan in its own steps.' : 'Hourly averages.'
+  if (d.view === 'long') return t('timeline.step.day')
+  if (d.derived) return t('timeline.step.hourlyValues')
+  return d.view === 'short' ? t('timeline.step.fiveMinutes') : t('timeline.step.hourly')
 })
+/** What the tints of the chart stand for. */
+const looks = computed(() => (hasOutlook.value ? t('timeline.hint.looksOutlook') : t('timeline.hint.looks')))
 </script>
 
 <template>
@@ -227,26 +235,19 @@ const stepHint = computed(() => {
     :data-colours="deviceColours"
   >
     <div class="panel-head">
-      <slot name="title"><h3>Timeline</h3></slot>
-      <InfoHint v-if="planMode" label="About this chart" data-testid="house-timeline-hint">
-        What the house does by group: the household with solar as a line over it, the batteries (charging up,
-        discharging down, the level on the right), the cars and heating and cooling, each in a lane of its own; a
-        lane's title opens its page. Full colour: measured · lighter: plan<template v-if="hasOutlook"> ·
-        lightest: outlook, on estimated prices</template>. {{ stepHint }} The price strip shows the import price.
-        Drag to move in time, pinch or Ctrl + scroll to zoom, double-click to see everything.
+      <slot name="title"><h3>{{ $t('timeline.title') }}</h3></slot>
+      <InfoHint v-if="planMode" :label="$t('timeline.about')" data-testid="house-timeline-hint">
+        {{ $t('timeline.hint.plan') }} {{ looks }} {{ stepHint }} {{ $t('timeline.hint.price') }}
+        {{ $t('timeline.hint.zoom') }}
       </InfoHint>
-      <InfoHint v-else-if="houseMode" label="About this chart" data-testid="house-timeline-hint">
-        Consumption, stacked by what it is for, with solar as a line over it: the part under the line is what solar
-        covers. The house takes solar first; what solar has left charges the batteries (the Battery lane, charging up,
-        discharging down, the level on the right) or goes to the grid. Full colour: measured · lighter: plan<template v-if="hasOutlook"> ·
-        lightest: outlook, on estimated prices</template>. {{ stepHint }} The price strip shows the import price; a
-        tariff of its own with a fixed price is named with it. Drag to move in time, pinch or Ctrl + scroll to zoom,
-        double-click to see everything.
+      <InfoHint v-else-if="houseMode" :label="$t('timeline.about')" data-testid="house-timeline-hint">
+        {{ $t('timeline.hint.house') }} {{ looks }} {{ stepHint }} {{ $t('timeline.hint.priceTariffs') }}
+        {{ $t('timeline.hint.zoom') }}
       </InfoHint>
       <span class="ev-actions-spacer" />
       <RangeButtons :ranges="ranges" :active="active" @pick="pick" />
     </div>
-    <div v-if="layerChips.length || (!houseMode && allLanes.device.length > MAX_LANES)" class="timeline-chips" role="group" aria-label="Layers">
+    <div v-if="layerChips.length || (!houseMode && allLanes.device.length > MAX_LANES)" class="timeline-chips" role="group" :aria-label="$t('timeline.layers')">
       <button
         v-for="c in layerChips" :key="c.key" type="button"
         :class="['timeline-chip', c.on ? 'on' : '']" :aria-pressed="c.on" :data-testid="'timeline-chip-' + c.key"
@@ -258,35 +259,31 @@ const stepHint = computed(() => {
         v-if="!houseMode && allLanes.device.length > MAX_LANES" type="button" class="timeline-chip timeline-lanes"
         :aria-pressed="showAll" data-testid="timeline-show-all" @click="showAll = !showAll"
       >
-        {{ showAll ? `Show the ${MAX_LANES} largest` : `Show all ${allLanes.device.length} devices` }}
+        {{ showAll
+          ? $t('timeline.showLargest', { n: fmt(MAX_LANES, 0) }, MAX_LANES)
+          : $t('timeline.showAll', { n: fmt(allLanes.device.length, 0) }, allLanes.device.length) }}
       </button>
     </div>
     <p v-for="note in expectedNotes" :key="note" class="chart-hint" style="margin:0 0 4px" data-testid="timeline-expected">{{ note }}</p>
     <PlotlyChart v-if="chart && chart.traces.length" :traces="chart.traces" :layout="chart.layout" :height="height" />
     <p v-else class="text-muted-foreground py-6 text-sm">
-      {{ loaded ? 'Nothing recorded or planned in this range yet.' : 'Loading…' }}
+      {{ loaded ? $t('timeline.empty') : $t('timeline.loading') }}
     </p>
     <p v-if="isGroup && hidden > 0" class="panel-hint" data-testid="timeline-hidden-lanes">
-      The Combined lane counts all {{ allLanes.device.length }} devices; {{ hidden }} with the least energy in this range
-      have no lane of their own until you show all.
+      {{ $t('timeline.hiddenLanes', { n: fmt(allLanes.device.length, 0), hidden: fmt(hidden, 0) }, hidden) }}
     </p>
     <p v-if="derived" class="panel-hint" data-testid="history-derived">
-      <template v-if="isGroup">
-        Some of these consumers have no meter of their own. Shown for them is what is left of the measured consumption
-        after the consumers with their own meter, per hour, from Home Assistant.
-      </template>
-      <template v-else>
-        This consumer has no meter of its own. Shown is what is left of the measured consumption after the
-        consumers with their own meter, per hour, from Home Assistant.
-      </template>
+      {{ isGroup ? $t('timeline.derivedGroup') : $t('timeline.derived') }}
     </p>
     <p v-if="estimateNote" class="chart-hint" data-testid="timeline-price-note">{{ estimateNote }}</p>
     <p v-if="!houseMode" class="chart-hint">
       <template v-if="shownView !== 'long'">
-        Full colour: measured · lighter: plan<template v-if="hasOutlook"> · lightest: outlook, on estimated prices</template>.
+        {{ looks }}
       </template>
-      <template v-if="forecastAhead">A device Nornwatt does not control shows what it is expected to consume as its plan (“Expected (not controlled)”). </template>
-      {{ stepHint }} Drag to move in time, pinch or Ctrl + scroll to zoom, double-click to see everything.
+      <template v-if="forecastAhead">
+        {{ $t('timeline.hint.expectedAsPlan') }}
+      </template>
+      {{ stepHint }} {{ $t('timeline.hint.zoom') }}
     </p>
   </div>
 </template>

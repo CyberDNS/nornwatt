@@ -3,6 +3,7 @@
 import type { HistoryImportStatus } from '../api'
 import { onMounted, ref } from 'vue'
 import { fetchHistoryImport, readableError, removeHistoryImport, runHistoryImport } from '../api'
+import { t } from '../i18n'
 
 /** *deviceId*: the stored device with a `history:`; null: nothing to read (a new one, or none configured). */
 export function useHistoryImport(deviceId: string | null) {
@@ -28,13 +29,16 @@ export function useHistoryImport(deviceId: string | null) {
   }
 }
 
-/** How a state of the import reads, and the pill it gets. */
-export const IMPORT_STATES: Record<string, { text: string, pill: string }> = {
-  imported: { text: 'Imported', pill: 'pill-ok' },
-  waiting: { text: 'Waiting', pill: 'pill-warn' },
-  pending: { text: 'Pending', pill: 'pill-warn' },
-  refused: { text: 'Not imported', pill: 'pill-off' },
-  removed: { text: 'Removed', pill: 'pill-off' },
-  nothing: { text: 'Nothing to import', pill: 'pill-off' },
-  error: { text: 'Error', pill: 'pill-off' },
+/** How a state of the import reads, and the pill it gets (null: an unknown state). */
+export function importState(state: string): { text: string, pill: string } | null {
+  const states: Record<string, () => { text: string, pill: string }> = {
+    imported: () => ({ text: t('settings.history.state.imported'), pill: 'pill-ok' }),
+    waiting: () => ({ text: t('settings.history.state.waiting'), pill: 'pill-warn' }),
+    pending: () => ({ text: t('settings.history.state.pending'), pill: 'pill-warn' }),
+    refused: () => ({ text: t('settings.history.state.refused'), pill: 'pill-off' }),
+    removed: () => ({ text: t('settings.history.state.removed'), pill: 'pill-off' }),
+    nothing: () => ({ text: t('settings.history.state.nothing'), pill: 'pill-off' }),
+    error: () => ({ text: t('settings.history.state.error'), pill: 'pill-off' }),
+  }
+  return states[state]?.() ?? null
 }

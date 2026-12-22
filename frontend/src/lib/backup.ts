@@ -1,4 +1,6 @@
 // Backup & move (Settings): checks the form makes before it calls the API.
+import { t } from '../i18n'
+import { fmt } from './format'
 
 export interface BackupReport {
   ok: boolean
@@ -15,8 +17,8 @@ export interface BackupReport {
 
 /** Why the passphrase (typed twice) cannot be used yet, or null. */
 export function passphraseProblem(passphrase: string, repeat: string, min: number): string | null {
-  if (passphrase.length < min) return `At least ${min} characters.`
-  if (passphrase !== repeat) return 'The two passphrases differ.'
+  if (passphrase.length < min) return t('backup.passphrase.tooShort', { n: fmt(min) }, min)
+  if (passphrase !== repeat) return t('backup.passphrase.differ')
   return null
 }
 

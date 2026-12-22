@@ -1,11 +1,12 @@
 <script lang="ts">
 import type { Specs } from '../../api'
+import { t } from '../../i18n'
 
 const DAY_TYPES = ['weekdays', 'weekends', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday']
-const ROW_FIELDS: Specs = {
-  hour: { kind: 'int', required: true, minimum: 0, maximum: 23, label: 'from hour', description: 'Local hour this segment starts' },
-  consumed_kwh: { kind: 'float', required: true, minimum: 0, label: 'kWh until the next row', description: 'Energy consumed from this hour until the next row (or midnight)' },
-}
+const rowFields = (): Specs => ({
+  hour: { kind: 'int', required: true, minimum: 0, maximum: 23, label: t('settings.profile.hour'), description: t('settings.profile.hourHint') },
+  consumed_kwh: { kind: 'float', required: true, minimum: 0, label: t('settings.profile.kwh'), description: t('settings.profile.kwhHint') },
+})
 
 type Rows = { hour?: number, consumed_kwh?: number }[]
 type Profile = Record<string, Rows>
@@ -56,16 +57,16 @@ function addDay(e: Event) {
     <div v-for="day in used" :key="day" class="cfg-profile-day">
       <div class="cfg-profile-head">
         <span class="cfg-profile-name">{{ day }}</span>
-        <span class="cfg-hint">{{ fmt(total(profile[day]), 2) }} kWh per day</span>
+        <span class="cfg-hint">{{ $t('settings.profile.perDay', { kwh: fmt(total(profile[day]), 2) }) }}</span>
         <span class="ev-actions-spacer"></span>
-        <button type="button" class="btn btn-danger cfg-mini" @click="removeDay(day)">Remove {{ day }}</button>
+        <button type="button" class="btn btn-danger cfg-mini" @click="removeDay(day)">{{ $t('settings.profile.removeDay', { day }) }}</button>
       </div>
-      <TableEditor :fields="ROW_FIELDS" :model-value="profile[day]" item-label="segment" @update:model-value="setRows(day, $event)" />
+      <TableEditor :fields="rowFields()" :model-value="profile[day]" :item-label="$t('settings.profile.segment')" @update:model-value="setRows(day, $event)" />
     </div>
-    <select v-if="free.length" class="cfg-profile-add" aria-label="Add a day type" @change="addDay">
-      <option value="">+ Add day type…</option>
+    <select v-if="free.length" class="cfg-profile-add" :aria-label="$t('settings.profile.addLabel')" @change="addDay">
+      <option value="">{{ $t('settings.profile.add') }}</option>
       <option v-for="d in free" :key="d" :value="d">{{ d }}</option>
     </select>
-    <div class="cfg-hint">weekdays / weekends are the fallback for days without their own profile.</div>
+    <div class="cfg-hint">{{ $t('settings.profile.fallback') }}</div>
   </div>
 </template>

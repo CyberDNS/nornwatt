@@ -1,7 +1,13 @@
 // "What each level brought": the steps between the built-in comparison
 // levels as the server gives them (/api/savings/levels).  Every figure comes
 // from there; this only splits them for drawing and words them.
+<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
 import { fmtMoney } from '../money'
+=======
+import { t } from '../../i18n'
+import { backendText } from '../../i18n/backend'
+import { signed } from './index'
+>>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
 import { fmtDateTime } from '../format'
 
 /** One step between neighbouring built-in levels. */
@@ -51,26 +57,39 @@ export function splitSigns(values: number[]): { up: number[], down: number[] } {
 
 /** The crosshair of point *k*: each step's cumulative money, then the total. */
 export function hoverText(steps: LevelStep[], total: number[], k: number): string {
+<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
   const lines = steps.map(s => `${s.label} ${fmtMoney(s.saved[k] ?? 0, true)}`)
   lines.push(`<b>Total ${fmtMoney(total[k] ?? 0, true)}</b>`)
+=======
+  const lines = steps.map(s => `${backendText(s.label)} ${signed(s.saved[k] ?? 0, 2)} €`)
+  lines.push(`<b>${t('savings.levels.totalHover', { amount: signed(total[k] ?? 0, 2) })}</b>`)
+>>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
   return lines.reverse().join('<br>')
 }
 
 /** What a step spans, for its help: what the level above saved over the
  *  one below, with the levels folded into it. */
 export function spanWords(s: LevelStep): string {
-  const to = s.to.startsWith('the ') ? s.to : `"${s.to}"`
-  let out = `What ${to} saved over "${s.from}", summed from the start of the range.`
-  if (s.folded.length) out += ` Includes ${s.folded.map(n => `"${n}"`).join(' and ')}, left out here because there is no PV surplus to charge from.`
-  return out
+  // The levels' names come from the server; "the real house …" is not quoted.
+  const to = backendText(s.to)
+  const from = backendText(s.from)
+  const out = [s.to.startsWith('the ')
+    ? t('savings.levels.spanTo', { to, from })
+    : t('savings.levels.spanToQuoted', { to, from })]
+  if (s.folded.length) {
+    const levels = s.folded.map(n => t('savings.levels.quoted', { name: backendText(n) }))
+      .reduce((first, second) => t('savings.levels.and', { first, second }))
+    out.push(t('savings.levels.folded', { levels }))
+  }
+  return out.join(' ')
 }
 
 /** The panel's note on where the figures start, or why there are none. */
 export function startNote(d: Levels | null): string | null {
   if (!d) return null
-  if (d.pending.length) return `${d.pending.join(', ')}: being recomputed from the history; the figures follow once that is done.`
-  if (!d.since) return 'Not every level has data yet.'
+  if (d.pending.length) return t('savings.levels.pending', { levels: d.pending.map(backendText).join(', ') })
+  if (!d.since) return t('savings.levels.notAllData')
   if (new Date(d.since).getTime() <= new Date(d.window_start).getTime()) return null
   const at = fmtDateTime(d.since)
-  return `Every level has data from ${at} on: the figures start there.`
+  return t('savings.levels.dataFrom', { at })
 }

@@ -20,9 +20,10 @@ const props = withDefaults(defineProps<{
   items?: ComboItem[]
   placeholder?: string
   ariaLabel?: string | null
+  /** Default: "No matches". */
   emptyText?: string
   pickOnly?: boolean
-}>(), { modelValue: undefined, items: () => [], placeholder: '', ariaLabel: null, emptyText: 'No matches', pickOnly: false })
+}>(), { modelValue: undefined, items: () => [], placeholder: '', ariaLabel: null, emptyText: '', pickOnly: false })
 const emit = defineEmits<{ 'update:modelValue': [value: string | undefined] }>()
 
 const listId = `combo-${++counter}`
@@ -123,8 +124,8 @@ const isChosen = (item: ComboItem) => (props.pickOnly ? (item.value ?? '') === (
         </span>
         <span v-if="item.detail" class="cfg-combo-detail">{{ item.detail }}</span>
       </li>
-      <li v-if="!matches.length" class="cfg-combo-empty">{{ emptyText }}</li>
-      <li v-else-if="more" class="cfg-combo-empty">Type to narrow down …</li>
+      <li v-if="!matches.length" class="cfg-combo-empty">{{ emptyText || $t('settings.combo.noMatches') }}</li>
+      <li v-else-if="more" class="cfg-combo-empty">{{ $t('settings.combo.narrow') }}</li>
     </ul>
   </div>
 </template>

@@ -9,9 +9,15 @@ import SavingsLevels from '../components/savings/SavingsLevels.vue'
 import SavingsTimeline from '../components/savings/SavingsTimeline.vue'
 import { savingsLink } from '../lib/deviceLinks'
 import type { Open } from '../lib/savings'
+<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
 import { fmt, fmtDateTime, fmtKwh } from '../lib/format'
 import { fmtMoney, roundsToZero } from '../lib/money'
 import { figureWords, sinceWords, toneClass, windowName } from '../lib/savings'
+=======
+import { fmt, fmtDateTime, fmtEur, fmtKwh } from '../lib/format'
+import { figureWords, sinceWords, toneClass, windowTitle } from '../lib/savings'
+import { backendText } from '../i18n/backend'
+>>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
 import { rangeWords, savedHeader } from '../lib/savingsRange'
 import { savingsRange } from '../stores/savingsRange'
 import { useSavings } from '../composables/useSavings'
@@ -62,50 +68,58 @@ const money = (v: number | null | undefined) => (v == null ? '—' : words(v).te
 
     <div class="savings-grid">
       <div class="panel area-timeline" data-testid="savings-timeline-panel">
-        <h2>Saved over time <InfoHint>
-          <p>The line is what Nornwatt saved: a saving counts once both houses have paid for the same energy. The bars are its change per day, or per hour.</p>
-          <p>Held for later: money paid first for energy still held, counted once it is used or loses its use. The plan's forecast is on the Plan page.</p>
+        <h2>{{ $t('savings.page.timelineTitle') }} <InfoHint>
+          <p>{{ $t('savings.page.timelineHelp.line') }}</p>
+          <p>{{ $t('savings.page.timelineHelp.held') }}</p>
         </InfoHint></h2>
         <SavingsTimeline />
       </div>
 
       <div class="panel area-levels" data-testid="savings-levels-panel">
-        <h2>What each level brought <InfoHint><LevelsHelp /></InfoHint></h2>
+        <h2>{{ $t('savings.page.levelsTitle') }} <InfoHint><LevelsHelp /></InfoHint></h2>
         <SavingsLevels />
       </div>
 
-      <section class="panel area-figures" aria-label="Saved" data-testid="savings-summary">
-        <h2>Saved</h2>
+      <section class="panel area-figures" :aria-label="$t('savings.page.saved')" data-testid="savings-summary">
+        <h2>{{ $t('savings.page.saved') }}</h2>
         <dl v-if="figures.length" class="figures">
           <div v-for="f in figures" :key="f.days" :data-testid="`savings-figure-${f.days}d`">
-            <dt>{{ windowName(f.days) === 'today' ? 'Today' : `Last ${windowName(f.days)}` }}</dt>
+            <dt>{{ windowTitle(f.days) }}</dt>
             <dd :class="toneClass(words(f.saved).tone)">{{ words(f.saved).text }}</dd>
           </div>
         </dl>
         <p v-if="week" class="panel-hint open-line" data-testid="savings-open">
+<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
           Held for later, not counted yet: {{ fmtMoney(week.open, true) }}
+=======
+          {{ $t('savings.page.openLine', { amount: fmtEur(week.open, true) }) }}
+>>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
         </p>
         <p v-else-if="loaded" class="panel-hint" style="margin:0">
-          Savings are booked per 15-minute slot by comparing the real house with the same house without
-          Nornwatt, on the same load, PV and prices. The first numbers appear a few minutes after start.
+          {{ $t('savings.page.empty') }}
         </p>
       </section>
 
     <div v-if="byGroup.length" class="panel area-table" data-testid="savings-breakdown">
-      <h2>Where it comes from <InfoHint>
-        <p>Per group of devices, for the range picked above ({{ windowText }}).</p>
-        <p>Saved: what was settled {{ windowText }}. Held for later: the amount open now, whatever the range: money paid first for energy the group still holds (below zero: the house without Nornwatt paid first), not counted yet, with its kWh and since when.</p>
+      <h2>{{ $t('savings.page.breakdownTitle') }} <InfoHint>
+        <p>{{ $t('savings.page.breakdownHelp.range', { range: windowText }) }}</p>
+        <p>{{ $t('savings.page.breakdownHelp.columns', { range: windowText }) }}</p>
       </InfoHint></h2>
       <div class="link-list">
         <div class="link-row savings-cols">
           <span class="link-row-main" />
           <span class="link-row-value" data-testid="savings-col-saved">{{ savedHeader(savingsRange) }}</span>
-          <span class="link-row-value" data-testid="savings-col-held">Held for later, now</span>
+          <span class="link-row-value" data-testid="savings-col-held">{{ $t('savings.page.heldNow') }}</span>
           <span class="link-row-chevron" />
         </div>
         <RouterLink v-for="g in byGroup" :key="g.id" :to="savingsLink(g)" class="link-row" :data-testid="`savings-group-${g.id}`">
+<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
           <span class="link-row-main">{{ g.label }}<span v-if="g.wear != null" class="savings-sub block"
               data-testid="savings-breakdown-wear">of which wear {{ fmtMoney(g.wear, true) }}</span></span>
+=======
+          <span class="link-row-main">{{ backendText(g.label) }}<span v-if="g.wear != null" class="savings-sub block"
+              data-testid="savings-breakdown-wear">{{ $t('savings.page.wear', { amount: fmtEur(g.wear, true) }) }}</span></span>
+>>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
           <span class="link-row-value" :class="toneClass(words(g.saved).tone)">{{ words(g.saved).text }}</span>
           <span class="link-row-value">{{ money(g.held?.open ?? 0) }}<span v-if="heldText(g.held, g.unit)"
               class="savings-sub block held-sub" data-testid="savings-breakdown-held">{{ heldText(g.held, g.unit) }}</span></span>
@@ -117,8 +131,7 @@ const money = (v: number | null | undefined) => (v == null ? '—' : words(v).te
 
       <ProfileSummary />
       <p v-if="recomputed" class="panel-hint" style="margin:-4px 0 14px" data-testid="savings-recomputed">
-        Savings from {{ fmtDateTime(recomputed.from) }} to {{ fmtDateTime(recomputed.to) }} were recomputed for this profile
-        from the 5-minute measurements.
+        {{ $t('savings.page.recomputed', { from: fmtDateTime(recomputed.from), to: fmtDateTime(recomputed.to) }) }}
       </p>
   </div>
 </template>

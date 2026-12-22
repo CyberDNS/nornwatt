@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import type { LearnedPrice, PricePlanUse } from './types'
-import { learnedStatus, onPowerText, pricePlanUse } from './index'
+import type { LearnedEntry, LearnedPrice, PricePlanUse } from './types'
+import { LEARNED_KINDS, learnedHeadline, learnedStatus, learnedTitle, onPowerText, pricePlanUse } from './index'
 
 const price = (plan: PricePlanUse | undefined, extra: Partial<LearnedPrice> = {}): LearnedPrice =>
   ({ id: 'spot', kind: 'price', zone: 'DE-LU', status: 'fitted', has_weather_model: true, model: null, plan, ...extra })
@@ -54,5 +54,27 @@ describe('onPowerText', () => {
     expect(t.used).toBe('Not known yet')
     expect(t.configured).toBe('not set')
     expect(learnedStatus({ ...base, status: 'no_model' }).text).toBe('Power not known yet')
+  })
+})
+
+describe('learnedHeadline', () => {
+  const entry = (e: Record<string, unknown>) => e as unknown as LearnedEntry
+  it('says how good each kind of model is', () => {
+    expect(learnedHeadline(entry({ kind: 'habits', model: { days: 20, weekdays: { 1: { p50_kwh: 8 }, 2: { p50_kwh: 8 },
+      3: { p50_kwh: 8 }, 4: { p50_kwh: 8 }, 5: { p50_kwh: 8 } } } }))).toBe('~8 kWh per workday · 20 days')
+    expect(learnedHeadline(entry({ kind: 'power_curve', device_kind: 'battery',
+      directions: [{ direction: 'charge', tapers: true }, { direction: 'discharge', tapers: true }] })))
+      .toBe('slows down charge and discharge')
+    expect(learnedHeadline(entry({ kind: 'power_curve', device_kind: 'battery', directions: [] }))).toBe('no slowing down seen')
+    expect(learnedHeadline(entry({ kind: 'on_power', learned_w: 182.4, on_hours: 6.4, runs: 15 })))
+      .toBe('182 W while on · 6.4 h in 15 runs')
+    expect(learnedHeadline(entry({ id: 'x', model: { mode: 'level', mae_kwh: 1.25, level_kwh: { all: 4 } } }))).toBe('±1.3 kWh/day')
+    expect(learnedHeadline(entry({ id: 'x', model: null }))).toBe('no model yet')
+  })
+
+  it('names each kind of model', () => {
+    expect(learnedTitle(entry({ kind: 'efficiency' }))).toBe('Efficiency')
+    expect(learnedTitle(entry({ id: 'x' }))).toBe('Consumption forecast')
+    expect(LEARNED_KINDS.find(k => k.id === 'price')!.title).toBe('Electricity prices')
   })
 })

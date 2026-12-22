@@ -19,6 +19,7 @@ import { planning } from '../stores/status'
 import { chargerOf } from '../stores/inventory'
 import { learnedTitle } from '../lib/learned'
 import { injectRefresh } from '../composables/useStatus'
+import { t } from '../i18n'
 
 // One car: #/cars/<vehicle>, matched by vehicle id or label, case-insensitively.
 // The same page as every device: its timeline on top (its charging, measured
@@ -65,7 +66,7 @@ watch(() => (embed.value ? undefined : car.value?.vehicle_id), loadLearned, { im
 // The car's coming journeys, in a card above the day strip.
 const journeys = computed(() => car.value?.journeys ?? [])
 
-usePageTitle(() => car.value?.label ?? (loaded.value ? 'Unknown car' : ''), [{ title: 'Cars', to: '/cars' }])
+usePageTitle(() => car.value?.label ?? (loaded.value ? t('cars.car.unknownTitle') : ''), () => [{ title: t('cars.car.crumb'), to: '/cars' }])
 </script>
 
 <template>
@@ -73,7 +74,7 @@ usePageTitle(() => car.value?.label ?? (loaded.value ? 'Unknown car' : ''), [{ t
     <!-- Without the header (embed mode) the page says itself that a new plan is on its way. -->
     <transition name="fade">
       <p v-if="embed && planning" class="plan-busy" style="margin-bottom:8px">
-        <span class="spinner" /> Recalculating plan…
+        <span class="spinner" /> {{ $t('cars.car.recalculating') }}
       </p>
     </transition>
 
@@ -83,7 +84,7 @@ usePageTitle(() => car.value?.label ?? (loaded.value ? 'Unknown car' : ''), [{ t
         <EvCard :key="car.vehicle_id" :ev="car" :chargers="chargers" @refresh="refresh" />
       </div>
       <div v-if="plan" class="full panel">
-        <h2>Charging plan</h2>
+        <h2>{{ $t('cars.car.chargingPlan') }}</h2>
         <div class="ctrl-list">
           <ControllableDeviceCard :device="plan" />
         </div>
@@ -93,8 +94,11 @@ usePageTitle(() => car.value?.label ?? (loaded.value ? 'Unknown car' : ''), [{ t
     <template v-else-if="car">
       <DeviceTimeline :devices="timelineDevices" />
       <p v-if="charger" class="footnote" style="margin:-14px 2px 18px">
-        Charging power as measured at
-        <RouterLink class="section-link" :to="'/devices/' + encodeURIComponent(charger.charger_id)">{{ charger.label }} ›</RouterLink>
+        <i18n-t keypath="cars.car.measuredAt" scope="global">
+          <template #charger>
+            <RouterLink class="section-link" :to="'/devices/' + encodeURIComponent(charger.charger_id)">{{ charger.label }} ›</RouterLink>
+          </template>
+        </i18n-t>
       </p>
 
       <TimeSection when="now">
@@ -102,7 +106,7 @@ usePageTitle(() => car.value?.label ?? (loaded.value ? 'Unknown car' : ''), [{ t
           <EvCard :key="car.vehicle_id" :ev="car" :chargers="chargers" @refresh="refresh">
             <template v-if="journeys.length" #above-days>
               <div class="journey-card" data-testid="journey-card">
-                <h3>{{ journeys.length === 1 ? 'Journey' : 'Journeys' }}</h3>
+                <h3>{{ $t('cars.car.journeys', journeys.length) }}</h3>
                 <JourneyBreakdown v-for="j in journeys" :key="j.date" :vehicle-id="car.vehicle_id"
                                   :journey="j" @saved="refresh" />
               </div>
@@ -112,41 +116,42 @@ usePageTitle(() => car.value?.label ?? (loaded.value ? 'Unknown car' : ''), [{ t
         <DeviceControls :device-id="car.vehicle_id" @changed="refreshStatus(); refresh()" />
       </TimeSection>
 
-      <TimeSection when="future" hint="what is planned and expected">
+      <TimeSection when="future" :hint="$t('cars.car.futureHint')">
         <div v-if="plan" class="full panel" data-testid="device-plan">
-          <h3>Charging plan</h3>
+          <h3>{{ $t('cars.car.chargingPlan') }}</h3>
           <div class="ctrl-list">
             <ControllableDeviceCard :device="plan" :chart="false" />
           </div>
         </div>
-        <p v-else class="section-note">No charging plan yet.</p>
+        <p v-else class="section-note">{{ $t('cars.car.noPlan') }}</p>
         <div v-if="(car.next_days ?? []).some(d => d.day_type)"
              class="full panel" data-testid="day-type-targets-card">
-          <h3>Charge target by day type</h3>
+          <h3>{{ $t('cars.car.dayTypeTargets') }}</h3>
           <DayTypeTargets :vehicle-id="car.vehicle_id" @saved="refresh" />
         </div>
       </TimeSection>
 
-      <TimeSection when="past" hint="what happened and what was learned from it">
+      <TimeSection when="past" :hint="$t('cars.car.pastHint')">
         <DeviceSavings
           :group="savingsGroup ?? undefined"
-          reason="savings are kept per charger, under its default car. This car is no charger's default car, so its charging counts for the car that is."
+          :reason="$t('cars.car.savingsReason')"
         />
         <div v-for="item in learned" id="learned" :key="item.id" class="full panel">
-          <h3>What was learned<span class="link-row-sub"> · {{ learnedTitle(item) }}</span></h3>
+          <h3>{{ $t('cars.car.learned') }}<span class="link-row-sub"> · {{ learnedTitle(item) }}</span></h3>
           <LearnedModel :item="item" part="learned" @refresh="loadLearned(car.vehicle_id)" />
         </div>
         <p v-if="learnedLoaded && !learned.length" class="section-note" data-testid="device-learned-none">
-          <b>What was learned:</b> nothing yet. Nornwatt learns the car's driving habits from its SoC once
-          it has a capacity and a SoC with history.
+          <i18n-t keypath="cars.car.learnedNone" scope="global">
+            <template #label><b>{{ $t('cars.car.learnedLabel') }}</b></template>
+          </i18n-t>
         </p>
       </TimeSection>
     </template>
 
     <div v-else-if="loaded" class="panel empty-state">
-      <h2>Unknown car “{{ route.params.vehicle }}”</h2>
-      <p v-if="cars.length">Available: {{ cars.map(e => e.vehicle_id).join(', ') }}</p>
-      <RouterLink v-if="!embed" class="btn btn-neutral" to="/cars">All cars</RouterLink>
+      <h2>{{ $t('cars.car.unknown', { vehicle: String(route.params.vehicle) }) }}</h2>
+      <p v-if="cars.length">{{ $t('cars.car.available', { list: cars.map(e => e.vehicle_id).join(', ') }) }}</p>
+      <RouterLink v-if="!embed" class="btn btn-neutral" to="/cars">{{ $t('cars.car.allCars') }}</RouterLink>
     </div>
   </div>
 </template>

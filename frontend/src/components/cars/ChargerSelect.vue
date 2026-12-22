@@ -3,6 +3,7 @@ import type { Charger, ChargerStatus } from '../../api'
 import { ref, computed } from 'vue'
 import { readableError, selectEvCharger } from '../../api'
 import { markPlanning } from '../../stores/status'
+import { t } from '../../i18n'
 
 // Which charger a car (or the guest) charges at.  The last selection wins: a
 // car plugged in at that charger is reassigned now, a free charger expects
@@ -28,11 +29,13 @@ const value = computed(() => props.status?.charger_id ?? 'none')
 const note = computed(() => {
   const s = props.status
   switch (state.value) {
-    case 'plugged':  return 'plugged in'
-    case 'selected': return 'expected at the next plug-in'
-    case 'default':  return 'default'
-    case 'taken':    return s?.plugged ? `in use by ${s.by_label} until unplugged` : `${s?.by_label} is expected there`
-    default:         return props.who === 'guest' ? 'not here' : 'no charger'
+    case 'plugged':  return t('cars.charger.plugged')
+    case 'selected': return t('cars.charger.selected')
+    case 'default':  return t('cars.charger.default')
+    case 'taken':    return s?.plugged
+      ? t('cars.charger.takenPlugged', { name: s.by_label })
+      : t('cars.charger.takenExpected', { name: s?.by_label })
+    default:         return props.who === 'guest' ? t('cars.charger.notHere') : t('cars.charger.noCharger')
   }
 })
 
@@ -54,14 +57,14 @@ async function choose(chargerId: string) {
 <template>
   <div :class="['ev-charger', 'is-' + state]">
     <select class="ev-charger-select" :value="value" :disabled="busy"
-            :aria-label="'Charger for ' + (who === 'guest' ? 'a guest car' : who)"
+            :aria-label="who === 'guest' ? $t('cars.charger.forGuest') : $t('cars.charger.forCar', { car: who })"
             @change="choose(($event.target as HTMLSelectElement).value)">
       <option v-for="c in chargers" :key="c.charger_id" :value="c.charger_id">⚡ {{ c.label }}</option>
-      <option value="none">— no charger</option>
+      <option value="none">{{ $t('cars.charger.none') }}</option>
     </select>
     <span class="ev-charger-note">{{ note }}</span>
     <a v-if="state === 'taken'" href="#" class="ev-charger-note" style="color:var(--primary);font-weight:600"
-       @click.prevent="choose(value)">take it back</a>
+       @click.prevent="choose(value)">{{ $t('cars.charger.takeBack') }}</a>
     <span v-if="errMsg" class="ev-error">{{ errMsg }}</span>
   </div>
 </template>

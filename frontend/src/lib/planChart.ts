@@ -3,6 +3,8 @@
 // the charge level or the value it is kept at as a line, a car's prices
 // faintly behind, and the arrival of a car that is away.
 import type { ControllableDevice } from '../api'
+import { t } from '../i18n'
+import { backendText } from '../i18n/backend'
 import { meaning, series } from './chartTheme'
 import { shownUnit, toShownIn, wrapLines } from './format'
 import { priceHover, priceValue } from './money'
@@ -53,7 +55,7 @@ export function planTraces(device: ControllableDevice): PlanTraces {
     y: ys,
     marker: { color: colors },
     // The plan's reason for the slot (plugins/milp_highs/explain.py).
-    customdata: steps.map(s => (s.reason ? '<br>' + wrapLines(s.reason).join('<br>') : '')),
+    customdata: steps.map(s => (s.reason ? '<br>' + wrapLines(backendText(s.reason)).join('<br>') : '')),
     hovertemplate: `${hoverX('time')}  %{y:.3f} kW%{customdata}<extra></extra>`,
   }]
 
@@ -77,7 +79,7 @@ export function planTraces(device: ControllableDevice): PlanTraces {
     traces.push({
       type: 'scatter', mode: 'lines', yaxis: 'y2', x, y,
       line: { color: socColor(), width: 1.8 },
-      hovertemplate: `${hoverX('time')}  %{y:.0f} %<extra>State of charge</extra>`,
+      hovertemplate: `${hoverX('time')}  %{y:.0f} %<extra>${t('plan.chart.stateOfCharge')}</extra>`,
     })
   }
   // A load kept between two thresholds: the value the plan expects (temperature).
@@ -87,7 +89,7 @@ export function planTraces(device: ControllableDevice): PlanTraces {
       type: 'scatter', mode: 'lines', yaxis: 'y2',
       x: valueSteps.map(s => plotTime(s.ts)), y: valueSteps.map(s => toShownIn(device.unit, s.predicted_value)),
       line: { color: socColor(), width: 1.8 },
-      hovertemplate: `${hoverX('time')}  %{y:.1f} ${shownUnit(device.unit)}<extra>Expected</extra>`,
+      hovertemplate: `${hoverX('time')}  %{y:.1f} ${shownUnit(device.unit)}<extra>${t('plan.chart.expected')}</extra>`,
     })
   }
   // A car: the import price of each step, faint, on an axis of its own.
@@ -95,8 +97,13 @@ export function planTraces(device: ControllableDevice): PlanTraces {
   if (priceSteps.length) {
     traces.push({
       type: 'scatter', mode: 'lines', yaxis: 'y3', line: { color: PRICE_COLOR, width: 1, shape: 'hv' },
+<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
       x: priceSteps.map(s => plotTime(s.ts)), y: priceSteps.map(s => priceValue(s.price ?? 0)),
       hovertemplate: `${hoverX('time')}  ${priceHover()}<extra>Price</extra>`,
+=======
+      x: priceSteps.map(s => plotTime(s.ts)), y: priceSteps.map(s => (s.price ?? 0) * 100),
+      hovertemplate: `${hoverX('time')}  %{y:.1f} ct/kWh<extra>${t('plan.chart.price')}</extra>`,
+>>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
     })
   }
   return { traces, hasSoc: socSteps.length > 0, hasValue: valueSteps.length > 0, hasPrice: priceSteps.length > 0 }
@@ -110,7 +117,7 @@ export function arrivalShapes(device: ControllableDevice): { shapes: Layout[], a
   return {
     shapes: [{ type: 'line', xref: 'x', yref: 'paper', x0: x, x1: x, y0: 0, y1: 1,
       line: { color: socColor(), width: 1.2, dash: 'dash' } }],
-    annotations: [{ x, xref: 'x', y: 1, yref: 'paper', text: 'expected', showarrow: false,
+    annotations: [{ x, xref: 'x', y: 1, yref: 'paper', text: t('plan.chart.arrival'), showarrow: false,
       xanchor: 'left', yanchor: 'top', font: { size: 9, color: socColor() } }],
   }
 }

@@ -2,6 +2,8 @@
 // period applies at each quarter hour, plus the gaps and overlaps.  Mirrors
 // parse_schedule (plugins/time_of_use/schedule.py) for the table itself; the
 // server still checks everything when the form is validated.
+import { t } from '../../i18n'
+import { weekdayName } from '../../lib/format'
 import { DAYS, parseDays } from './weekdays'
 
 /** A (day, quarter) pair of the week. */
@@ -16,7 +18,8 @@ interface Window { days?: unknown, all_day?: boolean, from?: string, to?: string
 interface Period { name?: unknown, default?: unknown, windows?: unknown }
 
 export const SLOTS_PER_DAY = 96
-export const DAY_NAMES = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
+/** The short name of day *d* of the week (0 = Monday): "Mon". */
+export const dayName = (d: number): string => weekdayName((d + 1) % 7, false)
 
 // "HH:MM" → quarter index (0 … 96), null when not a quarter-hour time.
 export function parseTime(text: unknown, allow24 = false): number | null {
@@ -55,7 +58,7 @@ function windowSlots(value: unknown): Slot[] {
 export function buildWeek(periods: unknown): Week {
   const list: (Period | null | undefined)[] = Array.isArray(periods) ? periods : []
   const table: Cell[][] = DAYS.map(() => Array<Cell>(SLOTS_PER_DAY).fill(null))
-  const names = list.map((p, i) => (p?.name ? String(p.name) : `Period ${i + 1}`))
+  const names = list.map((p, i) => (p?.name ? String(p.name) : t('settings.tou.period', { n: i + 1 })))
   const defaults = list.flatMap((p, i) => (p?.default ? [i] : []))
   const overlaps = new Map<string, Overlap>()
   list.forEach((p, idx) => {
@@ -96,9 +99,12 @@ export function describeSlots(slots: Slot[], max = 3): string {
   for (const [d, q] of slots) byDay[d][q] = true
   const ranges: string[] = []
   byDay.forEach((day, d) => {
-    for (const r of runs(day)) if (r.cell) ranges.push(`${DAY_NAMES[d]} ${formatQuarter(r.start)}–${formatQuarter(r.end)}`)
+    for (const r of runs(day)) {
+      if (r.cell) ranges.push(t('settings.tou.range', { day: dayName(d), from: formatQuarter(r.start), to: formatQuarter(r.end) }))
+    }
   })
-  return ranges.slice(0, max).join(', ') + (ranges.length > max ? ` and ${ranges.length - max} more` : '')
+  const list = ranges.slice(0, max).join(', ')
+  return ranges.length > max ? t('settings.tou.more', { list, n: ranges.length - max }) : list
 }
 
 // What is wrong with the week, in plain words (empty = every quarter hour of
@@ -106,16 +112,17 @@ export function describeSlots(slots: Slot[], max = 3): string {
 export function weekProblems(week: Week): string[] {
   const out: string[] = []
   if (week.defaults.length > 1) {
-    out.push(`Only one period can apply at all other times; now: ${week.defaults.map(i => week.names[i]).join(', ')}.`)
+    out.push(t('settings.tou.twoDefaults', { names: week.defaults.map(i => week.names[i]).join(', ') }))
   }
   for (const o of week.overlaps) {
-    const who = o.a == null ? `${week.names[o.b]} and another period` : `${week.names[o.a]} and ${week.names[o.b]}`
-    out.push(`${who} overlap: ${describeSlots(o.slots)}.`)
+    out.push(o.a == null
+      ? t('settings.tou.overlapOther', { name: week.names[o.b], slots: describeSlots(o.slots) })
+      : t('settings.tou.overlap', { a: week.names[o.a], b: week.names[o.b], slots: describeSlots(o.slots) }))
   }
   const gaps: Slot[] = []
   week.table.forEach((day, d) => day.forEach((c, q) => { if (c === null) gaps.push([d, q]) }))
   if (gaps.length && week.defaults.length <= 1) {
-    out.push(`No price at ${describeSlots(gaps)}: add a time window or choose a period for all other times.`)
+    out.push(t('settings.tou.gaps', { slots: describeSlots(gaps) }))
   }
   return out
 }

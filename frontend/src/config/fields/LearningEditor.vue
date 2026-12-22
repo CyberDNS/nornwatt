@@ -33,10 +33,10 @@ const setOptions = (o: unknown) => emit('update:modelValue', o)
   <div class="cfg-plugin">
     <div class="cfg-grid">
       <div class="cfg-field">
-        <select :value="mode" aria-label="Learning" @change="setMode(valueOf($event))">
-          <option value="on">on (default)</option>
-          <option v-if="specs" value="options">on, with options</option>
-          <option value="off">off</option>
+        <select :value="mode" :aria-label="$t('settings.device.learning.label')" @change="setMode(valueOf($event))">
+          <option value="on">{{ $t('settings.learning.on') }}</option>
+          <option v-if="specs" value="options">{{ $t('settings.learning.options') }}</option>
+          <option value="off">{{ $t('settings.learning.off') }}</option>
         </select>
       </div>
     </div>

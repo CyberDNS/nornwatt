@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest'
+<<<<<<< cec50a7149d719610886d69e328f0d9cbe6d520f
 import { changeBars, figureWords, hourlyFor, LANES, nowLabel, openWords, savedWords, sinceWords, splitAtZero } from './index'
 import { moneyTickFormat } from '../money'
+=======
+import { changeBars, eurTickFormat, figureWords, hourlyFor, LANES, nowLabel, openWords, savedWords, sinceWords, splitAtZero, windowName, windowTitle } from './index'
+>>>>>>> 3106397e4733e80c54e7d276973a9a23d43c6bbe
 
 describe('the saved figure in words', () => {
   it('reads about even within 10 cents', () => {
@@ -80,5 +84,12 @@ describe('a figure in a table cell or a row of figures', () => {
     expect(figureWords(-0.1).tone).toBe('even')
     expect(figureWords(1.234)).toEqual(savedWords(1.234))
     expect(figureWords(null).text).toBe('—')
+  })
+})
+
+describe('the windows', () => {
+  it('name today and the last days, also as a heading', () => {
+    expect([windowName(1), windowName(3)]).toEqual(['today', '3 days'])
+    expect([windowTitle(1), windowTitle(7)]).toEqual(['Today', 'Last 7 days'])
   })
 })

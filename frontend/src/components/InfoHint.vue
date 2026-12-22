@@ -5,7 +5,7 @@ import { onBeforeUnmount, onMounted, ref } from 'vue'
 // An explanation behind an information icon: a click (or tap) opens it under
 // the icon, another click, Escape or a click elsewhere closes it.  For text
 // that explains a panel without being needed to read it.
-withDefaults(defineProps<{ label?: string }>(), { label: 'Explanation' })
+defineProps<{ label?: string }>()
 const open = ref(false)
 const root = ref<HTMLElement | null>(null)
 function outside(event: MouseEvent) {
@@ -17,7 +17,7 @@ onBeforeUnmount(() => document.removeEventListener('click', outside))
 
 <template>
   <span ref="root" class="info-hint" @keydown.esc="open = false">
-    <button type="button" class="info-hint-button" :aria-label="label" :aria-expanded="open" data-testid="info-hint"
+    <button type="button" class="info-hint-button" :aria-label="label ?? $t('shell.infoHint.label')" :aria-expanded="open" data-testid="info-hint"
             @click.stop="open = !open">
       <Info :size="15" />
     </button>

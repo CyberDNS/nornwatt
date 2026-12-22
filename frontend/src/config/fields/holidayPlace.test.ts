@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createApp, defineComponent, h, nextTick, ref, resolveComponent } from 'vue'
 import { registerFieldComponents } from './index'
+import { i18n } from '../../i18n'
 import { chooseCountry, chooseRegion, countryItems, type HolidayPlaces } from '../../lib/holidayPlace'
 
 // Neutral example data, as GET /api/calendar/holiday-places sends it.
@@ -45,6 +46,7 @@ async function mount(person: Record<string, unknown>) {
   const el = document.createElement('div')
   document.body.appendChild(el)
   const app = createApp(Host)
+  app.use(i18n)
   registerFieldComponents(app)
   app.mount(el)
   await flush()

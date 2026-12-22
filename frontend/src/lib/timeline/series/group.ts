@@ -1,9 +1,10 @@
 // A group of devices: the Combined lane, and which series a category gets.
 import type { Look, SegmentKind, SeriesDescriptor, Trace } from '../types'
 import { withAlpha } from '../../chartTheme'
-import { ENERGY_WORDS } from '../../energy'
+import { energyWords } from '../../energy'
+import { t } from '../../../i18n'
 import { hoverX, plotTime } from '../../plotTime'
-import { carSoc, forecast, intended, power, pvForecast, soc, socTraces, temperature } from './device'
+import { carSoc, forecast, intended, power, pvForecast, soc, socNames, socTraces, temperature } from './device'
 import { price } from './price'
 import { HOUR, TINT, barStyle, has, isLong, isMid, rowMs, rowsOf, seg, stepBars, steps, when } from './primitives'
 
@@ -15,7 +16,7 @@ export const KINDS: [SegmentKind, Look][] = [['past', 'measured'], ['plan', 'pla
  *  discharging down), each part of time in its tint. */
 export const combinedPower: SeriesDescriptor = {
   key: 'power',
-  label: 'Power',
+  get label() { return t('timeline.layer.power') },
   axis: 'kw',
   always: true,
   defaultOn: () => true,
@@ -26,18 +27,18 @@ export const combinedPower: SeriesDescriptor = {
     if (isLong(d)) {
       const days = rowsOf(d, 'past')
       const x = days.map(r => plotTime(new Date(new Date(r.t).getTime() + 12 * HOUR).toISOString()))
-      const [into, given] = ENERGY_WORDS[ctx.category ?? ''] ?? ['Consumed', null]
+      const [into, given] = energyWords(ctx.category)
       for (const p of parts) {
         const y = days.map(r => r.parts?.[p.id] ?? 0)
         if (y.some(v => v)) {
           out.push({ type: 'bar', name: p.label, x, y, marker: { color: p.color },
-            hovertemplate: `${hoverX('dayDateYear')}  %{y:.2f} kWh<extra>${p.label} · ${into ?? 'Consumed'}</extra>` })
+            hovertemplate: `${hoverX('dayDateYear')}  %{y:.2f} kWh<extra>${t('timeline.partEnergy', { part: p.label, what: into ?? t('timeline.consumed') })}</extra>` })
         }
         const down = days.map(r => -(r.parts_out?.[p.id] ?? 0))
         if (given && down.some(v => v)) {
           out.push({ type: 'bar', name: p.label, x, y: down, marker: { color: withAlpha(p.color, 0.55) },
             customdata: down.map(v => -v),
-            hovertemplate: `${hoverX('dayDateYear')}  %{customdata:.2f} kWh<extra>${p.label} · ${given}</extra>` })
+            hovertemplate: `${hoverX('dayDateYear')}  %{customdata:.2f} kWh<extra>${t('timeline.partEnergy', { part: p.label, what: given })}</extra>` })
         }
       }
       return out
@@ -74,7 +75,9 @@ export const combinedPower: SeriesDescriptor = {
 /** The batteries together: what they store of what they can hold. */
 export const combinedSoc: SeriesDescriptor = {
   ...soc,
-  build: (d, ctx) => socTraces(d, 'soc_pct', ctx.colors.soc, 'State of charge'),
+  // A getter is not copied by the spread: read the name when shown.
+  get label() { return soc.label },
+  build: (d, ctx) => socTraces(d, 'soc_pct', ctx.colors.soc, socNames()),
 }
 
 /** The series of the Combined lane of a group. */
