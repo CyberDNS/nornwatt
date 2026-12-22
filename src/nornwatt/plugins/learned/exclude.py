@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, tzinfo
 from typing import Any, NamedTuple
 
+from ...core.regional import site_zone
+
 
 class ExcludeRange(NamedTuple):
     """Half-open time range ``[start, end)`` to leave out of training
@@ -77,7 +79,7 @@ class ExcludeRule:
 
 def _parse_local(value: Any, tz: tzinfo | None) -> datetime:
     """Parse a config timestamp.  Without *tz* a naive value is local time
-    (the system's zone) and a value with an offset keeps it; with *tz* the
+    (the site's zone) and a value with an offset keeps it; with *tz* the
     date and time are read in that zone."""
     if isinstance(value, datetime):
         ts = value
@@ -87,13 +89,13 @@ def _parse_local(value: Any, tz: tzinfo | None) -> datetime:
         ts = datetime.fromisoformat(str(value).strip())
     if tz is not None:
         return ts.replace(tzinfo=tz)
-    return ts.astimezone() if ts.tzinfo is None else ts
+    return ts.replace(tzinfo=site_zone()) if ts.tzinfo is None else ts
 
 
 def parse_exclude(raw: Any, tz: tzinfo | None = None, *, strict: bool = True) -> list[ExcludeRange]:
     """Parse an ``exclude:`` config list (``{from: …, to: …}`` items).
 
-    *tz*: the zone the times are in (None: the system's local time).
+    *tz*: the zone the times are in (None: the site's time zone).
     *strict*: an entry that cannot be read (no mapping, a missing or
     unreadable time, an end not after its start) raises ``ValueError`` /
     ``KeyError`` / ``TypeError``; with ``strict=False`` it is skipped.

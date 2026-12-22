@@ -133,6 +133,41 @@ async def test_reconnects_and_resyncs_after_a_dropped_connection() -> None:
             await client.close()
 
 
+async def test_home_settings_are_read_on_every_connect() -> None:
+    async with FakeHAWebSocketServer({}) as server:
+        client = _client(server.url)
+        seen: list[dict] = []
+        try:
+            client.on_core_config(seen.append)
+            await until(lambda: len(seen) == 1)
+            assert seen[0]["time_zone"] == "Europe/Berlin"
+            assert client.core_config == server.core_config
+            server.core_config = {**server.core_config, "time_zone": "Europe/London"}
+            await server.drop_connections()
+            await until(lambda: len(seen) == 2)
+            assert seen[1]["time_zone"] == "Europe/London"
+        finally:
+            await client.close()
+
+
+async def test_home_settings_over_rest_before_the_websocket() -> None:
+    def rest(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/config":
+            return httpx.Response(200, json={"time_zone": "Europe/Oslo", "currency": "NOK"})
+        return httpx.Response(404)
+
+    client = _client("http://127.0.0.1:9", rest=rest)
+    try:
+        assert await client.fetch_core_config() == {"time_zone": "Europe/Oslo", "currency": "NOK"}
+    finally:
+        await client.close()
+    unreachable = _client("http://127.0.0.1:9", rest=lambda r: httpx.Response(502))
+    try:
+        assert await unreachable.fetch_core_config() is None
+    finally:
+        await unreachable.close()
+
+
 async def test_falls_back_to_rest_while_the_websocket_is_unavailable() -> None:
     seen: list[str] = []
 

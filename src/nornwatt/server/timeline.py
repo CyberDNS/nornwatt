@@ -40,6 +40,7 @@ from ..core.models import (
     intent_display_mode,
 )
 from ..core.reason_time import moments, render_reason
+from ..core.regional import site_zone
 from ..core.timeutil import local_midnight_utc as _local_midnight
 
 VIEWS = ("short", "mid", "long")
@@ -267,13 +268,13 @@ async def build_timeline(
     }
 
     if view == "long":
-        today = now.astimezone().date()
+        today = now.astimezone(site_zone()).date()
         first = today - timedelta(days=LONG_DAYS - 1)
         begin, end = _local_midnight(first), _local_midnight(today + timedelta(days=1))
         hours, derived = await _hour_rows(app, power_id, begin, now)
         days: dict[date, list[float]] = defaultdict(lambda: [0.0, 0.0])
         for ts, pos_kwh, neg_kwh, _kw, _soc in hours:
-            day = days[ts.astimezone().date()]
+            day = days[ts.astimezone(site_zone()).date()]
             day[0] += pos_kwh
             day[1] += neg_kwh
         rows = []
@@ -320,7 +321,7 @@ async def build_timeline(
         # The short view shows the outlook's price only, and only when a
         # reason points beyond the plan: up to the end of that day, so the
         # price the reason quotes is on the page.
-        stop = (_local_midnight(reach.astimezone().date() + timedelta(days=1))
+        stop = (_local_midnight(reach.astimezone(site_zone()).date() + timedelta(days=1))
                 if reach is not None and plan_end is not None and reach >= plan_end else None)
         outlook = [f for f in outlook if stop is not None and f.timestep < stop]
     outlook_end = (outlook[-1].timestep + timedelta(hours=outlook[-1].hours or 1.0)) if outlook else None
@@ -750,7 +751,7 @@ def _car_targets(app: Any, device_id: str, ev_assets: list[Any], now: datetime) 
     is due)."""
     asset = next((a for a in ev_assets if a.asset_id == device_id), None) or next(
         (a for a in ev_assets if a.device_id == device_id), None)
-    if asset is None or not hasattr(asset, "timezone"):
+    if asset is None:
         return {"car_targets": [], "car_charge_limit_pct": None}
     from ..assets.loader import upcoming_days
 
@@ -909,7 +910,7 @@ async def _pv_forecast_then(app: Any, begin: datetime, now: datetime) -> list[Sp
     """What the day-ahead plan of each past day expected of the sun (plan
     snapshots, kept ~8 days)."""
     past: list[Span] = []
-    day = begin.astimezone().date()
+    day = begin.astimezone(site_zone()).date()
     while _local_midnight(day) < now:
         start, stop = _local_midnight(day), _local_midnight(day + timedelta(days=1))
         snapshot = await app._storage.load_plan_snapshot(start + _HOUR, day_ahead_only=True)
@@ -987,12 +988,12 @@ async def build_house_timeline(app: Any, view: str, now: datetime) -> dict[str, 
     }
 
     if view == "long":
-        today = now.astimezone().date()
+        today = now.astimezone(site_zone()).date()
         first = today - timedelta(days=LONG_DAYS - 1)
         begin, end = _local_midnight(first), _local_midnight(today + timedelta(days=1))
         days: dict[date, dict[str, float]] = defaultdict(lambda: defaultdict(float))
         for b, hours in await _measured(app, begin, now, _floor(now - _RECENT, _HOUR)):
-            day = days[datetime.fromisoformat(b["t"]).astimezone().date()]
+            day = days[datetime.fromisoformat(b["t"]).astimezone(site_zone()).date()]
             day["solar_kwh"] += b["solar_kw"] * hours
             for p in _PURPOSES:
                 day[f"{p}_kwh"] += b["purposes_kw"].get(p, 0.0) * hours

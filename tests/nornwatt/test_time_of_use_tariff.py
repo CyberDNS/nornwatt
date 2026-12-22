@@ -23,7 +23,6 @@ BERLIN = ZoneInfo("Europe/Berlin")
 
 DAY_NIGHT = {
     "type": "time_of_use",
-    "timezone": "Europe/Berlin",
     "periods": [
         {"name": "night", "price_eur_per_kwh": 0.24, "windows": [
             {"days": ["mon-fri"], "from": "22:00", "to": "06:00"},
@@ -84,7 +83,7 @@ class TestDayNight:
         assert self.s.price_at(_local("2027-02-26T12:00")) == 0.34
         assert self.s.price_at(_local("2026-12-01T23:00")) == 0.24   # night unchanged
 
-    def test_lookup_uses_the_tariff_timezone(self) -> None:
+    def test_lookup_uses_the_site_time_zone(self) -> None:
         # 20:30 UTC on a summer Monday is 22:30 in Berlin.
         assert self.s.period_at(datetime(2026, 6, 1, 20, 30, tzinfo=UTC)) == "night"
 

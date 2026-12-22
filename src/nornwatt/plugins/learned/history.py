@@ -11,6 +11,7 @@ from typing import Any
 
 from ...core.learning.learned_model import DaySample, aggregate_days
 from ...core.models import ForecastPoint
+from ...core.regional import site_zone
 
 _log = logging.getLogger(__name__)
 
@@ -124,14 +125,14 @@ class HistoryMixin:
             return []
         by_hour: dict[int, list[float]] = {}
         for ts, w in watts.items():
-            by_hour.setdefault(ts.astimezone().hour, []).append(w)
+            by_hour.setdefault(ts.astimezone(site_zone()).hour, []).append(w)
         overall = sum(watts.values()) / len(watts)
         start = now.replace(minute=0, second=0, microsecond=0)
         n_hours = max(1, int(horizon.total_seconds() / 3600)) + 1
         points = []
         for h in range(n_hours):
             ts = start + timedelta(hours=h)
-            values = by_hour.get(ts.astimezone().hour)
+            values = by_hour.get(ts.astimezone(site_zone()).hour)
             mean = sum(values) / len(values) if values else overall
             points.append(ForecastPoint(timestamp=ts, value=max(mean, 0.0) / 1000.0))
         return points
@@ -199,7 +200,7 @@ class HistoryMixin:
         for rule in self._exclude_when:
             excluded |= rule.excluded_hours(stats.get(rule.entity, []))
         # The running day is incomplete — never train on it.
-        today = now.astimezone().date()
+        today = now.astimezone(site_zone()).date()
         days = [d for d in aggregate_days(power, temp, excluded) if d.day < today]
         usable = {d.day for d in days}
         # What the excluded days would have contributed — for inspection only.

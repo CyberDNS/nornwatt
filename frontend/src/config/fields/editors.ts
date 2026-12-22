@@ -5,7 +5,7 @@ import type { ParamSpec } from '../../api'
 import { hasNestedFields } from './items'
 
 export type Editor = 'secret' | 'profile' | 'learning' | 'weekdays' | 'workdays' | 'time' | 'month_day' | 'tou_periods'
-  | 'notify_target' | 'swatch' | 'holiday_place' | 'plugin' | 'device' | 'tariff' | 'json' | 'cards' | 'table' | 'list'
+  | 'notify_target' | 'swatch' | 'holiday_place' | 'search' | 'plugin' | 'device' | 'tariff' | 'json' | 'cards' | 'table' | 'list'
   | 'object' | 'map' | 'entity' | 'entity-value' | 'scalar'
 
 export function editorFor(spec: ParamSpec, value: unknown): Editor {
@@ -21,6 +21,7 @@ export function editorFor(spec: ParamSpec, value: unknown): Editor {
   if (spec.widget === 'notify_target') return 'notify_target'
   if (spec.widget === 'swatch') return 'swatch'
   if (spec.widget === 'holiday_place') return 'holiday_place'
+  if (spec.widget === 'search' && spec.choices) return 'search'
   if (spec.plugin) return 'plugin'
   if (spec.ref) return 'device'
   if (spec.tariff) return 'tariff'

@@ -231,7 +231,7 @@ def test_time_of_use_on_a_spot_base_becomes_the_bases_feed_in_plus_its_own() -> 
     assert tariffs["spot_feed_in"] == {"type": "entsoe", "direction": "export", "zone": "DE-LU",
                                        "token": "t", "factor": 0.9, "offset_eur_per_kwh": -0.005}
     assert tariffs["household_feed_in"] == {
-        "type": "time_of_use", "direction": "export", "timezone": "Europe/Berlin",
+        "type": "time_of_use", "direction": "export",
         "periods": [{"name": "feed_in", "price_eur_per_kwh": 0.01, "default": True}],
         "base": "spot_feed_in",
     }

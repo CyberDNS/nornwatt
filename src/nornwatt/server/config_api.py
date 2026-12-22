@@ -63,6 +63,7 @@ from ..config.store import (
     revision_of,
     unmask_secrets,
 )
+from ..core import regional
 from ..core.appearance import palette_payload
 from ..core.config_schema import (
     COLLECTIONS,
@@ -332,8 +333,26 @@ def mount_config_api(api: FastAPI, app: Application) -> None:
 
     @api.get("/api/config/schema")
     async def get_config_schema() -> dict:
-        """Everything the config UI needs to build its forms."""
-        return config_schema()
+        """Everything the config UI needs to build its forms.  The settings of
+        ``regional:`` show what they take when left empty: Home Assistant's
+        value or the fallback (``core/regional``)."""
+        schema = config_schema()
+        hints = regional.inherited_hints(regional.current())
+        for section in schema["sections"]:
+            if section["name"] == "regional":
+                for key, hint in hints.items():
+                    spec = section["fields"][key]
+                    spec.pop("default", None)
+                    spec.update({k: v for k, v in hint.items() if v is not None})
+        return schema
+
+    @api.get("/api/regional")
+    async def get_regional() -> dict:
+        """The installation's time zone, currency, units, language and country:
+        per setting the value that applies and where it comes from
+        (``configured``, ``homeassistant`` or ``fallback``), what it takes
+        when not configured, and what Home Assistant reported."""
+        return app.regional_state()
 
     @api.get("/api/config/file")
     async def get_config_file() -> dict:

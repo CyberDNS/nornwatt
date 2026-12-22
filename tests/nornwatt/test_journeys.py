@@ -251,7 +251,7 @@ def test_without_journeys_or_away_days_a_day_is_as_before() -> None:
 def _asset():
     from nornwatt.assets.ev import EvChargingAsset
     return EvChargingAsset(asset_id="car", device_id="charger", label="Car", capacity_kwh=CAPACITY,
-                           max_charge_kw=11.0, timezone="Europe/Berlin")
+                           max_charge_kw=11.0)
 
 
 def test_the_upcoming_days_show_the_journey() -> None:
@@ -367,7 +367,7 @@ def _server(matches=(), entries=None, *, learner=None):
 
     vehicle = DeviceSpec(id="ev1", category=DeviceCategory.VEHICLE, type="homeassistant_vehicle",
                          params={"capacity_kwh": CAPACITY, "charge_limit_soc_pct": 80.0,
-                                 "max_charge_kw": 11.0, "timezone": "Europe/Berlin",
+                                 "max_charge_kw": 11.0,
                                  "habits_learning": {"journey_kwh_per_100km": 18.0}})
     charger = DeviceSpec(id="cp", category=DeviceCategory.CHARGER, type="openwb_mqtt",
                          params={"max_power_kw": 11.0, "default_vehicle": "ev1"})

@@ -53,6 +53,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from ...core import regional
 from ...core.category_schemas import HABITS_LEARNING
 from ...core.device_model import Capability, DeviceCategory, DeviceSpec
 from ...core.ev.driving_habits import (
@@ -105,7 +106,7 @@ class HabitsLearner(PeriodicRefit):
         vehicle_id: str,
         *,
         capacity_kwh: float,
-        tz: str = "Europe/Berlin",
+        tz: str | None = None,
         label: str = "",
         ha_client: Any = None,
         storage: Any = None,
@@ -126,7 +127,8 @@ class HabitsLearner(PeriodicRefit):
     ) -> None:
         self.vehicle_id = vehicle_id
         self.capacity_kwh = capacity_kwh
-        self.tz = ZoneInfo(tz)
+        # The installation's time zone (core/regional) unless one is given.
+        self.tz = ZoneInfo(tz) if tz else regional.site_zone()
         self.label = label or vehicle_id.replace("_", " ").title()
         self._ha = ha_client
         self._storage = storage
@@ -465,11 +467,9 @@ def build_habits_learners(
         if not capacity:
             continue
         opts = params.get("habits_learning") or {}
-        tz = str(params.get("timezone") or "Europe/Berlin")
         out[spec.id] = HabitsLearner(
             spec.id,
             capacity_kwh=float(capacity),
-            tz=tz,
             label=spec.label or "",
             ha_client=ha_client,
             storage=storage,

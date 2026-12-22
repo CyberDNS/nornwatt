@@ -12,6 +12,7 @@ from nornwatt.core.config import BackendsConfig
 from nornwatt.core.device_model import parse_devices
 from nornwatt.core.models import ForecastPoint, ForecastQuantity
 from nornwatt.core.plugin_registry import BuildContext
+from nornwatt.core.regional import site_zone
 from nornwatt.plugins import registry
 from nornwatt.plugins.learned.forecast import (
     ExcludeRule,
@@ -44,15 +45,15 @@ def _make_ha(spike_days: tuple[int, ...] = ()) -> FakeHAClient:
     """
     ha = FakeHAClient()
     power, temp, meter = [], [], []
-    today = NOW.astimezone().date()
+    today = NOW.astimezone(site_zone()).date()
     for i in range(N_DAYS):
         day = today - timedelta(days=N_DAYS - i)
         t = _temp_for(i)
         watts = (3.0 + 2.5 * max(0.0, 16.0 - t)) * 1000.0 / 24.0
         for h in range(24):
-            # Naive local wall-clock time → UTC, so every local day gets its
+            # Local wall-clock time → UTC, so every local day gets its
             # own UTC offset (the fixture may span a DST change).
-            ts = datetime(day.year, day.month, day.day, h).astimezone(timezone.utc)
+            ts = datetime(day.year, day.month, day.day, h, tzinfo=site_zone()).astimezone(timezone.utc)
             spike = i in spike_days
             power.append(_row(ts, watts + (5000.0 if spike else 0.0)))
             temp.append(_row(ts, t))
@@ -84,9 +85,9 @@ class _Fallback:
 
 def test_parse_exclude_naive_is_local_time():
     (r,) = parse_exclude([{"from": "2026-02-09 09:00", "to": "2026-02-27 18:00"}])
-    assert r.start == datetime(2026, 2, 9, 9, 0).astimezone()
-    assert r.contains(datetime(2026, 2, 9, 9, 0).astimezone())
-    assert not r.contains(datetime(2026, 2, 27, 18, 0).astimezone())  # half-open
+    assert r.start == datetime(2026, 2, 9, 9, 0, tzinfo=site_zone())
+    assert r.contains(datetime(2026, 2, 9, 9, 0, tzinfo=site_zone()))
+    assert not r.contains(datetime(2026, 2, 27, 18, 0, tzinfo=site_zone()))  # half-open
 
 
 def test_parse_exclude_accepts_yaml_datetimes_and_rejects_reversed():
@@ -150,18 +151,18 @@ async def test_fits_from_statistics_and_forecasts_hourly_kw():
     assert points[0].timestamp == NOW.replace(minute=0)
     assert points[1].timestamp - points[0].timestamp == timedelta(hours=1)
     # No weather entity: the most recent observed temperature persists.
-    expected_kw = model.daily_kwh(NOW.astimezone().date(), model.recent_temp) / 24.0
+    expected_kw = model.daily_kwh(NOW.astimezone(site_zone()).date(), model.recent_temp) / 24.0
     assert points[0].value == pytest.approx(expected_kw, rel=0.05)
 
 
 async def test_running_day_is_not_trained_on():
     ha = _make_ha()
     # A partial "today" with absurd values must not reach the fit.
-    midnight = NOW.astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
+    midnight = NOW.astimezone(site_zone()).replace(hour=0, minute=0, second=0, microsecond=0)
     for h in range(24):
         ha.statistics[POWER].append(_row((midnight + timedelta(hours=h)).astimezone(timezone.utc), 50_000.0))
     days = await _provider(ha).fetch_days()
-    assert max(d.day for d in days) < NOW.astimezone().date()
+    assert max(d.day for d in days) < NOW.astimezone(site_zone()).date()
     assert len(days) == N_DAYS
 
 
@@ -179,7 +180,7 @@ async def test_exclude_when_frozen_meter_drops_corrupt_days():
 
 async def test_manual_exclude_range_drops_days():
     ha = _make_ha()
-    midnight = NOW.astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
+    midnight = NOW.astimezone(site_zone()).replace(hour=0, minute=0, second=0, microsecond=0)
     ranges = parse_exclude(
         [{"from": midnight - timedelta(days=10), "to": midnight - timedelta(days=7, hours=-3)}]
     )
@@ -218,10 +219,10 @@ async def test_weather_forecast_drives_prediction():
 
 async def test_observed_temperature_overrides_forecast_for_past_hours():
     ha = _make_ha()
-    midnight = NOW.astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
+    midnight = NOW.astimezone(site_zone()).replace(hour=0, minute=0, second=0, microsecond=0)
     # forecast says 20 °C all day, but every hour so far was measured at -5 °C
     ha.weather[WEATHER] = [(midnight + timedelta(hours=h), 20.0) for h in range(24)]
-    elapsed = int((NOW.astimezone() - midnight).total_seconds() // 3600) + 1
+    elapsed = int((NOW.astimezone(site_zone()) - midnight).total_seconds() // 3600) + 1
     for h in range(elapsed):
         ha.statistics[TEMP].append(_row((midnight + timedelta(hours=h)).astimezone(timezone.utc), -5.0))
     provider = _provider(ha, weather_entity=WEATHER)

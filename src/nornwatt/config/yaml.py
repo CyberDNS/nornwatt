@@ -209,6 +209,7 @@ class YamlConfigLoader:
             energy_dashboard=raw.get("energy_dashboard") or {},
             alerts=raw.get("alerts") or {},
             appearance=group_colours(raw.get("appearance")),
+            regional=raw.get("regional") or {},
             household=raw.get("household") or {},
             calendars=raw.get("calendars") or {},
             habit_excludes=habit_excludes,
@@ -290,6 +291,9 @@ def fallback_config(text: str) -> AppConfig:
         # Kept, so "configuration needed" itself reaches Home Assistant.
         alerts=section("alerts") or {},
         appearance=group_colours(section("appearance")),
+        # The house's time zone etc. still apply (core/regional passes over
+        # invalid values).
+        regional=section("regional") or {},
     )
 
 

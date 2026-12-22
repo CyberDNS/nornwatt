@@ -26,6 +26,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any
 
+from ..core import regional
 from ..core.alerts import Alert, Severity, key_slug
 
 _log = logging.getLogger(__name__)
@@ -61,7 +62,7 @@ def notification_id(key: str) -> str:
 
 
 def _local_time(alert: Alert) -> str:
-    return alert.since.astimezone().strftime("%H:%M")
+    return alert.since.astimezone(regional.site_zone()).strftime("%H:%M")
 
 
 class AlertNotifier:

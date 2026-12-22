@@ -11,6 +11,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from ..core.models import StorageConstraints
+from ..core.regional import site_zone
 from ..core.savings import BATTERIES
 
 # Shortest interval between two SoC pushes of one vehicle to its charger system.
@@ -178,11 +179,11 @@ _SLOT_DETAIL_MAX_HOURS = 72
 
 def _bucket_start(ts: datetime, bucket: str) -> datetime:
     """Local start of the hour / day / week (Monday) *ts* falls into."""
-    local = ts.astimezone()
+    local = ts.astimezone(site_zone())
     if bucket == "hour":
         return local.replace(minute=0, second=0, microsecond=0)
     day = local.date()
     if bucket == "week":
         day -= timedelta(days=day.weekday())
-    # A naive datetime is read as local time (correct across DST changes).
-    return datetime(day.year, day.month, day.day).astimezone()
+    # The midnight of the site zone (ZoneInfo keeps it right across DST changes).
+    return datetime(day.year, day.month, day.day, tzinfo=site_zone())

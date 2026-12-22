@@ -39,7 +39,6 @@ def _asset(asset_id: str = "ev1", device_id: str = "wallbox") -> EvChargingAsset
         capacity_kwh=60.0,
         max_charge_kw=11.0,
         charge_limit_soc_pct=90.0,
-        timezone="Europe/Berlin",
     )
 
 

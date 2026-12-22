@@ -5,7 +5,6 @@ A classic day/night (HT/NT) tariff with cheap weekends::
     tariffs:
       household:
         type: time_of_use
-        timezone: Europe/Berlin
         periods:
           - name: night
             price_eur_per_kwh: 0.24
@@ -116,8 +115,6 @@ SETTINGS = {
                          item_label="season",
                          description="Other prices for some periods during a part of "
                                      "the year, e.g. a winter price"),
-    "timezone": ParamSpec(str, default="Europe/Berlin", label="Time zone",
-                          description="Time zone the times of the windows are in"),
     "base": ParamSpec(str, tariff=True, widget="base_tariff", label="Added to tariff",
                       description="These prices are added to the prices of this "
                                   "tariff, e.g. time-dependent grid fees on a spot "

@@ -15,6 +15,8 @@ from __future__ import annotations
 import re
 from datetime import UTC, datetime
 
+from .regional import site_zone
+
 _MARKER = re.compile(r"\{\{at:(-?\d+)\}\}")
 
 
@@ -25,7 +27,7 @@ def time_marker(ts: datetime) -> str:
 
 def name_moment(ts: datetime, now: datetime) -> str:
     """*ts* in the server's local time, relative to the reader's *now*."""
-    local, today = ts.astimezone(), now.astimezone().date()
+    local, today = ts.astimezone(site_zone()), now.astimezone(site_zone()).date()
     days = (local.date() - today).days
     if days == 0:
         return local.strftime("%H:%M")

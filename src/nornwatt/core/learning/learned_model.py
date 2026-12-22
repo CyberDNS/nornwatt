@@ -47,6 +47,7 @@ from datetime import date, datetime, timedelta, tzinfo
 from typing import Any
 
 from ..ev.day_types import CLASS_AWAY, CLASS_HOME, CLASS_REGULAR
+from ..regional import site_zone
 
 # A day needs at least this many hourly values to count (23 covers the
 # short DST day).
@@ -125,9 +126,10 @@ def aggregate_days(
         Hour starts whose data must not be used.  A day containing any
         excluded hour is dropped entirely — its daily energy would be wrong.
     tz:
-        Timezone that defines "a day".  ``None`` means the system local zone,
-        matching how forecasts are queried.
+        Timezone that defines "a day".  ``None`` means the site's time zone
+        (``core/regional``), matching how forecasts are queried.
     """
+    tz = tz or site_zone()
     excluded = excluded or set()
     by_day: dict[date, dict[int, list[float]]] = {}
     bad_days: set[date] = set()

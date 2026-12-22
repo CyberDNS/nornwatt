@@ -22,7 +22,13 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from .models import EnergyPlan, PlanFlow
-from .timeutil import local_midnight_utc as local_midnight
+from .regional import site_zone
+from .timeutil import local_midnight_utc
+
+
+def local_midnight(day: date) -> datetime:
+    """Start of the installation's local *day* (``core/regional``), in UTC."""
+    return local_midnight_utc(day, site_zone())
 
 FORECAST_ARCHIVE_KEEP_DAYS = 400
 """Days of origin kept (a full year, like the price forecast's scores)."""
@@ -55,12 +61,12 @@ class ForecastHour:
 def origin_day(created_at: datetime) -> date:
     """The local day a day-ahead plan made at *created_at* was made for
     (it is made shortly before that day's midnight)."""
-    return (created_at.astimezone() + timedelta(hours=12)).date()
+    return (created_at.astimezone(site_zone()) + timedelta(hours=12)).date()
 
 
 def lead_of(origin: date, hour: datetime) -> int:
     """Days between the origin of a forecast and the local day of *hour*."""
-    return (hour.astimezone().date() - origin).days
+    return (hour.astimezone(site_zone()).date() - origin).days
 
 
 def uncontrolled_load_kw(flow: PlanFlow, threshold_ids: Collection[str]) -> float | None:
@@ -179,7 +185,7 @@ def compare(
     leads = sorted(by_lead)
     days_of: dict[date, list[int]] = defaultdict(list)
     for k, h in enumerate(hours):
-        days_of[h.astimezone().date()].append(k)
+        days_of[h.astimezone(site_zone()).date()].append(k)
     # Only whole days have a total (today's hours so far are not one).
     whole = {d: ks for d, ks in days_of.items()
              if len(ks) == (local_midnight(d + timedelta(days=1)) - local_midnight(d)) // _HOUR}
@@ -193,7 +199,7 @@ def compare(
             fc = by_lead[lead][m]
             if m == "price":
                 pairs = [(f, a) for f, a in zip(fc, real, strict=True) if f is not None and a is not None]
-                days = {hours[k].astimezone().date() for k in range(len(hours))
+                days = {hours[k].astimezone(site_zone()).date() for k in range(len(hours))
                         if fc[k] is not None and real[k] is not None}
                 value = sum(abs(f - a) for f, a in pairs) / len(pairs) if pairs else None
                 deviation[str(lead)] = {"value": _r(value, 5), "days": len(days)}

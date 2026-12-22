@@ -106,6 +106,7 @@ from zoneinfo import ZoneInfo
 import aiomqtt
 
 from ..assets.ev import EvChargingAsset, EvChargingGoal, EvWeeklyTarget
+from ..core import regional
 from ..core.alerts import AlertDef
 from ..core.config import MqttConfig
 from ..core.models import DeviceState
@@ -561,7 +562,7 @@ class EvMqttPublisher:
             await self._on_set_weekly(asset_id, weekday, changes)
             return
 
-        tz = ZoneInfo(asset.timezone)
+        tz = regional.site_zone()
 
         if cmd == "override":
             if payload.upper() in ("ON", "TRUE", "1"):

@@ -28,8 +28,8 @@ import time
 from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from ..core import regional
 from ..core.alerts import AlertDef, AlertRegistry
 from ..core.baseline import is_baseline
 from ..core.device_model import DeviceCategory
@@ -166,7 +166,7 @@ class AlertService:
         """What a planning run got: the price curve (timestamp → estimated?)
         and the number of points of the PV forecast before it was extended."""
         app = self._app
-        now = datetime.now().astimezone()
+        now = datetime.now(regional.site_zone())
         self._prices_missing_for = prices_missing_for(estimated_prices, now, now + horizon)
         has_pv_forecast = any(
             getattr(p, "quantity", None) is ForecastQuantity.PV_GENERATION
@@ -333,10 +333,7 @@ class AlertService:
                 target = force[asset.asset_id]
             elif goal is not None:
                 target = goal.target_soc_pct
-                try:
-                    target_by = goal.target_by.astimezone(ZoneInfo(asset.timezone))
-                except (ZoneInfoNotFoundError, ValueError):
-                    target_by = goal.target_by
+                target_by = goal.target_by.astimezone(regional.site_zone())
             behaviour = loop.last_behaviours.get(charger_id)
             out.append(CarChargeHealth(
                 vehicle_id=asset.asset_id,

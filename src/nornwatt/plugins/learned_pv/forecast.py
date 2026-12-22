@@ -30,6 +30,7 @@ from typing import Any
 
 from ...core.learning.pv_model import PvModel, WeatherSeries, fit
 from ...core.models import ForecastPoint, ForecastQuantity
+from ...core.regional import site_zone
 from ..learned.refit import FittedModelRefit, RefitSchedule
 from ..learned.store import ModelStore
 from .open_meteo import OpenMeteoClient
@@ -247,7 +248,7 @@ class LearnedPvForecast(FittedModelRefit):
     # ------------------------------------------------------------ internals
 
     def _local_tz(self) -> tzinfo:
-        return self._tz or datetime.now().astimezone().tzinfo or UTC
+        return self._tz or site_zone()
 
     async def _predict(
         self, model: PvModel, weather: WeatherSeries, horizon: timedelta

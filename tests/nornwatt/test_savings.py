@@ -21,6 +21,7 @@ from nornwatt.core.models import (
     ThresholdConstraints,
 )
 from nornwatt.core.power_charge import MonthlyPeak, PowerCharges, PowerThreshold
+from nornwatt.core.regional import site_zone
 from nornwatt.core.savings import (
     PLUG_IN,
     ChargerBaseline,
@@ -796,8 +797,8 @@ class TestDayAheadWindow:
     def test_day_opens_shortly_before_local_midnight(self) -> None:
         lead = timedelta(minutes=30)
         tomorrow = datetime.now().date() + timedelta(days=1)
-        local_midnight = datetime(tomorrow.year, tomorrow.month, tomorrow.day).astimezone()
-        next_midnight = datetime.fromordinal(tomorrow.toordinal() + 1).astimezone()
+        local_midnight = datetime(tomorrow.year, tomorrow.month, tomorrow.day, tzinfo=site_zone())
+        next_midnight = datetime.fromordinal(tomorrow.toordinal() + 1).replace(tzinfo=site_zone())
         assert day_ahead_window_end(local_midnight - timedelta(hours=5), lead) == local_midnight
         assert day_ahead_window_end(local_midnight - timedelta(minutes=10), lead) == next_midnight
 
@@ -1203,9 +1204,9 @@ class TestServerWiring:
                  "components": {"batteries": 0.5}, "held": {}, "import_price": 0.3}
                 for start in (first, tomorrow + timedelta(hours=3))]
             app._planned_savings = {1: {"created_at": now.isoformat(), "total": 0.65, "days": [
-                {"date": midnight.astimezone().date().isoformat(), "planned": 0.25,
+                {"date": midnight.astimezone(site_zone()).date().isoformat(), "planned": 0.25,
                  "components": {"batteries": 0.25}},
-                {"date": tomorrow.astimezone().date().isoformat(), "planned": 0.40,
+                {"date": tomorrow.astimezone(site_zone()).date().isoformat(), "planned": 0.40,
                  "components": {"batteries": 0.40}},
             ]}}
             transport = httpx.ASGITransport(app=app._build_api(), client=("127.0.0.1", 1))
@@ -1213,8 +1214,8 @@ class TestServerWiring:
                 savings = (await c.get("/api/savings", params={"days": 7})).json()
                 timeline = (await c.get("/api/savings/timeline", params={"days": 7})).json()
             days = {d["date"]: d for d in savings["days"]}
-            today = days[midnight.astimezone().date().isoformat()]
-            coming = days[tomorrow.astimezone().date().isoformat()]
+            today = days[midnight.astimezone(site_zone()).date().isoformat()]
+            coming = days[tomorrow.astimezone(site_zone()).date().isoformat()]
             assert today["saved"] == pytest.approx(0.05) and today["planned"] == pytest.approx(0.25)
             assert coming["saved"] is None and coming["realized"] is None
             assert coming["planned"] == pytest.approx(0.40)

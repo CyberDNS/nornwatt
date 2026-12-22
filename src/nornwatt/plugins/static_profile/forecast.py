@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from ...core.models import ForecastPoint, ForecastQuantity
+from ...core.regional import site_zone
 
 # Map weekday int (Monday=0) → name string
 _WEEKDAY_NAMES = [
@@ -128,7 +129,7 @@ class StaticProfileForecast:
 
     def _power_at(self, ts: datetime) -> float:
         """Return the consumption power (kW) for a given UTC timestamp."""
-        local_ts = ts.astimezone()
+        local_ts = ts.astimezone(site_zone())
         return self._power_for(local_ts.weekday(), local_ts.hour)
 
     def _power_for(self, weekday: int, hour: int) -> float:

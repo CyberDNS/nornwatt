@@ -21,6 +21,7 @@ from ...assets.ev import (
 )
 from ...assets.loader import CarDays, asset_zoneinfo, effective_day_target
 from ...config.store import ConfigDocument, DeviceConfigStore, revision_of
+from ...core import regional
 from ...core.config import AppConfig
 from ...core.device_model import parse_time_of_day
 from ...core.ev.day_types import (
@@ -281,12 +282,9 @@ class EvPlansMixin:
         asyncio.create_task(self._run_plan())
 
     def _house_tz(self) -> tzinfo:
-        """The time zone dates of the calendars are local to: the first car's,
-        else the system's."""
-        cars = [a for a in getattr(self, "_ev_assets", []) if not a.asset_id.startswith("guest@")]
-        if cars:
-            return asset_zoneinfo(cars[0])
-        return datetime.now().astimezone().tzinfo or UTC
+        """The time zone dates of the calendars are local to: the
+        installation's (``core/regional``)."""
+        return regional.site_zone()
 
     async def _save_ev_day_type_targets(self, asset_id: str, targets: list[DayTypeTarget]) -> None:
         await self._storage.set_ev_day_type_targets(asset_id, targets)
@@ -298,8 +296,6 @@ class EvPlansMixin:
         "away" day types of their car (every day a period touches; a day
         that already has an entry keeps it) and remove them from the file.
         A file that cannot be rewritten keeps the list, which is ignored."""
-        from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-
         from ...plugins.learned.habits import exclude_days
 
         if not cfg.habit_excludes:
@@ -307,11 +303,7 @@ class EvPlansMixin:
         existing = await self._storage.load_day_types()
         store = DeviceConfigStore(self._config_path)
         for car_id, raw in cfg.habit_excludes.items():
-            spec = cfg.devices.get(car_id)
-            try:
-                tz = ZoneInfo(str((spec.params if spec else {}).get("timezone") or "Europe/Berlin"))
-            except (ZoneInfoNotFoundError, ValueError):
-                tz = ZoneInfo("UTC")
+            tz = regional.site_zone()
             owner = car_owner(car_id)
             days = [d for d in exclude_days(raw, tz) if d not in existing.get(owner, {})]
             if days:

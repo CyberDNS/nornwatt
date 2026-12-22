@@ -311,9 +311,6 @@ _VEHICLE_PARAMS = {
                     "down as the battery fills, or the charging power Nornwatt measured at "
                     "each SoC. With the learned curve, only the efficiency up to the first "
                     "point of the charge curve is used"),
-    "timezone": ParamSpec(
-        str, advanced=True, default="Europe/Berlin", label="Time zone",
-        description="Time zone the times of the car's weekly plan are in"),
     "charger_ids": ParamSpec(
         dict, label="ID in the charger system", item_label="charger system",
         validator=_check_charger_ids, values=ParamSpec(object),

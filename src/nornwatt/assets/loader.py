@@ -12,8 +12,9 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta, timezone
 from typing import Any
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo
 
+from ..core import regional
 from ..core.device_model import DeviceCategory, DeviceSpec
 from ..core.ev.day_types import AWAY, DayType, DayTypeTarget, day_type_targets
 from ..core.ev.driving_habits import DrivingHabits, weekday_plug_share
@@ -97,7 +98,6 @@ def vehicle_assets(devices: Mapping[str, DeviceSpec]) -> dict[str, EvChargingAss
             min_charge_kw=_DEFAULT_MIN_CHARGE_KW,
             charge_limit_soc_pct=float(p.get("charge_limit_soc_pct", 100.0)),
             charge_curve=curve,
-            timezone=str(p.get("timezone", "Europe/Berlin")),
         )
     return out
 
@@ -316,13 +316,10 @@ def with_day_type(goal: EvChargingGoal, days: CarDays | None, tz: ZoneInfo) -> E
     return goal
 
 
-def asset_zoneinfo(asset: EvChargingAsset) -> ZoneInfo:
-    """The asset's local timezone (falls back to UTC on bad config)."""
-    try:
-        return ZoneInfo(asset.timezone)
-    except ZoneInfoNotFoundError:
-        _log.warning("Asset %r: unknown timezone %r — using UTC", asset.asset_id, asset.timezone)
-        return ZoneInfo("UTC")
+def asset_zoneinfo(asset: EvChargingAsset | None = None) -> ZoneInfo:
+    """The time zone a car's weekly plan and days are in: the installation's
+    (``core/regional``)."""
+    return regional.current().zone()
 
 
 def effective_day_target(

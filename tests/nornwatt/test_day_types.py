@@ -398,7 +398,7 @@ def test_a_home_office_day_has_its_learned_trip_and_the_explanation_names_it() -
 
 def test_upcoming_days_show_the_day_type_and_stay_the_same_without() -> None:
     asset = EvChargingAsset(asset_id="ev1", device_id="", label="Car", capacity_kwh=60.0,
-                            max_charge_kw=11.0, min_charge_kw=1.4, timezone="Europe/Berlin")
+                            max_charge_kw=11.0, min_charge_kw=1.4)
     now = datetime(2026, 12, 21, 5, tzinfo=UTC)       # Monday
     plain = upcoming_days(asset, WEEKLY, {}, now, days=3)
     assert [d["day_type"] for d in plain] == [None, None, None]

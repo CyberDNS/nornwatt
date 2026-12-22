@@ -36,6 +36,7 @@ from nornwatt.core.power_charge import (
     peak_from_history,
     validate_tariffs,
 )
+from nornwatt.core.regional import site_zone
 from nornwatt.loader.config_validation import validate_sections
 from nornwatt.plugins.milp_highs import MilpHigsOptimizer
 
@@ -107,7 +108,7 @@ def test_meter_closes_intervals_and_tracks_the_peak() -> None:
 
 def test_meter_starts_a_new_month_at_zero() -> None:
     m = PowerChargeMeter()
-    end = datetime(2026, 11, 30, 23, 0).astimezone()   # local time
+    end = datetime(2026, 11, 30, 23, 0, tzinfo=site_zone())   # local time
     m.add(end - timedelta(minutes=15), end, 8.0)
     assert m.month_peak_kw(end - timedelta(minutes=1)) == pytest.approx(8.0)
     nxt = end + timedelta(days=1, hours=2)
@@ -236,7 +237,7 @@ async def test_the_next_month_is_assumed_to_reach_this_months_peak() -> None:
     # first hours do not set the new month's peak (the rest of the month will
     # reach this month's anyway), so charging now to discharge after midnight
     # would only raise this month's peak.
-    last_evening = datetime(2026, 11, 30, 19, 0).astimezone().astimezone(UTC)
+    last_evening = datetime(2026, 11, 30, 19, 0, tzinfo=site_zone()).astimezone(UTC)
     expensive = PowerCharges(peaks=(MonthlyPeak(eur_per_kw_month=10.0),))
     assert await _peak_import_kw(
         expensive, cheap_hours=2, month_peak_kw=6.0, at=last_evening) <= 6.0 + 1e-3

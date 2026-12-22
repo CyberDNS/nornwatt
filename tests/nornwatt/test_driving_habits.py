@@ -496,8 +496,7 @@ def _fake_app(habits, *, threshold: float = 0.7, weekly=None, status=None):
     from nornwatt.core.device_model import DeviceCategory, DeviceSpec
 
     vehicle = DeviceSpec(id="ev1", category=DeviceCategory.VEHICLE, type="homeassistant_vehicle",
-                         params={"capacity_kwh": 80.0, "charge_limit_soc_pct": 90.0,
-                                 "timezone": "Europe/Berlin"})
+                         params={"capacity_kwh": 80.0, "charge_limit_soc_pct": 90.0})
     charger = DeviceSpec(id="cp", category=DeviceCategory.CHARGER, type="openwb_mqtt",
                          params={"max_power_kw": 11.0, "min_power_kw": 4.14, "default_vehicle": "ev1"})
     learner = SimpleNamespace(habits=habits, in_use=True, tz=TZ, plug_in_threshold=threshold,
@@ -680,8 +679,7 @@ def test_two_cars_expecting_one_charger_the_earlier_target_gets_it() -> None:
     habits = fit_habits(_plug_records(), TZ, NOW)
     app, ev1 = _fake_app(habits, weekly={5: EvWeeklyTarget(5, True, 80.0, "07:00")})  # Friday
     ev2_spec = DeviceSpec(id="ev2", category=DeviceCategory.VEHICLE, type="homeassistant_vehicle",
-                          params={"capacity_kwh": 80.0, "charge_limit_soc_pct": 90.0,
-                                  "timezone": "Europe/Berlin"})
+                          params={"capacity_kwh": 80.0, "charge_limit_soc_pct": 90.0})
     app._fleet.vehicles["ev2"] = ev2_spec
     app._habits_learners["ev2"] = SimpleNamespace(**vars(app._habits_learners["ev1"]))
     app._ev_weekly_plans["ev2"] = {4: EvWeeklyTarget(4, True, 80.0, "06:30")}  # Thursday

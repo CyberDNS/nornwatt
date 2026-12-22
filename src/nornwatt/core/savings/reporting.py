@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Set as AbstractSet
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import Any, Mapping, Sequence
 
 from ..models import StorageConstraints
+from ..regional import site_zone
 from ..timeutil import local_midnight_utc as _local_midnight
 from .samples import SavingsSlot
 
@@ -90,7 +91,7 @@ def _booked(row: Mapping[str, Any], groups: AbstractSet[str] | None) -> float:
 
 def window_start(days: int, now: datetime) -> datetime:
     """Start of the window of *days* local calendar days, today included."""
-    return _local_midnight(now.astimezone().date() - timedelta(days=max(1, days) - 1))
+    return _local_midnight(now.astimezone(site_zone()).date() - timedelta(days=max(1, days) - 1))
 
 
 def saved_series(
@@ -127,7 +128,7 @@ def saved_series(
                        "open": open_total(row.get("held"), groups)})
     days: dict[str, dict[str, Any]] = {}
     for p in points:
-        key = p["start"].astimezone().date().isoformat()
+        key = p["start"].astimezone(site_zone()).date().isoformat()
         day = days.setdefault(key, {"date": key, "saved": 0.0, "open_end": 0.0})
         day["saved"] += p["booked"]
         day["open_end"] = p["open"]
@@ -236,7 +237,7 @@ def planned_saving(
     days: dict[str, dict[str, Any]] = {}
     for slot in slots:
         day = days.setdefault(
-            slot.start.astimezone().date().isoformat(),
+            slot.start.astimezone(site_zone()).date().isoformat(),
             {"planned": 0.0, "hours": 0.0, "components": {}, "wear": 0.0},
         )
         day["wear"] += slot.uncontrolled_wear - slot.real_wear
@@ -279,7 +280,5 @@ def day_ahead_window_end(now: datetime, lead: timedelta) -> datetime:
     Within *lead* before local midnight this is the end of the coming day;
     otherwise the end of the current day.
     """
-    day = (now + lead).astimezone().date() + timedelta(days=1)
-    # A naive datetime is read as local time, which keeps midnight correct
-    # across daylight-saving changes.
-    return datetime(day.year, day.month, day.day).astimezone(timezone.utc)
+    day = (now + lead).astimezone(site_zone()).date() + timedelta(days=1)
+    return _local_midnight(day)

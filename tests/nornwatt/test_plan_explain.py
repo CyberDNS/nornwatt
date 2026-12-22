@@ -16,6 +16,7 @@ from nornwatt.core.models import (
 )
 from nornwatt.core.optimizer import OptimizationContext
 from nornwatt.core.reason_time import render_reason
+from nornwatt.core.regional import site_zone
 from nornwatt.plugins.milp_highs import MilpHigsOptimizer
 from nornwatt.plugins.milp_highs import optimizer as optimizer_module
 
@@ -84,7 +85,7 @@ async def test_charge_reason_names_the_price_and_the_later_use() -> None:
     assert first.power_kw > 0 and first.grid_allowed
     reason = render_reason(first.reason, now)
     assert reason.startswith("Charging from grid at €0.10/kWh for use from ")
-    use = (now + timedelta(hours=3)).astimezone().strftime("%H:%M")
+    use = (now + timedelta(hours=3)).astimezone(site_zone()).strftime("%H:%M")
     # "from 21:00", or "from tomorrow 00:00" when the use falls on the next day
     assert f"{use} (€0.40/kWh)" in reason
     # 0.95 × 0.95 × 0.40 − 0.10 ≈ €0.26 per kWh charged.

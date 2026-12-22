@@ -14,8 +14,8 @@ A window's time range applies to each listed day on its own: ``mon-fri,
 Monday morning is covered too and Saturday morning is not.  Times are on
 quarter hours (``HH:MM``, ``to`` may be ``24:00``).
 
-Everything is evaluated in the configured timezone, so a window keeps its
-wall-clock times across a DST change (the day is 23 or 25 hours long, the
+Everything is evaluated in the installation's time zone (``core/regional``),
+so a window keeps its wall-clock times across a DST change (the day is 23 or 25 hours long, the
 prices follow the clock).
 
 ``parse_schedule(cfg)`` returns the schedule and a list of problems; the
@@ -29,7 +29,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo
+
+from ...core import regional
 
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 QUARTER = timedelta(minutes=15)
@@ -178,17 +180,12 @@ def _fmt_slots(slots: list[tuple[int, int]]) -> str:
     return shown + (f" (+{len(slots) - 3} more quarter hours)" if len(slots) > 3 else "")
 
 
-def parse_schedule(cfg: Mapping[str, Any]) -> tuple[TouSchedule | None, list[str]]:
-    """Parse the ``timezone`` / ``periods`` / ``seasons`` of a ToU tariff."""
+def parse_schedule(cfg: Mapping[str, Any],
+                   tz: ZoneInfo | None = None) -> tuple[TouSchedule | None, list[str]]:
+    """Parse the ``periods`` / ``seasons`` of a ToU tariff, whose times are
+    in *tz* (default: the installation's time zone, ``core/regional``)."""
     errors: list[str] = []
-
-    tz_name = str(cfg.get("timezone") or "Europe/Berlin")
-    tz: ZoneInfo | None
-    try:
-        tz = ZoneInfo(tz_name)
-    except (ZoneInfoNotFoundError, ValueError):
-        errors.append(f"timezone: unknown timezone {tz_name!r}")
-        tz = None
+    tz = tz or regional.site_zone()
 
     periods = cfg.get("periods")
     if not isinstance(periods, list) or not periods:
@@ -254,7 +251,7 @@ def parse_schedule(cfg: Mapping[str, Any]) -> tuple[TouSchedule | None, list[str
 
     seasons = _parse_seasons(cfg.get("seasons"), names, errors)
 
-    if errors or tz is None:
+    if errors:
         return None, errors
     return TouSchedule(
         tz=tz,

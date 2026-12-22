@@ -126,6 +126,15 @@ class _Tariffs:
 
 
 def migrate(raw: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """*raw* in the current form, and what was changed that the user should
+    know (empty when nothing was): the per-car and per-tariff time zones
+    removed (``migrate_time_zones``), purchase and feed-in tariffs separated."""
+    raw, zone_notes, _changed = migrate_time_zones(raw)
+    raw, notes = _migrate_tariffs(raw)
+    return raw, [*zone_notes, *notes]
+
+
+def _migrate_tariffs(raw: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
     """*raw* in the form with separate purchase and feed-in tariffs, and what
     was changed (empty when nothing was)."""
     raw = dict(raw)
@@ -336,8 +345,6 @@ def migrate(raw: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
                 return converted[tariff_id]
             # Decide this tariff's place first: in place, it no longer uses its base.
             new = {"type": "time_of_use", "direction": "export"}
-            if "timezone" in cfg:
-                new["timezone"] = copy.deepcopy(cfg["timezone"])
             new["periods"] = [{"name": "feed_in", "price_eur_per_kwh": own, "default": True}]
             new_id = place(tariff_id, new)
             new["base"] = convert(base)
@@ -382,6 +389,88 @@ def migrate(raw: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
     return raw, notes
 
 
+# ---------------------------------------------------------------------------
+# Time zones of cars and time-of-use tariffs → the installation's
+# ---------------------------------------------------------------------------
+
+#: The zone a car or a time-of-use tariff had when it named none.
+_OLD_DEFAULT_ZONE = "Europe/Berlin"
+
+
+def _entries_of(section: Any) -> list[tuple[str, dict[str, Any]]]:
+    """``(id, entry)`` of a collection in the mapping or the old list form."""
+    if isinstance(section, Mapping):
+        return [(str(k), v) for k, v in section.items() if isinstance(v, dict)]
+    if isinstance(section, list):
+        return [(str(e["id"]), e) for e in section if isinstance(e, dict) and e.get("id")]
+    return []
+
+
+def migrate_time_zones(raw: Mapping[str, Any]) -> tuple[dict[str, Any], list[str], bool]:
+    """*raw* without the ``timezone`` of cars (``params.timezone``) and of
+    time-of-use tariffs: the installation's time zone (``regional.time_zone``)
+    applies to them now.  Returns the new *raw*, what the user should know
+    and whether anything changed.
+
+    When ``regional.time_zone`` is not set, an explicit zone moves there: the
+    first car's (the zone the calendars' days were in), without cars the
+    first tariff's.  Values equal to the zone the installation ends up with,
+    or to the old default when none is moved, are dropped quietly; any other
+    value is reported."""
+    raw = copy.deepcopy(dict(raw))
+    cars = [(cid, e) for cid, e in _entries_of(raw.get("devices"))
+            if _flat(e).get("category") == "vehicle"]
+    tariffs = [(tid, e) for tid, e in _entries_of(raw.get("tariffs"))
+               if e.get("type") == "time_of_use"]
+    found: list[tuple[str, Any]] = []   # (what, value) in file order
+    first_car: Any = None
+    for i, (cid, entry) in enumerate(cars):
+        params = entry.get("params")
+        if isinstance(params, dict) and "timezone" in params:
+            value = params.pop("timezone")
+            if not params:
+                entry.pop("params")
+            found.append((f"car {cid!r}", value))
+            if i == 0:
+                first_car = value
+    first_tariff: Any = None
+    for tid, entry in tariffs:
+        if "timezone" in entry:
+            value = entry.pop("timezone")
+            found.append((f"tariff {tid!r}", value))
+            if first_tariff in (None, ""):
+                first_tariff = value
+    if not found:
+        return raw, [], False
+
+    from ..core.regional import zone_problem
+
+    section = raw.get("regional")
+    configured = section.get("time_zone") if isinstance(section, Mapping) else None
+    moved: str | None = None
+    if configured in (None, ""):
+        candidate = first_car if cars else first_tariff
+        if (candidate not in (None, "", _OLD_DEFAULT_ZONE)
+                and zone_problem(candidate) is None):
+            moved = str(candidate)
+            raw["regional"] = {**(section if isinstance(section, Mapping) else {}),
+                               "time_zone": moved}
+    target = str(configured) if configured not in (None, "") else moved
+
+    notes: list[str] = []
+    if moved is not None:
+        notes.append(f"the time zone {moved} of {found[[v for _, v in found].index(moved)][0]} "
+                     "is now the installation's time zone (regional: time_zone)")
+    applies = target or "the installation's time zone"
+    for what, value in found:
+        if value in (None, "") or value == target or (target is None
+                                                     and value == _OLD_DEFAULT_ZONE):
+            continue
+        notes.append(f"{what}: its own time zone {value} was removed; {applies} applies "
+                     "to it now")
+    return raw, notes, True
+
+
 def migrate_document(text: str) -> tuple[str, list[str]]:
     """The config file *text* migrated (``migrate``) through the config store:
     only the entries that change are rewritten, comments, ``!secret`` tags
@@ -394,9 +483,23 @@ def migrate_document(text: str) -> tuple[str, list[str]]:
     raw: dict[str, Any] = {"tariffs": doc.entries("tariffs"), "devices": doc.entries("devices")}
     if doc.top_level("energy_dashboard") is not None:
         raw["energy_dashboard"] = doc.section("energy_dashboard")
-    new, notes = migrate(raw)
-    if not notes:
+    raw["regional"] = doc.section("regional")
+    raw, zone_notes, zones_changed = migrate_time_zones(raw)
+    if zones_changed:
+        if raw["regional"] != doc.section("regional"):
+            doc = ConfigDocument(doc.with_section("regional", raw["regional"]))
+        for collection in ("tariffs", "devices"):
+            for entry_id, entry in (raw.get(collection) or {}).items():
+                if doc.entry(collection, entry_id) != entry:
+                    doc = ConfigDocument(doc.with_entry(collection, entry_id, entry))
+    new, notes = _migrate_tariffs(raw)
+    notes = [*zone_notes, *notes]
+    if not notes and not zones_changed:
         return text, []
+    if not notes:
+        # Only values that change nothing were dropped.
+        notes = ["removed the time zones of cars and time-of-use tariffs that were the "
+                 "installation's anyway"]
     for collection in ("tariffs", "devices"):
         entries = new.get(collection) or {}
         for entry_id, entry in entries.items():

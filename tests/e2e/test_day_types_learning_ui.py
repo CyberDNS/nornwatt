@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
@@ -25,9 +26,10 @@ from test_savings_ranges import page  # noqa: F401
 from test_time_sections import server  # noqa: F401
 
 from nornwatt.core.ev.day_types import CLASS_HOME, CLASS_REGULAR
+from nornwatt.core.regional import site_zone
 from nornwatt.plugins.learned.forecast import LearnedConsumptionForecast
 
-NOW = datetime.now().astimezone().replace(minute=0, second=0, microsecond=0)
+NOW = datetime.now(site_zone()).replace(minute=0, second=0, microsecond=0)
 TODAY = NOW.date()
 SHOTS = os.environ.get("DAY_TYPES_SCREENSHOTS")
 N_DAYS = 70
@@ -46,7 +48,7 @@ def _source(effect_kwh: float):
         day = TODAY - timedelta(days=i)
         kwh = 1.0 + 0.05 * (i % 3) + (effect_kwh if day in HOME else 0.0)
         for h in range(24):
-            ts = datetime(day.year, day.month, day.day, h).astimezone(UTC)
+            ts = datetime(day.year, day.month, day.day, h, tzinfo=site_zone()).astimezone(UTC)
             hours[ts] = kwh * 1000.0 / 24.0
 
     async def source(start: datetime, end: datetime) -> dict[datetime, float]:
@@ -114,7 +116,8 @@ def test_the_device_page_shows_the_day_types_and_the_class_of_each_forecast_day(
     page.goto(f"{server}/#/devices/hp")
     section = page.get_by_test_id("day-types")
     section.scroll_into_view_if_needed()
-    expect(section).to_contain_text("Uses day types: Someone home all day (+2.")
+    # The data adds 2 kWh on home days; the fit finds about that (1.9x or 2.xx by the date).
+    expect(section).to_contain_text(re.compile(r"Uses day types: Someone home all day \(\+(1\.9\d|2\.\d\d) kWh/day\)"))
     expect(section).to_contain_text("Too few days: 0 of 8")
     _shot(page, "device-day-types", section)
     tags = page.get_by_test_id("forecast-day-class")

@@ -12,6 +12,7 @@ from typing import Any
 from ...core.learning.cycle_model import CycleModel, fit_cycles, recent_rows, short_term
 from ...core.learning.learned_model import DaySample, LearnedModel, fit
 from ...core.models import ForecastPoint, ForecastQuantity
+from ...core.regional import site_zone
 from .diagnostics import DiagnosticsMixin
 from .exclude import ExcludeRange, ExcludeRule, parse_exclude, parse_exclude_when
 from .history import (
@@ -245,11 +246,11 @@ class LearnedConsumptionForecast(FittedModelRefit, HistoryMixin, DiagnosticsMixi
         # +1 for a lookahead point so the optimizer can interpolate the last step
         n_hours = max(1, int(horizon.total_seconds() / 3600)) + 1
         stamps = [now + timedelta(hours=h) for h in range(n_hours)]
-        temps = await self._daily_temps(model, {ts.astimezone().date() for ts in stamps})
-        classes = {d: self._day_class(d) for d in {ts.astimezone().date() for ts in stamps}}
+        temps = await self._daily_temps(model, {ts.astimezone(site_zone()).date() for ts in stamps})
+        classes = {d: self._day_class(d) for d in {ts.astimezone(site_zone()).date() for ts in stamps}}
         points = []
         for ts in stamps:
-            local = ts.astimezone()
+            local = ts.astimezone(site_zone())
             day = local.date()
             points.append(
                 ForecastPoint(timestamp=ts, value=model.power_kw(local, temps.get(day), classes[day]))
@@ -275,11 +276,11 @@ class LearnedConsumptionForecast(FittedModelRefit, HistoryMixin, DiagnosticsMixi
         except Exception as exc:  # noqa: BLE001 — forecasting must never break planning
             _log.debug("%s: no recent power for the short-term forecast: %s", self._id, exc)
             rows = []
-        today = now.astimezone().date()
+        today = now.astimezone(site_zone()).date()
         kwh = model.daily_kwh(today, temps.get(today), self._day_class(today))
 
         def base_kw(ts: datetime) -> float:
-            local = ts.astimezone()
+            local = ts.astimezone(site_zone())
             day = local.date()
             return model.power_kw(local, temps.get(day), self._day_class(day))
 
@@ -435,7 +436,7 @@ class LearnedConsumptionForecast(FittedModelRefit, HistoryMixin, DiagnosticsMixi
                 _log.warning("%s: weather forecast unavailable: %s", self._id, exc)
         # Hours of today that already happened come from the sensor itself and
         # take precedence over the forecast.
-        midnight = now.astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
+        midnight = now.astimezone(site_zone()).replace(hour=0, minute=0, second=0, microsecond=0)
         try:
             stats = await self._ha.get_statistics(
                 [self._temperature_entity], start=midnight, period="hour", types=("mean",)
@@ -448,7 +449,7 @@ class LearnedConsumptionForecast(FittedModelRefit, HistoryMixin, DiagnosticsMixi
 
         per_day: dict[date, list[float]] = {}
         for ts, value in by_hour.items():
-            per_day.setdefault(ts.astimezone().date(), []).append(value)
+            per_day.setdefault(ts.astimezone(site_zone()).date(), []).append(value)
 
         result: dict[date, float] = {}
         # Days the forecast does not cover inherit the latest known day,

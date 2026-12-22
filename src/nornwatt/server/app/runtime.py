@@ -108,6 +108,9 @@ class RuntimeMixin:
         # store it next to the database.
         ctx.data_dir = self._db_path.parent
         self._build_ctx = ctx
+        # The time zone, currency, … (core/regional) before anything is built
+        # from them: tariff schedules and cars' plans are local to the zone.
+        await self._load_regional(self._cfg, ctx.ha_client)
         # Consumers of the HA Energy dashboard (opt-in) join the configured
         # devices before anything is built from them.
         # The household baseline is built in (loader/baseline); its forecast

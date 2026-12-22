@@ -15,6 +15,7 @@ from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from ..core import regional
 from ..core.forecast_archive import compare, day_hours, local_midnight
 from .timeline import _HOUR, _RECENT, _floor, _hour_rows, _measured, booked_slots
 
@@ -94,7 +95,7 @@ async def build_forecast_accuracy(app: Any, days: int, now: datetime) -> dict[st
     was per lead (see ``core.forecast_archive.compare``)."""
     if not 1 <= days <= MAX_DAYS:
         raise ValueError(f"days must be between 1 and {MAX_DAYS}")
-    today = now.astimezone().date()
+    today = now.astimezone(regional.site_zone()).date()
     first = today - timedelta(days=days - 1)
     begin = local_midnight(first)
     end = _floor(now, _HOUR)  # the hours that are over

@@ -8,7 +8,7 @@ UI can build a form for every part of it:
 ``SECTION_SCHEMAS``   sections that are one mapping of settings
                       (``backends``, ``optimizer``, ``controller``, ``server``,
                       ``logging``, ``energy_dashboard``, ``alerts``,
-                      ``appearance``, ``household``).
+                      ``appearance``, ``regional``, ``household``).
 ``COLLECTIONS``       sections that hold entries keyed by id, each configured
                       through a plugin ``type`` (``tariffs``, ``forecasts``).
 ``LEARNING_SCHEMAS``  the options of a device's ``learning:`` per category.
@@ -23,6 +23,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
+from . import regional
 from .appearance import GROUPS, PALETTE, SWATCH_NAMES
 from .device_model import DeviceCategory, ParamSpec, specs_to_dict
 from .ev import public_holidays
@@ -122,6 +123,52 @@ _CALENDARS = {
         float, label="Read every (min)", minimum=5, default=DEFAULT_READ_INTERVAL_MIN, advanced=True,
         description="How often the calendars are read, in minutes. They are also read at "
                     "start and after every change of calendars or rules"),
+}
+
+
+def _regional_check(key: str):
+    return lambda value: regional.configured_problem(key, value)
+
+
+#: ``regional:`` (``core/regional``).  The defaults are the fallbacks without
+#: Home Assistant; the config API shows the value a setting inherits instead.
+_REGIONAL = {
+    "time_zone": ParamSpec(
+        str, label="Time zone", widget="search", choices=regional.time_zones(),
+        open_choices=True, validator=_regional_check("time_zone"),
+        default=regional.FALLBACK["time_zone"],
+        description="The time zone of the house, as an IANA name such as Europe/Zurich. Days, "
+                    "the cars' weekly plans and charging times, the learned habits, the "
+                    "schedules of time-of-use tariffs and the calendars are in this zone. Left "
+                    "empty: Home Assistant's time zone"),
+    "currency": ParamSpec(
+        str, label="Currency", widget="search", choices=tuple(regional.EUROPEAN_CURRENCIES),
+        choice_labels=regional.EUROPEAN_CURRENCIES, open_choices=True,
+        validator=_regional_check("currency"), default=regional.FALLBACK["currency"],
+        description="The currency prices and costs are in, as an ISO 4217 code. Nothing is "
+                    "converted: every price of this installation is in this currency. Left "
+                    "empty: Home Assistant's currency"),
+    "distance_unit": ParamSpec(
+        str, label="Distances in", choices=tuple(regional.DISTANCE_UNITS),
+        choice_labels=regional.DISTANCE_UNITS, default=regional.FALLBACK["distance_unit"],
+        description="Kilometres or miles, e.g. for a car's range and trips. Left empty: the "
+                    "unit of Home Assistant's unit system"),
+    "temperature_unit": ParamSpec(
+        str, label="Temperatures in", choices=tuple(regional.TEMPERATURE_UNITS),
+        choice_labels=regional.TEMPERATURE_UNITS, default=regional.FALLBACK["temperature_unit"],
+        description="Degrees Celsius or Fahrenheit. Left empty: the unit of Home Assistant's "
+                    "unit system"),
+    "language": ParamSpec(
+        str, label="Language", choices=tuple(regional.UI_LANGUAGES),
+        choice_labels=regional.UI_LANGUAGES, default=regional.FALLBACK["language"],
+        description="The language of the web UI. Left empty: Home Assistant's language when "
+                    "Nornwatt is available in it, else English"),
+    "country": ParamSpec(
+        str, label="Country", widget="search", choices=tuple(regional.countries()),
+        choice_labels=regional.countries(), open_choices=True,
+        validator=_regional_check("country"),
+        description="The country the house is in, as an ISO 3166 code such as CH. Left empty: "
+                    "Home Assistant's country"),
 }
 
 
@@ -463,6 +510,13 @@ SECTION_SCHEMAS: dict[str, SectionSchema] = {
                     description="Devices that never raise an alert, e.g. a plug that is often "
                                 "switched off"),
             },
+        ),
+        SectionSchema(
+            "regional", "Region & language",
+            "Where this installation is: its time zone, currency, units, language and "
+            "country. A setting left empty takes what Home Assistant says for the home, "
+            "without Home Assistant Europe/Berlin, euro, kilometres, °C and English.",
+            _REGIONAL,
         ),
         SectionSchema(
             "household", "People",

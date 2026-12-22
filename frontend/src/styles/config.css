@@ -66,6 +66,8 @@
 .cfg-entity-all { align-self:flex-start; background:none; border:0; padding:0; font-size:.72rem;
   color:var(--primary); cursor:pointer; text-decoration:underline; }
 .cfg-combo { position:relative; min-width:0; }
+.cfg-search { display:flex; flex-direction:column; gap:2px; min-width:0; }
+.cfg-search-name { font-size:.75rem; color:var(--muted-foreground); }
 .cfg-combo > input { width:100%; }
 .cfg-combo-list { position:absolute; z-index:40; left:0; right:0; top:calc(100% + 2px); margin:0; padding:4px 0;
   list-style:none; max-height:min(320px, 50vh); overflow-y:auto; background:var(--card, var(--background));

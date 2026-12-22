@@ -44,7 +44,7 @@ def fleet_app(vehicle: dict | None = None, charger: dict | None = None) -> Appli
         "ev1": {
             "category": "vehicle", "type": "homeassistant_vehicle", "label": "EV",
             "capabilities": {"soc_pct": {"entity": "sensor.ev1_soc"}},
-            "params": {"capacity_kwh": 60.0, "timezone": "Europe/Berlin", **(vehicle or {})},
+            "params": {"capacity_kwh": 60.0, **(vehicle or {})},
         },
     })
     app = Application()

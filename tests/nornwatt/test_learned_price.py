@@ -30,6 +30,7 @@ from nornwatt.core.learning.price_model import (
 from nornwatt.core.models import ForecastQuantity, TariffPoint
 from nornwatt.core.plugin_registry import BuildContext
 from nornwatt.core.price_history import TariffPriceHistory, weekly_mean_estimates
+from nornwatt.core.regional import site_zone
 from nornwatt.plugins import registry
 from nornwatt.plugins.entsoe.api import parse_a44, parse_a44_sequences, parse_quantities
 from nornwatt.plugins.entsoe.history import ZoneMarketHistory
@@ -799,7 +800,7 @@ class TestApplicationEstimates:
 
     def _published(self) -> tuple[SpotCurve, list[TariffPoint]]:
         # A day of this machine's time zone: the repeat takes its template day in local time.
-        today = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
+        today = datetime.now(site_zone()).replace(hour=0, minute=0, second=0, microsecond=0)
         start, end = today.astimezone(UTC), (today + timedelta(days=1)).astimezone(UTC)
         curve = _curve(start, end, end + timedelta(days=2))
         return curve, _tariff(curve)
@@ -916,8 +917,8 @@ class TestWeeklyMean:
                                      BERLIN) is None
 
     async def test_the_application_uses_it_once_a_week_of_prices_is_known(self, tmp_path: Path) -> None:
-        local = datetime.now().astimezone().tzinfo
-        today = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
+        local = datetime.now(site_zone()).tzinfo
+        today = datetime.now(site_zone()).replace(hour=0, minute=0, second=0, microsecond=0)
 
         def day(offset: int, price: float) -> list[TariffPoint]:
             start = (today + timedelta(days=offset)).astimezone(UTC)

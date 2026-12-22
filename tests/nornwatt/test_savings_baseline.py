@@ -14,6 +14,7 @@ from nornwatt.core.device_model import (
     parse_time_of_day,
 )
 from nornwatt.core.models import StorageConstraints
+from nornwatt.core.regional import site_zone
 from nornwatt.core.savings import (
     CHARGER_BASELINES,
     LAST_MOMENT,
@@ -178,7 +179,7 @@ def test_min_pv_charges_with_the_lowest_power_without_surplus() -> None:
 
 
 def test_start_at_waits_for_its_time() -> None:
-    local = T0.astimezone()
+    local = T0.astimezone(site_zone())
     start = (local + timedelta(hours=1)).replace(second=0, microsecond=0)
     base = ChargerBaseline(START_AT, start_minute=start.hour * 60 + start.minute)
     (first, second, third), _ = _car_run(START_AT, baseline=base)
@@ -204,7 +205,7 @@ def test_car_without_a_plan_follows_the_real_car_whatever_the_profile() -> None:
 
 def test_start_time_and_plug_in() -> None:
     def at(day: int, hour: int, minute: int = 0) -> datetime:
-        return datetime(2026, 11, day, hour, minute).astimezone()
+        return datetime(2026, 11, day, hour, minute, tzinfo=site_zone())
 
     base = ChargerBaseline(START_AT, start_minute=22 * 60)
     plugged = at(20, 18)

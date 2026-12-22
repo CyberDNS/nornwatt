@@ -15,6 +15,7 @@ from ...core.learning.learned_model import (
     DaySample,
     LearnedModel,
 )
+from ...core.regional import site_zone
 
 
 class DiagnosticsMixin:
@@ -95,7 +96,7 @@ class DiagnosticsMixin:
             forecast["points"] = [
                 {"t": p.timestamp.isoformat(), "kw": round(p.value, 3)} for p in points
             ]
-            for day in sorted({p.timestamp.astimezone().date() for p in points}):
+            for day in sorted({p.timestamp.astimezone(site_zone()).date() for p in points}):
                 temp = temps.get(day)
                 day_class = self._day_class(day)
                 entry = {
@@ -134,7 +135,7 @@ class DiagnosticsMixin:
         cycle = self._cycle
         view: dict[str, Any] = {"enabled": self._cycle_correction}
         if cycle is not None and model is not None:
-            today = self._clock().astimezone().date()
+            today = self._clock().astimezone(site_zone()).date()
             view["model"] = cycle.summary(model.daily_kwh(today, None, self._day_class(today)))
         else:
             view["model"] = None

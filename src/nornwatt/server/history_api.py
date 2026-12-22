@@ -13,6 +13,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 
+from ..core import regional
 from ..core.device_model import DeviceCategory
 from ..core.timeutil import as_utc
 from ..storage.sqlite import HISTORY_5M_RETENTION
@@ -78,7 +79,7 @@ def mount_history_api(api: FastAPI, app: Application) -> None:
         if start is not None:
             start_ = as_utc(start)
         else:
-            local = datetime.now().astimezone()
+            local = datetime.now(regional.site_zone())
             start_ = local.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(UTC)
         if end_ - start_ > timedelta(days=366):
             raise HTTPException(status_code=400, detail="window is limited to a year")
@@ -411,7 +412,7 @@ def mount_history_api(api: FastAPI, app: Application) -> None:
         elif hours is not None:
             start_ = end_ - timedelta(hours=max(hours, 0.0))
         else:
-            local = datetime.now().astimezone()
+            local = datetime.now(regional.site_zone())
             start_ = local.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(UTC)
         if end_ - start_ > timedelta(days=366):
             raise HTTPException(status_code=400, detail="window is limited to a year")

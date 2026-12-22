@@ -117,6 +117,7 @@ from .app.history import HistoryMixin
 from .app.planning import PlanningMixin
 from .app.prices import PricesMixin
 from .app.profiles import ProfilesMixin
+from .app.regional import RegionalMixin
 from .app.runtime import RuntimeMixin
 from .app.savings import SavingsMixin
 from .app.savings_rebuild import SavingsRebuildMixin
@@ -152,6 +153,7 @@ class Application(
     PlanningMixin,
     PricesMixin,
     ProfilesMixin,
+    RegionalMixin,
     RuntimeMixin,
     SavingsMixin,
     SavingsRebuildMixin,
@@ -399,12 +401,12 @@ class Application(
                 return
             store.write(new_text, expected_revision=revision_of(text))
         except Exception as exc:  # noqa: BLE001 — the loader migrates in memory anyway
-            _log.warning("config.yaml uses the old tariff form and could not be rewritten "
+            _log.warning("config.yaml uses an older form and could not be rewritten "
                          "(it is read as the new form anyway): %s", exc)
             return
         _log.warning(
-            "config.yaml was migrated to separate purchase and feed-in tariffs (the previous "
-            "file is in %s/):\n  - %s", BACKUP_DIR, "\n  - ".join(notes))
+            "config.yaml was migrated to the current form (the previous file is in %s/):"
+            "\n  - %s", BACKUP_DIR, "\n  - ".join(notes))
 
     def _set_config_problems(self, problems: list[str]) -> None:
         if problems != self._config_problems:
