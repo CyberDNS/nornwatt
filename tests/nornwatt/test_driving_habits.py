@@ -503,7 +503,7 @@ def _fake_app(habits, *, threshold: float = 0.7, weekly=None, status=None):
                               need_quantile=80, reserve_soc_pct=20.0, lookahead_days=7)
     sessions = SimpleNamespace(status=lambda vid: status or {"charger_id": "cp", "state": "default"})
     app = SimpleNamespace(
-        _habits_learners={"ev1": learner}, _ev_left_soc={},
+        _habits_learners={"ev1": learner}, _ev_left_soc={}, _ev_used_today={},
         _optimizer=SimpleNamespace(step_minutes=15), _ev_feasibility_margin=1.2,
         _fleet=SimpleNamespace(sessions=sessions, chargers={"cp": charger}, vehicles={"ev1": vehicle},
                                with_power_curve=lambda asset: asset),
@@ -513,11 +513,23 @@ def _fake_app(habits, *, threshold: float = 0.7, weekly=None, status=None):
     from nornwatt.server import Application
     app._expected_target = lambda *a: Application._expected_target(app, *a)
     app._override_deadlines = lambda *a: Application._override_deadlines(app, *a)
+    app._used_today_kwh = lambda *a: Application._used_today_kwh(app, *a)
     return app, vehicle_assets({"ev1": vehicle})["ev1"]
+
+
+def _unchanged_today(app, now, socs) -> None:
+    """Each car's recorded SoC of today has stayed where it is now: it has
+    used nothing yet today, the whole day's use is still ahead."""
+    from nornwatt.core.ev.driving_habits import DayUse
+    for vid, soc in socs.items():
+        use = DayUse(now.astimezone(TZ).date())
+        use.add(now - timedelta(hours=1), soc)
+        app._ev_used_today[vid] = use
 
 
 def _expected(app, template, now, soc=60.0):
     from nornwatt.server import Application
+    _unchanged_today(app, now, {"ev1": soc})
     states = {"ev1": DeviceState(device_id="ev1", soc_pct=soc)}
     return Application._expected_sessions(app, [template], states, set(), now + timedelta(hours=24), now=now)
 
@@ -615,6 +627,7 @@ def test_the_evening_before_a_day_override_counts_as_likely() -> None:
 
 def _sessions(app, templates, now, socs, busy=frozenset(), hours=48):
     from nornwatt.server import Application
+    _unchanged_today(app, now, socs)
     states = {vid: DeviceState(device_id=vid, soc_pct=soc) for vid, soc in socs.items()}
     return Application._expected_sessions(app, templates, states, set(busy), now + timedelta(hours=hours),
                                           now=now)
@@ -743,3 +756,125 @@ def test_control_and_savings_never_see_an_expected_session() -> None:
     assert out == [real] and got["savings"] == [real]
     assert got["cp"] is real and got["cp2"] is None
     assert targets["cp2"] is None
+
+
+# ── what a car that is away has used today already ───────────────────────────
+# The fixture's car (80 kWh) leaves at 07:00 and is back at 18:00 on a
+# workday, using 12 kWh (15 %) a day.
+
+def _wed(hour: int, minute: int = 0) -> datetime:
+    """Wednesday, local *hour*, as UTC."""
+    return datetime(2026, 12, 2, hour, minute, tzinfo=TZ).astimezone(UTC)
+
+
+def test_the_use_of_a_day_counts_drops_and_not_rises_or_noise() -> None:
+    from nornwatt.core.ev.driving_habits import DayUse
+    use = DayUse(date(2026, 12, 2))
+    assert use.used_kwh(80.0, 50.0) is None  # nothing recorded yet: unknown
+    for hour, soc in [(0, 60.0), (1, 59.0), (2, 60.0), (8, 50.0), (13, 70.0), (15, 65.0)]:
+        use.add(_wed(hour), soc)
+    use.add(_wed(15), 10.0)  # not after the last reading: ignored
+    # 60 → 50 (8 kWh), charged elsewhere to 70 (no use), → 65 (4 kWh); 59 is noise.
+    assert use.used_kwh(80.0) == pytest.approx(12.0)
+    # The live reading counts as the latest, without being kept.
+    assert use.used_kwh(80.0, 64.0) == pytest.approx(12.0)  # within the deadband
+    assert use.used_kwh(80.0, 60.0) == pytest.approx(16.0)
+    assert use.used_kwh(80.0) == pytest.approx(12.0)
+
+
+def test_without_a_soc_of_today_the_use_is_estimated_by_the_time_of_day() -> None:
+    from nornwatt.core.ev.driving_habits import estimated_use_today
+    habits = fit_habits(_plug_records(), TZ, NOW)
+    assert estimated_use_today(habits, _wed(6, 59), TZ) == 0.0      # before its departure
+    assert estimated_use_today(habits, _wed(7), TZ) == 0.0          # at it
+    assert estimated_use_today(habits, _wed(12, 30), TZ) == pytest.approx(6.0)  # half way
+    assert estimated_use_today(habits, _wed(17, 59), TZ) == pytest.approx(12.0, abs=0.1)
+    assert estimated_use_today(habits, _wed(18), TZ) is None        # late: the whole day counts
+
+
+def _history(readings: list[tuple[datetime, float]]):
+    """A store with the car's recorded SoC (5-minute rows)."""
+    from types import SimpleNamespace
+
+    async def query_history(device_id, start, end, *, hourly=False):
+        return [SimpleNamespace(timestamp=t, soc_pct=s) for t, s in readings if start <= t <= end]
+    return SimpleNamespace(query_history=query_history)
+
+
+async def _expected_from_history(app, template, now, soc):
+    from nornwatt.server import Application
+    await Application._track_used_today(app, [template], now)
+    states = {"ev1": DeviceState(device_id="ev1", soc_pct=soc)}
+    return Application._expected_sessions(app, [template], states, set(), now + timedelta(hours=24), now=now)
+
+
+# Not plugged in overnight at 60 %, down to 55 % (4 kWh) after the morning drive.
+MORNING_DRIVE = [(_wed(0), 60.0), (_wed(6), 60.0), (_wed(7, 30), 58.0), (_wed(8), 55.0), (_wed(11, 50), 55.0)]
+
+
+async def test_a_car_not_plugged_in_takes_off_only_the_rest_of_the_day() -> None:
+    habits = fit_habits(_plug_records(), TZ, NOW)
+    app, template = _fake_app(habits)
+    app._storage = _history(MORNING_DRIVE)
+    # Planned before the drive: the whole day is still ahead.
+    (goal,) = await _expected_from_history(app, template, _wed(6, 30), 60.0)
+    assert goal.current_soc_pct == pytest.approx(45.0)
+    # Planned at noon, read on from the last reading: 8 of the 12 kWh to go.
+    (goal,) = await _expected_from_history(app, template, _wed(12), 55.0)
+    assert goal.current_soc_pct == pytest.approx(45.0)
+    assert goal.available_from == datetime(2026, 12, 2, 18, 0, tzinfo=TZ)
+
+
+async def test_after_a_restart_the_use_of_today_comes_from_the_history() -> None:
+    habits = fit_habits(_plug_records(), TZ, NOW)
+    app, template = _fake_app(habits)  # nothing in memory
+    app._storage = _history(MORNING_DRIVE)
+    (goal,) = await _expected_from_history(app, template, _wed(12), 55.0)
+    assert goal.current_soc_pct == pytest.approx(45.0)
+    # A row still filling is left for later; the live SoC counts at once.
+    app._ev_used_today.clear()
+    app._storage = _history([*MORNING_DRIVE[:2], (_wed(11, 58), 55.0)])
+    (goal,) = await _expected_from_history(app, template, _wed(12), 55.0)
+    assert goal.current_soc_pct == pytest.approx(45.0)
+
+
+async def test_a_car_unplugged_in_the_morning_is_expected_as_before() -> None:
+    habits = fit_habits(_plug_records(), TZ, NOW)
+    app, template = _fake_app(habits)
+    app._ev_left_soc = {"ev1": (60.0, _wed(7))}
+    # Without its history (the unplug alone) and with it: the same.
+    (alone,) = _sessions(app, [template], _wed(12), {"ev1": 55.0}, hours=24)
+    app._ev_used_today.clear()
+    app._storage = _history([(_wed(0), 60.0), (_wed(7), 60.0), (_wed(8), 55.0)])
+    (both,) = await _expected_from_history(app, template, _wed(12), 55.0)
+    assert alone.current_soc_pct == both.current_soc_pct == pytest.approx(45.0)
+
+
+async def test_a_car_charged_elsewhere_uses_at_most_the_rest_of_the_day() -> None:
+    habits = fit_habits(_plug_records(), TZ, NOW)
+    app, template = _fake_app(habits, threshold=0.1)
+    # 60 → 50 % (8 kWh), charged elsewhere to 70 %: 4 kWh to go, not 12 + the rise.
+    app._storage = _history([(_wed(0), 60.0), (_wed(8), 50.0), (_wed(10), 70.0)])
+    (goal,) = await _expected_from_history(app, template, _wed(12), 70.0)
+    assert goal.current_soc_pct == pytest.approx(65.0)
+    # Used more than its typical day already: nothing left to take off.
+    app._ev_used_today.clear()
+    app._storage = _history([(_wed(0), 60.0), (_wed(8), 40.0), (_wed(10), 70.0)])
+    (goal,) = await _expected_from_history(app, template, _wed(12), 70.0)
+    assert goal.current_soc_pct == pytest.approx(70.0)
+
+
+async def test_without_a_soc_of_today_the_time_of_day_decides() -> None:
+    habits = fit_habits(_plug_records(), TZ, NOW)
+    app, template = _fake_app(habits, threshold=0.1)
+    app._storage = _history([])
+    # Before its departure: the whole day (12 kWh = 15 %).
+    (goal,) = await _expected_from_history(app, template, _wed(6), 60.0)
+    assert goal.current_soc_pct == pytest.approx(45.0)
+    # Half way between departure and arrival: half of it.
+    (goal,) = await _expected_from_history(app, template, _wed(12, 30), 60.0)
+    assert goal.current_soc_pct == pytest.approx(52.5)
+    # After its arrival, still away (late): the whole day, expected from now on.
+    (goal,) = await _expected_from_history(app, template, _wed(19), 60.0)
+    assert goal.current_soc_pct == pytest.approx(45.0)
+    assert goal.available_from == _wed(19, 15)

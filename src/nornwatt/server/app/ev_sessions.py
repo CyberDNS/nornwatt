@@ -41,6 +41,8 @@ _log = logging.getLogger(__name__)
 
 
 _SOC_PUSH_MIN_INTERVAL_S = 60.0
+#: The span of a row of the 5-minute history: a row is complete after it.
+_HISTORY_BUCKET = timedelta(minutes=5)
 
 
 def _evening_json(evening: Any) -> dict[str, Any]:
@@ -471,13 +473,10 @@ class EvSessionsMixin:
             gone = [(p.leave.astimezone(UTC), p.back.astimezone(UTC))
                     for p in (car_days.away if car_days is not None else [])]
             if use_habits:
-                used = None
-                left = self._ev_left_soc.get(vid)
-                tz = learner.tz
-                if left is not None and left[1].astimezone(tz).date() == now.astimezone(tz).date():
-                    used = max(0.0, (left[0] - state.soc_pct) / 100.0 * template.capacity_kwh)
+                used = self._used_today_kwh(vid, learner.tz, habits, now, state.soc_pct,
+                                            template.capacity_kwh)
                 walk = likely_arrival(
-                    habits, now, tz, state.soc_pct, template.capacity_kwh,
+                    habits, now, learner.tz, state.soc_pct, template.capacity_kwh,
                     until=horizon_end, threshold=learner.plug_in_threshold, used_today_kwh=used,
                     sure_before=self._override_deadlines(asset, now, plan_end),
                     away=gone, back_soc_pct=self._reserve_soc_pct(vid),
@@ -543,6 +542,68 @@ class EvSessionsMixin:
                 goal.expected_target_source,
             )
         return out
+
+    async def _track_used_today(self, away: list[EvChargingAsset], now: datetime | None = None) -> None:
+        """Bring what each car that is away and has learned habits in use has
+        used today (``core/ev/driving_habits.DayUse``) up to date from its
+        recorded SoC (Nornwatt's 5-minute history): the whole day from local
+        midnight on the first call of a day (also after a restart), then
+        only the readings since.  A bucket still filling is left for later."""
+        from ...core.ev.driving_habits import DayUse
+
+        storage = getattr(self, "_storage", None)
+        if storage is None or not hasattr(storage, "query_history"):
+            return
+        now = now or datetime.now(UTC)
+        tracked = self._ev_used_today
+        learners = getattr(self, "_habits_learners", {})
+        for template in away:
+            vid = template.asset_id
+            learner = learners.get(vid)
+            if learner is None or learner.habits is None or not learner.in_use:
+                continue
+            local = now.astimezone(learner.tz)
+            day = local.date()
+            use = tracked.get(vid)
+            if use is None or use.day != day:
+                use = DayUse(day)
+                start = datetime.combine(day, datetime.min.time(), learner.tz).astimezone(UTC)
+            else:
+                start = use.last or datetime.combine(day, datetime.min.time(), learner.tz).astimezone(UTC)
+            try:
+                rows = await storage.query_history(vid, start, now)
+            except Exception as exc:  # noqa: BLE001
+                _log.warning("Used today of %s: no SoC history (%s)", vid, exc)
+                continue
+            for row in rows:
+                if row.soc_pct is not None and row.timestamp + _HISTORY_BUCKET <= now:
+                    use.add(row.timestamp, row.soc_pct)
+            tracked[vid] = use
+
+    def _used_today_kwh(
+        self, vid: str, tz: Any, habits: Any, now: datetime, soc_pct: float, capacity_kwh: float,
+    ) -> float | None:
+        """What a car that is away has used today already (kWh), not to be
+        taken off its expected arrival SoC again: the drops of its recorded
+        SoC since midnight with its live SoC as the latest
+        (``_track_used_today``), or since it left its charger today if that
+        says more.  Without either: estimated by the time of day
+        (``estimated_use_today``); None: unknown, the whole day counts."""
+        from ...core.ev.driving_habits import estimated_use_today
+
+        today = now.astimezone(tz).date()
+        found: list[float] = []
+        use = getattr(self, "_ev_used_today", {}).get(vid)
+        if use is not None and use.day == today:
+            recorded = use.used_kwh(capacity_kwh, soc_pct)
+            if recorded is not None:
+                found.append(recorded)
+        left = self._ev_left_soc.get(vid)
+        if left is not None and left[1].astimezone(tz).date() == today:
+            found.append(max(0.0, (left[0] - soc_pct) / 100.0 * capacity_kwh))
+        if found:
+            return max(found)
+        return estimated_use_today(habits, now, tz)
 
     def _override_deadlines(
         self, asset: EvChargingAsset, now: datetime, until: datetime,

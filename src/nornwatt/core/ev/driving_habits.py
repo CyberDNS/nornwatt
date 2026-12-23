@@ -36,7 +36,9 @@ trips a car is expected to make over the next days, between the targets of
 its week.  ``expected_arrival`` says when a car that is away is expected
 back, with which SoC and how likely it is plugged in then;
 ``likely_arrival`` walks evening by evening to the first one it is likely
-plugged in (an expected session).
+plugged in (an expected session).  What the car has used today already
+(``DayUse``, from its recorded SoC; else ``estimated_use_today``, by the
+time of day) is not taken off again.
 """
 
 from __future__ import annotations
@@ -805,6 +807,68 @@ def expected_arrival(
         probability=plug_in_probability(habits, local.isoweekday(), soc, habit),
         used_kwh=round(left, 2),
     )
+
+
+@dataclass
+class DayUse:
+    """What a car has used so far on one local day, from its recorded SoC:
+    the sum of the drops, counted as ``daily_use`` does (a change within
+    ``SOC_DEADBAND_PCT`` of the last counted value is noise).  A rise (it
+    charged, at home or elsewhere) is no use: the drops after it count from
+    the higher level.  Fed reading by reading, oldest first (``add``)."""
+
+    day: date
+    used_pct: float = 0.0
+    """The drops so far (percentage points)."""
+    counted_pct: float | None = None
+    """The last counted SoC; None: no reading of the day yet."""
+    last: datetime | None = None
+    """The time of the last reading added."""
+
+    def add(self, at: datetime, soc_pct: float) -> None:
+        """One recorded reading; one not after the last is ignored."""
+        if self.last is not None and at <= self.last:
+            return
+        self.last = at
+        self.used_pct += self._drop(soc_pct)
+        if self.counted_pct is None or abs(soc_pct - self.counted_pct) >= SOC_DEADBAND_PCT:
+            self.counted_pct = soc_pct
+
+    def _drop(self, soc_pct: float) -> float:
+        if self.counted_pct is None or self.counted_pct - soc_pct < SOC_DEADBAND_PCT:
+            return 0.0
+        return self.counted_pct - soc_pct
+
+    def used_kwh(self, capacity_kwh: float, soc_now_pct: float | None = None) -> float | None:
+        """The day's use so far (kWh), with *soc_now_pct* (the live reading,
+        not recorded yet) as the latest; None without a recorded reading."""
+        if self.counted_pct is None:
+            return None
+        drops = self.used_pct + (self._drop(soc_now_pct) if soc_now_pct is not None else 0.0)
+        return drops / 100.0 * capacity_kwh
+
+
+def estimated_use_today(habits: DrivingHabits, now: datetime, tz: tzinfo) -> float | None:
+    """What a car that is away has likely used today (kWh) when its SoC of
+    the day is not known: the day's typical use (P50) times the share of the
+    time from its learned departure to its learned arrival that is over.
+    Before the departure nothing; None (unknown, the whole day counts) when
+    the day has no learned departure and arrival, and after the arrival (it
+    is late: the whole day counts, as before)."""
+    local = now.astimezone(tz)
+    habit = habits.habit_on(local.date())
+    if habit is None:
+        return None
+    dep, arr = _parse_hhmm(habit.departure), _parse_hhmm(habit.arrival)
+    if dep is None or arr is None or arr <= dep:
+        return None
+    leave = datetime.combine(local.date(), dep, tz)
+    back = datetime.combine(local.date(), arr, tz)
+    if local <= leave:
+        return 0.0
+    if local >= back:
+        return None
+    return habit.p50_kwh * (local - leave) / (back - leave)
 
 
 @dataclass(frozen=True)
