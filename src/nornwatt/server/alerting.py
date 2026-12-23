@@ -54,6 +54,7 @@ from ..plugins import registry as plugin_registry
 from .alert_channels import AlertNotifier, NotifierSettings
 
 if TYPE_CHECKING:
+    from ..core.models import SolveStats
     from . import Application
 
 _log = logging.getLogger(__name__)
@@ -93,6 +94,7 @@ class AlertService:
         self._time_limit_runs = 0
         self._time_limit_gap: tuple[float | None, float | None] = (None, None)
         self._dropped_car_goals: tuple[str, ...] = ()
+        self._timed_out_car_goals: tuple[str, ...] = ()
         self._prices_missing_for: str | None = None
         self._pv_forecast_missing = False
         self._price_outlook_missing: str | None = None
@@ -126,7 +128,7 @@ class AlertService:
         self.registry.hold(datetime.now(UTC), _WARM_UP_S, except_kinds=(CONFIGURATION_NEEDED,))
         self._failed_runs = self._time_limit_runs = 0
         self._last_error = ""
-        self._dropped_car_goals = ()
+        self._dropped_car_goals = self._timed_out_car_goals = ()
         self._prices_missing_for, self._pv_forecast_missing = None, False
         self._price_outlook_missing, self._outlook_missing_since = None, None
 
@@ -147,12 +149,14 @@ class AlertService:
 
     def plan_made(
         self, *, hit_time_limit: bool, gap_eur: float | None = None, gap: float | None = None,
-        dropped_car_goals: Iterable[str] = (), money_scale: float = 1.0,
+        dropped_car_goals: Iterable[str] = (), timed_out_car_goals: Iterable[str] = (),
+        money_scale: float = 1.0,
     ) -> None:
         """A plan was made; *gap_eur* / *gap*: what it left unproven (in the
         installation's currency, share of its cost); *dropped_car_goals*: the
         cars (asset ids) whose charging goal it had to leave out to be
-        solvable; *money_scale*: its factor on euro amounts
+        solvable; *timed_out_car_goals*: those it left out because no plan
+        with them was found in time; *money_scale*: its factor on euro amounts
         (``core/money_scale``)."""
         self._failed_runs, self._last_error = 0, ""
         if hit_time_limit and time_limit_counts(gap_eur, gap, money_scale):
@@ -161,6 +165,25 @@ class AlertService:
         else:
             self._time_limit_runs = 0
         self._dropped_car_goals = tuple(dropped_car_goals)
+        self._timed_out_car_goals = tuple(timed_out_car_goals)
+
+    def plan_solved(self, solve: SolveStats | None, money_scale: float = 1.0) -> None:
+        """A plan was made, solved as *solve* says (see :meth:`plan_made`)."""
+        if solve is None:
+            self.plan_made(hit_time_limit=False, money_scale=money_scale)
+            return
+        reasons = solve.dropped_car_goal_reasons
+        # A first solve that found no plan by its time limit left all of its
+        # cost unproven: it counts towards the time-limit alert as such.
+        no_plan_in_time = solve.no_plan_by_time_limit
+        self.plan_made(
+            hit_time_limit=solve.hit_time_limit or no_plan_in_time,
+            gap_eur=None if no_plan_in_time else solve.gap_eur,
+            gap=None if no_plan_in_time else solve.gap,
+            dropped_car_goals=[c for c in solve.dropped_car_goals if reasons.get(c) != "time_limit"],
+            timed_out_car_goals=[c for c in solve.dropped_car_goals if reasons.get(c) == "time_limit"],
+            money_scale=money_scale,
+        )
 
     def forecasts_seen(
         self, *, estimated_prices: dict[datetime, bool], pv_points: int, horizon: timedelta,
@@ -393,6 +416,9 @@ class AlertService:
             time_limit_gap=self._time_limit_gap[1],
             dropped_car_goals=tuple(
                 labels.get(car, car) for car in self._dropped_car_goals
+            ),
+            timed_out_car_goals=tuple(
+                labels.get(car, car) for car in self._timed_out_car_goals
             ),
             prices_missing_for=self._prices_missing_for,
             pv_forecast_missing=self._pv_forecast_missing,

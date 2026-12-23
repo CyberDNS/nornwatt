@@ -397,14 +397,7 @@ class PlanningMixin:
             _log.error("Optimizer failed: %s", exc)
             self._alerts.plan_failed(exc)
             return
-        solve = plan.solve
-        self._alerts.plan_made(
-            hit_time_limit=solve is not None and solve.hit_time_limit,
-            gap_eur=solve.gap_eur if solve is not None else None,
-            gap=solve.gap if solve is not None else None,
-            dropped_car_goals=plan.solve.dropped_car_goals if plan.solve is not None else (),
-            money_scale=money_scale(f.import_price for f in plan.flows),
-        )
+        self._alerts.plan_solved(plan.solve, money_scale(f.import_price for f in plan.flows))
 
         _log.info("New plan: %d intents  horizon=%s  (cap=%s)  outlook=%s (%d steps)",
                   len(plan.intents), effective_horizon, self._horizon, outlook, len(plan.outlook))

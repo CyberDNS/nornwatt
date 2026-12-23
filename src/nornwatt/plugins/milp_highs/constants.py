@@ -40,6 +40,14 @@ _GAP_ABS_EUR = 0.01
 # discharged in the same step (see _build_model, relax_direction).
 _MAX_REPAIR_ROUNDS = 2
 
+# A solve that stopped at its time limit before it found any plan is tried
+# once more with every car's goal (``MilpHigsOptimizer._solve``): first with
+# the cars' on/off decisions relaxed, then the full model from that plan.
+# The relaxed solve gets the configured time limit, the full model what is
+# left of it but at least this much (s), so the start is taken and checked:
+# the plan takes at most twice the limit and this.
+_RETRY_MIN_S = 1.5
+
 # Energy (Wh) below which a battery step counts as not charging / not
 # discharging when checking the relaxed direction.
 _DIRECTION_EPS_WH = 0.5

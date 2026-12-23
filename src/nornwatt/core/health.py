@@ -231,6 +231,9 @@ class PlanningHealth:
     dropped_car_goals: tuple[str, ...] = ()
     """The cars (names) whose charging goal the last plan left out: with it
     no plan could be made."""
+    timed_out_car_goals: tuple[str, ...] = ()
+    """The cars (names) whose charging goal the last plan left out because
+    planning ran out of time before it found a plan with it."""
     prices_missing_for: str | None = None
     """Local date (text) whose prices should be there by now and are not."""
     pv_forecast_missing: bool = False
@@ -624,6 +627,16 @@ class HealthChecks:
                 "With it no plan could be made, so the plan is made without it: the car is not "
                 "charged for its target. The other devices follow the plan as usual. Check the "
                 "car's target, charge limit and state of charge.",
+                clear_after_s=0.0, link="/plan",
+            ))
+        elif p.timed_out_car_goals:
+            cars = " and ".join(p.timed_out_car_goals)
+            findings.append(Finding(
+                PLANNING, Severity.WARNING,
+                f"The charging goal of {cars} is left out of the plan: planning took too long",
+                "Planning ran out of time before it found a plan with it, so this plan is made "
+                "without it: the car is not charged for its target in this plan. The other "
+                "devices follow the plan as usual. The next plan tries again.",
                 clear_after_s=0.0, link="/plan",
             ))
         if p.time_limit_runs >= _TIME_LIMIT_RUNS:
