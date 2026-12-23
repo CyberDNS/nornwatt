@@ -191,6 +191,37 @@ describe('chips', () => {
     expect(chips(data({ columns: ['kw'] }), seriesFor('charger'), {}).map(c => c.key)).toEqual([])
   })
 
+  it('draw a car that is away falling from its last level to the arrival level at the expected plug-in', () => {
+    // Back at 14:05 with 30 %; the plan's first step with a level starts at 14:15.
+    const away = data({
+      columns: ['kw', 'car_soc_pct'],
+      expected: { charger_id: 'cp', from: '2026-12-08T14:05:00+00:00', soc_pct: 30, probability: 0.8,
+        target_soc_pct: 80, target_by: '2026-12-09T06:00:00+00:00' },
+      segments: [
+        past([{ t: '2026-12-08T12:00:00+00:00', kw: 0, car_soc_pct: 45 }]),
+        plan([
+          { t: '2026-12-08T12:00:00+00:00', kw: 0, car_soc_pct: null },
+          { t: '2026-12-08T14:00:00+00:00', kw: 0, car_soc_pct: null },
+          { t: '2026-12-08T14:15:00+00:00', kw: 11, car_soc_pct: 33 },
+          { t: '2026-12-08T14:30:00+00:00', kw: 11, car_soc_pct: 36 },
+        ]),
+      ],
+    })
+    const { traces } = buildTimeline(away, seriesFor('charger'), {}, ctx('charger'))
+    const planned = traces.find(t => t.name === 'Planned car charge level')!
+    expect(planned.x).toEqual([
+      plotTime('2026-12-08T12:00:00+00:00'), plotTime('2026-12-08T14:05:00+00:00'),
+      plotTime('2026-12-08T14:30:00+00:00'), plotTime('2026-12-08T14:45:00+00:00'),
+    ])
+    // No step at or after the plug-in: the arrival level, then the plan.
+    expect(planned.y).toEqual([45, 30, 33, 36])
+    // A plugged-in car (no expected session) as before: from its last level at the plan's first step.
+    const plugged = buildTimeline({ ...away, expected: null }, seriesFor('charger'), {}, ctx('charger'))
+    const before = plugged.traces.find(t => t.name === 'Planned car charge level')!
+    expect(before.x![0]).toEqual(plotTime('2026-12-08T14:15:00+00:00'))
+    expect(before.y).toEqual([45, 33, 36])
+  })
+
   describe('the targets of the car\'s charge plan', () => {
     // 90 % tonight (weekly), 100 % tomorrow morning (override), one after the range.
     const plans = data({
