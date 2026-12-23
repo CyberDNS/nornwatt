@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import zlib
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -165,7 +167,9 @@ async def test_a_stored_plan_returns_how_it_was_solved(tmp_path: Path) -> None:
     try:
         plan = _plan(T0).model_copy(update={"solve": SolveStats(
             build_s=0.2, solve_s=3.1, polish_s=0.1, steps=192, variables=4000, binaries=300,
-            constraints=2400, gap=0.0004, gap_eur=0.01, time_limit_s=32.5, warm_start=True)})
+            constraints=2400, gap=0.0004, gap_eur=0.01, time_limit_s=32.5, warm_start=True,
+            no_plan_by_time_limit=True, retried=True, retry_found_plan=False,
+            dropped_car_goals=["car"], dropped_car_goal_reasons={"car": "time_limit"})})
         await app._storage.save_plan_snapshot(plan)
         transport = httpx.ASGITransport(app=app._build_api(), client=("127.0.0.1", 1))
         async with httpx.AsyncClient(transport=transport, base_url="http://ea") as c:
@@ -174,8 +178,25 @@ async def test_a_stored_plan_returns_how_it_was_solved(tmp_path: Path) -> None:
             solve = r.json()["solve"]
             assert solve["solve_s"] == 3.1 and solve["binaries"] == 300
             assert solve["warm_start"] is True and solve["hit_time_limit"] is False
+            assert solve["no_plan_by_time_limit"] is True and solve["retried"] is True
+            assert solve["retry_found_plan"] is False
+            assert solve["dropped_car_goals"] == ["car"]
+            assert solve["dropped_car_goal_reasons"] == {"car": "time_limit"}
     finally:
         await app._storage.stop()
+
+
+def test_a_plan_stored_before_the_retry_was_recorded_still_loads() -> None:
+    from nornwatt.storage.sqlite.plans import decode_plan, encode_plan
+
+    blob = encode_plan(_plan(T0).model_copy(update={"solve": SolveStats(dropped_car_goals=["car"])}))
+    raw = json.loads(zlib.decompress(blob))
+    for key in ("dropped_car_goal_reasons", "no_plan_by_time_limit", "retried", "retry_found_plan"):
+        del raw["solve"][key]
+    solve = decode_plan(zlib.compress(json.dumps(raw).encode())).solve
+    assert solve is not None and solve.dropped_car_goals == ["car"]
+    assert solve.dropped_car_goal_reasons == {} and not solve.no_plan_by_time_limit
+    assert not solve.retried and solve.retry_found_plan is None
 
 
 async def test_a_stored_plans_reasons_name_their_moments_for_the_reader(tmp_path: Path) -> None:

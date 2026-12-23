@@ -154,7 +154,10 @@ def build_mcp_server(api: FastAPI) -> MCPServer:
         plan itself is carried out. 'solve': how the plan was solved (build,
         solve and polish seconds, variables / binaries / constraints, the gap
         reached, whether it stopped at the time limit, whether the previous
-        plan's decisions were used as a start, repair rounds)."""
+        plan's decisions were used as a start, repair rounds, whether the
+        first solve found no plan by its time limit and whether the retry
+        with every car's goal found one, the cars whose charging goal was
+        left out and why: 'infeasible' or 'time_limit')."""
         return await get("/api/plan", detail="true")
 
     @mcp.tool(annotations=_READ_ONLY)

@@ -25,7 +25,7 @@ from nornwatt.core.health import (
     prices_missing_for,
     time_limit_counts,
 )
-from nornwatt.core.models import ForecastQuantity
+from nornwatt.core.models import ForecastQuantity, SolveStats
 from nornwatt.mqtt.alert_entities import _alert_discovery_configs, _alert_payload
 from nornwatt.server.alert_channels import (
     AlertNotifier,
@@ -355,9 +355,39 @@ def test_a_car_goal_left_out_of_the_plan_names_the_car() -> None:
     [dropped] = run(dropped_car_goals=("Banzert",))
     assert dropped.key == "planning"
     assert dropped.title == "The charging goal of Banzert is left out of the plan"
+    assert dropped.message.endswith("Check the car's target, charge limit and state of charge.")
+    # Left out because planning ran out of time: says so, not the car's settings.
+    [timed_out] = run(timed_out_car_goals=("Banzert",))
+    assert timed_out.key == "planning" and timed_out.severity is dropped.severity
+    assert timed_out.link == dropped.link and timed_out.clear_after_s == dropped.clear_after_s
+    assert timed_out.title == "The charging goal of Banzert is left out of the plan: planning took too long"
+    assert "not charged for its target in this plan" in timed_out.message
+    assert timed_out.message.endswith("The next plan tries again.")
+    assert "charge limit" not in timed_out.message
     # Failing planning is the alert while it lasts.
     [failed] = run(dropped_car_goals=("Banzert",), failed_runs=2)
     assert failed.title == "The last 2 planning runs failed"
+
+
+def test_a_plans_solve_tells_which_car_goals_were_left_out_and_why() -> None:
+    service = _outlook_service()
+    service.plan_solved(SolveStats(
+        dropped_car_goals=["a", "b"], dropped_car_goal_reasons={"a": "infeasible", "b": "time_limit"}))
+    assert service._dropped_car_goals == ("a",) and service._timed_out_car_goals == ("b",)
+    service.plan_solved(SolveStats())
+    assert service._dropped_car_goals == () and service._timed_out_car_goals == ()
+
+
+def test_a_first_solve_without_a_plan_by_the_time_limit_counts_as_a_time_limit_run() -> None:
+    service = _outlook_service()
+    # Retried and proven: nothing of the plan is open, but the first solve
+    # found no plan in time.
+    for _ in range(4):
+        service.plan_solved(SolveStats(
+            no_plan_by_time_limit=True, retried=True, retry_found_plan=True, gap=0.0, gap_eur=0.0))
+    assert service._time_limit_runs == 4 and service._time_limit_gap == (None, None)
+    service.plan_solved(SolveStats(gap=0.0, gap_eur=0.0))
+    assert service._time_limit_runs == 0
 
 
 def test_no_plan_after_the_start_is_reported_once_two_intervals_passed() -> None:

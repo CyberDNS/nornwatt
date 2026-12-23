@@ -172,6 +172,51 @@ def _solution_start(variables: dict, relaxed: set[tuple[str, int]]) -> dict[str,
     return start
 
 
+def _relaxed_car_start(prob: pulp.LpProblem, variables: dict, solver: pulp.LpSolver) -> dict[str, float] | None:
+    """A start for *prob* that keeps every car's goal, for a solve that ran
+    out of time before it found any plan: *prob* solved with the cars'
+    on/off decisions relaxed (far easier: the rest of the model finds a
+    plan in a fraction of the time), its other decisions as solved and each
+    car's steps rounded to on/off.
+
+    A car is on (grid-sourced) where it charges in a step that can take any
+    amount (``ev_stop``), off where it does not charge; the few steps that
+    can only take a full minimum or nothing are left to the solver to
+    complete.  None when there is no car decision to relax or the relaxed
+    model finds no plan either."""
+    cars = [
+        v for kind in ("ev_on", "ev_grid") for v in variables[kind].values()
+        if v.cat == pulp.LpInteger
+    ]
+    if not cars:
+        return None
+    for v in cars:
+        v.cat = pulp.LpContinuous
+    try:
+        status = prob.solve(solver)
+    except Exception:  # noqa: BLE001 — the retry is a fallback, never fail a plan here
+        _log.warning("MilpHigsOptimizer: solving with the cars relaxed failed", exc_info=True)
+        return None
+    finally:
+        for v in cars:
+            v.cat = pulp.LpInteger
+    if pulp.LpStatus[status] not in ("Optimal", "Feasible"):
+        return None
+    start = _solution_start(variables, variables["u_relaxed"])
+    for key, on in variables["ev_on"].items():
+        grid = variables["ev_grid"][key]
+        if on.cat != pulp.LpInteger:
+            continue
+        start.pop(on.name, None)
+        start.pop(grid.name, None)
+        charging = (variables["ev"][key].varValue or 0.0) > _DIRECTION_EPS_WH
+        if not charging:
+            start[on.name] = start[grid.name] = 0.0
+        elif key in variables["ev_stop"]:
+            start[on.name] = start[grid.name] = 1.0
+    return start
+
+
 def _direction_fixings(
     variables: dict, relaxed: set[tuple[str, int]], idle: float | None = None,
 ) -> dict[pulp.LpVariable, float]:

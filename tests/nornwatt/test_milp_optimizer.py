@@ -867,10 +867,75 @@ class TestInfeasibleSolveRaises:
         ev2 = self._goal(NOW, asset_id="ev2", device_id="cp2")
         plan = await MilpHigsOptimizer(step_minutes=60).optimize(self._ctx(NOW, [ev1, ev2]))
         assert plan.solve is not None and plan.solve.dropped_car_goals == ["ev2"]
+        # Proven infeasible: left out at once, no retry.
+        assert plan.solve.dropped_car_goal_reasons == {"ev2": "infeasible"}
+        assert not plan.solve.no_plan_by_time_limit and not plan.solve.retried
+        assert plan.solve.retry_found_plan is None
         # ev1 keeps its goal; ev2 is not charged for its target.
         assert sum(i.reserved_kwh or 0.0 for i in plan.intents if i.device_id == "cp") == pytest.approx(1.0)
         assert not [i for i in plan.intents if i.device_id == "cp2" and i.power_kw > 0]
         assert [i for i in plan.intents if i.device_id == "bat"]
+
+
+class TestNoPlanByTheTimeLimit:
+    """A solve that stops at its time limit before it found any plan is no
+    proof that a car's goal is impossible: it is solved once more with every
+    goal, and a goal is left out only when that retry finds nothing either."""
+
+    _goal = staticmethod(TestInfeasibleSolveRaises._goal)
+    _ctx = staticmethod(TestInfeasibleSolveRaises._ctx)
+
+    @staticmethod
+    def _time_out_first(monkeypatch, solves: int) -> list[float | None]:
+        """The first *solves* solver runs stop at once at their time limit
+        (no plan found); returns the time limits of all runs."""
+        get_solver = MilpHigsOptimizer._get_solver
+        limits: list[float | None] = []
+
+        def patched(self, *args, **kwargs):
+            solver = get_solver(self, *args, **kwargs)
+            limits.append(solver.timeLimit)
+            if len(limits) <= solves:
+                solver.timeLimit = 0.0
+            return solver
+
+        monkeypatch.setattr(MilpHigsOptimizer, "_get_solver", patched)
+        return limits
+
+    async def test_the_retry_plans_the_car_with_its_goal(self, monkeypatch) -> None:
+        limits = self._time_out_first(monkeypatch, 1)
+        goal = self._goal(NOW, phase1_required_kwh=1.0)
+        plan = await MilpHigsOptimizer(step_minutes=60, precision=0.1).optimize(self._ctx(NOW, [goal]))
+        s = plan.solve
+        assert s is not None and s.dropped_car_goals == [] and s.dropped_car_goal_reasons == {}
+        assert s.no_plan_by_time_limit and s.retried and s.retry_found_plan
+        assert sum(i.reserved_kwh or 0.0 for i in plan.intents if i.device_id == "cp") == pytest.approx(1.0)
+        # The relaxed solve gets the configured limit, the full one what is
+        # left of it (at least its minimum).
+        assert len(limits) == 3 and limits[0] == limits[1] == pytest.approx(10.5)
+        assert 1.5 <= limits[2] <= 10.5
+
+    async def test_a_goal_left_out_after_the_retry_is_left_out_for_time(self, monkeypatch) -> None:
+        # The first solve finds nothing, nor does the retry.
+        import nornwatt.plugins.milp_highs.optimizer as om
+
+        self._time_out_first(monkeypatch, 1)
+        monkeypatch.setattr(om, "_relaxed_car_start", lambda *args: None)
+        goal = self._goal(NOW, phase1_required_kwh=1.0)
+        plan = await MilpHigsOptimizer(step_minutes=60, precision=0.1).optimize(self._ctx(NOW, [goal]))
+        s = plan.solve
+        assert s is not None and s.dropped_car_goals == ["ev1"]
+        assert s.dropped_car_goal_reasons == {"ev1": "time_limit"}
+        assert s.no_plan_by_time_limit and s.retried and s.retry_found_plan is False
+        assert [i for i in plan.intents if i.device_id == "bat"]
+
+    async def test_a_plan_found_in_time_is_not_retried(self, monkeypatch) -> None:
+        limits = self._time_out_first(monkeypatch, 0)
+        goal = self._goal(NOW, phase1_required_kwh=1.0)
+        plan = await MilpHigsOptimizer(step_minutes=60, precision=0.1).optimize(self._ctx(NOW, [goal]))
+        s = plan.solve
+        assert s is not None and not s.no_plan_by_time_limit and not s.retried
+        assert s.retry_found_plan is None and len(limits) == 1
 
 
 class TestEvSchedulingLogs:

@@ -147,6 +147,7 @@ from ...core.models import (
     ForecastPoint,
     ForecastQuantity,
     PlanFlow,
+    SolveStats,
     StorageConstraints,
     TariffPoint,
     ThresholdConstraints,
@@ -158,6 +159,7 @@ from .constants import (
     _DEFAULT_PRICE_EUR_KWH,
     _GAP_ABS_EUR,
     _MAX_REPAIR_ROUNDS,
+    _RETRY_MIN_S,
     _WH,
 )
 from .ev_terms import (
@@ -184,6 +186,7 @@ from .solve import (
     _model_stats,
     _quality_suffix,
     _refine_starts,
+    _relaxed_car_start,
     _solution_start,
     _solution_values,
     _solve_info,
@@ -622,12 +625,22 @@ class MilpHigsOptimizer:
             stats = _model_stats(prob)
             stats.steps = n_steps
             stats.build_s = round(time.monotonic() - t_build, 3)
-            # The gap is relative to the cost of the whole span: with an outlook
-            # the same share would leave more of the horizon's cost undecided.
-            gap_scale = sum(dur_h[:n_fine]) / sum(dur_h)
             binaries = _binary_vars(variables, timestamps)
             devices = _device_key(batteries, ev_goals, threshold_devices)
             start = self._warm_values(binaries, devices) if self._warm_start else {}
+            status = await run(prob, variables, stats, start, ev_goals)
+            return prob, variables, status, stats, binaries, devices, variables["u_relaxed"]
+
+        # The gap is relative to the cost of the whole span: with an outlook
+        # the same share would leave more of the horizon's cost undecided.
+        gap_scale = sum(dur_h[:n_fine]) / sum(dur_h)
+
+        async def run(
+            prob: pulp.LpProblem, variables: dict, stats: SolveStats, start: dict[str, float],
+            ev_goals: list[EvChargingGoal], time_limit: float | None = None,
+        ) -> int:
+            """Solve *prob* (built for *ev_goals*) from *start*, with the
+            configured time limit or *time_limit*; the figures into *stats*."""
             relaxed: set[tuple[str, int]] = variables["u_relaxed"]
             status = pulp.LpStatusNotSolved
             t0 = time.monotonic()
@@ -636,7 +649,10 @@ class MilpHigsOptimizer:
             # making those steps binary again and solving once more; the second
             # repair makes every step binary (the exact model).
             for repair in range(_MAX_REPAIR_ROUNDS + 1):
-                solver = self._get_solver(gap_scale, start=start, money_scale=inputs.money_scale)
+                # A repair round of a solve with its own limit gets what is left of it.
+                left = None if time_limit is None else max(time_limit - (time.monotonic() - t0), _RETRY_MIN_S)
+                solver = self._get_solver(
+                    gap_scale, start=start, money_scale=inputs.money_scale, time_limit=left)
                 stats.time_limit_s = solver.timeLimit
                 # Solve in a worker thread: prob.solve() blocks for up to the full
                 # time limit, and running it on the event loop would freeze every
@@ -676,11 +692,48 @@ class MilpHigsOptimizer:
                 ", warm start used" if stats.warm_start else ", warm start rejected",
                 f", {stats.repair_rounds} repair rounds" if stats.repair_rounds else "",
             )
-            return prob, variables, status, stats, binaries, devices, relaxed
+            return status
+
+        def solved(status: int) -> bool:
+            return pulp.LpStatus[status] in ("Optimal", "Feasible")
 
         prob, variables, status, stats, binaries, devices, relaxed = await solve(ev_goals, net_load)
+        # Solving time of the solves before the one the plan comes from.
+        earlier_s = 0.0
+        # A solve that stopped at its time limit before it found any plan
+        # says nothing about the cars' goals: try once more with all of
+        # them, from a start built for them (the model with the cars' on/off
+        # decisions relaxed finds one far sooner).  The retry gets the time
+        # limit once more, so the plan takes at most about twice as long.
+        no_plan_by_time_limit = not solved(status) and stats.hit_time_limit
+        retried, retry_found_plan = False, None
+        has_car_decisions = any(v.cat == pulp.LpInteger for v in variables["ev_on"].values())
+        if no_plan_by_time_limit and stats.time_limit_s is not None and has_car_decisions:
+            retried, retry_found_plan = True, False
+            _log.warning(
+                "MilpHigsOptimizer: no plan found within the time limit of %.1fs — solving "
+                "again from a start that keeps every car's goal", stats.time_limit_s)
+            t_retry = time.monotonic()
+            solver = self._get_solver(gap_scale, money_scale=inputs.money_scale)
+            limit = solver.timeLimit if solver.timeLimit is not None else stats.time_limit_s
+            start = await asyncio.to_thread(_relaxed_car_start, prob, variables, solver)
+            earlier_s += time.monotonic() - t_retry
+            if start is not None:
+                earlier_s += stats.solve_s
+                stats = stats.model_copy(update={
+                    "hit_time_limit": False, "gap": None, "gap_eur": None, "warm_start": None,
+                    "repair_rounds": 0,
+                })
+                left = max(limit - (time.monotonic() - t_retry), _RETRY_MIN_S)
+                status = await run(prob, variables, stats, start, ev_goals, time_limit=left)
+                retry_found_plan = solved(status)
+                if retry_found_plan:
+                    _log.warning("MilpHigsOptimizer: the retry found a plan with every car's goal")
+                else:
+                    earlier_s += stats.solve_s
+                    stats.solve_s = 0.0
         dropped: list[str] = []
-        if pulp.LpStatus[status] not in ("Optimal", "Feasible"):
+        if not solved(status):
             # No plan at all freezes every device: a car whose goal cannot
             # be planned must not take the batteries and the rest with it.
             # Planning again without one car's goal at a time (then without
@@ -688,17 +741,28 @@ class MilpHigsOptimizer:
             # without any car goal fails as before.
             for ids, goals in _without_car_goals(ev_goals):
                 _log.warning(
-                    "MilpHigsOptimizer: solver returned %r — planning again without the "
-                    "charging goal of %s", pulp.LpStatus[status], ", ".join(ids))
+                    "MilpHigsOptimizer: solver returned %r%s — planning again without the "
+                    "charging goal of %s", pulp.LpStatus[status],
+                    " (time limit)" if no_plan_by_time_limit else "", ", ".join(ids))
+                earlier_s += stats.solve_s
+                stats.solve_s = 0.0
                 retry = await solve(goals, _with_mandatory_load(base_net_load, goals, slot_starts, dur_h))
-                if pulp.LpStatus[retry[2]] in ("Optimal", "Feasible"):
-                    prob, variables, status, stats, binaries, devices, relaxed = retry
-                    ev_goals, dropped = goals, list(ids)
-                    _log.warning(
-                        "MilpHigsOptimizer: planned without the charging goal of %s",
-                        ", ".join(ids))
-                    break
+                if not solved(retry[2]):
+                    stats = retry[3]
+                    continue
+                prob, variables, status, stats, binaries, devices, relaxed = retry
+                ev_goals, dropped = goals, list(ids)
+                _log.warning(
+                    "MilpHigsOptimizer: planned without the charging goal of %s",
+                    ", ".join(ids))
+                break
+        stats.solve_s = round(stats.solve_s + earlier_s, 3)
         stats.dropped_car_goals = dropped
+        stats.dropped_car_goal_reasons = {
+            car: "time_limit" if no_plan_by_time_limit else "infeasible" for car in dropped
+        }
+        stats.no_plan_by_time_limit = no_plan_by_time_limit
+        stats.retried, stats.retry_found_plan = retried, retry_found_plan
 
         if pulp.LpStatus[status] not in ("Optimal", "Feasible"):
             # Do NOT emit an empty plan here: the caller (server._run_plan_inner)
@@ -1287,6 +1351,7 @@ class MilpHigsOptimizer:
 
     def _get_solver(
         self, gap_scale: float = 1.0, start: dict[str, float] | None = None, money_scale: float = 1.0,
+        time_limit: float | None = None,
     ) -> pulp.LpSolver:
         """Return the HiGHS solver; fall back to CBC if unavailable.
 
@@ -1298,11 +1363,12 @@ class MilpHigsOptimizer:
         Below 1.0 the absolute gap is at least ``gap_abs_eur`` (default
         ``_GAP_ABS_EUR``) times *money_scale* (``core/money_scale``).
         *start*: values of integer variables by name (warm start,
-        ``_WarmHiGHS``).
+        ``_WarmHiGHS``).  *time_limit*: instead of the configured one (s).
         """
         p = self._precision
         gap = 10.0 ** -(2.0 + 7.0 * p) * gap_scale
-        time_limit = None if p >= 1.0 else 5.0 + 55.0 * p
+        if time_limit is None:
+            time_limit = None if p >= 1.0 else 5.0 + 55.0 * p
         gap_abs = gap
         if p < 1.0:
             gap_abs = max(gap, money_scale * self._gap_abs_eur)

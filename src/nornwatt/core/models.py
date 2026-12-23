@@ -603,8 +603,20 @@ class SolveStats(BaseModel):
     """Solves repeated because a battery was planned to charge and discharge
     in the same step (see the optimizer's ``u`` relaxation)."""
     dropped_car_goals: list[str] = Field(default_factory=list)
-    """Cars (asset ids) whose charging goal was left out: the plan with it
-    was infeasible, without it the plan solved."""
+    """Cars (asset ids) whose charging goal was left out: no plan with it
+    was found, without it the plan solved (why: ``dropped_car_goal_reasons``)."""
+    dropped_car_goal_reasons: dict[str, Literal["infeasible", "time_limit"]] = Field(default_factory=dict)
+    """Why each of ``dropped_car_goals`` was left out: ``infeasible`` = no
+    plan with it can exist; ``time_limit`` = the solver ran out of time
+    before it found a plan with it, also on the retry."""
+    no_plan_by_time_limit: bool = False
+    """The first solve stopped at its time limit before it found any plan
+    (not proven infeasible)."""
+    retried: bool = False
+    """After that, the solve was tried once more with every car's goal kept,
+    from a start built for it."""
+    retry_found_plan: bool | None = None
+    """Whether that retry found a plan (None: no retry)."""
 
 
 class EnergyPlan(BaseModel):
