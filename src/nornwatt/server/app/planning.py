@@ -295,8 +295,10 @@ class PlanningMixin:
         horizon_end = datetime.now(UTC) + effective_horizon
         # Cars that are away (not plugged in) with something to charge
         # towards: an expected session, for the optimizer only.
+        away = [a for a in active_assets if not a.device_id]
+        await self._track_used_today(away)
         ev_goals += self._expected_sessions(
-            [a for a in active_assets if not a.device_id], device_states,
+            away, device_states,
             {g.device_id for g in ev_goals}, horizon_end, plan_end=horizon_end + outlook,
         )
         ev_goals = await self._apply_learned_habits(

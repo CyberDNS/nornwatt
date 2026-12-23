@@ -114,9 +114,16 @@ export const carSocNames = (): LevelNames => ({
   name: t('timeline.carSoc.name'), planned: t('timeline.carSoc.planned'), outlook: t('timeline.carSoc.outlook'),
 })
 
+/** Where the planned line of a car that is away picks up: its expected
+ *  arrival (time and charge level). */
+export interface SocJoin { t: string, y: number }
+
 /** A state of charge (%): measured, then planned (each level at the end of
- *  its step, the line starting at the last measured one), then the outlook. */
-export function socTraces(d: TimelineData, col: Column, color: string, names: LevelNames): Trace[] {
+ *  its step, the line starting at the last measured one), then the outlook.
+ *  With *join* (a car that is away), the planned line runs from the last
+ *  measured level down to the expected arrival level at the expected
+ *  plug-in, then on with the plan. */
+export function socTraces(d: TimelineData, col: Column, color: string, names: LevelNames, join?: SocJoin): Trace[] {
   const { name } = names
   const out: Trace[] = []
   const line = (look: Look) => ({ line: { color: withAlpha(color, TINT[look]), width: 2 } })
@@ -132,7 +139,12 @@ export function socTraces(d: TimelineData, col: Column, color: string, names: Le
   if (planned.length) {
     const x = planned.map(atEnd)
     const y: (number | null)[] = planned.map(p => p.y)
-    if (last) { x.unshift(plotTime(planned[0].t)); y.unshift(last.y) }
+    const joinMs = join ? new Date(join.t).getTime() : NaN
+    if (join && last && joinMs > new Date(last.t).getTime() && joinMs < new Date(planned[0].t).getTime() + planned[0].ms) {
+      // Away: from the last measured level now to the arrival level at the plug-in.
+      x.unshift(plotTime(last.t), plotTime(join.t)); y.unshift(last.y, join.y)
+    }
+    else if (last) { x.unshift(plotTime(planned[0].t)); y.unshift(last.y) }
     out.push({ name: names.planned, mode: 'lines', x, y, ...line('plan'),
       hovertemplate: `%{x|${when(d)}}  %{y:.0f} %<extra>${names.planned}</extra>` })
   }
@@ -233,7 +245,9 @@ export const carSoc: SeriesDescriptor = {
   defaultOn: () => true,
   available: d => !isLong(d) && has(d, 'car_soc_pct'),
   build(d, ctx) {
-    return [...socTraces(d, 'car_soc_pct', ctx.colors.soc, carSocNames()), ...carTargetTraces(d, ctx),
+    const e = d.expected
+    const join = e?.from && e.soc_pct != null ? { t: e.from, y: e.soc_pct } : undefined
+    return [...socTraces(d, 'car_soc_pct', ctx.colors.soc, carSocNames(), join), ...carTargetTraces(d, ctx),
       ...expectedArrivalTraces(d, ctx)]
   },
 }

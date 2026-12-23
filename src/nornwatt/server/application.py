@@ -267,6 +267,10 @@ class Application(
         # vehicle id → (SoC, when) as it left its charger: what it has used
         # since tells how much it still uses before coming home.
         self._ev_left_soc: dict[str, tuple[float, datetime]] = {}
+        # vehicle id → what it has used today, from its recorded SoC
+        # (``_track_used_today``): read from the history once a day (also
+        # after a restart), then reading by reading.
+        self._ev_used_today: dict[str, Any] = {}
         self._threshold_contributors: list[ThresholdControlContributor] = []
         self._ev_weekly_plans: dict[str, dict[int, EvWeeklyTarget]] = {}
         self._ev_day_overrides: dict[str, dict[date, EvDayOverride]] = {}
