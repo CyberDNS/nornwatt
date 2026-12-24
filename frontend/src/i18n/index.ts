@@ -74,6 +74,8 @@ export const i18n = createI18n({
 /** Translates *key* (see vue-i18n's t): t('home.title'), t('x', { name }),
  *  t('x', { n: fmt(count) }, count) for a plural. */
 export const t = i18n.global.t
+/** Whether the catalogue has a text for *key*. */
+export const te = (key: string): boolean => i18n.global.te(key, SOURCE_LANGUAGE)
 
 /** Switches the UI to *language*, loading its catalogue first. */
 export async function setLanguage(language: string): Promise<void> {

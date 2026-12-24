@@ -241,7 +241,7 @@ class AlertService:
             stale_after_s=max(300.0, 10 * app._poll_interval_s),
             devices=tuple(self._devices(now, static)),
             controls=() if static else tuple(self._controls()),
-            connections=tuple(self._connections()),
+            connections=tuple(self.connections()),
             cars=tuple(self._cars(static)),
             failsafe=None if static else app._failsafe.to_dict(),
             planning=None if static else self._planning(now),
@@ -381,7 +381,8 @@ class AlertService:
             ))
         return out
 
-    def _connections(self) -> list[ConnectionHealth]:
+    def connections(self) -> list[ConnectionHealth]:
+        """The connections in use and whether each is up."""
         app = self._app
         out = []
         client = app.ha_client()

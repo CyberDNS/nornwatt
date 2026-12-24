@@ -17,9 +17,11 @@ withDefaults(defineProps<{
   removeHint?: string
   cancelable?: boolean
   dirty?: boolean
+  /** What still has to be filled in (a new entry), shown next to the save button. */
+  missing?: string
   /** Keep the action bar in view (single form per page). */
   sticky?: boolean
-}>(), { saveLabel: '', readOnly: false, removable: false, removeHint: '', cancelable: true, dirty: true, sticky: true })
+}>(), { saveLabel: '', readOnly: false, removable: false, removeHint: '', cancelable: true, dirty: true, missing: '', sticky: true })
 defineEmits<{ save: [], remove: [], cancel: [] }>()
 
 const confirming = ref(false)
@@ -27,9 +29,9 @@ const confirming = ref(false)
 
 <template>
   <form class="panel cfg-form" @submit.prevent="$emit('save')">
-    <div class="cfg-form-head">
+    <div v-if="title || cancelable" class="cfg-form-head">
       <h2>{{ title }}</h2>
-      <button v-if="cancelable" type="button" class="btn btn-neutral" @click="$emit('cancel')">{{ readOnly ? $t('settings.actions.back') : $t('settings.actions.cancel') }}</button>
+      <button v-if="cancelable" type="button" class="btn btn-neutral" @click="$emit('cancel')">{{ readOnly || !dirty ? $t('settings.actions.back') : $t('settings.actions.cancel') }}</button>
     </div>
     <slot name="note" />
     <fieldset :disabled="readOnly || form.busy.value">
@@ -45,6 +47,7 @@ const confirming = ref(false)
         {{ form.busy.value ? $t('settings.actions.applying') : (saveLabel || $t('settings.actions.saveAndApply')) }}
       </button>
       <span v-if="form.busy.value" class="cfg-hint">{{ $t('settings.actions.writing') }}</span>
+      <span v-else-if="missing" class="cfg-hint" data-testid="form-missing">{{ missing }}</span>
       <span v-else-if="!dirty" class="cfg-hint">{{ $t('settings.actions.noChanges') }}</span>
       <span v-else-if="form.valid.value" class="cfg-ok">{{ $t('settings.actions.valid') }}</span>
       <span class="ev-actions-spacer"></span>

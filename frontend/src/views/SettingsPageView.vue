@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { Ref } from 'vue'
-import { computed, inject, watch } from 'vue'
+import { computed, inject, provide, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import type { Notice } from '../config/notice'
 import { usePageTitle } from '../composables/usePageTitle'
@@ -9,12 +9,16 @@ import BackupPanel from '../components/backup/BackupPanel.vue'
 import ProfileEditor from '../components/profiles/ProfileEditor.vue'
 import CalendarsPanel from '../config/CalendarsPanel.vue'
 import CollectionPanel from '../config/CollectionPanel.vue'
+import ConnectionsPanel from '../config/ConnectionsPanel.vue'
+import EnergyDashboardPanel from '../config/EnergyDashboardPanel.vue'
 import DevicesPanel from '../config/DevicesPanel.vue'
 import InterfacePanel from '../config/InterfacePanel.vue'
 import SecretsPanel from '../config/SecretsPanel.vue'
 import SectionForm from '../config/SectionForm.vue'
+import SettingsTabs from '../config/SettingsTabs.vue'
 import TextPanel from '../config/TextPanel.vue'
-import { settingsPage } from '../settings'
+import { EXPERT_PAGE, FOCUS_FIELD } from '../config/fields/scope'
+import { settingsEntry, settingsPage, settingsTabs } from '../settings'
 import { configRevision } from '../stores/configState'
 import { t } from '../i18n'
 
@@ -26,7 +30,15 @@ const page = computed(() => settingsPage(String(route.params.page)))
 // An unknown category (old link, typo): back to the list.
 watch(page, (p) => { if (!p) router.replace('/settings') }, { immediate: true })
 
-usePageTitle(() => page.value?.title, () => [{ title: t('settings.title'), to: '/settings' }])
+// Pages that belong together share the title of their entry in the list.
+const entry = computed(() => (page.value ? settingsEntry(page.value) : undefined))
+const tabs = computed(() => (page.value ? settingsTabs(page.value) : []))
+provide(FOCUS_FIELD, computed(() => (typeof route.query.field === 'string' ? route.query.field : null)))
+provide(EXPERT_PAGE, computed(() => page.value?.group === 'expert'))
+
+const parent = computed(() => settingsPage(page.value?.parent))
+usePageTitle(() => entry.value?.title, () => [{ title: t('settings.title'), to: '/settings' },
+  ...(parent.value ? [{ title: parent.value.title, to: `/settings/${parent.value.id}` }] : [])])
 
 const notice = inject('settingsNotice') as Ref<Notice | null>
 const refreshStatus = injectRefresh()
@@ -54,8 +66,12 @@ const noticeText = computed(() => {
       {{ noticeText }}
     </div>
 
+    <SettingsTabs v-if="tabs.length" :tabs="tabs" :current="page.id" :label="entry?.title ?? ''" />
+
     <DevicesPanel v-if="page.panel === 'devices'" @notice="onNotice" />
     <CollectionPanel v-else-if="page.panel === 'collection'" :key="page.id" :name="page.id as 'tariffs' | 'forecasts'" @notice="onNotice" />
+    <EnergyDashboardPanel v-else-if="page.panel === 'dashboard'" @notice="onNotice" />
+    <ConnectionsPanel v-else-if="page.panel === 'connections'" @notice="onNotice" />
     <SecretsPanel v-else-if="page.panel === 'secrets'" @notice="onNotice" />
     <InterfacePanel v-else-if="page.panel === 'interface'" />
     <TextPanel v-else-if="page.panel === 'text'" @notice="onNotice" />

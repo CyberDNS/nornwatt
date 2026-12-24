@@ -44,7 +44,7 @@ _ACCOUNT = {
     "token": ParamSpec(str, required=True, secret=True, label="Tibber API token",
                        description="Personal access token of your Tibber account, from "
                                    "developer.tibber.com"),
-    "home_id": ParamSpec(str, label="Tibber home ID",
+    "home_id": ParamSpec(str, advanced=True, label="Tibber home ID",
                          description="Only for an account with several homes: the ID of the "
                                      "home, from developer.tibber.com. Left empty, the first "
                                      "home is used"),

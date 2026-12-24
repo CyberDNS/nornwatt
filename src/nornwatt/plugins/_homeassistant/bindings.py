@@ -360,7 +360,7 @@ def _attribute(**kwargs: Any) -> ParamSpec:
 _KIND_HINT = {
     ValueKind.POWER: "Power sensor, in W or kW",
     ValueKind.ENERGY: "Energy sensor that only counts up, in Wh or kWh",
-    ValueKind.PERCENT: "Sensor with the SoC in %",
+    ValueKind.PERCENT: "Sensor with the charge level in %",
     ValueKind.DISTANCE: "Sensor with the remaining range, in km, m or mi",
     ValueKind.TEMPERATURE: "Temperature sensor, or a climate entity: then set Attribute to "
                            "current_temperature",

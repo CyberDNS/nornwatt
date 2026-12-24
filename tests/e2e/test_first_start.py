@@ -4,7 +4,7 @@ The real Nornwatt (not a mocked API) starts with no config.yaml at
 all, next to a stand-in for Home Assistant's REST API.  In Chromium:
 
 1. Home shows the first-start page (no devices yet), no error;
-2. Settings → Connections: the Home Assistant URL is typed and its token
+2. Settings → Connections, "Set up": the Home Assistant URL is typed and its token
    created as a new secret; saved and applied without a restart;
 3. Settings → Devices: a grid meter reading a Home Assistant sensor is
    added, picking the entity from the list Home Assistant offers;
@@ -21,7 +21,6 @@ import asyncio
 import contextlib
 import http.server
 import json
-import re
 import socket
 import threading
 import time
@@ -175,13 +174,15 @@ def test_fresh_install_is_set_up_in_the_ui(fresh_app, fake_ha, page) -> None:
     page.goto(base + "/")
     first_start = page.get_by_test_id("first-start")
     expect(first_start).to_be_visible()
-    expect(first_start).to_contain_text("Add your first device")
+    expect(first_start).to_contain_text("Your devices")
     expect(page.get_by_test_id("ha-connection")).to_have_count(0)
     expect(page.locator('[data-notice="configuration-needed"]')).to_have_count(0)
 
     # 2 — connect Home Assistant.
     first_start.get_by_role("link", name="Connect").click()
     ha = page.get_by_role("group", name="Home Assistant")
+    expect(ha.get_by_test_id("connection-state")).to_have_text("Not set up")
+    ha.get_by_role("button", name="Set up").click()
     ha.get_by_role("textbox", name="URL").fill(fake_ha)
     ha.get_by_role("combobox", name="Access token").select_option("+new")
     ha.get_by_label("Secret name").fill("ha_token")
@@ -191,7 +192,10 @@ def test_fresh_install_is_set_up_in_the_ui(fresh_app, fake_ha, page) -> None:
     # Creating the secret keeps what was typed in the form.
     expect(ha.get_by_role("textbox", name="URL")).to_have_value(fake_ha)
     page.get_by_role("button", name="Save and apply").click()
-    expect(page.get_by_role("status")).to_contain_text("Connections saved and applied")
+    expect(page.get_by_role("status")).to_contain_text("Home Assistant saved and applied")
+    # The form is closed again, the state shows.
+    expect(ha.get_by_role("textbox", name="URL")).to_have_count(0)
+    expect(ha.get_by_role("button", name="Edit")).to_be_visible()
     assert "token: !secret ha_token" in config.read_text()
     assert "ha-test-token" not in config.read_text()
 
@@ -201,16 +205,18 @@ def test_fresh_install_is_set_up_in_the_ui(fresh_app, fake_ha, page) -> None:
     expect(page.get_by_test_id("ha-connection")).to_contain_text(f"Connected to {fake_ha}")
     page.get_by_test_id("add-first-device").click()
     page.get_by_role("button", name="+ Add device").click()
-    page.get_by_label("Kind of device").select_option("meter")
-    page.get_by_role("textbox", name=re.compile(r"^ID\b")).fill("grid")
+    page.get_by_test_id("choose-kind").get_by_role("button", name="Electricity meter").click()
+    page.get_by_role("textbox", name="Name").fill("Grid")
     page.get_by_label("Connected through").select_option("homeassistant_sensor")
     entity = page.get_by_role("combobox", name="Entity").first
     entity.fill("grid_power")
     # Offered by Home Assistant through the new connection.
     page.get_by_role("option", name="sensor.grid_power").first.click()
+    expect(page.get_by_test_id("power-check")).to_contain_text("Now 420 W, drawing from the grid")
     page.get_by_role("button", name="Add device", exact=True).click()
-    expect(page.get_by_role("status")).to_contain_text("grid added and applied", timeout=20_000)
+    expect(page.get_by_role("status")).to_contain_text("Grid added and applied", timeout=20_000)
     assert "entity: sensor.grid_power" in config.read_text()
+    assert "id: grid\n" in config.read_text()   # made from the name
 
     # 4 — running: the dashboard, the meter's reading and a plan made with it.
     # ("/" alone would reopen the last page: the app remembers it.)
@@ -228,7 +234,7 @@ def test_fresh_install_is_set_up_in_the_ui(fresh_app, fake_ha, page) -> None:
         time.sleep(0.5)
     assert status["configuration"] == {
         # The meter, and the household baseline every house with a meter has.
-        "state": "running", "problems": [], "devices": 2,
+        "state": "running", "problems": [], "devices": 2, "missing": ["purchase_price"],
         "homeassistant": {"source": "config", "label": fake_ha},
     }
     page.get_by_role("link", name="Plan", exact=True).click()

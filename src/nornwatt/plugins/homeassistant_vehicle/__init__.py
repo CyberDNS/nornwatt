@@ -45,7 +45,7 @@ _BINDABLE = {Cap.SOC_PCT, Cap.RANGE_KM, Cap.ODOMETER_KM, Cap.PLUGGED, Cap.LOCATI
 
 
 SETTINGS = {
-    "refresh_entity": ParamSpec(str, entity=True, label="Refresh button",
+    "refresh_entity": ParamSpec(str, group="sensors", entity=True, label="Refresh button",
                                 description="Button entity of the car's integration "
                                             "that makes the car report fresh values"),
     "poll_interval_s": ParamSpec(float, advanced=True, minimum=0, exclusive_minimum=True, default=30.0,
@@ -61,7 +61,7 @@ def register(registry: PluginRegistry) -> None:
         check=config_check(_build),
         source="homeassistant",
         title="Car from Home Assistant",
-        description="SoC, range, odometer, plug and location from the car integration in Home Assistant.",
+        description="Charge level, range, odometer, plug and location from the car integration in Home Assistant.",
         categories={C.VEHICLE},
         bindable=_BINDABLE,
         bindings=bindings_for(_BINDABLE),

@@ -50,7 +50,7 @@ TYPE = "homeassistant_charger"
 _READINGS = frozenset({Cap.POWER_W, Cap.PLUGGED})
 
 SETTINGS: dict[str, ParamSpec] = {
-    "phases": ParamSpec(int, minimum=1, maximum=3, default=3, label="Phases",
+    "phases": ParamSpec(int, group="device", minimum=1, maximum=3, default=3, label="Phases",
                         description="Number of phases the charger charges with. Used to "
                                     "convert between current and power"),
     "voltage_v": ParamSpec(float, minimum=0, exclusive_minimum=True, default=230.0,

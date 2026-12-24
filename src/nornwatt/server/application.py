@@ -100,6 +100,7 @@ from ..core.savings import (
 )
 from ..core.savings.profiles import Profile
 from ..core.savings.projection import ObservedProjection
+from ..core.setup_checklist import missing_setup
 from ..core.tariff import TariffModel
 from ..core.topology import TopologyNode
 from ..loader.checks import check_config_text, load_checked, problems_of
@@ -446,12 +447,25 @@ class Application(
             "state": "configuration_needed" if self._config_problems else "running",
             "problems": list(self._config_problems),
             "devices": len(self._cfg.devices) if hasattr(self, "_cfg") else 0,
+            "missing": [] if self._config_problems or not hasattr(self, "_cfg") else missing_setup(self._cfg),
             "homeassistant": (
                 None if ha is None else
                 {"source": "supervisor", "label": "Home Assistant (this installation)"}
                 if ha.supervisor else {"source": "config", "label": ha.url}
             ),
         }
+
+    def active_plan(self) -> EnergyPlan | None:
+        """The plan in force; ``None`` before the first one."""
+        loop = getattr(self, "_control_loop", None)
+        return loop.active_plan if loop is not None else None
+
+    def connection_states(self) -> dict[str, bool]:
+        """Per connection in use whether it is up; empty while the app waits
+        for a configuration."""
+        if self._config_problems:
+            return {}
+        return {c.connection_id: c.connected for c in self._alerts.connections()}
 
     def _under_test(self) -> dict[str, Any]:
         """Devices the control loop sends a self-test's setpoint to."""

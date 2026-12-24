@@ -43,6 +43,8 @@ import asyncio
 import json
 import logging
 import re
+from collections.abc import Iterable
+from itertools import zip_longest
 from pathlib import Path
 from typing import Any
 
@@ -70,6 +72,145 @@ def _strings(value: Any) -> set[str]:
     return set()
 
 
+def entry_keys(entry: dict[str, Any]) -> set[str]:
+    """What ``exclude`` and ``heating_cooling`` may call an entry of the
+    dashboard (lower case): its sensors, its name, the id made from it."""
+    stat, name = str(entry["stat_consumption"]), str(entry.get("name") or entry["stat_consumption"])
+    return {k for k in (stat.lower(), str(entry.get("stat_rate") or "").lower(), name.lower(), _slug(name)) if k}
+
+
+def sensor_owners(devices: Iterable[DeviceSpec]) -> dict[str, str]:
+    """Every string in the configured *devices* (so every sensor) → the device."""
+    used: dict[str, str] = {}
+    for spec in devices:
+        for s in _strings(spec.to_dict()):
+            used.setdefault(s, spec.id)
+    return used
+
+
+def dashboard_entries(
+    prefs: dict[str, Any], options: dict[str, Any], devices: Iterable[DeviceSpec]
+) -> list[dict[str, Any]]:
+    """The dashboard's individual devices and what Nornwatt does with each, for
+    the settings page: ``use`` is ``appliance``, ``heating_cooling``,
+    ``left_out`` or ``own`` (set up as a device of its own: ``device_id``)."""
+    devices = list(devices)
+    owners = sensor_owners(d for d in devices if not d.energy_dashboard)
+    imported = {d.energy_dashboard: d.id for d in devices if d.energy_dashboard}
+    exclude = {str(e).lower() for e in options.get("exclude") or []}
+    heating = {str(e).lower() for e in options.get("heating_cooling") or []}
+    out = []
+    for entry in prefs.get("device_consumption") or []:
+        stat = entry.get("stat_consumption")
+        if not stat:
+            continue
+        rate, keys = entry.get("stat_rate") or None, entry_keys(entry)
+        owner = owners.get(stat) or (owners.get(rate) if rate else None)
+        use = ("left_out" if keys & exclude else "own" if owner
+               else "heating_cooling" if keys & heating else "appliance")
+        out.append({
+            "stat": stat, "power": rate, "name": str(entry.get("name") or stat), "keys": sorted(keys),
+            "use": use, "device_id": owner if use == "own" else imported.get(stat),
+        })
+    return out
+
+
+def _entity(value: Any) -> str | None:
+    """*value* when it is an entity id (a statistic of another source,
+    ``tibber:energy``, cannot be read live)."""
+    return value if isinstance(value, str) and "." in value and ":" not in value else None
+
+
+def _power_binding(source: dict[str, Any], kind: str) -> dict[str, Any] | None:
+    """The ``power_w`` binding of an energy source, in Nornwatt's sign.
+
+    Home Assistant counts what flows *out of* the source as positive (from the
+    grid, produced, discharged); Nornwatt what the device draws or charges (a
+    grid meter: imports).  So solar and batteries are inverted."""
+    cfg = source.get("power_config") or {}
+    out_of, into = _entity(cfg.get("stat_rate_from")), _entity(cfg.get("stat_rate_to"))
+    if out_of and into:
+        one, other = (out_of, into) if kind == "grid" else (into, out_of)
+        return {"import_entity": one, "export_entity": other}
+    inverted = _entity(cfg.get("stat_rate_inverted"))
+    entity = inverted or _entity(cfg.get("stat_rate")) or _entity(source.get("stat_rate"))
+    if entity is None:
+        return None
+    invert = (kind != "grid") != bool(inverted)
+    return {"entity": entity, **({"invert_sign": True} if invert else {})}
+
+
+def _grid_connections(source: dict[str, Any]) -> list[dict[str, Any]]:
+    """A grid source as one entry per connection.  Home Assistant before 2026
+    kept lists of flows and power sensors in one source."""
+    if "flow_from" not in source and "flow_to" not in source:
+        return [source]
+    out = []
+    for flow, back, power in zip_longest(
+            source.get("flow_from") or [], source.get("flow_to") or [], source.get("power") or [], fillvalue={}):
+        out.append({
+            **power, "type": "grid",
+            "stat_energy_from": flow.get("stat_energy_from"), "stat_energy_to": back.get("stat_energy_to"),
+            "entity_energy_price": flow.get("entity_energy_price"),
+            "number_energy_price": flow.get("number_energy_price"),
+            "entity_energy_price_export": back.get("entity_energy_price"),
+            "number_energy_price_export": back.get("number_energy_price"),
+        })
+    return out
+
+
+def dashboard_sources(
+    prefs: dict[str, Any], devices: Iterable[DeviceSpec], entities: Iterable[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """The grid connections, solar systems and batteries of the dashboard, as
+    far as it describes them, to be set up as devices (the settings page asks
+    for the rest).  *entities*: Home Assistant's entities
+    (``HAClient.entity_catalog``), to find what the dashboard does not name on
+    the same Home Assistant device.  ``device_id``: the device that already
+    reads one of its sensors."""
+    owners = sensor_owners(d for d in devices if not d.energy_dashboard)
+    catalogue = {e["entity_id"]: e for e in entities}
+
+    def sibling(of: list[str | None], unit: tuple[str, ...], device_class: str) -> str | None:
+        homes = {catalogue[e].get("device") for e in of if e in catalogue} - {None}
+        found = [i for i, e in catalogue.items() if e.get("device") in homes
+                 and e.get("unit") in unit and e.get("device_class") == device_class]
+        return found[0] if len(found) == 1 else None
+
+    out = []
+    for raw in prefs.get("energy_sources") or []:
+        kind = raw.get("type")
+        if kind not in ("grid", "solar", "battery"):
+            continue
+        for source in _grid_connections(raw) if kind == "grid" else [raw]:
+            energy = [source.get("stat_energy_from"), source.get("stat_energy_to")]
+            binding = _power_binding(source, kind)
+            if binding is None and (found := sibling(energy, ("W", "kW"), "power")):
+                binding = {"entity": found, **({"invert_sign": True} if kind == "solar" else {})}
+            cfg = source.get("power_config") or {}
+            sensors = [s for s in (*energy, source.get("stat_rate"), *cfg.values()) if isinstance(s, str)]
+            entry: dict[str, Any] = {
+                "key": next(iter(sensors), f"{kind}_{len(out)}"), "kind": kind,
+                "name": source.get("name") or None, "power": binding,
+                # What tells two batteries apart when they have no name.
+                "sensor": next((catalogue[s].get("name") or s for s in (
+                    *((binding or {}).get(k) for k in ("entity", "import_entity")), *sensors) if s in catalogue),
+                    next(iter(sensors), None)),
+                "device_id": next((owners[s] for s in sensors if s in owners), None),
+            }
+            if kind == "battery":
+                entry["soc"] = _entity(source.get("stat_soc")) or sibling(sensors, ("%",), "battery")
+                entry["capacity_kwh"] = source.get("capacity")
+            if kind == "grid":
+                entry["price"] = {
+                    "import": source.get("number_energy_price"), "import_entity": source.get("entity_energy_price"),
+                    "export": source.get("number_energy_price_export"),
+                    "export_entity": source.get("entity_energy_price_export"),
+                }
+            out.append(entry)
+    return out
+
+
 def add_dashboard_consumers(
     app_config: AppConfig, prefs: dict[str, Any], options: dict[str, Any]
 ) -> list[str]:
@@ -83,10 +224,7 @@ def add_dashboard_consumers(
     learn_opts = dict(learning) if isinstance(learning, dict) else {}
     tariff = options.get("tariff")
 
-    used: dict[str, str] = {}
-    for device_id, spec in app_config.devices.items():
-        for s in _strings(spec.to_dict()):
-            used.setdefault(s, device_id)
+    used = sensor_owners(app_config.devices.values())
 
     added: dict[str, DeviceSpec] = {}        # device id → spec
     by_stat: dict[str, str] = {}             # stat_consumption → device id
@@ -98,7 +236,7 @@ def add_dashboard_consumers(
         rate = entry.get("stat_rate") or None
         name = str(entry.get("name") or stat)
         slug = _slug(name)
-        keys = {stat.lower(), (rate or "").lower(), name.lower(), slug}
+        keys = entry_keys(entry)
         if keys & exclude:
             _log.info("Energy dashboard: %s (%s) excluded", name, stat)
             continue

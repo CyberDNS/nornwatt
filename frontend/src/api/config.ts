@@ -2,12 +2,17 @@
 // device's observe switch and self-test.  Calls that change something report
 // validation problems as a list (configCall).
 import type { SelfTestInfo } from '../lib/selfTest'
-import type { ConfigEntity, ConfigFile, ConfigKind, ConfigSchema, ConfigState, ControlMode } from './types'
+import type { ConfigEntity, ConfigFile, ConfigKind, ConfigSchema, ConfigState, ControlMode, DashboardEntry, DashboardSource, SensorCheck } from './types'
 import { call, configCall, json } from './client'
 
 export const fetchConfigSchema = () => call<ConfigSchema>('/api/config/schema')
 export const fetchConfigFile = () => call<ConfigFile>('/api/config/file')
 export const fetchConfigEntities = () => call<ConfigEntity[]>('/api/config/entities')
+export const fetchEnergyDashboard = () => call<{ available: boolean, entries: DashboardEntry[], sources: DashboardSource[] }>('/api/config/energy_dashboard')
+/** Adds several tariffs and devices at once: all of them, or none. */
+export const postConfigSetup = (body: { tariffs: unknown[], devices: unknown[], revision?: string }) =>
+  configCall<SaveResult>('/api/config/setup', json('POST', body))
+export const fetchSensorCheck = (entity: string) => call<SensorCheck>(`/api/config/sensor?entity=${encodeURIComponent(entity)}`)
 /** Where Home Assistant can send a notification. */
 export interface NotifyTarget { value: string, label: string, kind: 'action' | 'entity' }
 export const fetchNotifyTargets = () => call<NotifyTarget[]>('/api/config/notify_targets')

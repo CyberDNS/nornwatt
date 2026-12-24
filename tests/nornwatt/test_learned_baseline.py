@@ -10,12 +10,19 @@ import pytest
 from helpers.fake_ha_client import FakeHAClient
 
 from nornwatt.core.config import AppConfig, BackendsConfig
-from nornwatt.core.device_model import Capability, DeviceCategory, parse_devices
+from nornwatt.core.device_model import (
+    Capability,
+    DeviceCategory,
+    DeviceSpec,
+    parse_devices,
+)
 from nornwatt.core.plugin_registry import BuildContext
 from nornwatt.loader.device_loader import build_device_forecast_map
 from nornwatt.loader.energy_dashboard import (
     CACHE_FILE,
     add_dashboard_consumers,
+    dashboard_entries,
+    dashboard_sources,
     import_energy_dashboard,
 )
 from nornwatt.loader.forecast_config import (
@@ -287,6 +294,87 @@ def test_dashboard_exclude_matches_entities_and_ids():
         "exclude": ["sensor.it_rack_energy", "sensor.power_consumption_car_laurence", "nas"],
     })
     assert added == ["freezer"]
+
+
+def test_dashboard_entries_say_what_is_done_with_each():
+    prefs = {"device_consumption": [
+        {"stat_consumption": "sensor.a_kwh", "stat_rate": "sensor.a_w", "name": "Washer"},
+        {"stat_consumption": "sensor.b_kwh", "name": "Air con"},
+        {"stat_consumption": "sensor.c_kwh", "name": "Car"},
+        {"stat_consumption": "sensor.d_kwh", "stat_rate": "sensor.d_w", "name": "Pump"},
+    ]}
+    app = _app()
+    own = DeviceSpec(id="pump", category=DeviceCategory.CONSUMER, type="homeassistant_sensor",
+                     capabilities={Capability.POWER_W: {"entity": "sensor.d_w"}})
+    app.devices = {"pump": own}
+    options = {"exclude": ["Car"], "heating_cooling": ["air_con"]}
+    add_dashboard_consumers(app, prefs, options)
+    entries = dashboard_entries(prefs, options, app.devices.values())
+    assert [(e["name"], e["use"], e["device_id"]) for e in entries] == [
+        ("Washer", "appliance", "washer"), ("Air con", "heating_cooling", "air_con"),
+        ("Car", "left_out", None), ("Pump", "own", "pump"),
+    ]
+    assert entries[0]["keys"] == ["sensor.a_kwh", "sensor.a_w", "washer"]
+
+
+def _source(source: dict, entities: list[dict] | None = None, devices=()) -> dict:
+    (found,) = dashboard_sources({"energy_sources": [source]}, devices, entities or [])
+    return found
+
+
+@pytest.mark.parametrize(("kind", "power", "binding"), [
+    # Home Assistant: from the grid, produced and discharged are positive.
+    ("grid", {"stat_rate": "sensor.p"}, {"entity": "sensor.p"}),
+    ("solar", {"stat_rate": "sensor.p"}, {"entity": "sensor.p", "invert_sign": True}),
+    ("battery", {"stat_rate": "sensor.p"}, {"entity": "sensor.p", "invert_sign": True}),
+    # Inverted there: the user's own sensor, not the one Home Assistant made of it.
+    ("grid", {"stat_rate": "sensor.made", "power_config": {"stat_rate_inverted": "sensor.p"}},
+     {"entity": "sensor.p", "invert_sign": True}),
+    ("battery", {"stat_rate": "sensor.made", "power_config": {"stat_rate_inverted": "sensor.p"}}, {"entity": "sensor.p"}),
+    ("grid", {"power_config": {"stat_rate_from": "sensor.in", "stat_rate_to": "sensor.out"}},
+     {"import_entity": "sensor.in", "export_entity": "sensor.out"}),
+    ("battery", {"power_config": {"stat_rate_from": "sensor.dis", "stat_rate_to": "sensor.cha"}},
+     {"import_entity": "sensor.cha", "export_entity": "sensor.dis"}),
+    ("solar", {"stat_rate": "tibber:power"}, None),   # a statistic, not an entity
+    ("solar", {}, None),
+])
+def test_dashboard_source_power_is_in_nornwatts_sign(kind, power, binding):
+    assert _source({"type": kind, "stat_energy_from": "sensor.e", **power})["power"] == binding
+
+
+def test_dashboard_battery_takes_what_is_missing_from_the_same_device():
+    source = {"type": "battery", "stat_energy_from": "sensor.out", "stat_energy_to": "sensor.in"}
+    entities = [
+        {"entity_id": "sensor.out", "device": "d1", "unit": "kWh", "device_class": "energy"},
+        {"entity_id": "sensor.soc", "device": "d1", "unit": "%", "device_class": "battery"},
+        {"entity_id": "sensor.phone", "device": "d2", "unit": "%", "device_class": "battery"},
+    ]
+    assert _source(source, entities)["soc"] == "sensor.soc"
+    # Two that fit: the user picks.
+    two = [*entities, {**entities[1], "entity_id": "sensor.soc2"}]
+    assert _source(source, two)["soc"] is None
+    named = _source({**source, "stat_soc": "sensor.x", "capacity": 7.5}, entities)
+    assert (named["soc"], named["capacity_kwh"]) == ("sensor.x", 7.5)
+
+
+def test_dashboard_grid_of_older_home_assistant_is_one_entry_per_connection():
+    sources = dashboard_sources({"energy_sources": [
+        {"type": "grid", "flow_from": [
+            {"stat_energy_from": "sensor.a", "number_energy_price": 0.3, "entity_energy_price": None},
+            {"stat_energy_from": "sensor.b", "number_energy_price": None, "entity_energy_price": "sensor.price"}],
+         "flow_to": [{"stat_energy_to": "sensor.back", "number_energy_price": 0.08}],
+         "power": [{"stat_rate": "sensor.p"}]},
+        {"type": "gas", "stat_energy_from": "sensor.gas"},
+    ]}, [], [])
+    assert [(s["key"], s["power"]) for s in sources] == [("sensor.a", {"entity": "sensor.p"}), ("sensor.b", None)]
+    assert sources[0]["price"] == {"import": 0.3, "import_entity": None, "export": 0.08, "export_entity": None}
+    assert sources[1]["price"]["import_entity"] == "sensor.price"
+
+
+def test_dashboard_source_that_is_set_up_names_its_device():
+    pv = DeviceSpec(id="roof", category=DeviceCategory.PV, type="homeassistant_sensor",
+                    capabilities={Capability.POWER_W: {"entity": "sensor.p"}})
+    assert _source({"type": "solar", "stat_energy_from": "sensor.e", "stat_rate": "sensor.p"}, devices=[pv])["device_id"] == "roof"
 
 
 def test_dashboard_without_learning_imports_live_sensors_only():

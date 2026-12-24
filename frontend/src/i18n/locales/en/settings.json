@@ -25,7 +25,9 @@
       "save": "Save",
       "discard": "Discard",
       "edit": "Edit ›",
-      "view": "View ›"
+      "view": "View ›",
+      "change": "Change",
+      "close": "Close"
     },
     "notice": {
       "done": "✓ {text}",
@@ -51,7 +53,7 @@
       "new": "New device",
       "add": "Add device",
       "removeHint": "Remove {id} from config.yaml? Its history stays in the database.",
-      "imported": "Imported from the Home Assistant Energy dashboard — not in config.yaml. Exclude it under System → Energy dashboard import, or add a device with the same sensor to replace it.",
+      "imported": "This device comes from Home Assistant's Energy dashboard, so there is nothing to set up here.",
       "preset": {
         "title": "Start from a preset",
         "label": "Preset",
@@ -62,21 +64,38 @@
         "apply": "Fill in the form"
       },
       "section": {
-        "device": "Device",
-        "parameters": "Parameters",
-        "connections": "Connections",
-        "tariffs": "Tariffs",
-        "forecast": "Forecast and learning"
+        "basics": "Name and colour",
+        "main": {
+          "battery": "Battery",
+          "vehicle": "Car",
+          "charger": "Charger",
+          "thermal_load": "Temperature",
+          "switch": "Plug",
+          "consumer": "Use",
+          "meter": "Grid connection",
+          "pv": "Solar system",
+          "sensor": "Sensor"
+        },
+        "connection": "Connection",
+        "control": "Control",
+        "costs": "Costs",
+        "tariffs": "Prices",
+        "learning": "Learning",
+        "expert": "Expert settings",
+        "sensors": "Sensors",
+        "trips": "Trips",
+        "past": "Past data",
+        "other": "Prices and Home Assistant"
       },
       "category": "Kind of device",
       "idPlaceholder": "e.g. garage_charger",
-      "idHintNew": "Key for stored data, MQTT and the API. Cannot be changed later.",
+      "idHintNew": "Made from the name. Used in config.yaml and for stored data; cannot be changed later.",
       "idHint": "Cannot be changed: stored data is keyed by it.",
       "type": "Connected through",
       "typeMisfit": "{type} (not for this kind of device)",
       "typeHint": "How Nornwatt talks to the device.",
       "name": "Name",
-      "nameHint": "Shown in the UI and in Home Assistant",
+      "nameHint": "Shown in Nornwatt and in Home Assistant",
       "colour": "Colour",
       "control": {
         "label": "Control",
@@ -85,8 +104,8 @@
         "hint": "Observe only: Nornwatt plans this device and shows what it would do and save, but sends it nothing. Control it: Nornwatt sends the commands."
       },
       "connection": {
-        "meteredBy": "Behind meter",
-        "meteredByHint": "Its power is part of what this meter reads. Builds the metering tree used for tariffs and costs.",
+        "meteredBy": "Located behind",
+        "meteredByHint": "The meter that also counts this device",
         "controlledBy": "Controlled by",
         "controlledByHint": "The switch that executes this device's plan.",
         "includedIn": "Included in",
@@ -121,14 +140,23 @@
         "group": "forecast",
         "label": "Forecast",
         "hint": "An explicit forecast for this consumer. With learning on, a static profile here is the fallback until a model is fitted."
-      }
+      },
+      "kindTitle": "What do you want to add?",
+      "changeKind": "Choose something else",
+      "connectionNeeded": "{name} needs a connection that is not set up yet:",
+      "pastOwn": "Its past data is taken over from Home Assistant by itself, up to 2 years back.",
+      "olderSensor": "Use an older sensor for the past data",
+      "needed": "Still needed: {list}",
+      "optional": "Optional: each one makes the device page or the plan better",
+      "addPast": "Add past data from Home Assistant",
+      "readDetails": "How “{value}” is read",
+      "controlDetails": "How it is controlled, in detail"
     },
     "devices": {
-      "hint": "Everything in the house: meters, PV, batteries, cars, chargers, loads.",
+      "hint": "Everything Nornwatt measures or controls in your home.",
       "add": "+ Add device",
       "addShort": "+ Add",
       "addOfCategory": "Add {category}",
-      "energyDashboard": "Energy dashboard",
       "empty": "No devices yet — start with the meter at the grid connection.",
       "link": {
         "grid": "grid connection",
@@ -136,13 +164,9 @@
         "controlledBy": "controlled by {name}",
         "includedIn": "included in {name}",
         "defaultVehicle": "default vehicle {name}",
-        "controls": "controls {name}",
-        "defaultMeter": "default meter",
-        "purchase": "purchase tariff {tariff}",
-        "ownPurchase": "own purchase tariff {tariff}",
-        "feedIn": "feed-in tariff {tariff}",
-        "ownFeedIn": "own feed-in tariff {tariff}"
-      }
+        "controls": "controls {name}"
+      },
+      "fromHa": "Set up from Home Assistant"
     },
     "entry": {
       "idHintNew": "Other parts of the configuration refer to it by this id.",
@@ -216,9 +240,6 @@
         "haDiscovery": "Show in Home Assistant",
         "haDiscoveryHint": "Publish this device's readings to Home Assistant over MQTT"
       }
-    },
-    "section": {
-      "supervisorHa": "✓ Connected to Home Assistant (this installation) automatically. Fill in a Home Assistant connection below only to use another Home Assistant."
     },
     "text": {
       "title": "config.yaml",
@@ -311,7 +332,6 @@
       "baselineHint": "Optional, for learning and charts. The baseline has no sensor of its own: name the sensor of the {whole} behind the household meter. Nornwatt takes off, hour by hour, what the devices with their own meter consumed, and imports what is left (up to 2 years back). The result is first compared with the baseline Nornwatt calculates itself: a sensor that does not fit is refused.",
       "wholeConsumption": "whole consumption",
       "hint": "Optional, for learning and charts. Imports this device's hourly history from Home Assistant once (up to 2 years back), so learning starts with data instead of from zero. Nornwatt keeps measuring the device as before; this is only about the time before. The entities are first compared with what Nornwatt measures itself: a wrong entity is refused, an inverted sign is corrected.",
-      "useOwn": "Use this device's entities",
       "wholeBehindMeter": "Whole consumption behind the meter",
       "checkAgain": "Check again",
       "importNow": "Import now",
@@ -338,8 +358,8 @@
       "restart": "needs a restart"
     },
     "form": {
-      "more": "More settings",
-      "countSet": "{n} set",
+      "more": "Expert settings",
+      "countSet": "{n} changed",
       "extras": "other settings",
       "extrasHint": "Keys without a form field, as JSON."
     },
@@ -478,6 +498,147 @@
       "expectedList": "Expected a list: [ … ]",
       "expectedMap": "Expected a mapping: {'{'} … {'}'}",
       "invalid": "Not valid JSON: {error}"
+    },
+    "connections": {
+      "automatic": "Connected automatically",
+      "connected": "Connected",
+      "disconnected": "Not connected",
+      "configured": "Set up",
+      "notSetUp": "Not set up",
+      "missing": "Needed by {names}",
+      "setUp": "Set up",
+      "edit": "Edit",
+      "close": "Close",
+      "remove": "Remove",
+      "removeConfirm": "Remove this connection?",
+      "otherHomeAssistant": "Use a different Home Assistant",
+      "otherHomeAssistantHint": "Only if your devices are in another Home Assistant than the one Nornwatt is installed in. Leave it empty to stay with this one.",
+      "homeassistant": {
+        "title": "Home Assistant",
+        "automatic": "Nornwatt runs as an add-on, so it is already connected to your Home Assistant. There is nothing to set up.",
+        "hint": "For every device that is in Home Assistant, and for its past data."
+      },
+      "mqtt": {
+        "title": "MQTT broker",
+        "hint": "Shows Nornwatt’s own values in Home Assistant. Also needed for openWB over MQTT and for Zendure with the local connection."
+      },
+      "ocpp": {
+        "title": "Wallbox server (OCPP)",
+        "hint": "For wallboxes that connect to Nornwatt themselves, over OCPP 1.6J."
+      },
+      "saved": "{title} saved and applied.",
+      "savedWaiting": "{title} saved.",
+      "removed": "{title} removed."
+    },
+    "check": {
+      "now": "Now {power}, {does}",
+      "idle": "Now {power}. Look again when it is running to see whether the direction is right.",
+      "none": "This sensor gives no value right now.",
+      "reversed": "The direction is the other way round",
+      "producing": "producing",
+      "using": "using power",
+      "giving": "giving power",
+      "charging": "charging",
+      "discharging": "discharging",
+      "importing": "drawing from the grid",
+      "exporting": "feeding into the grid",
+      "idleSolar": "Now {power}"
+    },
+    "trade": {
+      "careful": "Careful",
+      "balanced": "Balanced",
+      "maximum": "Maximum savings",
+      "own": "Own value",
+      "carefulHint": "At least {price} profit. Protects the battery: fewer charge cycles, a little less saved",
+      "balancedHint": "At least {price} profit",
+      "maximumHint": "Any expected profit counts. More charge cycles, and a trade can turn out not to pay off"
+    },
+    "summary": {
+      "power": "up to {power}",
+      "chargeDischarge": "charges up to {charge}, discharges up to {discharge}",
+      "chargedTo": "charged to {pct} %",
+      "behind": "behind {name}",
+      "learnedEfficiency": "efficiency learned",
+      "learnedCurve": "power learned",
+      "pastData": "past data from Home Assistant",
+      "standardTariff": "tariffs of its meter",
+      "observed": "Nornwatt only observes it",
+      "controlled": "Nornwatt controls it",
+      "entered": "plans with the entered values"
+    },
+    "sensor": {
+      "power_w": "The power right now, in W or kW",
+      "soc_pct": "How full it is, in %",
+      "range_km": "How far the car still gets. Shown on the car page",
+      "odometer_km": "Kilometres driven. Nornwatt learns from it what the car needs per trip",
+      "plugged": "Whether a car is plugged in",
+      "location_home": "Whether the car is at home. Nornwatt learns from it when the car leaves and comes back",
+      "temperature_c": "A temperature sensor or a thermostat",
+      "switch": "The switch Nornwatt turns on and off",
+      "energy_in_kwh": "A counter in kWh. Shown with the device; the plan does not need it",
+      "energy_out_kwh": "A counter in kWh. Shown with the device; the plan does not need it",
+      "phase_power_w": "One power sensor per phase, in the order L1, L2, L3",
+      "battery_power_w": "The power on the battery's side of its inverter, if there is such a sensor. Nornwatt measures the losses more exactly with it"
+    },
+    "dashboard": {
+      "title": "From Home Assistant's Energy dashboard",
+      "choose": "Choose devices",
+      "listHint": "These follow the Energy dashboard: a device you add there appears here by itself.",
+      "offer": "The devices in your Energy dashboard can be used here without setting them up again.",
+      "intro": "Home Assistant's Energy dashboard already knows many of your devices. Choose what Nornwatt does with each one.",
+      "switch": "Use the devices of the Energy dashboard",
+      "unavailable": "The Energy dashboard cannot be read right now. Check the connection to Home Assistant.",
+      "empty": "The Energy dashboard has no individual devices yet. Add them in Home Assistant under Settings, Dashboards, Energy.",
+      "own": "Already set up as {device}",
+      "useOf": "What {name} is",
+      "use": {
+        "appliance": "Appliance",
+        "heating_cooling": "Heating or cooling",
+        "left_out": "Leave out"
+      },
+      "saved": "Devices from the Energy dashboard saved and applied.",
+      "savedWaiting": "Devices from the Energy dashboard saved.",
+      "devicesTitle": "Appliances and other devices"
+    },
+    "setup": {
+      "title": "Grid, solar and batteries",
+      "intro": "This is what your Energy dashboard knows. Check the live values, fill in what is missing, and add them together.",
+      "name": {
+        "grid": "Grid meter",
+        "solar": "Solar",
+        "battery": "Battery"
+      },
+      "power": "Power sensor",
+      "soc": "Charge level sensor",
+      "capacity": "Usable capacity",
+      "charge": "Max charge power",
+      "discharge": "Max discharge power",
+      "counts": "What it counts",
+      "role": {
+        "grid": "The whole house, at the grid connection",
+        "part": "A part of the house, behind the main meter"
+      },
+      "otherSensor": "Choose another sensor",
+      "bothPrices": "Use these prices: {price} from the grid, {back} for feeding in",
+      "importPrice": "Use this price: {price} from the grid",
+      "exportPrice": "Use this price: {back} for feeding in",
+      "priceEntity": "Your price comes from {entity} and changes over time. Choose your electricity provider instead, so Nornwatt also knows the coming prices.",
+      "toPrices": "Electricity prices ›",
+      "batteryNote": "Nornwatt first only watches this battery. To let it control the battery, open the device afterwards and choose how under Control.",
+      "missingOf": "{name} ({what})",
+      "needsGrid": "One of them has to count the whole house.",
+      "add": "Add {n} device | Add {n} devices",
+      "saved": "{n} device added and applied. | {n} devices added and applied.",
+      "savedWaiting": "{n} device added. | {n} devices added.",
+      "field": {
+        "capacity": "Usable capacity (kWh)",
+        "charge": "Max charge power (kW)",
+        "discharge": "Max discharge power (kW)"
+      }
+    },
+    "search": {
+      "placeholder": "Search all settings",
+      "none": "Nothing found. Try another word, e.g. “price” or the name of a device."
     }
   }
 }

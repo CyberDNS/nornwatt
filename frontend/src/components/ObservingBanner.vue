@@ -35,5 +35,6 @@ const saving = computed(() => projected.value?.all_time.real ?? null)
 </template>
 
 <style scoped>
+@media (max-width: 640px) { .observing > .min-w-0 { flex-basis: calc(100% - 2.5rem); } }
 .observing { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; font-size: .875rem; }
 </style>

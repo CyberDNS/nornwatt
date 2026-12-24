@@ -59,7 +59,8 @@ PAGES = [
     "/", "/devices", "/devices/home_battery", "/batteries", "/heating", "/appliances", "/cars", "/calendar",
     "/savings", "/plan", "/learning", "/alerts", "/support",
     "/settings", "/settings/devices", "/settings/tariffs", "/settings/forecasts", "/settings/people",
-    "/settings/calendars", "/settings/region", "/settings/connections", "/settings/alerts", "/settings/system",
+    "/settings/calendars", "/settings/region", "/settings/connections", "/settings/alerts", "/settings/planning",
+    "/settings/control", "/settings/server", "/settings/energy-dashboard",
     "/settings/comparison-profiles", "/settings/secrets", "/settings/file", "/settings/colours",
     "/settings/interface", "/settings/backup",
 ]

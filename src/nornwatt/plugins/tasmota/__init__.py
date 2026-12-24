@@ -107,7 +107,7 @@ SETTINGS = {
     "fields": ParamSpec(dict, advanced=True, values=ParamSpec(object), label="Field mapping",
                         description="For a meter without a fitting profile: which Tasmota "
                                     "field holds which value, e.g. power_w and MT631.P"),
-    "invert_sign": ParamSpec(bool,
+    "invert_sign": ParamSpec(bool, advanced=True,
                              description="Turn on when the meter counts production as "
                                          "positive. Left empty, the profile decides"),
     "user": ParamSpec(str, advanced=True, default="admin", label="Web user",

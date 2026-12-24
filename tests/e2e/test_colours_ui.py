@@ -238,6 +238,7 @@ def test_a_colour_set_in_settings_shows_everywhere_in_both_themes(server, page) 
     page.get_by_test_id("device-timeline").locator(".main-svg").first.wait_for()
     # Set in the car's form.
     page.goto(f"{server}/#/settings/devices?device=car_a")
+    page.get_by_test_id("section-basics").get_by_role("button", name="Name and colour").click()
     picker = page.get_by_test_id("swatch-picker")
     expect(picker.locator("[data-swatch=auto]")).to_have_attribute("aria-checked", "true")
     picker.locator("[data-swatch=magenta]").click()

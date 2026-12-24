@@ -7,6 +7,7 @@ import DeviceNow from '../components/devices/DeviceNow.vue'
 import DeviceTimeline from '../components/devices/DeviceTimeline.vue'
 import EnergyFlow from '../components/EnergyFlow.vue'
 import EnergyFlowsPanel from '../components/EnergyFlowsPanel.vue'
+import SetupChecklist from '../components/SetupChecklist.vue'
 import ObservingBanner from '../components/ObservingBanner.vue'
 import PowerChargeStatus from '../components/PowerChargeStatus.vue'
 import { useCars } from '../composables/useCars'
@@ -81,9 +82,10 @@ const tariffRows = computed(() => tariffs.value.map(t => ({ ...t, ...tariffRow(t
           <span class="step-mark">2</span>
           <span class="min-w-0 flex-1">
             <span class="block font-medium">{{ $t('home.firstStart.firstDevice') }}</span>
-            <span class="link-row-sub">{{ $t('home.firstStart.firstDeviceHint') }}</span>
+            <span class="link-row-sub">{{ homeAssistant ? $t('home.firstStart.fromHaHint') : $t('home.firstStart.firstDeviceHint') }}</span>
           </span>
-          <RouterLink to="/settings/devices" class="btn btn-primary" data-testid="add-first-device">{{ $t('home.firstStart.addDevice') }}</RouterLink>
+          <RouterLink v-if="homeAssistant" to="/settings/energy-dashboard" class="btn btn-primary" data-testid="setup-from-ha">{{ $t('home.firstStart.fromHa') }}</RouterLink>
+          <RouterLink to="/settings/devices" class="btn" :class="homeAssistant ? 'btn-neutral' : 'btn-primary'" data-testid="add-first-device">{{ homeAssistant ? $t('home.firstStart.byHand') : $t('home.firstStart.addDevice') }}</RouterLink>
         </li>
         <li>
           <span class="step-mark">3</span>
@@ -97,6 +99,7 @@ const tariffRows = computed(() => tariffs.value.map(t => ({ ...t, ...tariffRow(t
     </section>
   </div>
   <div v-else class="home">
+    <SetupChecklist />
     <ObservingBanner />
     <div class="home-grid">
       <section class="panel area-now" :aria-label="$t('home.now.aria')">
@@ -228,6 +231,8 @@ const tariffRows = computed(() => tariffs.value.map(t => ({ ...t, ...tariffRow(t
 .welcome { display: flex; flex-direction: column; gap: 12px; max-width: 760px; }
 .steps { display: flex; flex-direction: column; gap: 0; margin-top: 4px; }
 .steps li { display: flex; align-items: center; gap: 14px; padding: 12px 0; border-top: 1px solid var(--border); flex-wrap: wrap; }
+.steps .link-row-sub { display: block; white-space: normal; }
+@media (max-width: 640px) { .steps li > .min-w-0 { flex-basis: calc(100% - 42px); } .steps li > .btn { margin-left: 42px; } .steps li { row-gap: 8px; } }
 .step-mark { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 999px; background: var(--muted); color: var(--muted-foreground); font-weight: 650; font-size: .85rem; }
 .step-mark.done { background: var(--success-soft); color: var(--success); }
 </style>

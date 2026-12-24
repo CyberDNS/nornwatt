@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import type { ConfigEntity } from '../../api'
-import { computed, ref } from 'vue'
+import { computed, inject, ref } from 'vue'
 import { t } from '../../i18n'
 import { useConfig } from '../useConfig'
+import { USED_ENTITIES } from './scope'
 
 // A Home Assistant entity: searchable by friendly name, entity id and area,
 // showing each entity's current state.  Only compatible entities are offered:
@@ -32,7 +33,16 @@ const inDomain = computed(() => all.value
   .filter(e => !props.domains.length || props.domains.includes(domainOf(e))))
 const compatible = computed(() => inDomain.value.filter(fits))
 const filtered = computed(() => units.value.length > 0 && compatible.value.length < inDomain.value.length)
-const items = computed(() => (showAll.value ? inDomain.value : compatible.value)
+// Sensors of the Home Assistant devices this form already reads come first.
+const used = inject(USED_ENTITIES, null)
+const siblings = computed(() => {
+  const ids = new Set(used?.value ?? [])
+  return new Set(all.value.filter(e => e.device && ids.has(e.entity_id)).map(e => e.device))
+})
+const siblingsFirst = (list: ConfigEntity[]) => (siblings.value.size
+  ? [...list.filter(e => siblings.value.has(e.device)), ...list.filter(e => !siblings.value.has(e.device))]
+  : list)
+const items = computed(() => siblingsFirst(showAll.value ? inDomain.value : compatible.value)
   .map(e => ({
     value: e.entity_id,
     label: e.name || e.entity_id,

@@ -70,12 +70,20 @@ def _device(listing: dict, device_id: str) -> dict:
     return next(d for d in listing["devices"] if d["id"] == device_id)
 
 
+async def test_file_lists_the_connections_in_use(running) -> None:
+    app, client, _config = running
+    assert (await client.get("/api/config/file")).json()["connections"] == {}
+    app._cfg.backends.mqtt = object()   # configured, no publisher running yet
+    assert (await client.get("/api/config/file")).json()["connections"] == {"mqtt": True}
+    app._cfg.backends.mqtt = None
+
+
 async def test_schema_describes_categories_and_plugins(running) -> None:
     _app, client, _config = running
     schema = (await client.get("/api/config/schema")).json()
 
     charger = next(c for c in schema["categories"] if c["category"] == "charger")
-    assert charger["required_capabilities"] == ["plugged", "power_w"]
+    assert charger["required_capabilities"] == ["power_w", "plugged"]
     assert charger["params"]["default_vehicle"]["ref"] == ["vehicle"]
     assert charger["params"]["guest_mode"]["choices"] == ["pv_only", "instant", "off"]
     assert charger["connections"] == {"metered_by": ["meter"]}
@@ -93,7 +101,7 @@ async def test_schema_describes_categories_and_plugins(running) -> None:
     assert tasmota["settings"]["sensor"]["advanced"] is True
     zendure = next(p for p in schema["plugins"] if p["type"] == "zendure")
     assert zendure["settings"]["cloud_key"]["when"] == {"connection": "cloud"}
-    assert {"capability": "soc_pct", "title": "State of charge"} in schema["capabilities"]
+    assert {"capability": "soc_pct", "title": "Charge level"} in schema["capabilities"]
     assert [p["type"] for p in schema["plugins"] if "tibber" in p["type"]] \
         == ["tibber_cloud", "tibber_local"]
     assert tasmota["settings"]["password"]["secret"] is True
@@ -632,3 +640,19 @@ async def test_public_holidays_are_chosen_by_name_and_checked_when_saved(running
     assert len((await client.get("/api/config/validate")).json()["errors"]) == 1
     assert app._alerts._snapshot().holiday_problems == (
         ("alex", "'ZH' is not a region of Germany: only its national holidays apply"),)
+
+
+async def test_setup_adds_all_entries_or_none(running) -> None:
+    _app, client, config = running
+    tariff = {"id": "power", "type": "flat_rate", "settings": {"price_per_kwh": 0.31}}
+    meter = {"id": "flat", "category": "meter", "type": "tasmota", "label": "Flat", "metered_by": "grid_meter",
+             "import_tariff": "power", "settings": {"host": "127.0.0.1:9", "profile": "iskra_mt175"}}
+    before = config.read_text()
+    bad = await client.post("/api/config/setup", json={"tariffs": [tariff], "devices": [meter, {**meter, "id": "x", "metered_by": "nope"}]})
+    assert bad.status_code == 422
+    assert config.read_text() == before
+    assert (await client.post("/api/config/setup", json={"tariffs": [tariff], "devices": [meter]})).status_code == 200
+    listing = (await client.get("/api/config/file")).json()
+    assert _device(listing, "flat")["import_tariff"] == "power"
+    # An id that is taken is refused, not overwritten.
+    assert (await client.post("/api/config/setup", json={"devices": [meter]})).status_code == 422

@@ -66,7 +66,7 @@ def register(registry: PluginRegistry) -> None:
         check=config_check(_build),
         source="homeassistant",
         title="Battery from Home Assistant",
-        description="Any battery whose power and state of charge are in Home Assistant; "
+        description="Any battery whose power and charge level are in Home Assistant; "
                     "commanded through a power number, mode select or script.",
         categories={C.BATTERY},
         bindable={*_READINGS, Cap.POWER_SETPOINT},

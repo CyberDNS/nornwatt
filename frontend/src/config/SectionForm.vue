@@ -6,7 +6,7 @@ import FormShell from './FormShell.vue'
 import { type Notice, notice } from './notice'
 import { useConfig, useConfigForm, clone } from './useConfig'
 
-// Form for one settings section of config.yaml (backends, optimizer, …).
+// Form for one settings section of config.yaml (alerts, optimizer, …).
 const props = defineProps<{ name: string }>()
 const emit = defineEmits<{ notice: [message: Notice | null] }>()
 
@@ -35,18 +35,12 @@ async function save() {
     ? notice(t('settings.notice.sectionRestart', { title, names }), t('settings.notice.sectionRestartSaved', { title, names }))
     : notice(t('settings.notice.section', { title }), t('settings.notice.sectionSaved', { title })))
 }
-// The add-on's own Home Assistant, used while backends.homeassistant is empty.
-const supervisorHa = computed(() => props.name === 'backends'
-  && cfg.file.value?.configuration?.homeassistant?.source === 'supervisor')
 </script>
 
 <template>
   <FormShell :title="backendText(section.title)" :form="state" :cancelable="false" :sticky="false" :dirty="dirty" @save="save">
     <template #note>
       <p v-if="section.description" class="cfg-note">{{ backendText(section.description) }}</p>
-      <p v-if="supervisorHa" class="cfg-notice" data-testid="ha-supervisor">
-        {{ $t('settings.section.supervisorHa') }}
-      </p>
     </template>
     <SchemaForm :specs="section.fields" :model-value="values" extras @update:model-value="values = $event ?? {}" />
   </FormShell>

@@ -61,14 +61,6 @@ _bridges: SharedPool[tuple[Any, ...], ZendureBridge] = SharedPool(
 
 
 SETTINGS = {
-    "product_key": ParamSpec(str,
-                             description="Key of the device's model: the first part of its "
-                                         "MQTT topics, /<product key>/<device key>/…"),
-    "device_key": ParamSpec(str,
-                            description="Key of your device: the second part of its MQTT "
-                                        "topics"),
-    "hub_id": ParamSpec(str, legacy=True, description="Old name of product_key"),
-    "device_serial": ParamSpec(str, legacy=True, description="Old name of device_key"),
     "connection": ParamSpec(str, choices=("cloud", "local"), default="cloud",
                             choice_labels={"cloud": "Zendure cloud",
                                            "local": "Your own MQTT broker"},
@@ -79,7 +71,15 @@ SETTINGS = {
                            description="The authorization key for the Home Assistant "
                                        "integration, created in the Zendure app under your "
                                        "profile"),
-    "maintenance_charge_w": ParamSpec(float, minimum=0, default=300.0,
+    "product_key": ParamSpec(str,
+                             description="Key of the device's model: the first part of its "
+                                         "MQTT topics, /<product key>/<device key>/…"),
+    "device_key": ParamSpec(str,
+                            description="Key of your device: the second part of its MQTT "
+                                        "topics"),
+    "hub_id": ParamSpec(str, legacy=True, description="Old name of product_key"),
+    "device_serial": ParamSpec(str, legacy=True, description="Old name of device_key"),
+    "maintenance_charge_w": ParamSpec(float, advanced=True, minimum=0, default=300.0,
                                       label="Maintenance charge power (W)",
                                       description="Power the battery charges with while it "
                                                   "asks for a maintenance charge"),

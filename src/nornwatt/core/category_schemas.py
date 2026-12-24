@@ -62,8 +62,8 @@ UNAVAILABLE_AFTER_LABEL = "Unavailable after (s)"
 
 #: Display names of the capabilities.
 CAPABILITY_TITLES = {
-    "power_w": "Power", "energy_in_kwh": "Energy consumed", "energy_out_kwh": "Energy fed in",
-    "phase_power_w": "Power per phase", "soc_pct": "State of charge", "range_km": "Range",
+    "power_w": "Power", "energy_in_kwh": "Energy counter: used", "energy_out_kwh": "Energy counter: produced or fed in",
+    "phase_power_w": "Power per phase", "soc_pct": "Charge level", "range_km": "Range",
     "odometer_km": "Odometer",
     "plugged": "Plugged in", "location_home": "At home", "temperature_c": "Temperature",
     "switch": "On/off switch", "power_setpoint": "Power control", "phases": "Phase switching",
@@ -84,6 +84,10 @@ class CategorySchema:
     params: Mapping[str, ParamSpec] = field(default_factory=dict)
     connections: Mapping[ConnectionType, frozenset[DeviceCategory]] = field(default_factory=dict)
     """Allowed connections and the categories each may point to."""
+    two_way: frozenset[Capability] = frozenset()
+    """The power values that go both ways (import and export, charge and
+    discharge): only these can come from one entity per direction.  Everything
+    else has one direction, so the config UI asks for one entity."""
 
     @property
     def capabilities(self) -> frozenset[Capability]:
@@ -95,8 +99,9 @@ class CategorySchema:
             "category": self.category.value,
             "title": self.title or humanize(self.category.value),
             "description": self.description,
-            "required_capabilities": sorted(c.value for c in self.required_capabilities),
-            "optional_capabilities": sorted(c.value for c in self.optional_capabilities),
+            "required_capabilities": [c.value for c in Capability if c in self.required_capabilities],
+            "optional_capabilities": [c.value for c in Capability if c in self.optional_capabilities],
+            "two_way": sorted(c.value for c in self.two_way),
             "params": specs_to_dict(self.params),
             "connections": {
                 conn.value: sorted(c.value for c in targets)
@@ -130,26 +135,26 @@ _BATTERY_PARAMS = {
         description="The most the battery can deliver, from the data sheet of the battery "
                     "or its inverter"),
     "min_soc_pct": ParamSpec(
-        float, default=0, label="Lowest SoC (%)", minimum=0, maximum=100,
+        float, default=0, label="Lowest charge level (%)", minimum=0, maximum=100,
         description="The plan never discharges the battery below this"),
     "max_soc_pct": ParamSpec(
-        float, default=100, label="Highest SoC (%)", minimum=0, maximum=100,
+        float, default=100, label="Highest charge level (%)", minimum=0, maximum=100,
         description="The plan never charges the battery above this"),
     "charge_efficiency": ParamSpec(
-        float, default=0.95, minimum=0, exclusive_minimum=True, maximum=1,
+        float, advanced=True, group="learning", default=0.95, minimum=0, exclusive_minimum=True, maximum=1,
         description=f"Share of the energy charged that ends up stored, {_FRACTION}"),
     "discharge_efficiency": ParamSpec(
-        float, default=0.95, minimum=0, exclusive_minimum=True, maximum=1,
+        float, advanced=True, group="learning", default=0.95, minimum=0, exclusive_minimum=True, maximum=1,
         description=f"Share of the stored energy that comes out again, {_FRACTION}"),
     "efficiency": ParamSpec(
-        str, default="configured", label="Efficiency used for planning",
+        str, group="learning", initial="learned", default="configured", label="Efficiency used for planning",
         choices=("configured", "learned"),
         choice_labels={"configured": "Entered values", "learned": "Learned values"},
         description="Whether the plan uses the efficiency, conversion loss and "
                     "self-consumption entered here or the ones Nornwatt measured on your "
                     "battery"),
     "efficiency_learning": ParamSpec(
-        dict, when={"efficiency": "learned"}, advanced=True, label="Efficiency learning",
+        dict, group="learning", when={"efficiency": "learned"}, advanced=True, label="Efficiency learning",
         description="How the efficiency, conversion loss and self-consumption are "
                     "measured from the battery's history",
         fields={
@@ -161,43 +166,41 @@ _BATTERY_PARAMS = {
                                                       "measured again from the history"),
         }),
     "power_curve": ParamSpec(
-        str, default="configured", label="Power used for planning",
+        str, group="learning", initial="learned", default="configured", label="Power used for planning",
         choices=("configured", "learned"),
-        choice_labels={"configured": "Max power at every SoC", "learned": "Learned power curve"},
+        choice_labels={"configured": "Max power at every charge level", "learned": "Learned power curve"},
         description="Whether the plan expects the battery to charge and discharge at its "
-                    "max power at every SoC, or at the power Nornwatt measured at each SoC: "
+                    "max power at every charge level, or at the power Nornwatt measured at each charge level: "
                     "most batteries charge slower when nearly full, and many discharge "
                     "slower when nearly empty"),
     "purchase_price": ParamSpec(
-        float, label="Purchase price ({currency})", minimum=0,
+        float, group="costs", label="Purchase price ({currency})", minimum=0,
         description="What the battery cost, without installation. With the cycle life it "
                     "gives the wear cost of every kWh stored"),
     "cycle_life": ParamSpec(
-        int, label="Cycle life (full cycles)", minimum=1,
+        int, group="costs", label="Cycle life (full cycles)", minimum=1,
         description="Full charge cycles the manufacturer rates the battery for, from its "
                     "data sheet. With the purchase price it gives the wear cost"),
     "capacity_left_pct": ParamSpec(
-        float, default=70, label="Capacity left after the rated cycles (%)",
+        float, advanced=True, group="costs", default=70, label="Capacity left after the rated cycles (%)",
         minimum=0, maximum=100,
         description="How much of its capacity the data sheet says the battery still has "
                     "after the rated cycles, e.g. 70 % for \"6,000 cycles to 70 %\". Only "
                     "the capacity lost counts as wear: the battery keeps working and keeps "
                     "its value afterwards"),
     "trade_margin_per_kwh": ParamSpec(
-        float, default=0.05, label="Minimum gain per stored kWh for a trade ({currency}/kWh)",
+        float, group="costs", widget="trade_margin", default=0.05, label="When is buying cheap grid power worth it?",
         minimum=0,
-        description="How much a battery trade must earn per stored kWh, after losses and "
-                    "wear, before the plan makes it: charging from the grid to use the energy "
-                    "later. It keeps out trades whose gain is too thin to arrive when the day "
-                    "differs from the forecast. It is not a cost and is not counted in the "
-                    "savings, and storing PV surplus does not need it. Left empty: 0.05 for a "
-                    "battery with a purchase price and cycle life (in euros; in another currency "
-                    "the same at the level of its prices), none without"),
+        description="What a stored kWh must earn, after losses and wear, before the battery "
+                    "charges from the grid to use the energy later. Storing solar surplus does "
+                    "not need it, and it is not counted in the savings. Left empty: 0.05 {currency} "
+                    "(in another currency than the euro the same at the level of its prices) "
+                    "for a battery with a purchase price and cycle life, else no minimum"),
     "no_grid_charge": ParamSpec(
-        bool, default=False, label="Charge from PV only",
+        bool, group="control", default=False, label="Charge from PV only",
         description="The battery is only charged from PV surplus, never from the grid"),
     "own_meter": ParamSpec(
-        str, default="zone", label="Without Nornwatt it regulates at",
+        str, advanced=True, default="zone", label="Without Nornwatt it regulates at",
         choices=("zone", "grid_connection"),
         choice_labels={"zone": "The meter it sits behind",
                        "grid_connection": "The grid connection"},
@@ -211,16 +214,16 @@ _BATTERY_PARAMS = {
         description="Battery power up to this counts as the battery's own standby draw or "
                     "as measurement noise, not as charging or discharging"),
     "self_consumption_w": ParamSpec(
-        float, default=0, label="Self-consumption (W)", minimum=0,
+        float, advanced=True, group="learning", default=0, label="Self-consumption (W)", minimum=0,
         description="Constant draw of the battery's electronics from the stored energy, at "
                     "all times. Nornwatt measures it when the plan uses the learned values"),
     "charge_loss_w": ParamSpec(
-        float, default=0, label="Conversion loss while charging (W)", minimum=0,
+        float, advanced=True, group="learning", default=0, label="Conversion loss while charging (W)", minimum=0,
         description="Fixed loss of the inverter while the battery charges, on top of the "
                     "efficiency. It makes low power less efficient than high power. Nornwatt "
                     "measures it when the plan uses the learned values"),
     "discharge_loss_w": ParamSpec(
-        float, default=0, label="Conversion loss while discharging (W)", minimum=0,
+        float, advanced=True, group="learning", default=0, label="Conversion loss while discharging (W)", minimum=0,
         description="Fixed loss of the inverter while the battery discharges, on top of the "
                     "efficiency. With it the plan avoids long discharges at low power. "
                     "Nornwatt measures it when the plan uses the learned values"),
@@ -280,7 +283,7 @@ _VEHICLE_PARAMS = {
         description="Usable capacity of the car's battery, from its data sheet"),
     "charge_limit_soc_pct": ParamSpec(
         float, default=100, label="Charge limit (%)", minimum=0, maximum=100,
-        description="Nornwatt charges the car up to this SoC. A target set higher (for one day, in the "
+        description="Nornwatt charges the car up to this charge level. A target set higher (for one day, in the "
                     "weekly plan or for a journey) is reached by charging the rest just before "
                     "it is due"),
     "max_charge_kw": ParamSpec(
@@ -289,15 +292,15 @@ _VEHICLE_PARAMS = {
                     "The car's power curve is learned against it; a charger with a lower "
                     "limit caps it there"),
     "charge_curve": ParamSpec(
-        list, label="Charge curve", validator=_check_charge_curve, item_label="point",
+        list, advanced=True, group="learning", label="Charge curve", validator=_check_charge_curve, item_label="point",
         description="How charging slows down as the battery fills: the share of the energy "
-                    "drawn that is stored, up to each SoC, lowest SoC first. Left empty: "
+                    "drawn that is stored, up to each charge level, lowest charge level first. Left empty: "
                     "all of it up to 80 %, then 55 %",
         items=ParamSpec(dict, fields={
             "soc_pct": ParamSpec(float, required=True, minimum=0, exclusive_minimum=True,
-                                 maximum=100, label="Up to SoC (%)",
+                                 maximum=100, label="Up to charge level (%)",
                                  description="The efficiency applies from the point before "
-                                             "up to this SoC"),
+                                             "up to this charge level"),
             "efficiency": ParamSpec(float, required=True, minimum=0, exclusive_minimum=True,
                                     maximum=1, label="Efficiency (0–1)",
                                     description="Share of the energy drawn that is stored, "
@@ -305,25 +308,25 @@ _VEHICLE_PARAMS = {
         }),
     ),
     "power_curve": ParamSpec(
-        str, default="configured", label="Charge power used for planning",
+        str, group="learning", default="configured", label="Charge power used for planning",
         choices=("configured", "learned"),
-        choice_labels={"configured": "Charge curve above", "learned": "Learned power curve"},
+        choice_labels={"configured": "Charge curve as entered", "learned": "Learned power curve"},
         description="Whether the plan uses the charge curve above for how charging slows "
                     "down as the battery fills, or the charging power Nornwatt measured at "
-                    "each SoC. With the learned curve, only the efficiency up to the first "
+                    "each charge level. With the learned curve, only the efficiency up to the first "
                     "point of the charge curve is used"),
     "charger_ids": ParamSpec(
-        dict, label="ID in the charger system", item_label="charger system",
+        dict, group="connection", label="ID in the charger system", item_label="charger system",
         validator=_check_charger_ids, values=ParamSpec(object),
         description="Only for chargers that keep their own list of cars, such as openWB: "
                     "the type of the charger and the number this car has there, e.g. "
                     "openwb_mqtt and 1"),
     "push_soc_to_charger": ParamSpec(
-        bool, default=False, label="Send SoC to the charger",
-        description="Nornwatt sends the car's SoC, measured or estimated, to the charger. "
+        bool, group="connection", default=False, label="Send the charge level to the charger",
+        description="Nornwatt sends the car's charge level, measured or estimated, to the charger. "
                     "Needs the ID in the charger system"),
     "use_learned_habits": ParamSpec(
-        bool, default=True, label="Plan with the learned driving habits",
+        bool, group="trips", default=True, label="Plan with the learned driving habits",
         description="Nornwatt learns how much energy the car uses per day and when it leaves "
                     "and comes back. With this on, and once enough days are learned, the plan "
                     "follows the car over the next days: every target of the week, the trips "
@@ -331,16 +334,16 @@ _VEHICLE_PARAMS = {
                     "cheapest over all of them, also ahead of a target or for a day without "
                     "one. The targets themselves stay as you set them"),
     "habits_learning": ParamSpec(
-        dict, advanced=True, label="Driving habits",
-        description="How the car's driving habits are learned and used by the plan",
+        dict, group="trips", label="What the plan assumes for a trip",
+        description="Used for expected trips and planned journeys",
         fields={
-            "history_days": ParamSpec(float, minimum=7, default=56, label="Days of history",
+            "history_days": ParamSpec(float, advanced=True, minimum=7, default=56, label="Days of history",
                                       description="Days of the car's history the habits are "
                                                   "learned from"),
-            "min_days": ParamSpec(int, minimum=1, default=14, label="Days needed",
+            "min_days": ParamSpec(int, advanced=True, minimum=1, default=14, label="Days needed",
                                   description="Days with a known energy use needed before the "
                                               "plan uses the habits"),
-            "lookahead_days": ParamSpec(int, minimum=0, maximum=7, default=7,
+            "lookahead_days": ParamSpec(int, advanced=True, minimum=0, maximum=7, default=7,
                                         label="Days to look ahead",
                                         description="Days after the next target's day whose "
                                                     "targets and expected trips the plan looks "
@@ -348,7 +351,7 @@ _VEHICLE_PARAMS = {
                                                     "reach"),
             "reserve_soc_pct": ParamSpec(float, minimum=0, maximum=100, default=20,
                                          label="Reserve (%)",
-                                         description="SoC the car should still have when it "
+                                         description="Charge level the car should still have when it "
                                                      "comes home from an expected trip. The "
                                                      "plan charges for it before the trip, "
                                                      "also beyond the target"),
@@ -374,18 +377,18 @@ _VEHICLE_PARAMS = {
                                                    "expected trip: higher is safer and charges "
                                                    "more"),
             "plug_in_threshold_pct": ParamSpec(
-                float, minimum=0, maximum=100, default=70, label="Expect a plug-in from (%)",
+                float, advanced=True, minimum=0, maximum=100, default=70, label="Expect a plug-in from (%)",
                 description="While the car is away, the plan counts on it being plugged in at "
                             "its usual arrival time when the learned chance of that is at least "
                             "this, and plans its charging until the next departure"),
-            "refit_interval_h": ParamSpec(float, minimum=0, exclusive_minimum=True, default=6,
+            "refit_interval_h": ParamSpec(float, advanced=True, minimum=0, exclusive_minimum=True, default=6,
                                           description="Hours between two refits, when the habits "
                                                       "are learned again from the history"),
         }),
     "refresh_after_min": ParamSpec(
-        float, label="Refresh when SoC is older than (min)", minimum=1,
+        float, group="sensors", label="Refresh when the charge level is older than (min)", minimum=1,
         description="While the car charges, Nornwatt presses the car's Refresh button when "
-                    "its SoC is older than this. Left empty, it never does"),
+                    "its charge level is older than this. Left empty, it never does"),
 }
 
 _CHARGER_PARAMS = {
@@ -398,7 +401,7 @@ _CHARGER_PARAMS = {
         exclusive_minimum=True,
         description="The most the charger delivers. 11 kW is 16 A on three phases"),
     "default_vehicle": ParamSpec(
-        str, label="Default vehicle", ref=("vehicle",),
+        str, label="Car that usually charges here", ref=("vehicle",),
         description="The car a charging session starts with when one is plugged in. Left "
                     "empty, a plugged-in car is a guest until you choose it"),
     "baseline": ParamSpec(
@@ -517,43 +520,44 @@ CATEGORY_SCHEMAS: dict[DeviceCategory, CategorySchema] = {
     for s in (
         CategorySchema(
             _K.METER,
-            "Electricity meter. The one meter that is not behind another is the grid "
-            "connection; the others are sub-meters and define a tariff zone. A meter's "
-            "purchase and feed-in tariffs apply to the devices behind it.",
-            title="Meter",
+            "Counts what the house, or a part of it, draws from the grid and feeds in. Start "
+            "with the one at the grid connection.",
+            title="Electricity meter",
             required_capabilities=_caps(_C.POWER_W),
             optional_capabilities=_caps(_C.ENERGY_IN_KWH, _C.ENERGY_OUT_KWH, _C.PHASE_POWER_W),
+            two_way=_caps(_C.POWER_W),
             params=_GRID_PARAMS,
             connections=_METERED,
         ),
         CategorySchema(
             _K.PV,
-            "PV generation (producer).",
-            title="PV system",
+            "Solar panels on the roof, a balcony or elsewhere.",
+            title="Solar system",
             required_capabilities=_caps(_C.POWER_W),
             optional_capabilities=_caps(_C.ENERGY_OUT_KWH),
             connections=_METERED,
         ),
         CategorySchema(
             _K.BATTERY,
-            "Stationary battery (storage).",
+            "A home battery that stores electricity.",
             title="Battery",
             required_capabilities=_caps(_C.POWER_W, _C.SOC_PCT),
             optional_capabilities=_caps(_C.POWER_SETPOINT, _C.BATTERY_POWER_W),
+            two_way=_caps(_C.POWER_W, _C.BATTERY_POWER_W),
             params=_BATTERY_PARAMS,
             connections=_METERED,
         ),
         CategorySchema(
             _K.VEHICLE,
-            "Electric vehicle; charged through a charger session.",
-            title="Vehicle",
+            "An electric car: its battery and what it needs for the next trips.",
+            title="Car",
             required_capabilities=_caps(_C.SOC_PCT),
             optional_capabilities=_caps(_C.RANGE_KM, _C.ODOMETER_KM, _C.PLUGGED, _C.LOCATION_HOME),
             params=_VEHICLE_PARAMS,
         ),
         CategorySchema(
             _K.CHARGER,
-            "EV charger; executes a vehicle's charging plan.",
+            "The wallbox or socket that charges a car.",
             title="Charger",
             required_capabilities=_caps(_C.POWER_W, _C.PLUGGED),
             optional_capabilities=_caps(_C.POWER_SETPOINT, _C.PHASES),
@@ -562,9 +566,9 @@ CATEGORY_SCHEMAS: dict[DeviceCategory, CategorySchema] = {
         ),
         CategorySchema(
             _K.THERMAL_LOAD,
-            "Load kept between two thresholds (aquarium cooler, fridge, heater); "
-            "switched by the switch chosen under Controlled by, or by itself (a thermostat).",
-            title="Thermal load",
+            "A device Nornwatt runs to keep a temperature between two limits: a cooler, a "
+            "fridge, a heater. It is switched by a plug or by its own thermostat.",
+            title="Heating or cooling device",
             required_capabilities=_caps(_C.TEMPERATURE_C),
             optional_capabilities=_caps(_C.POWER_W, _C.POWER_SETPOINT),
             params=_THERMAL_PARAMS,
@@ -572,8 +576,8 @@ CATEGORY_SCHEMAS: dict[DeviceCategory, CategorySchema] = {
         ),
         CategorySchema(
             _K.SWITCH,
-            "On/off switch (plug, relay); executes another device's plan.",
-            title="Switch",
+            "A plug or relay Nornwatt switches on and off for another device.",
+            title="Switchable plug",
             required_capabilities=_caps(_C.SWITCH),
             optional_capabilities=_caps(_C.POWER_W, _C.ENERGY_IN_KWH),
             params={"rated_power_w": ParamSpec(
@@ -585,8 +589,8 @@ CATEGORY_SCHEMAS: dict[DeviceCategory, CategorySchema] = {
         ),
         CategorySchema(
             _K.CONSUMER,
-            "Inflexible load (measured or virtual), with a forecast.",
-            title="Consumer",
+            "Anything that uses electricity and is only measured, such as a washing machine.",
+            title="Appliance",
             optional_capabilities=_caps(_C.POWER_W, _C.ENERGY_IN_KWH, _C.PHASE_POWER_W),
             params=_CONSUMER_PARAMS,
             connections={
@@ -597,7 +601,7 @@ CATEGORY_SCHEMAS: dict[DeviceCategory, CategorySchema] = {
         ),
         CategorySchema(
             _K.SENSOR,
-            "Input only (temperature, …).",
+            "Only gives a value to other devices, such as a temperature.",
             title="Sensor",
             optional_capabilities=_caps(_C.TEMPERATURE_C),
         ),
