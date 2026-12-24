@@ -98,11 +98,11 @@ async function save() {
             <template v-if="c.source.kind === 'battery'">
               <div class="cfg-field"><div class="cfg-label" role="group" :aria-label="$t('settings.setup.soc')"><span class="cfg-name">{{ $t('settings.setup.soc') }}<span class="cfg-req">*</span></span>
                 <EntityPicker :model-value="c.soc" :domains="['sensor', 'number', 'input_number']" :units="['%']" :aria-label="$t('settings.setup.soc')" @update:model-value="c.soc = $event as string | undefined" /></div></div>
-              <div class="cfg-field"><label class="cfg-label"><span class="cfg-name">{{ $t('settings.setup.capacity') }} (kWh)<span class="cfg-req">*</span></span>
+              <div class="cfg-field"><label class="cfg-label"><span class="cfg-name">{{ $t('settings.setup.field.capacity') }}<span class="cfg-req">*</span></span>
                 <NumberInput v-model="c.capacity" /></label></div>
-              <div class="cfg-field"><label class="cfg-label"><span class="cfg-name">{{ $t('settings.setup.charge') }} (kW)<span class="cfg-req">*</span></span>
+              <div class="cfg-field"><label class="cfg-label"><span class="cfg-name">{{ $t('settings.setup.field.charge') }}<span class="cfg-req">*</span></span>
                 <NumberInput v-model="c.charge" /></label></div>
-              <div class="cfg-field"><label class="cfg-label"><span class="cfg-name">{{ $t('settings.setup.discharge') }} (kW)<span class="cfg-req">*</span></span>
+              <div class="cfg-field"><label class="cfg-label"><span class="cfg-name">{{ $t('settings.setup.field.discharge') }}<span class="cfg-req">*</span></span>
                 <NumberInput v-model="c.discharge" /></label></div>
             </template>
           </div>

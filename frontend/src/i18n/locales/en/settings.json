@@ -629,7 +629,12 @@
       "needsGrid": "One of them has to count the whole house.",
       "add": "Add {n} device | Add {n} devices",
       "saved": "{n} device added and applied. | {n} devices added and applied.",
-      "savedWaiting": "{n} device added. | {n} devices added."
+      "savedWaiting": "{n} device added. | {n} devices added.",
+      "field": {
+        "capacity": "Usable capacity (kWh)",
+        "charge": "Max charge power (kW)",
+        "discharge": "Max discharge power (kW)"
+      }
     },
     "search": {
       "placeholder": "Search all settings",
