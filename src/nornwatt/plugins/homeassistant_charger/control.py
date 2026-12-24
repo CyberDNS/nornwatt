@@ -126,7 +126,7 @@ POWER_SETPOINT_BINDING: dict[str, ParamSpec] = {
                                      "charger. Left empty: PV surplus only, when the charger "
                                      "has a mode for it"),
     "soc_limit": ParamSpec(str, entity=True, domains=NUMBER_DOMAINS, units=_PERCENT,
-                           label="SoC limit number",
+                           label="Charge limit of the charger",
                            description="Number entity of the charger's SoC limit. Nornwatt "
                                        "writes the car's target SoC to it whenever it tells "
                                        "the charger to charge"),

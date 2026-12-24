@@ -48,7 +48,8 @@ def test_power_binding_switches_between_one_and_two_entities(split_app, page) ->
 
     page.goto(base + "/#/settings/devices")
     page.get_by_role("button", name="Grid").first.click()
-    power = page.locator(".cfg-cap").filter(has_text="power_w").first
+    page.get_by_test_id("section-sensors").get_by_role("button", name="Sensors").click()
+    power = page.locator("[data-cap=power_w]")
     switch = power.get_by_role("radiogroup", name="Read from")
     single = switch.get_by_role("radio", name="One entity")
     split = switch.get_by_role("radio", name="Separate import and export")
@@ -60,16 +61,33 @@ def test_power_binding_switches_between_one_and_two_entities(split_app, page) ->
     expect(power.get_by_role("group", name="Export power entity").get_by_role("combobox")
            ).to_have_value("sensor.grid_export")
     expect(power.get_by_role("group", name="Entity", exact=True)).to_have_count(0)
-    expect(power.get_by_text("Invert sign")).to_have_count(0)
 
     # One entity: the import/export fields (and their values) go, entity comes.
     single.click()
     expect(single).to_have_attribute("aria-checked", "true")
     expect(power.get_by_role("group", name="Entity", exact=True)).to_be_visible()
-    expect(power.get_by_text("Invert sign")).to_be_visible()
     expect(power.get_by_role("group", name="Import power entity")).to_have_count(0)
 
     # Back to two entities with nothing filled in: the pick holds.
     split.click()
     expect(split).to_have_attribute("aria-checked", "true")
     expect(power.get_by_role("group", name="Import power entity")).to_be_visible()
+
+
+def test_a_solar_sensor_is_one_entity_without_a_choice(split_app, page) -> None:  # noqa: F811
+    base, config = split_app
+    expect = sync_api.expect
+    page.goto(base + "/#/settings/devices")
+    page.get_by_role("button", name="+ Add device").click()
+    page.get_by_role("button", name="Solar system").click()
+    page.get_by_label("Connected through").select_option("homeassistant_sensor")
+    power = page.locator("[data-cap=power_w]")
+    expect(power.get_by_role("group", name="Power", exact=True)).to_be_visible()
+    expect(power.get_by_role("radiogroup", name="Read from")).to_have_count(0)
+    # The ID follows the name, and is only shown with the expert settings.
+    page.get_by_role("textbox", name="Name").fill("Süddach")
+    expect(page.get_by_role("textbox", name="ID")).to_have_count(0)
+    power.get_by_role("combobox").fill("sensor.roof")
+    page.get_by_role("button", name="Add device", exact=True).click()
+    expect(page.get_by_role("status")).to_contain_text("Süddach added", timeout=20_000)
+    assert "id: sueddach" in config.read_text()

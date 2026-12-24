@@ -37,10 +37,10 @@ SETTINGS = {
         description="Last part of the backend URL set in the wallbox: for "
                     "ws://nornwatt:9000/garage it is garage. A wallbox that connects "
                     "under an id no device uses is named in the log"),
-    "connector_id": ParamSpec(int, minimum=1, default=1, label="Connector",
+    "connector_id": ParamSpec(int, advanced=True, minimum=1, default=1, label="Connector",
                               description="Number of the socket or cable on the "
                                           "wallbox. 1 unless it has several"),
-    "phases": ParamSpec(int, minimum=1, maximum=3, default=3,
+    "phases": ParamSpec(int, group="device", minimum=1, maximum=3, default=3,
                         description="Number of phases the wallbox charges with. Used "
                                     "to convert between current and power"),
     "voltage_v": ParamSpec(float, advanced=True, minimum=0, exclusive_minimum=True,

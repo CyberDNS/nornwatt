@@ -644,9 +644,9 @@ class HealthChecks:
                 PLAN_TIME_LIMIT, Severity.INFO,
                 "Planning keeps hitting its time limit",
                 f"{_unproven_text(p)}The plans are usable, but may not be the best ones. Longer "
-                "slots, a shorter planning horizon or a lower precision under Settings, System "
+                "slots, a shorter planning horizon or a lower precision under Settings, Planning "
                 "make planning faster.",
-                link="/settings/system",
+                link="/settings/planning",
             ))
         if p.prices_missing_for:
             findings.append(Finding(

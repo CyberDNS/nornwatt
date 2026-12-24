@@ -6,7 +6,7 @@ import { backendText } from '../../i18n/backend'
 import { useConfig } from '../useConfig'
 import { editorFor } from './editors'
 import { itemLabelOf } from './items'
-import { FORM_SCOPE } from './scope'
+import { FORM_PART, FORM_SCOPE } from './scope'
 
 // The editor for one value, without label or hint (see SchemaField for those).
 // Which editor a spec gets: editorFor (fields/editors.ts).  The editor
@@ -37,6 +37,10 @@ const tariffOptions = computed(() => cfg.tariffEntries.value
   .filter(t => !tariffDirection.value || t.direction === tariffDirection.value)
   .map(t => ({ value: t.id, label: t.id })))
 const set = (v: unknown) => emit('update:modelValue', v)
+// The fields of an object are in the part of the form it is shown in; those
+// of an expert object are all there.
+const formPart = inject(FORM_PART, null)
+const part = computed(() => (props.spec.advanced ? undefined : formPart?.value))
 const itemLabel = computed(() => itemLabelOf(props.spec, editor.value === 'table' ? t('settings.list.row') : t('settings.list.item')))
 </script>
 
@@ -48,6 +52,7 @@ const itemLabel = computed(() => itemLabelOf(props.spec, editor.value === 'table
   <WeekdaysEditor v-else-if="editor === 'workdays'" :model-value="modelValue" :aria-label="ariaLabel" :unset="[0, 1, 2, 3, 4]" @update:model-value="set" />
   <TimeInput v-else-if="editor === 'time'" :model-value="modelValue" :end="spec.widget === 'time_end'" :aria-label="ariaLabel" @update:model-value="set" />
   <MonthDayInput v-else-if="editor === 'month_day'" :model-value="modelValue" :aria-label="ariaLabel" @update:model-value="set" />
+  <TradeMarginEditor v-else-if="editor === 'trade_margin'" :model-value="modelValue" :aria-label="ariaLabel" @update:model-value="set" />
   <SwatchPicker v-else-if="editor === 'swatch'" :spec="spec" :model-value="modelValue" :self-id="selfId" :aria-label="ariaLabel" @update:model-value="set" />
   <HolidayPlaceEditor v-else-if="editor === 'holiday_place'" :model-value="modelValue" :aria-label="ariaLabel" @update:model-value="set" />
   <SearchPicker v-else-if="editor === 'search'" :spec="spec" :model-value="modelValue" :aria-label="ariaLabel" @update:model-value="set" />
@@ -60,7 +65,7 @@ const itemLabel = computed(() => itemLabelOf(props.spec, editor.value === 'table
   <TableEditor v-else-if="editor === 'table'" :fields="spec.items?.fields" :item-label="itemLabel" :model-value="modelValue" :self-id="selfId" @update:model-value="set" />
   <ListEditor v-else-if="editor === 'list'" :item="spec.items" :item-label="itemLabel" :model-value="modelValue" :self-id="selfId" @update:model-value="set" />
   <MapEditor v-else-if="editor === 'map'" :value-spec="spec.values" :key-spec="spec.keys ?? null" :item-label="itemLabel" :model-value="modelValue" @update:model-value="set" />
-  <SchemaForm v-else-if="editor === 'object'" class="cfg-nested" :specs="spec.fields" :model-value="modelValue" :self-id="selfId" @update:model-value="set" />
+  <SchemaForm v-else-if="editor === 'object'" class="cfg-nested" :part="part" :specs="spec.fields" :model-value="modelValue" :self-id="selfId" @update:model-value="set" />
   <JsonEditor v-else-if="editor === 'json'" :kind="spec.kind" :model-value="modelValue" :aria-label="ariaLabel" @update:model-value="set" />
   <EntityValueInput v-else-if="editor === 'entity-value'" :spec="spec" :model-value="modelValue" :aria-label="ariaLabel" @update:model-value="set" />
   <EntityPicker v-else-if="editor === 'entity'" :model-value="modelValue" :domains="spec.domains ?? []"

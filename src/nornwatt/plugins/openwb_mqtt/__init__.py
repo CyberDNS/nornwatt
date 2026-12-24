@@ -39,10 +39,10 @@ SETTINGS = {
                                 description="Number of the chargepoint in openWB: the "
                                             "number in its MQTT topics, "
                                             "openWB/chargepoint/<number>/…"),
-    "root_topic": ParamSpec(str, default="openWB", label="MQTT root topic",
+    "root_topic": ParamSpec(str, advanced=True, default="openWB", label="MQTT root topic",
                             description="First part of openWB's MQTT topics. Change it "
                                         "only if your openWB uses another one"),
-    "phases": ParamSpec(int, minimum=1, maximum=3, default=3,
+    "phases": ParamSpec(int, group="device", minimum=1, maximum=3, default=3,
                         description="Number of phases the chargepoint charges with. "
                                     "Used to convert between current and power"),
     "voltage_v": ParamSpec(float, advanced=True, minimum=0, exclusive_minimum=True, default=230.0,
@@ -64,7 +64,7 @@ SETTINGS = {
     "mode_stop": ParamSpec(str, advanced=True, default="stop", label="Name of stop",
                            description=f"What openWB calls its stop mode. {_OTHER_NAME}"),
     "release_mode": ParamSpec(
-        str, choices=RELEASE_MODES, default="pv", label="When released",
+        str, group="control", choices=RELEASE_MODES, default="pv", label="When released",
         choice_labels={"pv": "PV charging", "instant": "Instant charging",
                        "stop": "Stop", "leave": "Leave as is"},
         description="Charge mode set when Nornwatt stops or lets go of the "

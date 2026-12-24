@@ -52,17 +52,23 @@ uv run --with playwright pytest tests/e2e   # browser tests against the build (f
 ```
 
 ## Config conventions
-- **Power and energy from Home Assistant always offer the single/split switch.**
-  Wherever the config takes a power or energy value from Home Assistant (a
-  capability binding, `history:`, anything new), accept both forms — one signed
-  entity (`entity`) or one entity per direction (`import_entity` /
-  `export_entity`) — and build its form from
-  `plugins/_homeassistant/bindings.binding_specs()` so the UI shows the same
-  "Read from: one entity / separate …" switch (the `source` selector is UI-only,
-  never in the file). Name the directions for the device (`CHARGE_DISCHARGE` for
-  batteries and cars, `IMPORT_EXPORT` otherwise). Many integrations only offer
-  the split pair (e.g. SMA: battery charge and discharge power), and a split pair
-  keeps both directions of an hour apart.
+- **Power that goes both ways offers the single/split switch, everything else asks for one entity.**
+  Wherever the config takes a power value from Home Assistant (a capability binding, `history:`,
+  anything new), the file accepts both forms — one signed entity (`entity`) or one entity per
+  direction (`import_entity` / `export_entity`) — and the form is built from
+  `plugins/_homeassistant/bindings.binding_specs()`. The UI shows the "Read from: one entity /
+  separate …" switch (the `source` selector is UI-only, never in the file) only for the values a
+  category names in `two_way` (a grid meter, a battery): many integrations only offer the split
+  pair (e.g. SMA: battery charge and discharge power), and a split pair keeps both directions of
+  an hour apart. PV, chargers, loads and energy counters have one direction, so the form asks for
+  one entity; a pair already in the file stays editable. Name the directions for the device
+  (`CHARGE_DISCHARGE` for batteries and cars, `IMPORT_EXPORT` otherwise).
+- **The sign of a power sensor is never a bare setting.** The form shows what the sensor says now
+  in words ("Now 2.4 kW, producing") with a switch to reverse it, and for a device with one
+  direction sets it from the sensor's last week.
+- **Every setting has a place on the device page**: `ParamSpec.group` names the card (none: the
+  device itself, `control`, `costs`, `learning`), `advanced` puts it into the expert settings.
+  A new device may only ask for what has no sensible default. Ask for a value once.
 
 ## Documentation (CyberDNS/nornwatt.com)
 - The user documentation is a separate repository, `CyberDNS/nornwatt.com` (checkout: `~/repos/nornwatt.com`),

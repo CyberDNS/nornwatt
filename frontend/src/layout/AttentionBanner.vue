@@ -106,7 +106,7 @@ const notices = computed<Notice[]>(() => {
     out.push({
       id: 'dry-run', tone: 'warning',
       text: t('alerts.banner.dryRun'),
-      action: { label: t('alerts.banner.openSettings'), to: '/settings/system' }, dismissible: true,
+      action: { label: t('alerts.banner.openSettings'), to: '/settings/control' }, dismissible: true,
     })
   }
   // What the health checks found (#67): devices that do not answer or do not

@@ -37,6 +37,8 @@ const routes: RouteRecordRaw[] = [
     meta: { nav: 'settings' },
     children: [
       { path: '', component: () => import('../views/SettingsIndex.vue'), meta: { title: () => t('nav.items.settings') } },
+      // Pages from before the groups (bookmarks, links in old notifications).
+      { path: 'system', redirect: '/settings/planning' },
       { path: ':page', component: () => import('../views/SettingsPageView.vue') },
     ],
   },

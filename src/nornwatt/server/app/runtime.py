@@ -308,19 +308,24 @@ class RuntimeMixin:
         for tracker in self._savings_trackers():
             tracker.set_batteries(self._planning_storage_constraints())
         # Past data from Home Assistant per device (core/history_import).
-        from ...core.history_import import BaselineHistoryImporter, HistoryImporter  # noqa: PLC0415
+        from ...core.history_import import (  # noqa: PLC0415
+            BaselineHistoryImporter,
+            HistoryImporter,
+            own_history_source,
+        )
         self._history_importers = {
             spec.id: (
                 BaselineHistoryImporter(
-                    spec.id, spec.history, self._build_ctx.ha_client, self._storage,
+                    spec.id, source, self._build_ctx.ha_client, self._storage,
                     self._build_ctx.data_dir, {},  # its loads: _configure_baseline
                 ) if is_baseline(spec) else HistoryImporter(
-                    spec.id, spec.category.value, spec.history, self._build_ctx.ha_client,
+                    spec.id, spec.category.value, source, self._build_ctx.ha_client,
                     self._storage, self._build_ctx.data_dir,
                 )
             )
             for spec in self._cfg.devices.values()
-            if spec.history and self._build_ctx.ha_client is not None and self._storage is not None
+            if (source := spec.history or own_history_source(spec))
+            and self._build_ctx.ha_client is not None and self._storage is not None
         }
         self._history_import_task: asyncio.Task | None = None
         self._history_import_at: datetime | None = None

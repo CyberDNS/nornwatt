@@ -24,65 +24,86 @@
       "priceLearning": "Electricity prices"
     },
     "settings": {
+      "groups": {
+        "home": "My home",
+        "notifications": "Notifications",
+        "display": "Display",
+        "connections": "Connections & backup",
+        "expert": "Expert"
+      },
       "devices": {
         "title": "Devices",
-        "description": "Meters, PV, batteries, cars, chargers and loads, and how they are connected"
+        "description": "Meters, solar, batteries, cars, chargers and appliances"
+      },
+      "energyDashboard": {
+        "title": "From Home Assistant",
+        "description": "The devices of Home Assistant's Energy dashboard"
       },
       "tariffs": {
-        "title": "Tariffs",
-        "description": "What electricity costs to import and what export pays"
+        "title": "Electricity prices",
+        "description": "What electricity from the grid costs, and what feeding in pays"
       },
       "forecasts": {
-        "title": "Forecasts",
-        "description": "Where PV production and consumption forecasts come from"
+        "title": "Solar & price forecasts",
+        "description": "How much sun to expect, and prices that are not published yet"
       },
       "people": {
-        "title": "People",
-        "description": "Who lives here: working weekdays, public holidays and cars of each person"
+        "title": "People & calendars",
+        "tab": "People",
+        "description": "Who lives here, when they work, and the calendars that tell about days off and trips"
       },
       "calendars": {
         "title": "Calendars",
-        "description": "Home Assistant calendars that set the day types: home office, leave, journeys"
-      },
-      "region": {
-        "title": "Region & language",
-        "description": "Time zone, currency, units, language and country; by default those of Home Assistant"
-      },
-      "connections": {
-        "title": "Connections",
-        "description": "Home Assistant, MQTT and other systems the devices are reached through"
+        "description": "Home Assistant calendars that tell about home office, days off and trips"
       },
       "alerts": {
         "title": "Alerts",
         "description": "Which problems raise an alert, and where it is sent: Home Assistant, a phone"
       },
-      "system": {
-        "title": "System",
-        "description": "Optimizer, control loop and dry run, web server and logging"
-      },
-      "comparisonProfiles": {
-        "title": "Comparison profiles",
-        "description": "The houses without Nornwatt the savings are compared with: the built-in levels and your own"
-      },
-      "secrets": {
-        "title": "Secrets",
-        "description": "Passwords and tokens kept in secrets.yaml"
-      },
-      "file": {
-        "title": "config.yaml",
-        "description": "The whole configuration as text, for what the other pages do not cover"
+      "region": {
+        "title": "Region & language",
+        "description": "Time zone, currency, units, language and country; by default those of Home Assistant"
       },
       "colours": {
         "title": "Colours",
         "description": "The colour of Solar, Batteries, Cars and the other groups, the same on every display"
       },
       "interface": {
-        "title": "User interface",
-        "description": "Theme and how the app behaves inside Home Assistant, for this device"
+        "title": "This device",
+        "description": "Light or dark, and full screen in Home Assistant. Only for the browser you are using now"
+      },
+      "connections": {
+        "title": "Connections",
+        "description": "Home Assistant, MQTT and the wallbox server"
       },
       "backup": {
         "title": "Backup & move",
         "description": "Export this installation, or import one from another add-on channel or machine"
+      },
+      "planning": {
+        "title": "Planning & control",
+        "tab": "Planning",
+        "description": "How far ahead and how finely Nornwatt plans, how often it controls, and dry run"
+      },
+      "control": {
+        "title": "Control",
+        "description": "How often devices are read and controlled, and dry run"
+      },
+      "comparisonProfiles": {
+        "title": "Comparison profiles",
+        "description": "The houses without Nornwatt the savings are compared with: the built-in levels and your own"
+      },
+      "secrets": {
+        "title": "Passwords & tokens",
+        "description": "What Nornwatt logs in with, kept apart in secrets.yaml"
+      },
+      "server": {
+        "title": "Web access & log",
+        "description": "Port and access token of the web interface, and how much is logged"
+      },
+      "file": {
+        "title": "config.yaml",
+        "description": "The whole configuration as text"
       }
     }
   }

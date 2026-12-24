@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from nornwatt.core.device_model import Capability, DeviceCategory, DeviceSpec
 from nornwatt.core.history_import import (
     MIN_OVERLAP_HOURS,
     HistoryImporter,
@@ -16,6 +17,7 @@ from nornwatt.core.history_import import (
     check_against_measured,
     check_battery_physics,
     hour_rows,
+    own_history_source,
 )
 from nornwatt.core.models import StorageConstraints
 from nornwatt.plugins.learned.efficiency import EfficiencyLearner
@@ -339,3 +341,25 @@ def test_history_sources_take_the_binding_forms():
                 {"power": {"entity": "sensor.a", "invert_sign": True}}):
         with pytest.raises(DeviceConfigError, match="history"):
             parse_devices({"z": {**base, "history": bad}})
+
+
+@pytest.mark.parametrize(("category", "binding", "expected"), [
+    ("pv", {"entity": "sensor.pv", "invert_sign": True}, {"power": {"entity": "sensor.pv"}}),
+    ("meter", {"import_entity": "sensor.i", "export_entity": "sensor.e"},
+     {"power": {"import_entity": "sensor.i", "export_entity": "sensor.e"}}),
+    ("pv", {"entity": "sensor.pv", "scale": 0.1}, None),       # the history is not the value
+    ("pv", {"entity": "sensor.pv", "attribute": "power"}, None),
+    ("consumer", {"entity": "sensor.washer"}, None),           # learns from Home Assistant itself
+])
+def test_past_data_comes_from_the_devices_own_sensors(category, binding, expected) -> None:
+    spec = DeviceSpec(id="x", category=DeviceCategory(category), type="homeassistant_sensor",
+                      capabilities={Capability.POWER_W: binding})
+    assert own_history_source(spec) == expected
+
+
+def test_own_past_data_of_a_battery_has_its_charge_level() -> None:
+    spec = DeviceSpec(id="b", category=DeviceCategory.BATTERY, type="homeassistant_battery",
+                      capabilities={Capability.POWER_W: {"entity": "sensor.p"}, Capability.SOC_PCT: {"entity": "sensor.s"}})
+    assert own_history_source(spec) == {"power": {"entity": "sensor.p"}, "soc": {"entity": "sensor.s"}}
+    del spec.capabilities[Capability.POWER_W]
+    assert own_history_source(spec) is None

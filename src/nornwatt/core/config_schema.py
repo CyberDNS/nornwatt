@@ -299,7 +299,7 @@ SECTION_SCHEMAS: dict[str, SectionSchema] = {
             },
         ),
         SectionSchema(
-            "optimizer", "Optimizer", "How the plan is computed.",
+            "optimizer", "Planning", "How the plan is computed.",
             {
                 "horizon_hours": ParamSpec(int, minimum=1, maximum=72, default=24,
                                            label="Planning horizon (h)",
@@ -347,7 +347,7 @@ SECTION_SCHEMAS: dict[str, SectionSchema] = {
             },
         ),
         SectionSchema(
-            "controller", "Controller", "Polling, planning and control loop.",
+            "controller", "Control", "How often devices are read, planned and controlled.",
             {
                 "poll_interval_s": ParamSpec(float, label="Read devices every (s)", **_POSITIVE,
                                              description="Seconds between two reads of the "
@@ -390,7 +390,7 @@ SECTION_SCHEMAS: dict[str, SectionSchema] = {
             },
         ),
         SectionSchema(
-            "server", "Server", "Web UI and API.",
+            "server", "Web access", "Web UI and API.",
             {
                 "port": ParamSpec(int, minimum=1, maximum=65535, default=8088, restart=True,
                                   description="Port of the web UI and the API"),
@@ -418,7 +418,7 @@ SECTION_SCHEMAS: dict[str, SectionSchema] = {
             },
         ),
         SectionSchema(
-            "logging", "Logging", "How much Nornwatt writes to its log.",
+            "logging", "Log", "How much Nornwatt writes to its log.",
             {"level": ParamSpec(str, default="INFO",
                                 description="Messages of this level and above are logged. "
                                             "Debug is for finding problems",
@@ -427,7 +427,7 @@ SECTION_SCHEMAS: dict[str, SectionSchema] = {
                                                "WARNING": "Warning", "ERROR": "Error"})},
         ),
         SectionSchema(
-            "energy_dashboard", "Energy dashboard import",
+            "energy_dashboard", "Devices from the Energy dashboard",
             "Take the consumers of the Home Assistant Energy dashboard over as devices.",
             {
                 "import_consumers": ParamSpec(bool, default=False, label="Import consumers",

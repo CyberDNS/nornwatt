@@ -90,7 +90,7 @@ SETTINGS = {
     "token": ParamSpec(str, secret=True, label="Tibber API token (fallback)",
                        description="Optional. With a token, Nornwatt reads the live power from "
                                    "the Tibber cloud while the bridge does not answer"),
-    "home_id": ParamSpec(str, when={"token": "*"}, label="Tibber home ID",
+    "home_id": ParamSpec(str, advanced=True, when={"token": "*"}, label="Tibber home ID",
                          description="For the fallback, on an account with several homes. Left "
                                      "empty, the first home is used"),
     "api_url": ParamSpec(str, advanced=True, when={"token": "*"}, label="Tibber API URL",

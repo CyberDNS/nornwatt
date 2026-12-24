@@ -5,8 +5,11 @@ Endpoints (all under ``/api/config``)::
     GET    /schema                  every schema the UI builds its forms from
     GET    /file                    the content of config.yaml, in structured form
     GET    /entities                Home Assistant entity ids (for pickers)
+    GET    /energy_dashboard        the devices of Home Assistant's Energy dashboard
+    GET    /sensor?entity=…         what a power sensor shows now and in its last week
     GET    /notify_targets          Home Assistant notification services (push target)
     POST   /validate                check one change without saving
+    POST   /setup                   add several tariffs and devices at once
     PUT    /devices/{id}/control    observe / active, applied at once (no reload)
     PUT    /devices/{id}            create or change a device        ┐
     PUT    /tariffs/{id}            … a tariff                       │ then apply
@@ -45,6 +48,7 @@ import dataclasses
 import logging
 import os
 from collections.abc import Mapping
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from fastapi import FastAPI, HTTPException
@@ -86,9 +90,11 @@ from ..core.device_model import (
     specs_to_dict,
 )
 from ..core.history_import import FIELDS as HISTORY_FIELD_LABELS
+from ..core.money_scale import money_scale
 from ..core.presets import presets_json
 from ..loader.checks import soft_problems
 from ..loader.config_validation import learning_options
+from ..loader.energy_dashboard import dashboard_entries, dashboard_sources
 from ..plugins import registry as plugin_registry
 
 if TYPE_CHECKING:
@@ -115,6 +121,16 @@ class ChangeBody(BaseModel):
     """Revision of the file the edit is based on (from ``GET /file``)."""
     create: bool = False
     """True when adding an entry: fails if the id already exists."""
+
+
+class SetupBody(BaseModel):
+    """New entries to add together."""
+
+    tariffs: list[dict[str, Any]] = []
+    """``{id, type, settings}`` each."""
+    devices: list[dict[str, Any]] = []
+    """Device forms with their ``id``."""
+    revision: str | None = None
 
 
 class ControlBody(BaseModel):
@@ -346,6 +362,10 @@ def mount_config_api(api: FastAPI, app: Application) -> None:
                     spec.update({k: v for k, v in hint.items() if v is not None})
         # Labels name money as ``{currency}`` (the UI fills it in).
         schema["currency"] = regional.current().currency
+        # The levels of a battery's minimum trade gain are amounts in euros.
+        plan = app.active_plan()
+        schema["money_scale"] = money_scale(
+            f.import_price for f in (plan.flows if plan is not None else ()))
         return schema
 
     @api.get("/api/regional")
@@ -402,6 +422,7 @@ def mount_config_api(api: FastAPI, app: Application) -> None:
         return {
             "revision": doc.revision,
             "configuration": app.configuration_state(),
+            "connections": app.connection_states(),
             # The file differs from what is running (edited by hand, not yet applied).
             "pending_reload": doc.revision != revision_of(app.loaded_config_text),
             "devices": devices,
@@ -427,6 +448,7 @@ def mount_config_api(api: FastAPI, app: Application) -> None:
             "revision": revision,
             "pending_reload": revision != revision_of(app.loaded_config_text),
             "configuration": app.configuration_state(),
+            "connections": app.connection_states(),
         }
 
     @api.get("/api/config/entities")
@@ -442,6 +464,57 @@ def mount_config_api(api: FastAPI, app: Application) -> None:
         except Exception as exc:  # noqa: BLE001
             _log.info("Could not list Home Assistant entities: %s", exc)
             return []
+
+    @api.get("/api/config/energy_dashboard")
+    async def get_energy_dashboard() -> dict:
+        """What Home Assistant's Energy dashboard describes: ``sources``, the
+        grid, solar systems and batteries that can be set up as devices, and
+        ``entries``, its individual devices and what Nornwatt does with each
+        (``loader/energy_dashboard``); ``available`` is false when the dashboard cannot be read."""
+        client = app.ha_client()
+        try:
+            prefs = await asyncio.wait_for(client.get_energy_prefs(), 10) if client is not None else None
+        except Exception as exc:  # noqa: BLE001
+            _log.info("Could not read the Energy dashboard: %s", exc)
+            prefs = None
+        if prefs is None:
+            return {"available": False, "entries": [], "sources": []}
+        options = _read().section("energy_dashboard")
+        devices = list(app.running_devices().values())
+        try:
+            entities = await client.entity_catalog()
+        except Exception as exc:  # noqa: BLE001 — only finds what the dashboard leaves out
+            _log.info("Could not list Home Assistant entities: %s", exc)
+            entities = []
+        return {"available": True,
+                "entries": dashboard_entries(prefs, options, devices),
+                "sources": dashboard_sources(prefs, devices, entities)}
+
+    @api.get("/api/config/sensor")
+    async def get_config_sensor(entity: str) -> dict:
+        """What a power sensor shows, for the check next to its field: the value
+        now (W) and the mean of its last week (W; ``None`` without statistics),
+        whose sign tells which direction it counts as positive."""
+        from ..plugins._homeassistant.bindings import parse_binding  # noqa: PLC0415
+
+        client = app.ha_client()
+        out: dict[str, Any] = {"entity": entity, "value_w": None, "mean_w": None}
+        if client is None:
+            return out
+        try:
+            state = await client.get_entity(entity)
+            if state is not None:
+                out["value_w"] = (await parse_binding(
+                    "sensor check", Capability.POWER_W, {"entity": entity}).read(client)).value
+            now = datetime.now(UTC)
+            stats = await client.get_statistics(
+                [entity], start=now - timedelta(days=7), end=now, types=("mean",), units={"power": "W"})
+            means = [r["mean"] for r in stats.get(entity, []) if r.get("mean") is not None]
+            if means:
+                out["mean_w"] = sum(means) / len(means)
+        except Exception as exc:  # noqa: BLE001 — a help for the form only
+            _log.info("Could not check the sensor %s: %s", entity, exc)
+        return out
 
     @api.get("/api/config/notify_targets")
     async def get_notify_targets() -> list[dict]:
@@ -511,6 +584,24 @@ def mount_config_api(api: FastAPI, app: Application) -> None:
         async with edit_lock:
             result = await _apply(body.text, None, body.revision, allow_problems=True)
             _log.info("Config: config.yaml replaced from the UI text editor")
+            return result
+
+    @api.post("/api/config/setup")
+    async def post_config_setup(body: SetupBody) -> dict:
+        """Add several tariffs and devices at once (the setup from Home
+        Assistant): all of them, or none when one is not valid."""
+        async with edit_lock:
+            doc = _read()
+            text = doc.text
+            try:
+                for kind, items in (("tariffs", body.tariffs), ("devices", body.devices)):
+                    for item in items:
+                        text = _edited_text(ConfigDocument(text), kind, str(item.get("id") or ""), item, True)
+            except ConfigStoreError as exc:
+                raise HTTPException(422, {"errors": [str(exc)]}) from exc
+            result = await _apply(text, doc, body.revision)
+            _log.info("Config: %d devices and %d tariffs added from the setup",
+                      len(body.devices), len(body.tariffs))
             return result
 
     @api.put("/api/config/devices/{device_id}")

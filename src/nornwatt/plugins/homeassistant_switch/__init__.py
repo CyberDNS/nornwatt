@@ -54,7 +54,7 @@ RELEASE_STATES = ("on", "off", "leave")
 
 SETTINGS = {
     "release_state": ParamSpec(
-        str, choices=RELEASE_STATES, default="on", label="When released",
+        str, group="control", choices=RELEASE_STATES, default="on", label="When released",
         choice_labels={"on": "Switch on", "off": "Switch off", "leave": "Leave as is"},
         description="What the switch is set to when Nornwatt stops or lets go of "
                     "it. Switched on, the load's own thermostat or timer takes over"),

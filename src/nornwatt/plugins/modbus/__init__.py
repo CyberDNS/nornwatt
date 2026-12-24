@@ -58,7 +58,7 @@ SETTINGS = {
     "timeout_s": ParamSpec(float, advanced=True, minimum=0, exclusive_minimum=True, default=3.0,
                            description="Seconds to wait for an answer of the device "
                                        "before a read counts as failed"),
-    "read_only": ParamSpec(bool, default=False,
+    "read_only": ParamSpec(bool, advanced=True, default=False,
                            description="Nornwatt only reads this device and never "
                                        "sends it commands"),
     "voltage_nominal_v": ParamSpec(float, advanced=True, minimum=0, exclusive_minimum=True, default=230.0,
@@ -76,7 +76,7 @@ SETTINGS = {
                             description="SMA: the power sent is rounded to this step, "
                                         "so small changes are not written to the "
                                         "inverter"),
-    "bms_discharge_offset_w": ParamSpec(float, advanced=True, label="Discharge offset (W, deprecated)",
+    "bms_discharge_offset_w": ParamSpec(float, advanced=True, legacy=True, label="Discharge offset (W, deprecated)",
                                         minimum=0,
                                         description="SMA: no longer needed. Set the "
                                                     "battery's Self-consumption (W) and "

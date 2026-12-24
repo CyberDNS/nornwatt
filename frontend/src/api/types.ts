@@ -78,6 +78,8 @@ export interface ConfigurationState {
   state: 'running' | 'configuration_needed'
   problems: string[]
   devices: number
+  /** What is still missing for a good plan (core/setup_checklist). */
+  missing?: string[]
   homeassistant: { source: 'supervisor' | 'config', label: string } | null
 }
 
@@ -435,6 +437,10 @@ export interface ParamSpec {
   entity?: boolean
   ref?: string[]
   advanced?: boolean
+  /** The card of the device page it is on: control, costs, learning; none: the device itself. */
+  group?: string
+  /** What a new entry starts with. */
+  initial?: unknown
   legacy?: boolean
   hidden?: boolean
   restart?: boolean
@@ -471,6 +477,8 @@ export interface CategorySchema {
   description?: string
   required_capabilities: string[]
   optional_capabilities: string[]
+  /** The power values that go both ways: they may come from one entity per direction. */
+  two_way?: string[]
   /** Connection (metered_by …) → the categories it may point to. */
   connections: Record<string, string[]>
   params: Specs
@@ -530,6 +538,8 @@ export interface ConfigSchema {
   presets: DevicePreset[]
   /** The spec of a device's own colour. */
   device_color?: ParamSpec
+  /** What amounts in euros are multiplied by in the installation's currency. */
+  money_scale?: number
   [key: string]: unknown
 }
 
@@ -563,6 +573,8 @@ export interface ConfigSecret { name: string, used_by: string[], from_env: boole
 export interface ConfigFile {
   revision: string
   configuration: ConfigurationState
+  /** The configured connections (backends) and whether each is up. */
+  connections?: Record<string, boolean>
   pending_reload: boolean
   devices: ConfigDevice[]
   imported: ConfigDevice[]
@@ -580,8 +592,41 @@ export interface ConfigEntity {
   unit?: string | null
   domain?: string
   device_class?: string | null
+  /** The Home Assistant device it belongs to. */
+  device?: string | null
   [key: string]: unknown
 }
+
+/** An individual device of Home Assistant's Energy dashboard, and what Nornwatt does with it. */
+export interface DashboardEntry {
+  /** Its energy sensor. */
+  stat: string
+  power: string | null
+  name: string
+  /** What the lists of `energy_dashboard:` may call it (lower case). */
+  keys: string[]
+  use: 'appliance' | 'heating_cooling' | 'left_out' | 'own'
+  device_id: string | null
+}
+
+/** The grid, a solar system or a battery of the Energy dashboard, as far as it describes it. */
+export interface DashboardSource {
+  key: string
+  kind: 'grid' | 'solar' | 'battery'
+  name: string | null
+  /** The name of its first sensor in Home Assistant. */
+  sensor?: string | null
+  /** Its power_w binding, in Nornwatt's sign; null: no sensor is known. */
+  power: { entity?: string, invert_sign?: boolean, import_entity?: string, export_entity?: string } | null
+  /** The device that already reads one of its sensors. */
+  device_id: string | null
+  soc?: string | null
+  capacity_kwh?: number | null
+  price?: { import: number | null, import_entity: string | null, export: number | null, export_entity: string | null }
+}
+
+/** What a power sensor shows now and on average in the last week (/api/config/sensor). */
+export interface SensorCheck { entity: string, value_w: number | null, mean_w: number | null }
 
 export type ConfigKind = 'devices' | 'tariffs' | 'forecasts' | 'section'
 

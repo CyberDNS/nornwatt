@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import type { ParamSpec } from '../../api'
-import { computed, inject } from 'vue'
+import { computed, inject, onMounted, ref } from 'vue'
 import { backendText } from '../../i18n/backend'
 import { editorFor, WIDE } from './editors'
-import { FORM_SCOPE } from './scope'
+import { FOCUS_FIELD, FORM_SCOPE } from './scope'
 import { shownLabel, shownLimit, specUnit } from './units'
 
 // One labelled form field: the spec's label, the editor for the spec, and a
@@ -13,7 +13,7 @@ const props = withDefaults(defineProps<{
   spec: ParamSpec
   modelValue?: unknown
   selfId?: string
-  /** Name the config.yaml key in the hint. */
+  /** Name the config.yaml key and the limits in the hint (expert settings). */
   showKey?: boolean
 }>(), { modelValue: undefined, selfId: '', showKey: true })
 defineEmits<{ 'update:modelValue': [value: unknown] }>()
@@ -32,15 +32,21 @@ const hint = computed(() => {
   if (s.description) parts.push(backendText(s.description))
   const lo = s.minimum != null ? `${s.exclusive_minimum ? '>' : '≥'} ${shownLimit(s.minimum, unit.value)}` : null
   const hi = s.maximum != null ? `≤ ${shownLimit(s.maximum, unit.value)}` : null
-  if (lo || hi) parts.push([lo, hi].filter(Boolean).join(', '))
+  // Limits go with the expert settings; a value outside them is reported either way.
+  if (props.showKey && (lo || hi)) parts.push([lo, hi].filter(Boolean).join(', '))
   return parts.join(' · ')
 })
+// The setting a link led to: scrolled to and marked.
+const focus = inject(FOCUS_FIELD, null)
+const focused = computed(() => focus?.value === props.name)
+const root = ref<HTMLElement | null>(null)
+onMounted(() => { if (focused.value) setTimeout(() => root.value?.scrollIntoView?.({ block: 'center' }), 50) })
 // Compound editors are a group of controls, not one control to label.
 const group = computed(() => wide.value || ['secret', 'entity', 'entity-value', 'time', 'month_day', 'weekdays', 'swatch'].includes(editor.value) || !!props.spec.selector)
 </script>
 
 <template>
-  <div :class="['cfg-field', { 'cfg-wide': wide }]">
+  <div ref="root" :class="['cfg-field', { 'cfg-wide': wide, 'cfg-focus': focused }]">
     <component :is="group ? 'div' : 'label'" class="cfg-label" :role="group ? 'group' : null" :aria-label="group ? label : null">
       <span class="cfg-name">{{ title }}<span v-if="spec.required" class="cfg-req" :title="$t('settings.required')">*</span>
         <span v-if="spec.restart" class="pill pill-warn cfg-flag">{{ $t('settings.field.restart') }}</span>

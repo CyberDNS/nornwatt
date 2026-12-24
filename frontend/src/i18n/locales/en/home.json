@@ -7,12 +7,15 @@
       "connectedTo": "Connected to {name}",
       "homeAssistantOptional": "Optional: needed for devices that are in Home Assistant.",
       "connect": "Connect",
-      "firstDevice": "Add your first device",
+      "firstDevice": "Your devices",
       "firstDeviceHint": "Start with the meter at the grid connection, then PV, battery, car and loads.",
       "addDevice": "Add a device",
+      "byHand": "Add by hand",
       "tariff": "Your tariff",
       "tariffHint": "What electricity costs, so the plan can find the cheap hours.",
-      "addTariff": "Add a tariff"
+      "addTariff": "Add a tariff",
+      "fromHa": "Set up from Home Assistant",
+      "fromHaHint": "Take over the grid, solar, batteries and appliances your Energy dashboard already knows, or add them by hand."
     },
     "now": {
       "aria": "Power flow",

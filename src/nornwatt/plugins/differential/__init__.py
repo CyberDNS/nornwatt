@@ -28,10 +28,10 @@ SETTINGS = {
                                description=f"Which value of the Total device is used: {_VALUES}"),
     "subtrahend_field": ParamSpec(str, advanced=True, default="power_w", label="Value of Minus",
                                   description=f"Which value of the Minus device is used: {_VALUES}"),
-    "min_w": ParamSpec(float, label="Lower bound (W)",
+    "min_w": ParamSpec(float, advanced=True, label="Lower bound (W)",
                        description="The result is never lower than this, e.g. 0 so that the "
                                    "difference cannot turn negative"),
-    "max_w": ParamSpec(float, label="Upper bound (W)",
+    "max_w": ParamSpec(float, advanced=True, label="Upper bound (W)",
                        description="The result is never higher than this"),
 }
 

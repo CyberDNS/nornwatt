@@ -257,8 +257,8 @@ class HAClient:
     async def entity_catalog(self) -> list[dict[str, Any]]:
         """Every entity with what the config UI's entity selector shows and
         offers, sorted by id: ``entity_id``, ``name``, ``state``, ``unit``,
-        ``device_class``, ``area`` (from HA's registries, when they can be
-        read), ``options`` (a select's options, a climate's HVAC modes, …, per
+        ``device_class``, ``area`` and ``device`` (the id of its HA device;
+        both from HA's registries, when they can be read), ``options`` (a select's options, a climate's HVAC modes, …, per
         attribute) and ``attributes`` (the attribute names)."""
         cache = await self._cache()
         if cache is not None:
@@ -269,6 +269,7 @@ class HAClient:
             states = {str(item["entity_id"]): EntityState.from_api(item)
                       for item in resp.json() if item.get("entity_id")}
         areas = await self._entity_areas()
+        devices = await self.entity_devices() or {}
         out = []
         for eid, entity in states.items():
             attrs = entity.attributes
@@ -281,6 +282,7 @@ class HAClient:
                 "unit": attrs.get("unit_of_measurement"),
                 "device_class": attrs.get("device_class"),
                 "area": areas.get(eid),
+                "device": devices.get(eid),
                 "options": options,
                 "attributes": sorted(k for k in attrs if k not in _HIDDEN_ATTRIBUTES),
             })

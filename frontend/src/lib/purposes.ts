@@ -3,7 +3,7 @@
 // where a user looks for it — a heat pump that is only measured is a consumer
 // by category and heating by purpose.
 import type { Component } from 'vue'
-import { BatteryMedium, Car, Gauge, Heater, Plug, Sun } from '@lucide/vue'
+import { BatteryMedium, Car, EvCharger, Gauge, Heater, Plug, Sun, Thermometer, ToggleRight } from '@lucide/vue'
 import { t } from '../i18n'
 
 export const PURPOSE_ORDER = ['generation', 'storage', 'mobility', 'heating_cooling', 'appliance', 'metering']
@@ -26,6 +26,12 @@ export const PURPOSE_ICONS: Record<string, Component> = {
   heating_cooling: Heater,
   appliance: Plug,
   metering: Gauge,
+}
+
+/** The icon of each category (the choice of a new device). */
+export const KIND_ICONS: Record<string, Component> = {
+  meter: Gauge, pv: Sun, battery: BatteryMedium, vehicle: Car, charger: EvCharger, thermal_load: Heater,
+  switch: ToggleRight, consumer: Plug, sensor: Thermometer,
 }
 
 /** For a backend without purposes: the purpose a category stands for. */

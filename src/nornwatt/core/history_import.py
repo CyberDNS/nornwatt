@@ -91,7 +91,7 @@ _SETTLED_SOC_PCT = 2.0
 
 _CHUNK = timedelta(days=90)
 
-FIELDS = {"power": "Power", "soc": "State of charge"}
+FIELDS = {"power": "Power", "soc": "Charge level"}
 """History fields and their labels; ``soc`` only for batteries and cars."""
 
 
@@ -278,6 +278,28 @@ def check_battery_physics(raw: list[HourRow]) -> Check:
 
 
 # -- the job ------------------------------------------------------------------------
+
+
+#: Devices whose past data is taken from their own entities without being asked.
+#: The others learn from Home Assistant's history directly.
+_OWN_HISTORY = frozenset({"meter", "pv", "battery"})
+
+
+def own_history_source(spec: Any) -> dict[str, Any] | None:
+    """The ``history:`` a device has without one: the Home Assistant entities it
+    is read from.  ``None`` when it is not read from Home Assistant, or when an
+    entity's history is not the device's value (an attribute, a scale)."""
+    if spec.category.value not in _OWN_HISTORY:
+        return None
+    out: dict[str, Any] = {}
+    for field_name, capability in (("power", "power_w"), ("soc", "soc_pct")):
+        binding = next((dict(b) for c, b in spec.capabilities.items() if c.value == capability), {})
+        if any(binding.get(key) not in (None, "", 1, 1.0) for key in ("attribute", "scale")):
+            continue
+        source = {k: binding[k] for k in ("entity", "import_entity", "export_entity") if binding.get(k)}
+        if source:
+            out[field_name] = source
+    return out if "power" in out else None
 
 
 def _source(value: Any) -> dict[str, str] | None:

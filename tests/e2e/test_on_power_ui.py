@@ -126,6 +126,7 @@ def test_learned_power_while_on_and_unbound_sensor(tmp_path: Path, monkeypatch, 
 
         page.set_viewport_size({"width": 1280, "height": 3000})
         page.goto(base + "/#/settings/devices?device=cooler_plug")
+        page.get_by_test_id("section-main").get_by_role("button", name="Plug").click()
         field = page.get_by_test_id("on-power-hint")
         expect(field).to_contain_text("Learned: 182 W", timeout=20_000)
         expect(page.get_by_text("Power while on (W), optional")).to_be_visible()

@@ -97,6 +97,43 @@
       "notReachable": "Server not reachable",
       "notReachableBecause": "Server not reachable: {reason}",
       "uploadTooLarge": "The file is too large for something between the browser and Nornwatt, for example a proxy or the add-on's connection through Home Assistant (413). Update the add-on to its latest version, or raise the upload limit of the proxy in front of Nornwatt."
+    },
+    "checklist": {
+      "title": "Make the plan better",
+      "skip": "Put aside: {item}",
+      "skipShort": "Not needed here",
+      "item": {
+        "grid_meter": {
+          "title": "Add the meter at the grid connection",
+          "why": "Without it Nornwatt does not know what the house draws and feeds in.",
+          "action": "Add meter"
+        },
+        "purchase_price": {
+          "title": "Add your electricity price",
+          "why": "The plan can only find the cheap hours when it knows what electricity costs.",
+          "action": "Add price"
+        },
+        "solar_forecast": {
+          "title": "Add a solar forecast",
+          "why": "Without it the plan does not expect any sun, and may charge the battery from the grid the night before.",
+          "action": "Add forecast"
+        },
+        "feed_in_price": {
+          "title": "Add what feeding in pays",
+          "why": "So the plan can compare storing solar power with selling it.",
+          "action": "Add price"
+        },
+        "car": {
+          "title": "Add your car",
+          "why": "With its battery size and charge level, Nornwatt charges it in time and in the cheapest hours.",
+          "action": "Add car"
+        },
+        "charger": {
+          "title": "Add the charger",
+          "why": "Nornwatt can only plan the charging of your car when it knows the charger.",
+          "action": "Add charger"
+        }
+      }
     }
   }
 }

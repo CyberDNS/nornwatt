@@ -7,6 +7,7 @@
 //   EntityValueInput   an option or attribute of an entity chosen elsewhere
 //   NotifyTargetPicker a notification service of Home Assistant (push target)
 //   SwatchPicker       a colour of the palette (a group's or a device's)
+//   TradeMarginEditor  what a battery trade must earn: named levels or an own value
 //   HolidayPlaceEditor a person's public holidays: country and region by name
 //   SearchPicker       one of many choices found by typing (time zone, currency)
 //   SecretPicker       reference to (and creation of) a secret in secrets.yaml
@@ -36,6 +37,7 @@ import EntityPicker from './EntityPicker.vue'
 import EntityValueInput from './EntityValueInput.vue'
 import NotifyTargetPicker from './NotifyTargetPicker.vue'
 import SwatchPicker from './SwatchPicker.vue'
+import TradeMarginEditor from './TradeMarginEditor.vue'
 import HolidayPlaceEditor from './HolidayPlaceEditor.vue'
 import SearchPicker from './SearchPicker.vue'
 import SecretPicker from './SecretPicker.vue'
@@ -56,7 +58,7 @@ import SchemaField from './SchemaField.vue'
 import SchemaForm from './SchemaForm.vue'
 
 const COMPONENTS: Record<string, Component> = {
-  ScalarInput, OptionSelect, Combobox, EntityPicker, EntityValueInput, NotifyTargetPicker, SwatchPicker, HolidayPlaceEditor, SearchPicker, SecretPicker, ListEditor, TableEditor, MapEditor,
+  ScalarInput, OptionSelect, Combobox, EntityPicker, EntityValueInput, NotifyTargetPicker, SwatchPicker, TradeMarginEditor, HolidayPlaceEditor, SearchPicker, SecretPicker, ListEditor, TableEditor, MapEditor,
   JsonEditor, LoadProfileEditor, PluginEditor, LearningEditor, WeekdaysEditor, TimeInput, MonthDayInput, CardListEditor,
   TouPeriodsEditor, FieldInput, SchemaField, SchemaForm,
 }

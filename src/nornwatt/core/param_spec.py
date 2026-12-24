@@ -128,7 +128,11 @@ class ParamSpec:
     holds while the condition does, and the config UI hides the field
     otherwise."""
     advanced: bool = False
-    """Rarely needed: the config UI keeps it under "More settings"."""
+    """Rarely needed: the config UI keeps it under "Expert settings"."""
+    group: str = ""
+    """The card of the device page the setting is on: ``""`` the device itself
+    (a plugin's setting: the connection; ``device`` puts it with the device),
+    ``connection``, ``sensors``, ``control``, ``costs``, ``trips`` or ``learning``."""
     legacy: bool = False
     """Still accepted, but only offered by the config UI where it is in use."""
     hidden: bool = False
@@ -272,6 +276,8 @@ class ParamSpec:
             out["when"] = {k: list(v) if isinstance(v, tuple) else v for k, v in self.when.items()}
         if self.advanced:
             out["advanced"] = True
+        if self.group:
+            out["group"] = self.group
         if self.legacy:
             out["legacy"] = True
         if self.hidden:

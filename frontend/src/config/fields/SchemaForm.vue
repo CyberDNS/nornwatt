@@ -2,7 +2,8 @@
 import type { ParamSpec, Specs } from '../../api'
 import { computed, inject, provide, reactive } from 'vue'
 import { isEmpty } from '../useConfig'
-import { FORM_SCOPE } from './scope'
+import { EXPERT_PAGE, FOCUS_FIELD, FORM_PART, FORM_SCOPE } from './scope'
+import { inPart } from './part'
 import { applies, selected, holds } from './when'
 
 // A grid of fields for a mapping described by `specs` ({ key: spec }).
@@ -13,7 +14,7 @@ import { applies, selected, holds } from './when'
 // Which fields show:
 //   spec.when      only while the named sibling fields have the given values
 //                  (`context` adds values from outside this mapping)
-//   spec.advanced  under "More settings"
+//   spec.advanced  under "Expert settings", closed, with the number of changed ones
 //   spec.legacy    only where the file already uses it
 //   spec.hidden    never (kept in the file as it is)
 //   spec.widget 'part_of:<key>'  never on its own: the editor of field <key>
@@ -36,7 +37,11 @@ const props = withDefaults(defineProps<{
   keyPrefix?: string
   context?: Values
   showKeys?: boolean
-}>(), { modelValue: undefined, selfId: '', extras: false, extrasLabel: '', keyPrefix: '', context: () => ({}), showKeys: true })
+  /** Only the everyday or only the expert settings (the others are shown elsewhere); default: both, the expert ones folded. */
+  part?: 'main' | 'expert'
+  /** Only the settings of this group (ParamSpec.group; '' = those without one). */
+  group?: string
+}>(), { modelValue: undefined, selfId: '', extras: false, extrasLabel: '', keyPrefix: '', context: () => ({}), showKeys: true, part: undefined, group: undefined })
 const emit = defineEmits<{ 'update:modelValue': [value: Values | undefined] }>()
 
 const values = computed<Values>(() => (props.modelValue && typeof props.modelValue === 'object' ? props.modelValue as Values : {}))
@@ -81,28 +86,36 @@ function setExtra(obj: unknown) {
 }
 const isSet = (name: string) => !props.specs[name]?.selector && holds(values.value[name])
 const visible = computed<[string, ParamSpec][]>(() => Object.entries(props.specs).filter(([name, spec]) =>
-  !spec.hidden && !spec.widget?.startsWith('part_of:') && (isSet(name) || (!spec.legacy && applies(spec, shown.value, props.specs)))))
+  !spec.hidden && (props.group === undefined || (spec.group ?? '') === props.group) && !spec.widget?.startsWith('part_of:') && (isSet(name) || (!spec.legacy && applies(spec, shown.value, props.specs)))))
 // A selector shows its derived value; everything else the file's.
 const valueOf = (name: string) => (props.specs[name]?.selector ? shown.value[name] : values.value[name])
-const main = computed(() => visible.value.filter(([, spec]) => !spec.advanced))
-const advanced = computed(() => visible.value.filter(([, spec]) => spec.advanced))
+provide(FORM_PART, computed(() => props.part))
+const main = computed(() => visible.value.filter(([, spec]) => (props.part ? inPart(spec, props.part) : !spec.advanced)))
+const advanced = computed(() => (props.part ? [] : visible.value.filter(([, spec]) => spec.advanced)))
+// The config.yaml key belongs to the expert settings: named there, and on the
+// expert pages.
+const expertPage = inject(EXPERT_PAGE, null)
+const mainKeys = computed(() => props.showKeys && (props.part === 'expert' || !!expertPage?.value))
+// A link to a folded setting opens the fold.
+const focus = inject(FOCUS_FIELD, null)
+const focused = computed(() => advanced.value.some(([name]) => name === focus?.value))
 const advancedSet = computed(() => advanced.value.filter(([name]) => isSet(name)).length)
 </script>
 
 <template>
   <div class="cfg-schema-form">
     <div v-if="main.length" class="cfg-grid">
-      <SchemaField v-for="[name, spec] in main" :key="keyPrefix + name" :name="name" :spec="spec" :show-key="showKeys"
+      <SchemaField v-for="[name, spec] in main" :key="keyPrefix + name" :name="name" :spec="spec" :show-key="mainKeys"
                    :model-value="valueOf(name)" :self-id="selfId" @update:model-value="set(name, $event)" />
     </div>
-    <details v-if="advanced.length" class="cfg-advanced" :open="advancedSet > 0">
+    <details v-if="advanced.length" class="cfg-advanced" :open="focused">
       <summary>{{ $t('settings.form.more') }}<span v-if="advancedSet" class="cfg-count">{{ $t('settings.form.countSet', { n: advancedSet }) }}</span></summary>
       <div class="cfg-grid">
         <SchemaField v-for="[name, spec] in advanced" :key="keyPrefix + name" :name="name" :spec="spec" :show-key="showKeys"
                      :model-value="valueOf(name)" :self-id="selfId" @update:model-value="set(name, $event)" />
       </div>
     </details>
-    <div v-if="extras && Object.keys(extra).length" class="cfg-field">
+    <div v-if="extras && part !== 'main' && Object.keys(extra).length" class="cfg-field">
       <div class="cfg-label" role="group" :aria-label="extrasLabel || $t('settings.form.extras')">
         <span class="cfg-name">{{ extrasLabel || $t('settings.form.extras') }}</span>
         <span class="cfg-hint">{{ $t('settings.form.extrasHint') }}</span>

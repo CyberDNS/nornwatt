@@ -6,7 +6,7 @@ import { hasNestedFields } from './items'
 
 export type Editor = 'secret' | 'profile' | 'learning' | 'weekdays' | 'workdays' | 'time' | 'month_day' | 'tou_periods'
   | 'notify_target' | 'swatch' | 'holiday_place' | 'search' | 'plugin' | 'device' | 'tariff' | 'json' | 'cards' | 'table' | 'list'
-  | 'object' | 'map' | 'entity' | 'entity-value' | 'scalar'
+  | 'trade_margin' | 'object' | 'map' | 'entity' | 'entity-value' | 'scalar'
 
 export function editorFor(spec: ParamSpec, value: unknown): Editor {
   const isObj = value != null && typeof value === 'object'
@@ -20,6 +20,7 @@ export function editorFor(spec: ParamSpec, value: unknown): Editor {
   if (spec.widget === 'tou_periods') return 'tou_periods'
   if (spec.widget === 'notify_target') return 'notify_target'
   if (spec.widget === 'swatch') return 'swatch'
+  if (spec.widget === 'trade_margin') return 'trade_margin'
   if (spec.widget === 'holiday_place') return 'holiday_place'
   if (spec.widget === 'search' && spec.choices) return 'search'
   if (spec.plugin) return 'plugin'
@@ -42,4 +43,4 @@ export function editorFor(spec: ParamSpec, value: unknown): Editor {
 
 /** Editors that need the full width of a form. */
 export const WIDE: ReadonlySet<Editor> = new Set<Editor>(
-  ['holiday_place', 'table', 'cards', 'tou_periods', 'list', 'map', 'object', 'json', 'profile', 'plugin', 'learning'])
+  ['holiday_place', 'table', 'cards', 'tou_periods', 'list', 'map', 'object', 'json', 'profile', 'plugin', 'learning', 'trade_margin'])

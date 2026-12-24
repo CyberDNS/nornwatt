@@ -161,7 +161,7 @@ const stale = computed(() => !!statusError.value
       </RouterLink>
 
       <RouterLink
-        v-if="status?.dry_run" to="/settings/system" data-testid="status-dry-run"
+        v-if="status?.dry_run" to="/settings/control" data-testid="status-dry-run"
         class="bg-warning-soft text-warning flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold"
         :title="$t('shell.statusBar.dryRunTitle')"
       >
