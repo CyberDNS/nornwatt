@@ -53,8 +53,9 @@ def mount_savings_api(api: FastAPI, app: Application) -> None:
 
         ``totals.saved``: the settled saving (``real``: neutral holding,
         completed comparisons only); ``totals.open`` / ``open_by_kind``:
-        what one house paid ahead of the other and is not booked yet, at
-        the end (never part of the saved figure).  ``figures``: the
+        held for later at the end: what one house has already paid for
+        energy it still holds beyond the other house, not booked yet
+        (``core.savings.held_money``, never part of the saved figure).  ``figures``: the
         saved figure of today, the last 3 and 7 days;
         ``window``: that figure (with ``by_group``) for *days*."""
         end = datetime.now(timezone.utc)

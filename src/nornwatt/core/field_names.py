@@ -28,7 +28,7 @@ _log = logging.getLogger(__name__)
 _INTERNAL = """
     charge_price_eur_per_kwh cost_basis_eur_per_kwh cost_eur current_price_eur_per_kwh
     energy_value_eur_per_kwh excess_eur_per_kwh export_price_eur_per_kwh gap_abs_eur gap_eur
-    grid_fee_eur_per_kwh import_price_eur_per_kwh learned_value_eur_per_kwh
+    grid_fee_eur_per_kwh held_eur import_price_eur_per_kwh learned_value_eur_per_kwh
     marginal_price_eur_per_kwh market_price_eur_per_kwh markup_eur_per_kwh offset_eur_per_kwh
     open_eur paid_eur_per_kwh pending_eur price_eur_per_kwh purchase_price_eur
     pv_opportunity_price_eur_per_kwh pv_opportunity_price_eur_per_kwh_effective real_eur

@@ -846,7 +846,9 @@ async def test_a_new_profile_is_filled_from_the_history(tmp_path: Path) -> None:
             assert row["components"]["batteries"] == pytest.approx(0.0, abs=1e-6)
             assert row["components"]["cooler"] == pytest.approx(0.05)
             assert row["import_price"] == pytest.approx(0.40)
-            assert "batteries" not in row["held"]
+            held = row["held"]["batteries"]
+            assert held["open_eur"] == 0.0 and held["open_kwh"] == 0.0
+            assert held["held_eur"] > 0.0      # the real battery's energy at its cost
         assert app._profile_trackers[pid].state.baseline == BASELINE_VERSION
         assert await db.query_savings_slots(T0 - timedelta(days=1), now) == before
     finally:

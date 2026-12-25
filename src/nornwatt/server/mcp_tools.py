@@ -73,12 +73,19 @@ slot records ('held', per group: batteries, each car by vehicle, each
 heating/cooling device) at its end: 'kwh' (energy the real house holds
 beyond the uncontrolled one, negative = behind; for a device the energy its
 thermostat needs to catch up, 'delta' the value difference in the device's
-unit), 'cost' (what that energy cost, real minus uncontrolled),
-'open' (the cost difference set aside and not booked yet: > 0 the real
-house paid in advance, < 0 the uncontrolled one did; for a device only what
-belongs to the head start, energy beyond it has no counterpart and is booked
-as it occurs) and 'since' (since when it holds in that direction). Open money
-is shown next to the saved figure, never added to it. What the plan expects
+unit), 'cost' (what that energy cost, real minus uncontrolled; batteries:
+at the ledgers' average cost, wear included), 'open' (the cost difference
+set aside and not booked yet; for a device only what belongs to the head
+start, energy beyond it has no counterpart and is booked as it occurs),
+'held' (held for later, the figure every view shows: what one house has
+already paid for energy it still holds beyond the other house, real minus
+uncontrolled: > 0 the real house paid first, < 0 the uncontrolled one did;
+for a car or device its 'open', for the batteries what their usable energy
+held beyond the other house cost to store, wear aside, plus their 'open', so
+a night charge shows what it cost and falls as the energy is used) and
+'since' (since when it holds in that direction). Held money is shown next
+to the saved figure, never added to it; saved plus its change is what the
+two houses paid differently, wear aside. What the plan expects
 is the planned saving: get_savings 'planned' is what the active plan expects
 per local day ('stored_at_end': energy the real house still holds beyond the
 uncontrolled one when the plan ends, at the plan's value of stored energy),
@@ -176,11 +183,13 @@ def build_mcp_server(api: FastAPI) -> MCPServer:
         totals, one row per *bucket* ('hour', 'day' or 'week', local time;
         default by window length) and all-time totals. 'real' and 'saved' are
         the settled saving (uncontrolled cost - real cost, completed
-        comparisons only); 'open' / 'open_by_kind': money one house paid ahead
-        of the other, not booked yet, at the end. 'figures': saved for today,
-        the last 3 and 7 days, per group in 'by_group', with what is open now
-        ('open', 'open_by_kind', 'held_by_group': open, kwh, cost, delta,
-        since); 'window': the same figure for *days*, per group (null for a rolling
+        comparisons only); 'open' / 'open_by_kind': held for later at the
+        end: what one house has already paid for energy it still holds
+        beyond the other house (> 0 the real house), not booked yet.
+        'figures': saved for today, the last 3 and 7 days, per group in
+        'by_group', with what is held now ('open', 'open_by_kind',
+        'held_by_group': open (held for later), kwh, cost, set_aside (its
+        part not booked yet), delta, since); 'window': the same figure for *days*, per group (null for a rolling
         *hours* window). 'days': saved and open (at the day's end) per local day for
         the last week, and 'planned' for today and the days the plan reaches.
         'planned': the active plan's expected saving in detail (a forecast,
@@ -196,8 +205,9 @@ def build_mcp_server(api: FastAPI) -> MCPServer:
         """Per accounting slot in [start, end) (max 31 days): ledger-based
         cost of the real and the uncontrolled house, both plain grid bills,
         the settled saving and the part booked for cars, and 'held': what the
-        real house held beyond the uncontrolled one at the slot's end and the
-        money open for it. Use it to find *when* savings were made or
+        real house held beyond the uncontrolled one at the slot's end, the
+        money set aside for it ('open') and held for later ('held', what one
+        house has already paid for it). Use it to find *when* savings were made or
         lost. *profile*: as for get_savings."""
         return await get("/api/savings/slots", start=start, end=end, profile=profile)
 
@@ -223,8 +233,9 @@ def build_mcp_server(api: FastAPI) -> MCPServer:
         below minus that of the level above, cumulated per point of 't'
         ('step_minutes': per slot up to 7 days, per hour beyond). The steps
         add up to 'total' (the saving against the first level, "No PV/battery"); a step can be
-        negative. 'open': money still open at the end per step, never in a
-        step. It starts at 'start', the later of the window's start and the
+        negative. 'open': held for later at the end per step (what one house
+        has already paid for energy it still holds beyond the other), never
+        in a step. It starts at 'start', the later of the window's start and the
         newest level's first slot; 'pending': levels being recomputed from the
         history (no figures until done). User profiles are not part of it."""
         return await get("/api/savings/levels", days=days)

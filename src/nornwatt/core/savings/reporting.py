@@ -22,6 +22,30 @@ HELD_EMPTY_KWH = 1e-3
 HELD_EMPTY_EUR = 5e-3
 """Below these (kWh, and € open) a ``held`` entry holds nothing."""
 
+def held_money(paid_eur: float, set_aside_eur: float) -> float:
+    """What a house has already paid for the energy it holds beyond the
+    other house (€, real minus uncontrolled): the one rule of every
+    held-for-later figure.  For the batteries *paid_eur* is what the usable
+    energy held beyond the other house cost to store, without wear (no money
+    paid), and *set_aside_eur* the cost difference set aside while one house
+    used stored energy the other still holds (the other house bought from
+    the grid instead); for a car or a device everything paid is set aside
+    (*paid_eur* 0)."""
+    return paid_eur + set_aside_eur
+
+
+def held_eur(entry: Mapping[str, Any]) -> float:
+    """What is shown as held for later for a ``held`` entry (``held_money``):
+    its ``held_eur``; a slot recorded before it was: the batteries' cost and
+    money set aside (their wear included), a car's or device's open money or
+    else its cost."""
+    if entry.get("held_eur") is not None:
+        return float(entry["held_eur"])
+    if entry.get("kind") == "batteries":
+        return held_money(float(entry.get("cost_eur") or 0.0), float(entry.get("open_eur") or 0.0))
+    return float(entry.get("open_eur", entry.get("cost_eur")) or 0.0)
+
+
 KINDS = ("batteries", "car", "device")
 """Kinds of ``held`` entries, one held-for-later lane each."""
 
@@ -38,24 +62,28 @@ def open_by_group(
     """What waits at the end of a slot, per savings group (of *groups* when
     given) from its ``held``::
 
-        {group: {"kind", "open": open money, "kwh", "cost_eur",
-                 "delta": device unit or None, "since": ISO or None,
+        {group: {"kind", "open": held for later (€, ``held_eur``), "kwh",
+                 "cost_eur", "set_aside": the part of the cost difference not
+                 booked yet (``open_eur``), "delta": device unit or None,
+                 "since": ISO or None,
                  "entries": {key: same, for one car or device}}}
 
-    A slot recorded before open money was (``held`` None or entries without
-    ``open_eur``) has none open."""
+    ``open`` is the figure every view shows as held for later: what one
+    house has already paid for the energy it holds beyond the other
+    (``held_money``).  A slot without ``held`` holds nothing."""
     out: dict[str, dict[str, Any]] = {}
     for key, e in (held or {}).items():
         gid = _group_of(key, e)
         if groups is not None and gid not in groups:
             continue
-        one = {"kind": e.get("kind"), "open": float(e.get("open_eur") or 0.0),
+        one = {"kind": e.get("kind"), "open": held_eur(e),
                "kwh": float(e.get("kwh") or 0.0), "cost_eur": float(e.get("cost_eur") or 0.0),
+               "set_aside": float(e.get("open_eur") or 0.0),
                "delta": e.get("delta"), "since": e.get("since")}
-        g = out.setdefault(gid, {**one, "open": 0.0, "kwh": 0.0, "cost_eur": 0.0, "delta": None,
-                                 "since": None, "entries": {}})
+        g = out.setdefault(gid, {**one, "open": 0.0, "kwh": 0.0, "cost_eur": 0.0,
+                                 "set_aside": 0.0, "delta": None, "since": None, "entries": {}})
         g["entries"][key] = one
-        for field_ in ("open", "kwh", "cost_eur"):
+        for field_ in ("open", "kwh", "cost_eur", "set_aside"):
             g[field_] += one[field_]
         if one["delta"] is not None:
             g["delta"] = (g["delta"] or 0.0) + float(one["delta"])
@@ -67,7 +95,8 @@ def open_by_group(
 def open_by_kind(
     held: Mapping[str, Mapping[str, Any]] | None, groups: AbstractSet[str] | None = None,
 ) -> dict[str, float]:
-    """Open money (€) per kind (``KINDS``) at the end of a slot."""
+    """Held for later (€, ``open_by_group``) per kind (``KINDS``) at the end
+    of a slot."""
     out = dict.fromkeys(KINDS, 0.0)
     for g in open_by_group(held, groups).values():
         if g["kind"] in out:
@@ -78,7 +107,8 @@ def open_by_kind(
 def open_total(
     held: Mapping[str, Mapping[str, Any]] | None, groups: AbstractSet[str] | None = None,
 ) -> float:
-    """All open money (€) at the end of a slot, of *groups* when given."""
+    """All held for later (€, ``open_by_group``) at the end of a slot, of
+    *groups* when given."""
     return sum(g["open"] for g in open_by_group(held, groups).values())
 
 

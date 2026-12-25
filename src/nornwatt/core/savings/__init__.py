@@ -232,8 +232,8 @@ saved figure.
   belongs to the kWh that moved it (``_hold_batteries``) goes into a FIFO
   queue of ``[kWh, €]`` (``SavingsState.battery_open``); while it moves back,
   the oldest entries leave the queue and are booked.  A night charge sets
-  nothing aside (charging books nothing): its result is booked when the
-  energy is used.
+  nothing aside (charging books nothing, its cost goes into the ledger): its
+  result is booked when the energy is used.
 * **Cars**: the energy one car got that the other has not yet is held in the
   session's queues and in what the car carries (``ev_carry``,
   ``ev_unc_carry``) at its cost;
@@ -249,6 +249,22 @@ books (``settled − change of open = the slot's own differences``); only
 when it is booked changes.  Every slot's ``saving`` and ``components`` are
 settled; ``open`` and the open money per group (``held``) are what waits.
 
+What is shown as **held for later** follows one rule for every group
+(``held_money``, summed by ``reporting.open_by_group``): what one house has
+already paid for the energy it still holds beyond the other house, real
+minus uncontrolled (below zero: the uncontrolled house paid first).  For a
+car or a device that is its open money.  For the batteries it is the cost of
+the usable energy the real batteries hold beyond the uncontrolled ones, at
+the ledgers' average cost without wear (no money paid), plus the money set
+aside: a night charge shows up at what it cost, and where the uncontrolled
+battery covered the load while the real house bought from the grid, the real
+house paid that grid price for the kWh it still holds.  It is a figure to
+show, not to book: the money set aside (``open_eur``) keeps its own meaning
+for booking, the bridge and a rebuild.  Over any span of slots, saved plus
+the change of what is held is what the two houses paid differently (wear
+aside), as long as no battery energy below the minimum SoC changes hands
+(that is in the bridge's position only).
+
 Comparison profiles
 -------------------
 The uncontrolled house need not have every device (``UncontrolledHouse``,
@@ -257,7 +273,8 @@ is the measured load alone and what the PV is worth to it (its bill with the
 PV against without, on the flows it had) is the ``PV`` component, so it does
 not end up in the batteries' figure; a battery it does not have stores
 nothing there (no wear, no open money), and what the real one saves is booked
-when its energy is used.  Each profile runs its own tracker on the same
+when its energy is used; until then the real battery's usable energy is held
+for later at its cost.  Each profile runs its own tracker on the same
 samples.
 
 A profile can also set timers that houses without an optimizer have
@@ -344,6 +361,8 @@ from .reporting import (
     KINDS,
     SAVED_WINDOWS,
     day_ahead_window_end,
+    held_eur,
+    held_money,
     mean_price,
     open_by_group,
     open_by_kind,
@@ -382,6 +401,8 @@ __all__ = [
     "EvSession",
     "HELD_EMPTY_EUR",
     "HELD_EMPTY_KWH",
+    "held_eur",
+    "held_money",
     "KINDS",
     "LAST_MOMENT",
     "LIMIT_BAND_PCT",

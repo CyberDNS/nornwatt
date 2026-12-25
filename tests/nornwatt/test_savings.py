@@ -1066,9 +1066,11 @@ class TestServerWiring:
             now = datetime.now(UTC)
             midnight = window_start(1, now)
 
-            def held(open_eur: float, since: str | None = None) -> dict:
+            def held(shown: float, since: str | None = None) -> dict:
+                # Held for later: 0.3 € paid for the energy (wear aside) and set aside.
                 return {"batteries": {"kind": "batteries", "kwh": 2.0, "cost_eur": 0.4,
-                                      "open_eur": open_eur, "since": since}}
+                                      "open_eur": shown - 0.3, "held_eur": shown,
+                                      "since": since}}
 
             await app._storage.save_savings_slot(SavingsSlot(
                 midnight - timedelta(minutes=15), 0.25, 0.30, 0.50, 0.30, 0.50, 0.0,
@@ -1231,7 +1233,8 @@ class TestServerWiring:
         self, tmp_path: Path,
     ) -> None:
         """Slots recorded before neutral holding (an expected value, no open
-        money): only their booked saving counts, no jump anywhere; group
+        money): only their booked saving counts, no jump anywhere, and what is
+        held for later is the cost they record; group
         figures add up to the total and the days to the window."""
         import httpx
 
@@ -1264,7 +1267,8 @@ class TestServerWiring:
             assert figures[1]["saved"] == pytest.approx(0.05 + 0.02)
             assert figures[3]["saved"] == pytest.approx(-0.15 + 0.05 + 0.04)
             assert timeline["saved"] == [0.0, pytest.approx(0.06), pytest.approx(0.07)]
-            assert figures[1]["open"] == 0.0
+            # Held for later: what the batteries' energy cost (all such a slot records).
+            assert figures[1]["open"] == pytest.approx(0.5)
             for f in figures.values():
                 assert sum(f["by_group"].values()) == pytest.approx(f["saved"])
             days = {d["date"]: d["saved"] for d in savings["days"] if d["realized"] is not None}
