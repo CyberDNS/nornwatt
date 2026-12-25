@@ -81,6 +81,11 @@ class Ledger:
     def cost_per_kwh(self) -> float:
         return self.value_eur / self.stored_kwh if self.stored_kwh > 1e-9 else 0.0
 
+    @property
+    def paid_per_kwh(self) -> float:
+        """What a stored kWh cost without its wear: the money paid for it."""
+        return (self.value_eur - self.wear_eur) / self.stored_kwh if self.stored_kwh > 1e-9 else 0.0
+
     def add(self, stored_kwh: float, cost_eur: float, wear_eur: float = 0.0) -> None:
         """Store *stored_kwh* at *cost_eur* plus their *wear_eur*."""
         self.stored_kwh += stored_kwh

@@ -231,7 +231,9 @@ def state_from_slot(
 
     held = row.get("held") or {}
     batteries = held.get(BATTERIES) or {}
-    kwh = float(batteries.get("kwh") or 0.0)
+    # The money set aside belongs to the kWh of the batteries both houses
+    # have (``open_kwh``; a slot recorded before it: all of ``kwh``).
+    kwh = float(batteries.get("open_kwh", batteries.get("kwh")) or 0.0)
     if batteries.get("open_eur") is not None and abs(kwh) > 1e-6:
         state.battery_open[BATTERIES] = [[abs(kwh), float(batteries["open_eur"])]]
     for key, e in held.items():

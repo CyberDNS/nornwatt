@@ -155,6 +155,134 @@ def test_charging_for_later_sets_nothing_aside() -> None:
     assert slot.saving == pytest.approx(0.0, abs=1e-6)
 
 
+# ── Held for later: what one house has already paid, one rule ──────────────
+
+WORN = BAT.model_copy(update={"purchase_price_eur": 1000.0, "cycle_life": 1000})
+"""Wear 1000 × 0.3 / (1000 × 10) = 0.03 € per stored kWh."""
+
+
+def _night(minutes: float, site_kw: float, **kw) -> LiveSample:
+    """A sample whose batteries' energy below the minimum cost what the
+    night charge costs (0.10), so the ledgers' average cost is the charge's."""
+    return replace(_sample(minutes, site_kw, **kw), cost_basis={"bat": 0.10})
+
+
+def _night_charge_then_use() -> tuple[SavingsTracker, list[SavingsSlot]]:
+    """Hour 0: the real battery charges 2 kWh from the grid at 0.10 while
+    the uncontrolled one (at its minimum) does nothing.  Hours 1–2: the real
+    battery covers the 1 kW load; the uncontrolled house buys it at 0.30."""
+    tracker = SavingsTracker([WORN], step_minutes=60)
+    samples = [_night(m, 2.0, storage_kw=2.0, stored=MIN + 2.0 * m / 60, price=0.10)
+               for m in range(61)]
+    samples += [_night(m, 0.0, storage_kw=-1.0, stored=MIN + 2.0 - (m - 60) / 60, price=0.30)
+                for m in range(61, 181)]
+    return tracker, _run(tracker, samples + [_night(182, 0.0, stored=MIN, price=0.30)])
+
+
+def test_a_night_charge_is_held_at_what_it_cost_and_falls_as_it_is_used() -> None:
+    charge, use, rest = _night_charge_then_use()[1][:3]
+    entry = charge.held["batteries"]
+    assert entry["kwh"] == pytest.approx(2.0, abs=0.05)
+    assert entry["open_eur"] == pytest.approx(0.0, abs=1e-6)      # nothing set aside
+    # The ledger's average cost carries the wear (0.06 over 3 stored kWh).
+    assert entry["cost_eur"] == pytest.approx(2.0 * (0.30 + 0.06) / 3, abs=0.005)
+    assert entry["held_eur"] == pytest.approx(2.0 * 0.10, abs=0.005)  # paid, wear aside
+    assert open_by_kind(charge.held)["batteries"] == pytest.approx(entry["held_eur"])
+    assert charge.saving == pytest.approx(0.0, abs=1e-6)            # Saved does not move
+    # Half used: half still held; all used: nothing held, the saving booked
+    # as it always was (0.30 bought by the other house against 0.10 and the
+    # wear, 0.02 a kWh on the ledger's average).
+    assert use.held["batteries"]["held_eur"] == pytest.approx(0.10, abs=0.005)
+    assert rest.held["batteries"]["held_eur"] == pytest.approx(0.0, abs=0.005)
+    assert charge.saving + use.saving + rest.saving == pytest.approx(
+        2.0 * (0.30 - 0.10 - 0.06 / 3), abs=0.005)
+
+
+def test_the_uncontrolled_battery_used_first_is_held_at_the_price_paid_instead() -> None:
+    """Hour A of ``_hold_then``: the uncontrolled battery covers 1 kWh, the
+    real house buys it at 0.30 and keeps its own 1 kWh (0.20 in the ledger):
+    it paid 0.30 for the kWh it still holds."""
+    (a, *_), _raw = _hold_then(_use(0.50))
+    entry = a.held["batteries"]
+    assert entry["open_eur"] == pytest.approx(0.10)
+    assert entry["held_eur"] == pytest.approx(0.30)
+    assert a.saving == pytest.approx(0.0, abs=1e-9)
+
+
+def test_the_uncontrolled_house_ahead_is_held_below_zero() -> None:
+    """The real battery sells 1 kWh to the grid; the uncontrolled one keeps
+    its energy (0.20 a kWh): the uncontrolled house paid first."""
+    tracker = SavingsTracker([BAT], step_minutes=60)
+    samples = [_sample(m, -1.0, storage_kw=-1.0, stored=2.0 - m / 60) for m in range(61)]
+    (slot,) = _run(tracker, samples + [_sample(62, 0.0, stored=1.0)])[:1]
+    entry = slot.held["batteries"]
+    assert entry["kwh"] == pytest.approx(-1.0, abs=0.02)
+    assert entry["held_eur"] < 0.0
+    assert entry["held_eur"] == pytest.approx(-0.20 + entry["open_eur"], abs=0.005)
+
+
+def test_held_money_is_the_one_rule_for_old_rows_too() -> None:
+    """A row recorded before ``held_eur``: the batteries' cost (wear in it)
+    plus what was set aside; a car's or device's open money."""
+    held = {"batteries": {"kind": "batteries", "kwh": 2.0, "cost_eur": 0.26, "open_eur": 0.04},
+            "ev1": {"kind": "car", "kwh": 6.0, "cost_eur": 1.2, "open_eur": 1.2},
+            "cooler": {"kind": "device", "kwh": -0.1, "cost_eur": -0.03}}
+    assert open_by_kind(held) == {"batteries": pytest.approx(0.30), "car": pytest.approx(1.2),
+                                  "device": pytest.approx(-0.03)}
+    held["batteries"]["held_eur"] = 0.24
+    assert open_total(held) == pytest.approx(0.24 + 1.2 - 0.03)
+
+
+def test_a_rebuild_seeds_only_the_money_set_aside_with_its_kwh() -> None:
+    """The money set aside belongs to the batteries both houses have
+    (``open_kwh``); a battery the other house lacks seeds nothing, a row
+    recorded before ``open_kwh`` seeds its ``kwh``."""
+    def row(batteries: dict) -> dict:
+        return {"slot_start": T0, "hours": 1.0, "held": {"batteries": batteries},
+                "stored_detail": {"real": {"bat": 5.0}, "real_value": {"bat": 1.0}}}
+
+    absent = {"kind": "batteries", "kwh": 4.0, "cost_eur": 0.8, "open_eur": 0.0,
+              "held_eur": 0.8, "open_kwh": 0.0}
+    assert not state_from_slot(row(absent), {})[0].battery_open.get("batteries")
+    old = {"kind": "batteries", "kwh": 2.0, "cost_eur": 0.4, "open_eur": 0.1}
+    assert state_from_slot(row(old), {})[0].battery_open["batteries"] == [[2.0, 0.1]]
+
+
+def test_saved_plus_the_change_of_held_is_what_the_houses_paid_differently() -> None:
+    """From equal batteries, with a battery charged at night and used, a car
+    charged ahead and a cooler that ran first: over the window, saved =
+    bill difference + change of what is held + wear difference, and what is
+    held is the accounting's position at the end of every slot."""
+    tracker = SavingsTracker([WORN], step_minutes=60, devices=[COOLER])
+    model = tracker._thermal["cooler"][0]
+    deadline = T0 + timedelta(hours=5)
+    value, slots = 19.5, []
+    for m in range(242):
+        if m == 1:
+            tracker.set_ev_goal("cp", 5.0, deadline, vehicle_id="ev1")
+        on = m < 40
+        cooler = 1.0 if on else 0.0
+        if m <= 60:          # night charge, the car charges 11 kW
+            battery, ev, base, stored, price = 2.0, 11.0, 0.0, MIN + 2.0 * m / 60, 0.10
+        elif m <= 180:       # the battery covers the 1 kW load
+            battery, ev, base, stored, price = -1.0, 0.0, 1.0, MIN + 2.0 - (m - 60) / 60, 0.30
+        else:
+            battery, ev, base, stored, price = 0.0, 0.0, 1.0, MIN, 0.30
+        slots += tracker.tick(_night(
+            m, base + battery + ev + cooler, storage_kw=battery, stored=stored, price=price,
+            ev=_ev(ev), devices={"cooler": DeviceLive(cooler, value)}))
+        value += model.rate(value, None, {"cool": 1.0 if on else 0.0}) / 60
+    assert len(slots) == 4
+    for slot in slots:
+        assert open_total(slot.held) == pytest.approx(slot.position, abs=1e-3)
+    kinds = open_by_kind(slots[0].held)
+    assert kinds["batteries"] > 0.15 and kinds["car"] > 0.5
+    saved = sum(s.saving for s in slots)
+    bills = sum(s.uncontrolled_bill - s.real_bill for s in slots)
+    wear = sum(s.uncontrolled_wear - s.real_wear for s in slots)
+    assert saved == pytest.approx(bills + open_total(slots[-1].held) + wear, abs=1e-3)
+
+
 def test_settled_less_the_change_of_open_is_plain_accounting() -> None:
     """Over any window: settled saving − change of open money = what plain
     accounting books (here a hold, a partial use, a hold again)."""

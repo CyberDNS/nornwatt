@@ -50,8 +50,10 @@ class SavingsViewsMixin:
 
         ``saved`` is the settled saving since the start of the window
         (``core/savings.saved_series``).  A lane per kind of controlled
-        device, even when nothing is open: its open money (€, > 0 where the
-        real house paid in advance), in total (``eur``) and per battery
+        device, even when nothing is held: what is held for later (€, what
+        one house has already paid for energy it still holds beyond the
+        other, ``core/savings.held_money``; > 0 where the real house paid
+        first), in total (``eur``) and per battery
         group, car and device, with the kWh it waits for (< 0 where the real
         house is behind), what they cost (real minus uncontrolled), a
         device's value difference in its own unit and since when.  Nothing

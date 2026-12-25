@@ -22,15 +22,15 @@
     "lanes": {
       "batteries": {
         "title": "Held for later: batteries",
-        "info": "Money paid before the house without Nornwatt for energy the batteries still hold. It counts as saved once that energy is used and the other house buys its kWh, or when it loses its use. Below zero: the house without Nornwatt paid first."
+        "info": "What one house has already paid for energy it still holds beyond the other house: here the energy the batteries hold, at what it cost to store (wear aside), so a night charge shows what it cost. It turns into a saving or a loss once that energy is used, or when it loses its use. Below zero: the house without Nornwatt paid first."
       },
       "car": {
         "title": "Held for later: cars",
-        "info": "Money paid for energy a car got earlier than without Nornwatt. It counts as saved once the car without Nornwatt charges it too, or as a loss when it is not needed. Below zero: the car is behind."
+        "info": "What one house has already paid for energy it still holds beyond the other house: here the energy a car got earlier than without Nornwatt. It turns into a saving or a loss once the car without Nornwatt charges it too, or when it is not needed. Below zero: the house without Nornwatt paid first."
       },
       "device": {
         "title": "Held for later: heating & cooling",
-        "info": "Money paid for the head start of a heating or cooling device over the same device on its own thermostat. It counts as saved once the other one catches up. Below zero: the device is behind."
+        "info": "What one house has already paid for energy it still holds beyond the other house: here the head start of a heating or cooling device over the same device on its own thermostat. It turns into a saving or a loss once the other one catches up. Below zero: the house without Nornwatt paid first."
       }
     },
     "timeline": {
@@ -71,7 +71,7 @@
       "timelineTitle": "Saved over time",
       "timelineHelp": {
         "line": "The line is what Nornwatt saved: a saving counts once both houses have paid for the same energy. The bars are its change per day, or per hour.",
-        "held": "Held for later: money paid first for energy still held, counted once it is used or loses its use. The plan's forecast is on the Plan page."
+        "held": "Held for later: what one house has already paid for energy it still holds beyond the other house (a battery charged at night, a car charged early, a device that ran first). It turns into a saving or a loss once that energy is used or loses its use. The plan's forecast is on the Plan page."
       },
       "levelsTitle": "What each level brought",
       "saved": "Saved",
@@ -80,7 +80,7 @@
       "breakdownTitle": "Where it comes from",
       "breakdownHelp": {
         "range": "Per group of devices, for the range picked above ({range}).",
-        "columns": "Saved: what was settled {range}. Held for later: the amount open now, whatever the range: money paid first for energy the group still holds (below zero: the house without Nornwatt paid first), not counted yet, with its kWh and since when."
+        "columns": "Saved: what was settled {range}. Held for later: the amount now, whatever the range: what one house has already paid for energy it still holds beyond the other house (below zero: the house without Nornwatt paid first), not counted yet, with its kWh and since when."
       },
       "heldNow": "Held for later, now",
       "wear": "of which wear {amount}",

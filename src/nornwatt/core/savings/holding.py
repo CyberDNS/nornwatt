@@ -11,7 +11,7 @@ from typing import Any, Sequence
 from ..learning.thermal_model import device_mode
 from .constants import BATTERIES
 from .ledger import _floor
-from .reporting import HELD_EMPTY_EUR, HELD_EMPTY_KWH
+from .reporting import HELD_EMPTY_EUR, HELD_EMPTY_KWH, held_money
 from .samples import SavingsSlot
 from .state import _release
 
@@ -30,6 +30,9 @@ class HoldingMixin:
              "open_eur": the cost difference set aside for it and not booked
                          yet, real minus uncontrolled (> 0: the real house
                          paid in advance),
+             "held_eur": what is shown as held for later: what one house
+                         has already paid for the energy it holds beyond the
+                         other, real minus uncontrolled (``held_money``),
              "since": ISO time it holds energy in this direction (None: nothing),
              # cars: "vehicle_id", "charger_id" (None between sessions)
              # devices: "delta", measured − simulated value (device unit)}
@@ -39,27 +42,41 @@ class HoldingMixin:
         since = self.state.held_since
 
         def entry(key: str, kind: str, kwh: float, cost: float, open_eur: float,
-                  **extra: Any) -> dict[str, Any]:
+                  held_eur: float | None = None, **extra: Any) -> dict[str, Any]:
             mark = since.get(key)
             return {"kind": kind, "kwh": round(kwh, 5), "cost_eur": round(cost, 5),
-                    "open_eur": round(open_eur, 5), "since": mark[0] if mark else None, **extra}
+                    "open_eur": round(open_eur, 5),
+                    "held_eur": round(open_eur if held_eur is None else held_eur, 5),
+                    "since": mark[0] if mark else None, **extra}
 
-        # Batteries: usable energy above the minimum SoC, at its ledger cost
-        # (only those the uncontrolled house has: what a battery it does not
-        # have saves is realized when the real one uses the energy).
-        if any(d not in self.house.absent for d in self._batteries) and self.state.real:
-            kwh = cost = 0.0
+        # Batteries: usable energy above the minimum SoC, at its ledger cost.
+        # What is held for later is that cost without the wear (no money
+        # paid) plus the money set aside (``held_money``).  A battery the
+        # uncontrolled house does not have holds nothing there: the real
+        # one's energy is held at its cost, with nothing set aside (what it
+        # saves is booked when the real house uses the energy), and the open
+        # money belongs to the kWh of the batteries both houses have
+        # (``open_kwh``).
+        if self._batteries and self.state.real:
+            kwh = cost = cost_paid = paired = 0.0
             for device_id, sc in self._batteries.items():
-                real, unc = self.state.real.get(device_id), self.state.unc.get(device_id)
-                if real is None or unc is None:
+                real = self.state.real.get(device_id)
+                unc = self.state.unc.get(device_id)
+                if real is None or (unc is None and device_id not in self.house.absent):
                     continue
                 floor = _floor(sc)
                 for led, sign in ((real, 1.0), (unc, -1.0)):
+                    if led is None:
+                        continue
                     usable = max(0.0, led.stored_kwh - floor)
                     kwh += sign * usable
                     cost += sign * usable * led.cost_per_kwh
+                    cost_paid += sign * usable * led.paid_per_kwh
+                    if unc is not None:
+                        paired += sign * usable
             open_eur = sum(q[1] for q in self.state.battery_open.get(BATTERIES, []))
-            out[BATTERIES] = entry(BATTERIES, "batteries", kwh, cost, open_eur)
+            out[BATTERIES] = entry(BATTERIES, "batteries", kwh, cost, open_eur,
+                                   held_money(cost_paid, open_eur), open_kwh=round(paired, 5))
 
         # Cars: the open sessions' unmatched energy and what each car carries.
         cars: dict[str, list[Any]] = {}
@@ -107,8 +124,9 @@ class HoldingMixin:
         return (delta / gain * tc.rated_power_kw if abs(gain) > 1e-9 else 0.0), delta
 
     def open_eur(self) -> float:
-        """All open money (€, real minus uncontrolled): what ``held`` sets
-        aside over every group."""
+        """All money set aside (€, real minus uncontrolled) over every group
+        of ``held``: what is not booked yet (not what is shown as held,
+        ``held_eur``)."""
         return sum(float(e.get("open_eur") or 0.0) for e in self.held().values())
 
     # -- helpers ------------------------------------------------------------
@@ -249,9 +267,9 @@ class HoldingMixin:
         for key in [k for k in since if k not in held]:
             del since[key]
         for key, e in held.items():
-            kwh, open_eur = float(e["kwh"]), float(e["open_eur"])
+            kwh, money = float(e["kwh"]), float(e["held_eur"])
             sign = (1 if kwh > 0 else -1) if abs(kwh) >= HELD_EMPTY_KWH else (
-                (1 if open_eur > 0 else -1) if abs(open_eur) >= HELD_EMPTY_EUR else 0)
+                (1 if money > 0 else -1) if abs(money) >= HELD_EMPTY_EUR else 0)
             mark = since.get(key)
             if sign == 0:
                 since.pop(key, None)

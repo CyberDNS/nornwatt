@@ -25,7 +25,8 @@ describe('the held-for-later lanes', () => {
     expect(nowLabel({ kind: 'car', open: [0.4, 1.204], series: [] })).toBe('+1.20 €')
     expect(nowLabel({ kind: 'device', open: [-0.025], series: [] })).toBe('−0.03 €')
     expect(Object.keys(LANES)).toEqual(['batteries', 'car', 'device'])
-    expect(Object.values(LANES).every(l => l.info.startsWith('Money'))).toBe(true)
+    // One rule for all three lanes, the same first sentence.
+    expect(Object.values(LANES).every(l => l.info.startsWith('What one house has already paid for energy it still holds beyond the other house'))).toBe(true)
   })
 
   it('say in the crosshair who paid first, the kWh, the unit and since when', () => {

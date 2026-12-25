@@ -77,7 +77,7 @@ def test_without_pv_and_battery_the_pv_saved_everything() -> None:
     assert sum(slot.components.values()) == pytest.approx(slot.saving)
 
 
-def test_without_a_battery_it_stores_nothing_and_holds_nothing() -> None:
+def test_without_a_battery_it_stores_nothing_and_holds_the_real_energy_at_cost() -> None:
     """At night the real battery covers the 2 kW load from 0.20 €/kWh energy;
     the house without it imports at 0.30."""
     tracker, slot = _slot(UncontrolledHouse(absent=frozenset({"bat"})),
@@ -88,7 +88,14 @@ def test_without_a_battery_it_stores_nothing_and_holds_nothing() -> None:
     assert slot.components[BATTERIES] == pytest.approx(slot.saving)
     assert PV not in slot.components
     assert "bat" not in tracker.state.unc and "bat" not in slot.uncontrolled_stored
-    assert BATTERIES not in tracker.held()
+    # Held for later: the real battery's usable energy at its cost, with
+    # nothing set aside (its saving is booked when the energy is used).
+    held = tracker.held()[BATTERIES]
+    led = tracker.state.real["bat"]
+    usable = led.stored_kwh             # min SoC 0
+    assert held["kwh"] == pytest.approx(usable, abs=1e-4)
+    assert held["open_eur"] == 0.0 and held["open_kwh"] == 0.0
+    assert held["held_eur"] == pytest.approx(usable * led.paid_per_kwh, abs=1e-4)
 
 
 def test_pv_component_and_batteries_add_up_to_the_total() -> None:
