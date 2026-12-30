@@ -408,7 +408,25 @@ def test_no_home_assistant_outside_the_addon(tmp_path, monkeypatch) -> None:
     assert YamlConfigLoader(tmp_path / "config.yaml").load_text("").backends.homeassistant is None
 
 
-async def test_ha_client_uses_the_supervisor_websocket(monkeypatch) -> None:
+@pytest.fixture
+def no_supervisor_lookup(monkeypatch) -> None:
+    """The host ``supervisor`` only exists inside Home Assistant: answer its lookup at once.
+
+    Without this the test waits for the machine's resolver (seconds on some).
+    """
+    for var in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+        monkeypatch.delenv(var, raising=False)  # a proxy would resolve the name itself
+    real = socket.getaddrinfo
+
+    def fake(host, *args, **kwargs):
+        if host == "supervisor":
+            raise socket.gaierror(socket.EAI_NONAME, "no such host (test)")
+        return real(host, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake)
+
+
+async def test_ha_client_uses_the_supervisor_websocket(monkeypatch, no_supervisor_lookup) -> None:
     from nornwatt.loader.device_loader import make_build_context
 
     monkeypatch.setenv("SUPERVISOR_TOKEN", "supervisor-token")
@@ -421,7 +439,8 @@ async def test_ha_client_uses_the_supervisor_websocket(monkeypatch) -> None:
         await ctx.ha_client.close()
 
 
-async def test_configuration_state_names_the_addons_home_assistant(start, monkeypatch) -> None:
+async def test_configuration_state_names_the_addons_home_assistant(
+        start, monkeypatch, no_supervisor_lookup) -> None:
     monkeypatch.setenv("SUPERVISOR_TOKEN", "supervisor-token")
     _, client, _ = await start(None)
 
@@ -465,3 +484,69 @@ async def test_broken_config_with_api_token_refuses_remote_requests(start) -> No
     async with remote:
         assert (await remote.get("/api/status")).status_code == 401
         assert (await remote.get("/health")).status_code == 200
+
+
+# ── stopping never waits for ever ───────────────────────────────────────────
+
+
+async def _swallowing_loop() -> None:
+    """A loop that swallows the first cancellation, as a shielded close can."""
+    try:
+        await asyncio.sleep(3600)
+    except asyncio.CancelledError:
+        await asyncio.sleep(3600)
+
+
+async def test_cancel_and_wait_cancels_again_and_gives_up(monkeypatch) -> None:
+    from nornwatt.server.shutdown import cancel_and_wait
+
+    swallow = asyncio.create_task(_swallowing_loop(), name="swallow")
+    release = asyncio.Event()
+    stubborn = asyncio.create_task(_forever(release), name="stubborn")
+    await asyncio.sleep(0)
+    await cancel_and_wait([swallow, stubborn], grace_s=0.05)
+
+    assert swallow.cancelled()
+    assert not stubborn.done()  # given up after the limit, not waited for
+    release.set()
+    stubborn.cancel()
+    await asyncio.gather(stubborn, return_exceptions=True)
+
+
+async def _forever(release: asyncio.Event) -> None:
+    while not release.is_set():
+        try:
+            await asyncio.wait_for(release.wait(), 3600)
+        except asyncio.CancelledError:
+            pass
+
+
+async def test_stop_and_reload_finish_with_a_loop_that_swallows_a_cancellation(
+        start, monkeypatch) -> None:
+    import nornwatt.server.application as application
+
+    real = application.cancel_and_wait
+    monkeypatch.setattr(application, "cancel_and_wait",
+                        lambda tasks, **kw: real(tasks, **{**kw, "grace_s": 0.05}))
+    app, _client, _ = await start(GOOD)
+    released: list[bool] = []
+    real_release = app._release_devices
+
+    async def release(**kw):
+        released.append(True)
+        await real_release(**kw)
+
+    monkeypatch.setattr(app, "_release_devices", release)
+
+    # Reload: a runtime loop swallows the first cancellation.
+    swallow = asyncio.create_task(_swallowing_loop(), name="swallow")
+    app._runtime_tasks.append(swallow)
+    await asyncio.wait_for(app.reload_config(), 5)
+    assert swallow.cancelled() and released
+
+    # Stop: the same again.
+    released.clear()
+    swallow = asyncio.create_task(_swallowing_loop(), name="swallow")
+    app.tasks.append(swallow)
+    await asyncio.wait_for(app.stop(), 5)
+    assert swallow.cancelled() and released

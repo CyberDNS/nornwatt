@@ -134,7 +134,7 @@ from .plan_api import mount_plan_api
 from .remote_access import DEFAULT_TRUSTED_HOSTS, MCP_PATH, ApiAccessMiddleware
 from .savings_api import mount_savings_api
 from .self_test_api import SelfTestRunner, mount_self_test_api
-from .shutdown import ShutdownMiddleware
+from .shutdown import ShutdownMiddleware, cancel_and_wait
 from .status_api import mount_status_api
 from .support_api import mount_support_api
 from .vehicles_api import mount_vehicles_api
@@ -501,10 +501,7 @@ class Application(
         api_task = next((t for t in self.tasks if t.get_name() == "api"), None)
         loops = [t for t in self.tasks if t is not api_task]
         await self.self_tests.cancel()
-        for task in loops:
-            task.cancel()
-        if loops:
-            await asyncio.gather(*loops, return_exceptions=True)
+        await cancel_and_wait(loops)
         self.tasks = []
         await self._release_devices(keep=await self._hold_for_restart())
         if api_task is not None:
@@ -668,9 +665,7 @@ class Application(
     async def _stop_runtime(self) -> None:
         """Stop the loops and everything built from the configuration."""
         await self.self_tests.cancel()
-        for task in self._runtime_tasks:
-            task.cancel()
-        await asyncio.gather(*self._runtime_tasks, return_exceptions=True)
+        await cancel_and_wait(self._runtime_tasks)
         # Let a plan run that is in flight finish on the old runtime.
         deadline = time.monotonic() + 120.0
         while self._plan_active_count and time.monotonic() < deadline:
