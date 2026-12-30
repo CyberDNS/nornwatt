@@ -65,6 +65,10 @@
 .cfg-dash-row { display:flex; align-items:center; gap:4px 12px; flex-wrap:wrap; padding:8px 0; border-top:1px solid var(--border); }
 .cfg-dash-name { flex:1 1 12rem; font-size:.88rem; font-weight:600; }
 .cfg-dash-row.off .cfg-dash-name { color:var(--muted-foreground); font-weight:400; }
+.cfg-dash-state { display:block; font-size:.8rem; font-weight:400; color:var(--muted-foreground); }
+.cfg-dash-state.measured { color:var(--success); }
+.cfg-dash-state.pending, .cfg-dash-state.no_learning { color:var(--warning); }
+.cfg-dash-fetch { display:flex; align-items:center; gap:6px 12px; flex-wrap:wrap; margin:4px 0; }
 .cfg-ui .cfg-dash-row select { width:13rem; }
 .cfg-options { display:grid; grid-template-columns:repeat(auto-fill,minmax(200px,1fr)); gap:8px; }
 .cfg-option { display:flex; flex-direction:column; gap:3px; padding:10px 12px; border:1px solid var(--input); border-radius:var(--radius); background:var(--card); color:inherit; font:inherit; text-align:left; cursor:pointer; }

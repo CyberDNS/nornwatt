@@ -23,7 +23,7 @@ from ..core.config import AppConfig
 from ..core.device_model import DeviceConfigError
 from .baseline import ensure_baseline
 from .device_loader import validate_plugins
-from .energy_dashboard import import_energy_dashboard
+from .energy_dashboard import DashboardStatus, import_energy_dashboard
 
 
 def problems_of(exc: Exception) -> list[str]:
@@ -54,12 +54,14 @@ def complete_offline(cfg: AppConfig) -> str | None:
 
 
 async def complete_config(
-    cfg: AppConfig, ha_client: Any = None, data_dir: Path | None = None
+    cfg: AppConfig, ha_client: Any = None, data_dir: Path | None = None,
+    dashboard: DashboardStatus | None = None,
 ) -> str | None:
     """Add what Nornwatt adds to a loaded configuration (Energy dashboard
     consumers when enabled and Home Assistant is there, then the baseline)
-    and check the result; returns the baseline's id."""
-    await import_energy_dashboard(cfg, ha_client, data_dir)
+    and check the result; returns the baseline's id.  *dashboard*: told
+    which copy of the Energy dashboard was used."""
+    await import_energy_dashboard(cfg, ha_client, data_dir, dashboard)
     return complete_offline(cfg)
 
 

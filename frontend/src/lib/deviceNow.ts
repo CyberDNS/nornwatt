@@ -61,6 +61,8 @@ export interface DeviceNowRow {
   powerW: number
   /** A consumer without a meter: the power is what its forecast expects. */
   estimated: boolean
+  /** No power yet: only an energy meter, whose forecast is still learned. */
+  learning: boolean
   /** What it can draw (W), for the bar; null: the card scales its devices to the largest. */
   maxW: number | null
   /** What it can give (W): a battery's bar goes both ways. */
@@ -134,11 +136,13 @@ type Box = Pick<Charger, 'plugged'> & { session?: { guest?: boolean } | null }
 const W = 10
 const kw = (v: unknown) => (typeof v === 'number' && v > 0 ? v * 1000 : null)
 const idle = (): Badge => ({ text: t('devices.badge.idle'), tone: 'off', icon: 'idle' })
+/** Only an energy meter, its forecast not learned yet: neither idle nor 0 W. */
+const learning = (): Badge => ({ text: t('devices.badge.learning'), tone: 'muted', icon: 'estimated' })
 
 function row(d: StatusDevice, kind: NowKind, extra: Partial<DeviceNowRow>): DeviceNowRow {
   return {
     id: d.device_id, label: d.label ?? d.device_id, kind, badges: [], active: false,
-    powerW: d.power_w ?? 0, estimated: false, maxW: null, maxOutW: null,
+    powerW: d.power_w ?? 0, estimated: false, learning: false, maxW: null, maxOutW: null,
     socPct: null, targetPct: null, value: null, goal: null, next: null, warning: null, ...extra,
   }
 }
@@ -162,15 +166,17 @@ export function heatingNow(d: StatusDevice, entry?: Entry, now?: Date): DeviceNo
   const estimated = !!d.is_virtual && d.forecast_power_w != null
   const w = (estimated ? d.forecast_power_w : d.power_w) ?? 0
   const on = w > W
-  const badge: Badge = !on
-    ? idle()
-    : entry?.direction === 'reduces'
-      ? { text: t('devices.badge.cooling'), tone: 'on', icon: 'cool' }
-      : entry?.direction === 'increases'
-        ? { text: t('devices.badge.heating'), tone: 'on', icon: 'heat' }
-        : { text: t('devices.badge.running'), tone: 'on', icon: 'run' }
+  const badge: Badge = d.learning
+    ? learning()
+    : !on
+      ? idle()
+      : entry?.direction === 'reduces'
+        ? { text: t('devices.badge.cooling'), tone: 'on', icon: 'cool' }
+        : entry?.direction === 'increases'
+          ? { text: t('devices.badge.heating'), tone: 'on', icon: 'heat' }
+          : { text: t('devices.badge.running'), tone: 'on', icon: 'run' }
   return row(d, 'heating', {
-    badges: [badge], active: on, powerW: w, estimated, maxW: kw(entry?.rated_power_kw),
+    badges: [badge], active: on, powerW: w, estimated, learning: !!d.learning, maxW: kw(entry?.rated_power_kw),
     value: entry?.current_value != null ? fmtIn(entry.current_value, entry.unit, 1) : null,
     next: nextChange(entry, now),
   })
@@ -183,7 +189,8 @@ export function applianceNow(d: StatusDevice, entry?: Entry, now?: Date): Device
   const w = (estimated ? d.forecast_power_w : d.power_w) ?? 0
   const on = w > 5
   return row(d, 'appliance', {
-    badges: [on ? { text: t('devices.badge.running'), tone: 'on', icon: 'run' } : idle()], active: on, powerW: w, estimated,
+    badges: [d.learning ? learning() : on ? { text: t('devices.badge.running'), tone: 'on', icon: 'run' } : idle()],
+    active: on, powerW: w, estimated, learning: !!d.learning,
     next: nextChange(entry, now),
   })
 }
@@ -212,7 +219,7 @@ export function carNow(ev: Car, entry?: Entry, now: Date = new Date()): DeviceNo
     : null
   return {
     id: ev.vehicle_id, label: ev.label ?? ev.vehicle_id, kind: 'car', badges, active: charging,
-    powerW: w, estimated: false, maxW: kw(ev.max_charge_kw), maxOutW: null,
+    powerW: w, estimated: false, learning: false, maxW: kw(ev.max_charge_kw), maxOutW: null,
     socPct: ev.soc_pct ?? null, targetPct: force ?? ev.goal?.target_soc_pct ?? null, value: null, goal, warning,
     next: ev.connected && !ev.force_charge ? nextChange(entry, now) : null,
   }
@@ -305,7 +312,7 @@ export function guestNow(chargers: Charger[], powerW?: (chargerId: string) => nu
       ? { text: t('devices.badge.expectedAt', { charger: expected.label }), tone: 'muted', icon: 'plug' }
       : { text: t('devices.badge.notHere'), tone: 'muted', icon: 'unplug' })
   return {
-    id: 'guest', label: t('devices.car.guest'), kind: 'car', active: charging, powerW: w, estimated: false, badges,
+    id: 'guest', label: t('devices.car.guest'), kind: 'car', active: charging, powerW: w, estimated: false, learning: false, badges,
     maxW: null, maxOutW: null, socPct: null, targetPct: null, value: null, goal: null, next: null, warning: null,
   }
 }

@@ -34,16 +34,29 @@ children's.
 
 The dashboard configuration is only reachable over the WebSocket API.  The
 last copy fetched is cached next to the database, so a restart while Home
-Assistant is down keeps the same devices.
+Assistant is down keeps the same devices; an empty answer while the cached
+copy has devices is not believed either (``DashboardStatus.accept_empty``).
+Which copy is in use is kept in a ``DashboardStatus``, so the settings page
+can say that it may be old and ``server/app/dashboard_watch`` retries.
+
+Ids: each energy sensor keeps the id it was given first
+(``energy_dashboard_ids.json`` next to the cache), so a device keeps its
+history and what it learned when it is renamed, gets a power sensor or moves
+in the dashboard.  A removed device's id stays reserved for it.  The first
+start with that memory fills it with the ids as they were made before: from
+the name, numbered in the dashboard's order.
 """
 
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import logging
 import re
 from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from itertools import zip_longest
 from pathlib import Path
 from typing import Any
@@ -55,6 +68,27 @@ _log = logging.getLogger(__name__)
 
 _FETCH_TIMEOUT_S = 20.0
 CACHE_FILE = "energy_dashboard_prefs.json"
+IDS_FILE = "energy_dashboard_ids.json"
+
+
+@dataclass
+class DashboardStatus:
+    """Which copy of the dashboard the running devices were made from."""
+
+    fresh: bool = False
+    """Read from Home Assistant at the last build (else the cached copy, or none)."""
+    read_at: datetime | None = None
+    """When the copy in use was read from Home Assistant."""
+    problem: str | None = None
+    """Why the last read was not used (``unreachable``, ``empty``)."""
+    applied: str | None = None
+    """``imported_fingerprint`` of the devices made at the last build."""
+    accept_empty: bool = False
+    """Believe an empty answer (it stayed empty long enough)."""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"fresh": self.fresh, "problem": self.problem,
+                "read_at": self.read_at.isoformat() if self.read_at else None}
 
 
 def _slug(name: str) -> str:
@@ -93,10 +127,17 @@ def dashboard_entries(
 ) -> list[dict[str, Any]]:
     """The dashboard's individual devices and what Nornwatt does with each, for
     the settings page: ``use`` is ``appliance``, ``heating_cooling``,
-    ``left_out`` or ``own`` (set up as a device of its own: ``device_id``)."""
+    ``left_out`` or ``own`` (set up as a device of its own: ``device_id``).
+
+    ``state`` is what runs of it (*devices*: the running ones): ``measured``
+    (read from its power sensor), ``estimated`` (from its energy meter),
+    ``left_out``, ``own``, ``no_learning`` (only a meter, and learning is
+    off) or ``pending`` (not running yet: it comes with the next take-over)."""
     devices = list(devices)
     owners = sensor_owners(d for d in devices if not d.energy_dashboard)
     imported = {d.energy_dashboard: d.id for d in devices if d.energy_dashboard}
+    running = {d.energy_dashboard: d for d in devices if d.energy_dashboard}
+    learning = options.get("learning", True)
     exclude = {str(e).lower() for e in options.get("exclude") or []}
     heating = {str(e).lower() for e in options.get("heating_cooling") or []}
     out = []
@@ -108,9 +149,18 @@ def dashboard_entries(
         owner = owners.get(stat) or (owners.get(rate) if rate else None)
         use = ("left_out" if keys & exclude else "own" if owner
                else "heating_cooling" if keys & heating else "appliance")
+        spec = running.get(stat)
+        if use in ("left_out", "own"):
+            state = use
+        elif spec is not None:
+            state = "measured" if spec.bound_entity(Capability.POWER_W) else "estimated"
+        elif rate is None and learning is False:
+            state = "no_learning"
+        else:
+            state = "pending"
         out.append({
             "stat": stat, "power": rate, "name": str(entry.get("name") or stat), "keys": sorted(keys),
-            "use": use, "device_id": owner if use == "own" else imported.get(stat),
+            "use": use, "device_id": owner if use == "own" else imported.get(stat), "state": state,
         })
     return out
 
@@ -168,7 +218,9 @@ def dashboard_sources(
     (``HAClient.entity_catalog``), to find what the dashboard does not name on
     the same Home Assistant device.  ``device_id``: the device that already
     reads one of its sensors."""
+    devices = list(devices)
     owners = sensor_owners(d for d in devices if not d.energy_dashboard)
+    specs = {d.id: d for d in devices}
     catalogue = {e["entity_id"]: e for e in entities}
 
     def sibling(of: list[str | None], unit: tuple[str, ...], device_class: str) -> str | None:
@@ -198,6 +250,10 @@ def dashboard_sources(
                     next(iter(sensors), None)),
                 "device_id": next((owners[s] for s in sensors if s in owners), None),
             }
+            # Set up before the dashboard had a power sensor for it: offered.
+            own = specs.get(entry["device_id"] or "")
+            entry["power_missing"] = bool(
+                own is not None and binding is not None and Capability.POWER_W not in own.capabilities)
             if kind == "battery":
                 entry["soc"] = _entity(source.get("stat_soc")) or sibling(sensors, ("%",), "battery")
                 entry["capacity_kwh"] = source.get("capacity")
@@ -211,13 +267,30 @@ def dashboard_sources(
     return out
 
 
+def _new_id(slug: str, taken: Iterable[str] | set[str]) -> str:
+    device_id, n = slug, 2
+    while device_id in taken:
+        device_id = f"{slug}_{n}"
+        n += 1
+    return device_id
+
+
 def add_dashboard_consumers(
-    app_config: AppConfig, prefs: dict[str, Any], options: dict[str, Any]
+    app_config: AppConfig, prefs: dict[str, Any], options: dict[str, Any],
+    ids: dict[str, str] | None = None, quiet: bool = False,
 ) -> list[str]:
     """Add the dashboard's consumers from *prefs* to ``app_config.devices``.
 
+    *ids*: the id each energy sensor was given before (``IDS_FILE``); a known
+    sensor gets its id back, a new one a new id that no sensor had (added to
+    *ids*).  Without it, ids are made as before that memory existed: from the
+    name, numbered in the dashboard's order.
+
+    *quiet*: only a look at what the dashboard would make (logged at debug level).
+
     Returns the ids of the devices added.
     """
+    info = _log.debug if quiet else _log.info
     exclude = {str(e).lower() for e in options.get("exclude") or []}
     heating_cooling = {str(e).lower() for e in options.get("heating_cooling") or []}
     learning = options.get("learning", True)
@@ -229,30 +302,38 @@ def add_dashboard_consumers(
     added: dict[str, DeviceSpec] = {}        # device id → spec
     by_stat: dict[str, str] = {}             # stat_consumption → device id
     entries: list[dict[str, Any]] = []
-    for entry in prefs.get("device_consumption") or []:
-        stat = entry.get("stat_consumption")
-        if not stat:
-            continue
+    consumption = [e for e in prefs.get("device_consumption") or [] if e.get("stat_consumption")]
+    if ids is not None:
+        # Known sensors first, so a new one never takes an id of theirs; new
+        # ones in the order of their sensor, so the order of the dashboard
+        # does not decide which of two of the same name gets which id.
+        consumption.sort(key=lambda e: (0, "") if e["stat_consumption"] in ids
+                         else (1, str(e["stat_consumption"])))
+    for entry in consumption:
+        stat = entry["stat_consumption"]
         rate = entry.get("stat_rate") or None
         name = str(entry.get("name") or stat)
         slug = _slug(name)
         keys = entry_keys(entry)
         if keys & exclude:
-            _log.info("Energy dashboard: %s (%s) excluded", name, stat)
+            info("Energy dashboard: %s (%s) excluded", name, stat)
             continue
         owner = used.get(stat) or (used.get(rate) if rate else None)
         if owner is not None:
-            _log.info("Energy dashboard: %s (%s) is already configured as %r", name, stat, owner)
+            info("Energy dashboard: %s (%s) is already configured as %r", name, stat, owner)
             continue
         if rate is None and learning is False:
             # Nothing to read live and nothing to forecast.
             continue
 
-        device_id = slug
-        n = 2
-        while device_id in app_config.devices or device_id in added:
-            device_id = f"{slug}_{n}"
-            n += 1
+        known = ids.get(stat) if ids is not None else None
+        if known is not None and known not in app_config.devices and known not in added:
+            device_id = known
+        else:
+            reserved = set(ids.values()) if ids is not None else set()
+            device_id = _new_id(slug, reserved | set(app_config.devices) | set(added))
+            if ids is not None:
+                ids[stat] = device_id
 
         spec = DeviceSpec(
             id=device_id,
@@ -282,7 +363,7 @@ def add_dashboard_consumers(
         child_id = by_stat[entry["stat_consumption"]]
         parent_id = by_stat.get(parent_stat)
         if parent_id is None:
-            if parent_stat in used:
+            if parent_stat in used and not quiet:
                 _log.warning(
                     "Energy dashboard: %s is part of %r — its load may be counted twice; "
                     "exclude one of them", child_id, used[parent_stat],
@@ -296,22 +377,120 @@ def add_dashboard_consumers(
         target = parent.forecast or parent.learning
         if isinstance(target, dict):
             target.setdefault("subtract", []).append(child_entity)
+            target["subtract"].sort()
 
     app_config.devices.update(added)
     if added:
-        _log.info(
-            "Energy dashboard: imported %d consumers: %s", len(added), ", ".join(added)
-        )
+        info("Energy dashboard: imported %d consumers: %s", len(added), ", ".join(added))
     return list(added)
 
 
+def imported_fingerprint(app_config: AppConfig) -> str:
+    """What the dashboard made of *app_config*: its imported devices, in a
+    form that does not depend on the dashboard's order."""
+    made = {spec.id: spec.to_dict() for spec in app_config.devices.values() if spec.energy_dashboard}
+    return json.dumps(made, sort_keys=True, default=str)
+
+
+def has_consumers(prefs: dict[str, Any] | None) -> bool:
+    return any(e.get("stat_consumption") for e in (prefs or {}).get("device_consumption") or [])
+
+
+def read_cache(data_dir: Path | None) -> dict[str, Any] | None:
+    """The copy of the dashboard read last (None: none, or unreadable)."""
+    cache = data_dir / CACHE_FILE if data_dir is not None else None
+    if cache is None or not cache.exists():
+        return None
+    try:
+        return json.loads(cache.read_text())
+    except (OSError, ValueError) as exc:
+        _log.warning("Energy dashboard cache unreadable: %s", exc)
+        return None
+
+
+def write_cache(data_dir: Path | None, prefs: dict[str, Any]) -> None:
+    if data_dir is None:
+        return
+    try:
+        data_dir.mkdir(parents=True, exist_ok=True)
+        (data_dir / CACHE_FILE).write_text(json.dumps(prefs, indent=2))
+    except OSError as exc:
+        _log.warning("Could not cache the energy dashboard: %s", exc)
+
+
+def _cache_time(data_dir: Path | None) -> datetime | None:
+    try:
+        return datetime.fromtimestamp((data_dir / CACHE_FILE).stat().st_mtime, UTC) if data_dir else None
+    except OSError:
+        return None
+
+
+def load_ids(app_config: AppConfig, data_dir: Path | None, prefs: dict[str, Any]) -> dict[str, str]:
+    """The id each energy sensor was given (``IDS_FILE``).  Without the file
+    (the first start with it), the ids made before from the copy read last
+    (*prefs* when there is none): those are the ids running until now."""
+    path = data_dir / IDS_FILE if data_dir is not None else None
+    if path is not None and path.exists():
+        try:
+            got = json.loads(path.read_text())
+            return {str(k): str(v) for k, v in (got.get("ids") or {}).items()}
+        except (OSError, ValueError, AttributeError) as exc:
+            _log.warning("Energy dashboard ids unreadable (%s) — made again", exc)
+    seed = read_cache(data_dir) or prefs
+    probe = copy.copy(app_config)
+    probe.devices = dict(app_config.devices)
+    add_dashboard_consumers(probe, seed, app_config.energy_dashboard or {}, quiet=True)
+    return {spec.energy_dashboard: spec.id for spec in probe.devices.values()
+            if spec.energy_dashboard and spec.id not in app_config.devices}
+
+
+def save_ids(data_dir: Path | None, ids: dict[str, str]) -> None:
+    if data_dir is None:
+        return
+    path = data_dir / IDS_FILE
+    try:
+        if path.exists() and json.loads(path.read_text()).get("ids") == ids:
+            return
+    except (OSError, ValueError, AttributeError):
+        pass
+    try:
+        data_dir.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"ids": ids}, indent=2, sort_keys=True))
+    except OSError as exc:
+        _log.warning("Could not store the energy dashboard ids: %s", exc)
+
+
+async def fetch_prefs(ha_client: Any) -> dict[str, Any]:
+    """The dashboard as Home Assistant has it now (raises when it cannot be read)."""
+    prefs = await asyncio.wait_for(ha_client.get_energy_prefs(), _FETCH_TIMEOUT_S)
+    if not isinstance(prefs, dict):
+        raise ValueError("the Energy dashboard answered with no configuration")
+    return prefs
+
+
+def add_with_ids(
+    app_config: AppConfig, prefs: dict[str, Any], data_dir: Path | None, *, store: bool,
+) -> list[str]:
+    """``add_dashboard_consumers`` with the remembered ids; *store*: keep the
+    ids of new sensors."""
+    ids = load_ids(app_config, data_dir, prefs)
+    before = dict(ids)
+    added = add_dashboard_consumers(app_config, prefs, app_config.energy_dashboard or {}, ids, quiet=not store)
+    if store and (ids != before or not (data_dir is not None and (data_dir / IDS_FILE).exists())):
+        save_ids(data_dir, ids)
+    return added
+
+
 async def import_energy_dashboard(
-    app_config: AppConfig, ha_client: Any, data_dir: Path | None = None
+    app_config: AppConfig, ha_client: Any, data_dir: Path | None = None,
+    status: DashboardStatus | None = None,
 ) -> list[str]:
     """Fetch the Energy dashboard and add its consumers (if enabled).
 
     Never raises: without Home Assistant (and without a cached copy) nothing
-    is imported.
+    is imported.  A dashboard that cannot be read, or answers without devices
+    while the cached copy has some, leaves the cached copy in use; *status*
+    says which copy was used.
     """
     options = app_config.energy_dashboard or {}
     if not options.get("import_consumers"):
@@ -319,25 +498,31 @@ async def import_energy_dashboard(
     if ha_client is None:
         _log.warning("energy_dashboard.import_consumers needs the homeassistant backend")
         return []
+    status = status if status is not None else DashboardStatus()
 
-    cache = data_dir / CACHE_FILE if data_dir is not None else None
+    cached = read_cache(data_dir)
     try:
-        prefs = await asyncio.wait_for(ha_client.get_energy_prefs(), _FETCH_TIMEOUT_S)
+        prefs = await fetch_prefs(ha_client)
     except Exception as exc:  # noqa: BLE001
-        if cache is None or not cache.exists():
+        status.fresh, status.problem = False, "unreachable"
+        if cached is None:
             _log.warning("Energy dashboard unavailable (%s) — no consumers imported", exc)
+            status.read_at, status.applied = None, imported_fingerprint(app_config)
             return []
         _log.warning("Energy dashboard unavailable (%s) — using the cached copy", exc)
-        try:
-            prefs = json.loads(cache.read_text())
-        except (OSError, ValueError) as cache_exc:
-            _log.warning("Energy dashboard cache unreadable: %s", cache_exc)
-            return []
+        prefs, status.read_at = cached, _cache_time(data_dir)
     else:
-        if cache is not None:
-            try:
-                cache.parent.mkdir(parents=True, exist_ok=True)
-                cache.write_text(json.dumps(prefs, indent=2))
-            except OSError as exc:
-                _log.warning("Could not cache the energy dashboard: %s", exc)
-    return add_dashboard_consumers(app_config, prefs, options)
+        if not has_consumers(prefs) and has_consumers(cached) and not status.accept_empty:
+            _log.warning("Energy dashboard answered without devices — using the cached copy for now")
+            status.fresh, status.problem = False, "empty"
+            prefs, status.read_at = cached or {}, _cache_time(data_dir)
+        else:
+            status.fresh, status.problem, status.read_at = True, None, datetime.now(UTC)
+            status.accept_empty = False
+    # The ids first: without their memory they are made from the copy read
+    # last, which the fresh one replaces.
+    added = add_with_ids(app_config, prefs, data_dir, store=True)
+    if status.fresh:
+        write_cache(data_dir, prefs)
+    status.applied = imported_fingerprint(app_config)
+    return added

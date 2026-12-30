@@ -583,11 +583,42 @@
     "dashboard": {
       "title": "From Home Assistant's Energy dashboard",
       "choose": "Choose devices",
-      "listHint": "These follow the Energy dashboard: a device you add there appears here by itself.",
+      "listHint": "These follow the Energy dashboard: a device you add or change there arrives here within a few minutes, or at once with Fetch now.",
       "offer": "The devices in your Energy dashboard can be used here without setting them up again.",
-      "intro": "Home Assistant's Energy dashboard already knows many of your devices. Choose what Nornwatt does with each one.",
+      "intro": "Home Assistant's Energy dashboard already knows many of your devices. Its individual devices follow it by themselves: what you add or change there arrives here within a few minutes. Choose what Nornwatt does with each one.",
       "switch": "Use the devices of the Energy dashboard",
       "unavailable": "The Energy dashboard cannot be read right now. Check the connection to Home Assistant.",
+      "notLive": "The Energy dashboard cannot be read right now, so this is the copy read last and may be old. Check the connection to Home Assistant.",
+      "stale": {
+        "unreachable": "The Energy dashboard could not be read at the last start, so these devices come from the copy read on {since} and may be old. Nornwatt keeps trying.",
+        "unreachableNone": "The Energy dashboard could not be read at the last start. Nornwatt keeps trying.",
+        "empty": "Home Assistant answered without any devices at the last start, so these devices come from the copy read on {since}. Nornwatt removes them only when that stays so.",
+        "emptyNone": "Home Assistant answered without any devices at the last start. Nornwatt removes them only when that stays so."
+      },
+      "fetch": "Fetch now",
+      "fetching": "Fetching…",
+      "fetchHint": "Changes in the Energy dashboard arrive here within a few minutes.",
+      "sync": {
+        "failed": "The Energy dashboard could not be fetched: {reason}",
+        "unreachable": "Home Assistant cannot be reached right now, so nothing changed",
+        "off": "Turn on the devices of the Energy dashboard first",
+        "empty": "Home Assistant answers without any devices right now. Nothing was removed; if that stays so, Nornwatt takes it over within a few minutes",
+        "new": "new: {names}",
+        "measured": "measured now instead of estimated: {names}",
+        "changed": "updated: {names}",
+        "gone": "gone: {names}",
+        "upToDate": "everything is up to date",
+        "notUsed": "not taken over: {list}",
+        "own": "{name} (already set up as {device})",
+        "noLearning": "{name} (only an energy meter, and learning is off)"
+      },
+      "state": {
+        "measured": "Measured by its power sensor",
+        "estimated": "Estimated from its energy meter. Add its power sensor in Home Assistant's Energy dashboard to measure it.",
+        "learning": "Still learning from its energy meter. Add its power sensor in Home Assistant's Energy dashboard to measure it at once.",
+        "no_learning": "Not used: it only has an energy meter, and learning is off.",
+        "pending": "Not running yet: it arrives within a few minutes, or at once with Fetch now."
+      },
       "empty": "The Energy dashboard has no individual devices yet. Add them in Home Assistant under Settings, Dashboards, Energy.",
       "own": "Already set up as {device}",
       "useOf": "What {name} is",
@@ -602,7 +633,9 @@
     },
     "setup": {
       "title": "Grid, solar and batteries",
-      "intro": "This is what your Energy dashboard knows. Check the live values, fill in what is missing, and add them together.",
+      "intro": "This is what your Energy dashboard knows. Check the live values, fill in what is missing, and add them together. These are not added or changed by themselves: what is new in the dashboard is offered here.",
+      "powerMissing": "The Energy dashboard now has a power sensor for it: {sensor}.",
+      "addPower": "Add it to {device}",
       "name": {
         "grid": "Grid meter",
         "solar": "Solar",

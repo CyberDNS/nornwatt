@@ -40,7 +40,9 @@ const KIND_GROUP: Record<NowKind, GroupKey> = {
 }
 const tone = computed(() => ({ '--tone': colours().device(props.row.id, KIND_GROUP[props.row.kind]) }))
 const pct = (v: number) => Math.min(Math.max(v, 0), 100)
-const power = computed(() => (props.row.estimated
+const power = computed(() => (props.row.learning
+  ? ''
+  : props.row.estimated
   ? t('common.approx', { value: fmtPower(props.row.powerW) })
   : fmtPower(Math.abs(props.row.powerW))))
 </script>

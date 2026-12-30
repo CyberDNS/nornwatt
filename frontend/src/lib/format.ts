@@ -78,10 +78,12 @@ interface Drawing {
   power_w?: number | null
   is_virtual?: boolean
   forecast_power_w?: number | null
+  learning?: boolean
 }
 
 /** The same in words; a forecast is marked ("≈ 380 W"). */
 export function fmtDevicePower(d: Drawing): string {
+  if (d.learning) return t('devices.badge.learning')
   return d.is_virtual && d.forecast_power_w != null ? t('common.approx', { value: fmtPower(d.forecast_power_w) }) : fmtPower(d.power_w)
 }
 

@@ -5,7 +5,7 @@ import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { t } from '../i18n'
 import { backendText } from '../i18n/backend'
 import { injectStatus } from '../composables/useStatus'
-import { fmtPower } from '../lib/format'
+import { fmtDevicePower, fmtPower } from '../lib/format'
 import { KIND_ICONS } from '../lib/purposes'
 import HomeAssistantIcon from '../components/HomeAssistantIcon.vue'
 import DeviceForm from './DeviceForm.vue'
@@ -45,6 +45,7 @@ function nowText(d: ConfigDevice): string {
   const s = live.value?.devices?.find(v => v.device_id === d.id)
   if (!s) return ''
   if (s.available === false && d.category !== 'charger') return t('devices.badge.notResponding')
+  if (s.learning || (s.is_virtual && s.forecast_power_w != null)) return fmtDevicePower(s)
   return s.power_w == null ? '' : fmtPower(Math.abs(s.power_w))
 }
 function open(device: ConfigDevice | null, category: string | null = null, section: string | null = null) {

@@ -115,7 +115,8 @@ class RuntimeMixin:
         # devices before anything is built from them.
         # The household baseline is built in (loader/baseline); its forecast
         # is learned from the history kept here.
-        self._baseline_id = await complete_config(self._cfg, ctx.ha_client, ctx.data_dir)
+        self._baseline_id = await complete_config(
+            self._cfg, ctx.ha_client, ctx.data_dir, self._dashboard_status)
         ctx.storage = self._storage
         self._registry, self._tariffs, self._topology = build(self._cfg, ctx=ctx)
         _log.info("Loaded %d devices, %d tariffs", len(self._registry), len(self._tariffs))
