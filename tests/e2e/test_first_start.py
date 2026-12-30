@@ -11,8 +11,8 @@ all, next to a stand-in for Home Assistant's REST API.  In Chromium:
 4. Home shows the normal dashboard, the meter's reading arrives and a plan
    made with the meter appears.
 
-Needs the built frontend, Playwright and its Chromium; skips itself without
-them.  See ``test_savings_ranges.py`` for how to run it locally.
+Needs the built frontend, Playwright 1.65.3 and its Chromium; see
+tests/conftest.py (one error when asked for, one skip under --slow).  See ``test_savings_ranges.py`` for how to run it locally.
 """
 
 from __future__ import annotations

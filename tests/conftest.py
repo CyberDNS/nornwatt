@@ -41,14 +41,63 @@ def _asked_for_e2e(config: pytest.Config) -> bool:
     return False
 
 
+PLAYWRIGHT_VERSION = "1.65.3"  # the pin in pyproject.toml (dev extra)
+_INSTALL = f"uv run --with playwright=={PLAYWRIGHT_VERSION} playwright install chromium"
+
+
+def _browser_problem() -> str | None:
+    """What keeps the browser tests from running, or None when they can."""
+    try:
+        from importlib.metadata import version
+
+        found = version("playwright")
+    except Exception:  # noqa: BLE001
+        return f"Playwright is not installed (the project pins playwright=={PLAYWRIGHT_VERSION})"
+    if found != PLAYWRIGHT_VERSION:
+        return f"Playwright {found} is installed, the project pins {PLAYWRIGHT_VERSION}"
+    try:
+        from playwright.sync_api import sync_playwright
+
+        with sync_playwright() as p:
+            exe = Path(p.chromium.executable_path)
+    except Exception as exc:  # noqa: BLE001
+        return f"Playwright could not report its Chromium: {exc}"
+    if not exe.exists():
+        build = next((part for part in exe.parts if part.startswith("chromium")), str(exe))
+        return f"Chromium ({build}, for Playwright {PLAYWRIGHT_VERSION}) is not installed at {exe}"
+    return None
+
+
+def pytest_collection(session: pytest.Session) -> None:
+    """The browser tests were asked for by name: stop with one clear error
+    when the browser is not there, instead of skipping every test."""
+    config = session.config
+    if _asked_for_e2e(config):
+        problem = _browser_problem()
+        if problem:
+            raise pytest.UsageError(
+                f"The browser tests (tests/e2e) cannot run: {problem}.\n"
+                f"Install it once with: {_INSTALL}\n"
+                "Moving to a newer Playwright is a deliberate change of the pin in "
+                "pyproject.toml plus one browser install, outside a review run."
+            )
+
+
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     on_demand = pytest.mark.skip(reason="slow test: runs with --slow")
     slow = config.getoption("--slow")
     e2e = slow or _asked_for_e2e(config)
+    no_browser = None
+    if e2e and not _asked_for_e2e(config) and any(_E2E in i.path.parents for i in items):
+        problem = _browser_problem()
+        if problem:
+            no_browser = pytest.mark.skip(reason=f"browser tests need a browser: {problem}; install: {_INSTALL}")
     for item in items:
         browser = _E2E in item.path.parents
         if browser:
             item.add_marker(pytest.mark.slow)
+            if no_browser is not None:
+                item.add_marker(no_browser)
         if item.get_closest_marker("slow") is not None and not (e2e if browser else slow):
             item.add_marker(on_demand)
 

@@ -50,6 +50,10 @@ npm run build              # vue-tsc + vite build
 npm test                   # vitest
 uv run --with playwright pytest tests/e2e   # browser tests against the build (from the repo root)
 ```
+- Playwright is pinned to **1.65.3** in the `dev` extra (`uv sync --extra dev`); its Chromium
+  (build 1255) is installed once with `uv run --with playwright==1.65.3 playwright install chromium`.
+  Without the browser `pytest tests/e2e` stops with one error. A newer Playwright is a deliberate
+  change of the pin plus one browser install, outside a review run.
 
 ## Config conventions
 - **Power that goes both ways offers the single/split switch, everything else asks for one entity.**

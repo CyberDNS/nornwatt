@@ -23,6 +23,14 @@ The suite stays fast by two rules, both enforced in `tests/conftest.py`:
 * **Slow tests run on demand.** A test marked `@pytest.mark.slow`, and every
   browser test in `tests/e2e`, is skipped unless pytest is given `--slow`
   (the browser tests also run when the command names `tests/e2e`).
+  Browser tests need Playwright **1.65.3**, pinned in the `dev` extra of
+  `pyproject.toml`, and its Chromium build 1255. Install the browser once:
+  `uv run --with playwright==1.65.3 playwright install chromium`; then
+  `uv run --with playwright pytest tests/e2e` runs them. When the command
+  names `tests/e2e` and the browser is missing it stops with one error;
+  `--slow` alone (CI, no browser) skips them with one reason. Moving to a newer
+  Playwright is a deliberate change of the pin plus one browser install, done
+  outside a review run.
   CI runs with `--slow`; while working on a change the plain run is enough.
 * **A time budget.** Any other test fails when its setup or its call takes
   longer than 3 s (`NORNWATT_TEST_BUDGET_S`; CI allows more, `0` turns it

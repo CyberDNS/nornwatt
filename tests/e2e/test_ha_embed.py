@@ -10,8 +10,8 @@ recording what the app asks for:
   HA's URL without adding history entries,
 * an embedded view (``?embed=1``) never talks to Home Assistant.
 
-Needs the built frontend, Playwright and its Chromium; skips itself without
-them.  See ``test_savings_ranges.py`` for how to run it locally.
+Needs the built frontend, Playwright 1.65.3 and its Chromium; see
+tests/conftest.py (one error when asked for, one skip under --slow).  See ``test_savings_ranges.py`` for how to run it locally.
 """
 
 from __future__ import annotations
