@@ -2,7 +2,7 @@
 """Prints the body of the dev add-on's changelog entry for one commit (sync-hassio-addons.yml).
 
 What the version on trial brings is the text of the release branch's version commit
-(`chore(release): bump version to X.Y.Z`), as written: its message without the subject line and
+(`chore(release): bump version to X.Y.Z`, or `chore: …`), as written: its message without the subject line and
 without trailers such as Co-authored-by. A version commit without text (made by hand) gets the
 titles of the changes since the newest release tag instead, without chores, tests and CI.
 
@@ -31,7 +31,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-VERSION_SUBJECT = re.compile(r"chore\(release\): bump version to (\d+\.\d+\.\d+)(?: \(#\d+\))?")
+# `chore(release): bump version to X.Y.Z` as RELEASE.md writes it; a plain `chore: …` counts too.
+VERSION_SUBJECT = re.compile(r"chore(?:\(release\))?: bump version to (\d+\.\d+\.\d+)(?: \(#\d+\))?")
 LEFT_OUT = re.compile(r"(?:chore|test|tests|ci)(?:\([^)]*\))?!?:", re.IGNORECASE)
 PR_SUFFIX = re.compile(r"\s*\(#\d+\)$")
 # Only real trailers: a hyphenated key ending in "-by" (Co-authored-by, Signed-off-by, Reviewed-by,

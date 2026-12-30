@@ -44,11 +44,11 @@ class Repo:
         self.git("commit", "-q", "--cleanup=verbatim", "-m", message or name, when=when)
         return self.git("rev-parse", "HEAD")
 
-    def bump(self, version: str, when: str, text: str = "") -> str:
+    def bump(self, version: str, when: str, text: str = "", kind: str = "chore(release)") -> str:
         """A release branch's version commit: pyproject.toml names `version`, `text` is its body."""
         (self.path / "pyproject.toml").write_text(f'[project]\nname = "x"\nversion = "{version}"\n')
         self.git("add", "pyproject.toml")
-        subject = f"chore(release): bump version to {version}"
+        subject = f"{kind}: bump version to {version}"
         message = f"{subject}\n\n{text}" if text else subject
         self.git("commit", "-q", "--cleanup=verbatim", "-m", message, when=when)
         return self.git("rev-parse", "HEAD")

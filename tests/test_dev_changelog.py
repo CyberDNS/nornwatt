@@ -159,3 +159,26 @@ def test_hostile_text_is_passed_on_unchanged(repo: Repo) -> None:
     repo.bump("0.9.0", "2027-01-04T12:00:00Z", hostile)
     assert repo.entry() == f"{hostile}\n\n{repo.link()}"
     assert not (repo.path / "pwned").exists()
+
+
+def test_a_plain_chore_version_commit_counts_too(repo: Repo) -> None:
+    # `chore: bump version to …`, as release/v0.9.0 was first cut, also before and after a fix.
+    repo.bump("0.9.0", "2027-01-04T12:00:00Z", TEXT, kind="chore")
+    assert repo.entry() == f"{TEXT}\n\n{repo.link()}"
+    _fix(repo, "fix(ev): the target holds overnight (#5)", "2027-01-05T10:00:00Z")
+    repo.bump("0.9.1", "2027-01-05T10:00:01Z", "The car's target now holds overnight.", kind="chore")
+    assert repo.entry() == (
+        "### Fixed since the version before\n\n"
+        "The car's target now holds overnight.\n\n"
+        "### What this version brings\n\n"
+        f"{TEXT}\n\n{repo.link()}"
+    )
+
+
+def test_a_version_commit_of_another_scope_is_a_change(repo: Repo) -> None:
+    repo.bump("0.9.0", "2027-01-04T12:00:00Z", TEXT, kind="chore(deps)")
+    assert repo.entry() == (
+        "- feat(ev): a car can be given a target\n"
+        "- fix(plan)!: keep the battery's floor\n\n"
+        f"{repo.link()}"
+    )
