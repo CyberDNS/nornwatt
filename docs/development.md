@@ -12,7 +12,8 @@ Python 3.14 with [uv](https://docs.astral.sh/uv/):
 uv sync --extra dev        # the project and pytest
 uv run pytest              # the fast tests (a bit over a minute)
 uv run pytest --slow       # all tests, as CI runs them
-uvx ruff check src tests scripts   # lint, as CI runs it
+uv run ruff check src tests scripts   # lint, as CI runs it
+uv run python scripts/check_docs.py   # documentation check against the sibling nornwatt.com
 uv run nornwatt config.yaml --db data/history.db
 ```
 
