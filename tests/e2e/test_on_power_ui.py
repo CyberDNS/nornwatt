@@ -2,8 +2,8 @@
 on the device page and in its settings, and the hint for a power sensor that
 is not bound.  Status and learned data are mocked; the rest is the real app.
 
-Needs the built frontend, Playwright and its Chromium; skips itself without
-them.  ``NORNWATT_SHOTS=<dir>`` also saves screenshots there.
+Needs the built frontend, Playwright 1.65.3 and its Chromium; see
+tests/conftest.py (one error when asked for, one skip under --slow).  ``NORNWATT_SHOTS=<dir>`` also saves screenshots there.
 """
 
 from __future__ import annotations

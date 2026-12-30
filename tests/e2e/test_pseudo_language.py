@@ -7,8 +7,8 @@ main page, no visible text may be plain English: what is left without the
 pseudo marks must be data or text from the backend (anything an API answer
 of the page contains), numbers or unit symbols.
 
-Needs the built frontend, Playwright and its Chromium; skips itself without
-them.  See ``test_savings_ranges.py`` for how to run it locally.
+Needs the built frontend, Playwright 1.65.3 and its Chromium; see
+tests/conftest.py (one error when asked for, one skip under --slow).  See ``test_savings_ranges.py`` for how to run it locally.
 """
 
 from __future__ import annotations

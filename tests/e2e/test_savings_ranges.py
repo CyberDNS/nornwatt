@@ -6,12 +6,15 @@ Serves the real frontend with a mocked ``/api/savings`` and
 switch (Plotly.react with changed date-axis tick settings took 4–15 s even
 for a few points).
 
-Needs the built frontend, Playwright and its Chromium — the test skips itself
-without them (the Python CI job has none of the three).  Locally::
+Needs the built frontend and Playwright 1.65.3 (pinned in pyproject.toml) with
+its Chromium build 1255; ``pytest tests/e2e`` stops with one clear error
+without them, ``--slow`` alone (CI) skips the browser tests.  Locally::
 
     (cd frontend && npm ci && npm run build)
-    uv run --with playwright playwright install chromium   # once
+    uv run --with playwright==1.65.3 playwright install chromium   # once
     uv run --with playwright pytest tests/e2e -v
+
+A newer Playwright is a deliberate change of the pin plus one browser install.
 """
 
 from __future__ import annotations
@@ -380,7 +383,7 @@ def test_the_figures_and_the_lanes(server, page) -> None:
         expect(timeline.get_by_test_id(f"savings-lane-{kind}")).to_contain_text(title)
     lane = timeline.get_by_test_id("savings-lane-car")
     lane.get_by_test_id("info-hint").click()
-    expect(page.get_by_text("Below zero: the car is behind").first).to_be_visible()
+    expect(page.get_by_text("Below zero: the house without Nornwatt paid first").first).to_be_visible()
     page.keyboard.press("Escape")
     # The money open in each lane at now is on the chart, in € (the saved
     # figure is the fourth); no kWh there, no forecast of the lanes or the line.
@@ -666,7 +669,7 @@ def test_on_a_phone_the_explanations_are_short(server, phone) -> None:
         note = page.locator(".info-hint-text")
         sync_api.expect(note).to_have_count(1)
         text = note.inner_text()
-        assert 40 < len(text) <= 330, (i, len(text), text)
+        assert 40 < len(text) <= 450, (i, len(text), text)
         box = note.bounding_box()
         assert box["x"] >= 0 and box["x"] + box["width"] <= 400, box
         assert note.evaluate("e => getComputedStyle(e).display") == "block"

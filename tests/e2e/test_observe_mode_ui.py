@@ -1,8 +1,8 @@
 """Browser test: observe mode (#134) — the Home banner while every device is
 only observed, and switching control on for one device from its page.
 
-Needs the built frontend, Playwright and its Chromium; skips itself without
-them.  See ``test_savings_ranges.py`` for how to run it locally.
+Needs the built frontend, Playwright 1.65.3 and its Chromium; see
+tests/conftest.py (one error when asked for, one skip under --slow).  See ``test_savings_ranges.py`` for how to run it locally.
 """
 
 from __future__ import annotations
