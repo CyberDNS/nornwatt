@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Iterable
 
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -84,3 +85,28 @@ class ShutdownMiddleware:
         )
         for task in list(self._open):
             task.cancel()
+
+
+async def cancel_and_wait(
+    tasks: Iterable[asyncio.Task], *, grace_s: float = 2.0, name: str = "background loops",
+) -> None:
+    """Cancel *tasks* and wait for them, but never without a limit.
+
+    A cancellation can be swallowed (for example by a connection that closes
+    in a section shielded from it) and the loop then goes on.  So: cancel, wait
+    *grace_s*, cancel again those still running (and log which ones), wait
+    once more, and go on without those that still do not end.
+    """
+    pending = {t for t in tasks if not t.done()}
+    for round_ in range(3):
+        if not pending:
+            return
+        for task in pending:
+            task.cancel()
+        _done, pending = await asyncio.wait(pending, timeout=grace_s)
+        if pending and round_ == 0:
+            _log.warning("%s did not end on the first cancellation, cancelled again: %s",
+                         name, ", ".join(sorted(t.get_name() for t in pending)))
+    if pending:
+        _log.error("%s still running after repeated cancellation, going on: %s",
+                   name, ", ".join(sorted(t.get_name() for t in pending)))
