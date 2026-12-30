@@ -46,6 +46,7 @@ import contextlib
 import logging
 import os
 import time
+from collections.abc import Coroutine
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -146,6 +147,8 @@ _log = logging.getLogger(__name__)
 # Nornwatt ends them (grace) and before uvicorn would cancel them (timeout).
 _API_GRACE_S = 2.0
 _API_SHUTDOWN_TIMEOUT_S = 5.0
+# A step of stop() that takes longer than this logs a warning naming it.
+_STOP_STEP_WARN_S = 5.0
 
 
 class Application(
@@ -314,6 +317,8 @@ class Application(
         # open /api/stream responses when it shuts down (see _stop_api).
         self._api_server: uvicorn.Server | None = None
         self._api_stopping = asyncio.Event()
+        self.stopping_step: str | None = None
+        """The step of ``stop()`` under way (None: not stopping)."""
         self._api_shutdown: ShutdownMiddleware | None = None
         # Config reload at runtime (reload_config).
         self._config_text = ""
@@ -505,24 +510,48 @@ class Application(
         self.tasks = [*self._runtime_tasks, *self._service_tasks]
 
     async def stop(self) -> None:
-        """Cancel all running tasks and close the storage backend."""
+        """Cancel all running tasks and close the storage backend.
+
+        Each step logs how long it took (debug); one that takes longer than
+        ``_STOP_STEP_WARN_S`` logs a warning naming it, and ``stopping_step``
+        names the step under way, so a stop that hangs says where.
+        """
         api_task = next((t for t in self.tasks if t.get_name() == "api"), None)
         loops = [t for t in self.tasks if t is not api_task]
-        await self.self_tests.cancel()
-        await cancel_and_wait(loops)
+        started = time.monotonic()
+        await self._stop_step("self-tests", self.self_tests.cancel())
+        await self._stop_step("cancel loops", cancel_and_wait(loops))
         self.tasks = []
-        await self._release_devices(keep=await self._hold_for_restart())
+        await self._stop_step("release devices", self._release_on_stop())
         if api_task is not None:
-            await self._stop_api(api_task)
+            await self._stop_step("stop API", self._stop_api(api_task))
         if self._mqtt_publisher is not None:
-            await self._mqtt_publisher.stop()
-        await SharedPool.stop_all()  # shared connections; the OCPP server frees its port
+            await self._stop_step("stop MQTT", self._mqtt_publisher.stop())
+        # shared connections; the OCPP server frees its port
+        await self._stop_step("shared connections", SharedPool.stop_all())
         if hasattr(self, "_storage"):
-            await self._storage.stop()
+            await self._stop_step("storage", self._storage.stop())
         ha_client = getattr(getattr(self, "_build_ctx", None), "ha_client", None)
         if ha_client is not None:
-            await ha_client.close()
-        _log.info("Nornwatt stopped")
+            await self._stop_step("Home Assistant client", ha_client.close())
+        self.stopping_step = None
+        _log.info("Nornwatt stopped (%.1f s)", time.monotonic() - started)
+
+    async def _release_on_stop(self) -> None:
+        await self._release_devices(keep=await self._hold_for_restart())
+
+    async def _stop_step(self, name: str, step: Coroutine[Any, Any, Any]) -> None:
+        """Run one step of ``stop()`` and log how long it took."""
+        self.stopping_step = name
+        started = time.monotonic()
+        try:
+            await step
+        finally:
+            took = time.monotonic() - started
+            if took > _STOP_STEP_WARN_S:
+                _log.warning("Stopping: %s took %.1f s", name, took)
+            else:
+                _log.debug("Stopping: %s took %.2f s", name, took)
 
     async def _stop_api(self, task: asyncio.Task[None]) -> None:
         """Shut the API server down in order.

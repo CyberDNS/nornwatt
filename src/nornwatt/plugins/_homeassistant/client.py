@@ -20,7 +20,7 @@ from typing import Any, Protocol, Self, runtime_checkable
 import httpx
 
 from .client_types import EntityState, parse_ts
-from .websocket import HAWebSocket
+from .websocket import CLOSE_TIMEOUT_S, HAWebSocket
 
 __all__ = ["EntityState", "HAClient", "HAClientProtocol"]
 
@@ -99,6 +99,7 @@ class HAClient:
         self._ws_url_override = ws_url
         self._timeout = timeout
         self._ws: HAWebSocket | None = None
+        self._closed = False
         self._startup_deadline: float | None = None
 
     # ------------------------------------------------------------------
@@ -120,14 +121,21 @@ class HAClient:
         return ssl.create_default_context(cafile=certifi.where())
 
     def _websocket(self) -> HAWebSocket:
-        """The websocket, started on first use (needs a running loop)."""
+        """The websocket, started on first use (needs a running loop).
+
+        After ``close()`` it stays closed: a read that comes in late (a
+        request still running at a stop, a reader holding a client a reload
+        replaced) gets a closed one and must not open a new connection that
+        keeps reconnecting.
+        """
         if self._ws is None:
             self._ws = HAWebSocket(
                 self._ws_url(), self._token,
                 ssl_context=self._ssl_context(), timeout=self._timeout,
             )
             self._startup_deadline = asyncio.get_running_loop().time() + _STARTUP_WAIT_S
-        self._ws.start()
+        if not self._closed:
+            self._ws.start()
         return self._ws
 
     async def _cache(self) -> HAWebSocket | None:
@@ -141,11 +149,8 @@ class HAClient:
             return ws
         assert self._startup_deadline is not None
         remaining = self._startup_deadline - asyncio.get_running_loop().time()
-        if remaining > 0:
-            try:
-                await asyncio.wait_for(ws.ready.wait(), remaining)
-            except TimeoutError:
-                pass
+        if remaining > 0 and not self._closed:
+            await ws.wait_ready(remaining)
         return ws if ws.ready.is_set() else None
 
     async def start(self) -> None:
@@ -484,23 +489,27 @@ class HAClient:
         ws = self._websocket()
         if ws.connected:
             return await ws.command({"type": "energy/get_prefs"}) or {}
+        if self._closed:
+            raise RuntimeError("Home Assistant client is closed")
 
         import json
 
         import websockets
 
         token = self._token
+        timeout = self._timeout
         async with websockets.connect(
-            self._ws_url(), max_size=None, open_timeout=self._timeout, ssl=self._ssl_context()
+            self._ws_url(), max_size=None, open_timeout=timeout, ssl=self._ssl_context(),
+            close_timeout=CLOSE_TIMEOUT_S,
         ) as ws:
-            await ws.recv()  # auth_required
+            await asyncio.wait_for(ws.recv(), timeout)  # auth_required
             await ws.send(json.dumps({"type": "auth", "access_token": token}))
-            auth = json.loads(await ws.recv())
+            auth = json.loads(await asyncio.wait_for(ws.recv(), timeout))
             if auth.get("type") != "auth_ok":
                 raise RuntimeError(f"Home Assistant WebSocket auth failed: {auth.get('type')}")
             await ws.send(json.dumps({"id": 1, "type": "energy/get_prefs"}))
             while True:
-                msg = json.loads(await ws.recv())
+                msg = json.loads(await asyncio.wait_for(ws.recv(), timeout))
                 if msg.get("id") == 1:
                     break
         if not msg.get("success"):
@@ -508,9 +517,10 @@ class HAClient:
         return msg.get("result") or {}
 
     async def close(self) -> None:
+        """Close the websocket and the REST client for good (see ``_websocket``)."""
+        self._closed = True
         if self._ws is not None:
             await self._ws.close()
-            self._ws = None
         await self._client.aclose()
 
     async def __aenter__(self) -> Self:

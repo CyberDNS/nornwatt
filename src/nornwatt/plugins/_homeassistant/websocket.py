@@ -41,6 +41,10 @@ _log = logging.getLogger(__name__)
 _BACKOFF_S = (1.0, 2.0, 5.0, 10.0, 30.0)
 #: Wait after a rejected token: retrying fast does not help.
 _AUTH_FAILED_BACKOFF_S = 60.0
+#: Seconds a closing connection waits for Home Assistant's answer to its close
+#: frame before it drops the connection.  The library's default (10 s) held up
+#: a stop when Home Assistant had accepted the connection but did not answer.
+CLOSE_TIMEOUT_S = 1.0
 
 
 class HAWebSocketError(RuntimeError):
@@ -97,6 +101,7 @@ class HAWebSocket:
         self._subscription_id: int | None = None
         self._task: asyncio.Task[None] | None = None
         self._closed = False
+        self._closed_event = asyncio.Event()
         self.ready = asyncio.Event()
         """Set while the state cache is in sync with Home Assistant."""
         self.ha_version: str | None = None
@@ -118,7 +123,9 @@ class HAWebSocket:
             )
 
     async def close(self) -> None:
+        """Stop for good: a closed websocket does not start again."""
         self._closed = True
+        self._closed_event.set()
         if self._task is not None:
             self._task.cancel()
             await asyncio.gather(self._task, return_exceptions=True)
@@ -126,6 +133,24 @@ class HAWebSocket:
         if self._ws is not None:
             await self._ws.close()
         self._disconnected()
+
+    @property
+    def closed(self) -> bool:
+        return self._closed
+
+    async def wait_ready(self, timeout: float) -> bool:
+        """Wait up to *timeout* s for the state cache to be in sync; returns
+        at once when the websocket is closed meanwhile."""
+        if self.ready.is_set() or self._closed:
+            return self.ready.is_set()
+        waiters = {asyncio.ensure_future(self.ready.wait()),
+                   asyncio.ensure_future(self._closed_event.wait())}
+        try:
+            await asyncio.wait(waiters, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for waiter in waiters:
+                waiter.cancel()
+        return self.ready.is_set()
 
     @property
     def connected(self) -> bool:
@@ -234,7 +259,7 @@ class HAWebSocket:
                 log = _log.warning if attempt == 1 or was_connected else _log.debug
                 log("Home Assistant websocket %s: %s — reconnecting in %.0f s "
                     "(REST until then)",
-                    "lost" if was_connected else "unavailable", exc or type(exc).__name__,
+                    "lost" if was_connected else "unavailable", str(exc) or type(exc).__name__,
                     delay)
             finally:
                 was_connected = self.ready.is_set()
@@ -247,6 +272,7 @@ class HAWebSocket:
 
         async with websockets.connect(
             self._url, max_size=None, open_timeout=self._timeout, ssl=self._ssl,
+            close_timeout=CLOSE_TIMEOUT_S,
         ) as ws:
             hello = json.loads(await asyncio.wait_for(ws.recv(), self._timeout))
             self.ha_version = hello.get("ha_version")
