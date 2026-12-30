@@ -550,3 +550,27 @@ async def test_stop_and_reload_finish_with_a_loop_that_swallows_a_cancellation(
     app.tasks.append(swallow)
     await asyncio.wait_for(app.stop(), 5)
     assert swallow.cancelled() and released
+
+
+async def test_stop_logs_each_step_and_warns_about_a_slow_one(start, monkeypatch, caplog) -> None:
+    import logging
+
+    import nornwatt.server.application as application
+
+    monkeypatch.setattr(application, "_STOP_STEP_WARN_S", 0.05)
+    app, _client, _ = await start(GOOD)
+
+    async def slow_release(**_kw) -> None:
+        await asyncio.sleep(0.1)
+
+    monkeypatch.setattr(app, "_release_devices", slow_release)
+    with caplog.at_level(logging.DEBUG, logger="nornwatt.server.application"):
+        await asyncio.wait_for(app.stop(), 5)
+    lines = [(r.levelno, r.getMessage()) for r in caplog.records if r.getMessage().startswith("Stopping:")]
+    steps = [msg.split(" took ")[0].removeprefix("Stopping: ") for _level, msg in lines]
+    assert steps == ["self-tests", "cancel loops", "release devices", "stop API",
+                     "shared connections", "storage"]
+    level = dict((msg.split(" took ")[0], lvl) for lvl, msg in lines)
+    assert level["Stopping: release devices"] == logging.WARNING  # names the slow step
+    assert level["Stopping: self-tests"] == logging.DEBUG
+    assert app.stopping_step is None

@@ -133,7 +133,11 @@ def _app_in_thread(tmp_path: Path, monkeypatch) -> Iterator[str]:
     try:
         yield base
     finally:
-        asyncio.run_coroutine_threadsafe(app.stop(), loop).result(30)
+        stopping = asyncio.run_coroutine_threadsafe(app.stop(), loop)
+        try:
+            stopping.result(30)
+        except TimeoutError:
+            pytest.fail(f"app.stop() did not finish in 30 s, at the step {app.stopping_step!r}")
         loop.call_soon_threadsafe(loop.stop)
         thread.join(10)
 

@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
+import base64
+import hashlib
 from datetime import UTC, datetime
 
 import httpx
@@ -198,6 +201,110 @@ async def test_close_stops_the_connection() -> None:
         await client.close()
         assert not ws.connected and not ws.ready.is_set()
         assert ws._task is None
+
+
+class _MuteHA:
+    """A Home Assistant that accepts the connection and then says nothing:
+    ``upgrade=False`` never answers the websocket upgrade, ``upgrade=True``
+    completes it and then neither sends nor reads (a half-open connection)."""
+
+    def __init__(self, *, upgrade: bool) -> None:
+        self.upgrade = upgrade
+        self.connections = 0
+        self._server: asyncio.Server | None = None
+        self._writers: list[asyncio.StreamWriter] = []
+
+    async def __aenter__(self) -> str:
+        self._server = await asyncio.start_server(self._handle, "127.0.0.1", 0)
+        port = self._server.sockets[0].getsockname()[1]
+        return f"http://127.0.0.1:{port}"
+
+    async def __aexit__(self, *_: object) -> None:
+        for writer in self._writers:
+            writer.transport.abort()
+        assert self._server is not None
+        self._server.close()
+
+    async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        self.connections += 1
+        self._writers.append(writer)
+        request = await reader.readuntil(b"\r\n\r\n")
+        if self.upgrade:
+            key = next(line.split(b":", 1)[1].strip() for line in request.split(b"\r\n")
+                       if line.lower().startswith(b"sec-websocket-key:"))
+            accept = base64.b64encode(hashlib.sha1(
+                key + b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest())
+            writer.write(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
+                         b"Connection: Upgrade\r\nSec-WebSocket-Accept: " + accept + b"\r\n\r\n")
+            await writer.drain()
+        await asyncio.Event().wait()  # silent for good
+
+
+def _ws_tasks() -> list[asyncio.Task]:
+    return [t for t in asyncio.all_tasks() if t.get_name() == "ha-websocket" and not t.done()]
+
+
+async def test_close_during_the_backoff_sleep(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ws_mod, "_BACKOFF_S", (60.0,))
+    async with FakeHAWebSocketServer({}) as server:
+        url = server.url
+    client = _client(url)  # nobody listens there any more: every attempt fails
+    client._websocket()
+    await asyncio.sleep(0.1)  # the first attempt was refused, the 60 s sleep runs
+    assert len(_ws_tasks()) == 1
+    await asyncio.wait_for(client.close(), 0.5)
+    assert _ws_tasks() == []
+
+
+async def test_close_while_the_upgrade_is_not_answered() -> None:
+    async with _MuteHA(upgrade=False) as url:
+        client = HAClient(url, "token", timeout=30)
+        client._websocket()
+        await asyncio.sleep(0.1)  # the connect attempt waits for the upgrade
+        await asyncio.wait_for(client.close(), 0.5)
+        assert _ws_tasks() == []
+
+
+async def test_close_of_a_half_open_connection_waits_one_close_timeout(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ws_mod, "CLOSE_TIMEOUT_S", 0.2)
+    loop = asyncio.get_running_loop()
+    async with _MuteHA(upgrade=True) as url:
+        client = HAClient(url, "token", timeout=30)
+        client._websocket()
+        await asyncio.sleep(0.1)  # upgraded, waiting for Home Assistant's hello
+        started = loop.time()
+        await asyncio.wait_for(client.close(), 1.0)  # the library's default would wait 10 s
+        assert loop.time() - started >= 0.15
+        assert _ws_tasks() == []
+
+
+async def test_close_ends_a_read_waiting_for_the_first_sync(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(client_mod, "_STARTUP_WAIT_S", 30.0)
+    async with _MuteHA(upgrade=False) as url:
+        client = _client(url, rest=lambda request: httpx.Response(404))
+        read = asyncio.create_task(client.get_entity("sensor.p"))
+        await asyncio.sleep(0.1)
+        assert not read.done()  # waits for the websocket's first sync
+        await asyncio.wait_for(client.close(), 0.5)
+        # Woken by the close (not after 30 s): REST, or the client is closed already.
+        done = await asyncio.wait_for(asyncio.gather(read, return_exceptions=True), 0.5)
+        assert done[0] is None or isinstance(done[0], RuntimeError)
+
+
+async def test_a_closed_client_stays_closed() -> None:
+    mute = _MuteHA(upgrade=False)
+    async with mute as url:
+        client = HAClient(url, "token", timeout=30)
+        await client.close()
+        # A read that comes in late (a request still running at the stop, a
+        # reader holding a client a reload replaced) opens no new connection.
+        with pytest.raises(RuntimeError):
+            await asyncio.wait_for(client.get_entity("sensor.p"), 0.5)
+        with pytest.raises(RuntimeError):
+            await asyncio.wait_for(client.get_energy_prefs(), 0.5)
+        await asyncio.sleep(0.05)
+        assert _ws_tasks() == [] and mute.connections == 0
 
 
 async def test_entity_catalog_for_the_config_ui() -> None:
