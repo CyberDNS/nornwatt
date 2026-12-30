@@ -37,6 +37,7 @@ nornwatt = "nornwatt.__main__:main"
 dev = [
     "pytest>=8.0",
     "pytest-asyncio>=0.24",
+    "ruff==0.17.8",  # lint; the one place the version is pinned (CI uses it too)
     "playwright==1.65.3",  # browser tests (tests/e2e); Chromium build 1255, see docs/development.md
 ]
 

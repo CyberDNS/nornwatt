@@ -21,7 +21,8 @@
 ```bash
 uv run pytest              # the fast tests (a bit over a minute): run this while working
 uv run pytest --slow       # all tests, as CI runs them: once before a pull request
-uvx ruff check src tests scripts   # lint, as CI runs it (rules: [tool.ruff.lint] in pyproject.toml)
+uv run ruff check src tests scripts   # lint, as CI runs it (rules: [tool.ruff.lint] in pyproject.toml)
+uv run python scripts/check_docs.py   # documentation check (see Documentation below)
 ```
 New or changed code should pass `ruff check` cleanly.
 
@@ -86,7 +87,9 @@ uv run --with playwright pytest tests/e2e   # browser tests against the build (f
   category specs are user documentation: write them for a user (`label=`, `description=`). `scripts/export_docs_schema.py`
   exports the schema; `.github/workflows/sync-docs.yml` sends it to the documentation on every push to `main` (and of a release branch, to the documentation's branch of the same name), and the
   documentation's build fails when a type or preset has no page.
-- To check before pushing: `uv run python scripts/export_docs_schema.py > ~/repos/nornwatt.com/src/data/schema.json`
-  (in a worktree of the documentation), then `npm run check` there.
+- To check before pushing: `uv run python scripts/check_docs.py [path to the documentation checkout]`
+  (default: the sibling `nornwatt.com`, or `$NORNWATT_DOCS`). It exports the schema, runs `npm ci` there when
+  the packages are missing or out of date, runs `npm run check` and leaves `schema.json` as it was. It fails with
+  one line when the checkout, Node or the install is missing.
 - Promotion follows the release: publishing a release opens the documentation's `main` → `edge` pull request,
   "Promote to prod" opens `edge` → `stable` for that version.
