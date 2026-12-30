@@ -29,7 +29,7 @@
 #                         them) — used to catch Dockerfile/dependency issues
 #                         before merge
 #   push to release/v*  → tests, then build + publish :dev + :sha-<short-sha> +
-#                         :<dev version> (e.g. :0.2.1-dev.20261129153012, see
+#                         :<dev version> (e.g. :0.9.0-dev.20261129153012, see
 #                         scripts/dev_version.sh; the nornwatt-dev add-on
 #                         installs exactly that tag), then the dev add-on sync
 #   tag push (v*)       → tests, then build + publish :edge + :<tag> (the tag
@@ -145,7 +145,8 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # Version of a dev build, e.g. 0.2.1-dev.20261129153012. Same script as
+      # Version of a dev build, e.g. 0.9.0-dev.20261129153012 (the version on
+      # trial, see the script). Same script as
       # sync-hassio-addons.yml, so the add-on version names this image's tag.
       - name: Compute dev version
         id: version
@@ -193,7 +194,7 @@ jobs:
           context: .
           platforms: ${{ matrix.platform }}
           labels: ${{ steps.meta.outputs.labels }}
-          # dev build → 0.2.1-dev.<commit time>, the add-on's version;
+          # dev build → <version on trial>-dev.<commit time>, the add-on's version;
           # release tag → plain version
           build-args: |
             GIT_COMMIT=${{ github.sha }}
