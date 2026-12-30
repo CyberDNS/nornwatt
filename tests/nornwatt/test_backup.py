@@ -157,6 +157,10 @@ def test_online_backup_is_consistent_while_writes_go_on(tmp_path: Path) -> None:
     seed, txn_rows, rounds = 5_000, 302, 2
     db = tmp_path / "live.db"
     conn = sqlite3.connect(db)
+    # No durability syncs on the test's own connections: the writer spills almost every
+    # page of its transaction (each spill syncs the journal first), so on a runner whose
+    # disk syncs slowly the test would take seconds.  The pages still reach the file.
+    conn.execute("PRAGMA synchronous=OFF")
     conn.execute("CREATE TABLE t (a INTEGER, b TEXT)")
     conn.executemany("INSERT INTO t VALUES (?, ?)", [(i, "x" * 200) for i in range(seed)])
     conn.commit()
@@ -174,6 +178,7 @@ def test_online_backup_is_consistent_while_writes_go_on(tmp_path: Path) -> None:
         # A tiny page cache pushes the pages of an open transaction into the database
         # file before the commit: a plain file copy taken now holds half a transaction.
         w.execute("PRAGMA cache_size=2")
+        w.execute("PRAGMA synchronous=OFF")
         while go.wait(10) and not stop.is_set():
             go.clear()
             w.execute("BEGIN")
