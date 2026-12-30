@@ -94,7 +94,7 @@ from ..core.money_scale import money_scale
 from ..core.presets import presets_json
 from ..loader.checks import soft_problems
 from ..loader.config_validation import learning_options
-from ..loader.energy_dashboard import dashboard_entries, dashboard_sources
+from ..loader.energy_dashboard import dashboard_entries, dashboard_sources, read_cache
 from ..plugins import registry as plugin_registry
 
 if TYPE_CHECKING:
@@ -470,25 +470,48 @@ def mount_config_api(api: FastAPI, app: Application) -> None:
         """What Home Assistant's Energy dashboard describes: ``sources``, the
         grid, solar systems and batteries that can be set up as devices, and
         ``entries``, its individual devices and what Nornwatt does with each
-        (``loader/energy_dashboard``); ``available`` is false when the dashboard cannot be read."""
+        (``loader/energy_dashboard``; ``state`` adds ``learning`` for an
+        estimated device whose forecast is not learned yet).  ``available``
+        is false when neither the dashboard nor a copy of it can be read;
+        ``status`` says which copy the running devices were made from, and
+        ``live`` whether the dashboard could be read just now."""
         client = app.ha_client()
         try:
             prefs = await asyncio.wait_for(client.get_energy_prefs(), 10) if client is not None else None
         except Exception as exc:  # noqa: BLE001
             _log.info("Could not read the Energy dashboard: %s", exc)
             prefs = None
+        live = prefs is not None
+        status = app.dashboard_status()
         if prefs is None:
-            return {"available": False, "entries": [], "sources": []}
+            prefs = read_cache(app.data_dir()) if client is not None else None
+        if prefs is None:
+            return {"available": False, "live": False, "status": status, "entries": [], "sources": []}
         options = _read().section("energy_dashboard")
-        devices = list(app.running_devices().values())
-        try:
-            entities = await client.entity_catalog()
-        except Exception as exc:  # noqa: BLE001 — only finds what the dashboard leaves out
-            _log.info("Could not list Home Assistant entities: %s", exc)
-            entities = []
-        return {"available": True,
-                "entries": dashboard_entries(prefs, options, devices),
+        running = app.running_devices()
+        devices = list(running.values())
+        entities: list[dict] = []
+        if live:
+            try:
+                entities = await client.entity_catalog()
+            except Exception as exc:  # noqa: BLE001 — only finds what the dashboard leaves out
+                _log.info("Could not list Home Assistant entities: %s", exc)
+        entries = dashboard_entries(prefs, options, devices)
+        for entry in entries:
+            if entry["state"] == "estimated" and await app.forecast_power_w(entry["device_id"]) is None:
+                entry["state"] = "learning"
+        return {"available": True, "live": live, "status": status, "entries": entries,
                 "sources": dashboard_sources(prefs, devices, entities)}
+
+    @api.post("/api/config/energy_dashboard/sync")
+    async def sync_energy_dashboard() -> dict:
+        """Read the Energy dashboard now and take a change of its individual
+        devices over (``Application.sync_energy_dashboard``)."""
+        async with edit_lock:
+            try:
+                return await app.sync_energy_dashboard()
+            except Exception as exc:
+                raise HTTPException(422, {"errors": _errors_of(exc)}) from exc
 
     @api.get("/api/config/sensor")
     async def get_config_sensor(entity: str) -> dict:

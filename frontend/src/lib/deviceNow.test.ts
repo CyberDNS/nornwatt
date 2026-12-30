@@ -57,6 +57,13 @@ describe('deviceNow', () => {
     expect(badges(applianceNow({ device_id: 'tv', power_w: 2 }))).toEqual(['Idle'])
   })
 
+  it('shows a device with only an energy meter as still learning, not as idle at 0 W', () => {
+    const fridge = { device_id: 'fridge', power_w: 0, is_virtual: true, forecast_power_w: null, learning: true }
+    expect(applianceNow(fridge)).toMatchObject({ learning: true, active: false })
+    expect(badges(applianceNow(fridge))).toEqual(['Still learning'])
+    expect(badges(heatingNow(fridge))).toEqual(['Still learning'])
+  })
+
   it('shows a car with where it is plugged in, its goal and target, or the next change', () => {
     const car = { vehicle_id: 'c', label: 'Car', connected: true, charger_label: 'Garage', soc_pct: 29, power_w: 0, max_charge_kw: 11 }
     const target = new Date(2026, 11, 10, 7, 0).toISOString()

@@ -51,6 +51,7 @@
       "through": "Through {name}",
       "calculated": "Calculated",
       "noMeter": "No meter of its own",
+      "learning": "Still learning",
       "expectedAt": "Expected at {charger}",
       "notHere": "Not here"
     },
