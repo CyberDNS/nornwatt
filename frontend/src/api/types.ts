@@ -36,6 +36,8 @@ export interface StatusDevice {
   is_virtual?: boolean
   /** What such a consumer is expected to draw right now (its forecast), W. */
   forecast_power_w?: number | null
+  /** Such a consumer with only an energy meter whose forecast is not learned yet. */
+  learning?: boolean
   /** The household baseline: the devices its power is calculated from
    *  (meters + solar − batteries − the loads taken off). */
   calculated_from?: { meters: string[], solar: string[], batteries: string[], taken_off: string[] } | null
@@ -607,6 +609,38 @@ export interface DashboardEntry {
   keys: string[]
   use: 'appliance' | 'heating_cooling' | 'left_out' | 'own'
   device_id: string | null
+  /** What runs of it: read from its power sensor, estimated from its energy
+   *  meter, still learning that estimate, left out, set up as another device,
+   *  only a meter while learning is off, or not running yet. */
+  state: DashboardState
+}
+
+export type DashboardState = 'measured' | 'estimated' | 'learning' | 'left_out' | 'own' | 'no_learning' | 'pending'
+
+/** The Energy dashboard as the settings page shows it (/api/config/energy_dashboard). */
+export interface EnergyDashboard {
+  available: boolean
+  /** The dashboard could be read just now (else: the copy read last). */
+  live: boolean
+  /** Which copy the running devices were made from. */
+  status: { fresh: boolean, problem: 'unreachable' | 'empty' | null, read_at: string | null }
+  entries: DashboardEntry[]
+  sources: DashboardSource[]
+}
+
+/** What fetching the Energy dashboard now came to (POST /api/config/energy_dashboard/sync). */
+export interface DashboardSync {
+  reachable: boolean
+  enabled: boolean
+  /** Home Assistant answered without devices (not believed at once). */
+  empty?: boolean
+  applied?: boolean
+  new?: string[]
+  /** Estimated before, measured now. */
+  measured?: string[]
+  changed?: string[]
+  gone?: string[]
+  not_used?: { name: string, reason: 'own' | 'no_learning', device_id: string | null }[]
 }
 
 /** The grid, a solar system or a battery of the Energy dashboard, as far as it describes it. */
@@ -620,6 +654,8 @@ export interface DashboardSource {
   power: { entity?: string, invert_sign?: boolean, import_entity?: string, export_entity?: string } | null
   /** The device that already reads one of its sensors. */
   device_id: string | null
+  /** That device runs without a power sensor, and the dashboard has one. */
+  power_missing?: boolean
   soc?: string | null
   capacity_kwh?: number | null
   price?: { import: number | null, import_entity: string | null, export: number | null, export_entity: string | null }

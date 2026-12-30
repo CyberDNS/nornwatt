@@ -112,6 +112,8 @@ def mount_status_api(api: FastAPI, app: Application) -> None:
         controls = app.control_modes()
         for s in device_states_map.values():
             spec = app._cfg.devices.get(s.device_id)
+            forecast_w = await _virtual_forecast_power_w(
+                spec, getattr(app, "_device_forecast_providers", {}).get(s.device_id))
             devices_payload.append(
                 {
                     "device_id": s.device_id,
@@ -132,9 +134,12 @@ def mount_status_api(api: FastAPI, app: Application) -> None:
                     **app._device_relations(spec),
                     "control": app.effective_control(s.device_id),
                     "control_targets": app.control_targets(s.device_id),
-                    "forecast_power_w": await _virtual_forecast_power_w(
-                        spec, getattr(app, "_device_forecast_providers", {}).get(s.device_id)
-                    ),
+                    "forecast_power_w": forecast_w,
+                    # Only an energy meter, and its forecast is not learned
+                    # yet: neither measured nor estimated.
+                    "learning": forecast_w is None and spec is not None
+                    and plugin_registry.source_of(spec.type) == "virtual"
+                    and (spec.forecast or {}).get("type") == "learned",
                     # The baseline: calculated from these devices.
                     "calculated_from": app._baseline_parts(s.device_id),
                     # A power sensor of the switch's HA device, not bound.

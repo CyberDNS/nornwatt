@@ -104,6 +104,7 @@ from ..core.setup_checklist import missing_setup
 from ..core.tariff import TariffModel
 from ..core.topology import TopologyNode
 from ..loader.checks import check_config_text, load_checked, problems_of
+from ..loader.energy_dashboard import DashboardStatus
 from ..mqtt.publisher import EvMqttPublisher
 from ..plugins._homeassistant.client import HAClient
 from ..plugins.milp_highs import MilpHigsOptimizer
@@ -112,6 +113,7 @@ from ..version import version_label
 from .alerting import AlertService
 from .app.control import ControlMixin
 from .app.control_modes import ControlModesMixin
+from .app.dashboard_watch import DashboardWatchMixin
 from .app.ev_plans import EvPlansMixin
 from .app.ev_sessions import EvSessionsMixin
 from .app.history import HistoryMixin
@@ -149,6 +151,7 @@ _API_SHUTDOWN_TIMEOUT_S = 5.0
 class Application(
     ControlMixin,
     ControlModesMixin,
+    DashboardWatchMixin,
     EvPlansMixin,
     EvSessionsMixin,
     HistoryMixin,
@@ -316,6 +319,10 @@ class Application(
         self._config_text = ""
         self._reload_lock = asyncio.Lock()
         self._reloading = False
+        # Which copy of the Energy dashboard runs (server/app/dashboard_watch).
+        self._dashboard_status = DashboardStatus()
+        self._dashboard_lock = asyncio.Lock()
+        self._dashboard_empty_reads = 0
         self._runtime_tasks: list[asyncio.Task[None]] = []
         self._service_tasks: list[asyncio.Task[None]] = []
         # Problems of the config file.  While there are any, the app runs in
@@ -365,6 +372,7 @@ class Application(
             asyncio.create_task(self._api_task(port), name="api"),
             asyncio.create_task(self._retention_loop(), name="retention"),
             asyncio.create_task(self._alerts.loop(), name="alerts"),
+            asyncio.create_task(self._dashboard_watch(), name="energy-dashboard"),
         ]
         self._start_loops()
         _log.info("All loops started")
@@ -608,8 +616,12 @@ class Application(
         return await check_config_text(
             self._config_path, text, self._build_ctx.ha_client, self._build_ctx.data_dir)
 
-    async def reload_config(self) -> None:
+    async def reload_config(self, *, running: bool = False) -> None:
         """Apply the config file without restarting the process.
+
+        *running*: apply the running configuration again instead of the file
+        (the Energy dashboard changed; an edit of the file that is not applied
+        yet stays so).
 
         The file is validated first; an invalid file changes nothing.  Then
         the polling, planning and control loops are stopped, every component
@@ -623,7 +635,10 @@ class Application(
         ``trusted_hosts`` — they need a restart.
         """
         async with self._reload_lock:
-            text = self._config_path.read_text() if self._config_path.exists() else ""
+            if running:
+                text = self._config_text
+            else:
+                text = self._config_path.read_text() if self._config_path.exists() else ""
             was_broken = bool(self._config_problems)
             try:
                 await self.check_config_text(text)

@@ -46,3 +46,32 @@ def test_a_fresh_house_is_set_up_from_the_energy_dashboard(tmp_path, monkeypatch
     for line in ("id: grid_meter", "import_tariff: electricity", "export_tariff: feed_in", "id: cellar",
                  "metered_by: grid_meter", "control: observe", "capacity_kwh: 7.5", "price_per_kwh: 0.3"):
         assert line in text, (line, text)
+
+
+ENTRIES = [
+    {"stat": "sensor.fridge_kwh", "power": None, "name": "Fridge", "keys": ["sensor.fridge_kwh", "fridge"],
+     "use": "appliance", "device_id": "fridge", "state": "estimated"},
+    {"stat": "sensor.dryer_kwh", "power": "sensor.dryer_w", "name": "Dryer", "keys": ["sensor.dryer_kwh", "dryer"],
+     "use": "appliance", "device_id": None, "state": "pending"},
+]
+
+
+def test_the_devices_of_the_dashboard_are_fetched_now(tmp_path, monkeypatch, fake_ha, page) -> None:  # noqa: F811
+    expect = sync_api.expect
+    config = tmp_path / "config.yaml"
+    config.write_text(f"backends:\n  homeassistant:\n    url: {fake_ha}\n    token: ha-test-token\n"
+                      "energy_dashboard:\n  import_consumers: true\n")
+    with _app_in_thread(tmp_path, monkeypatch) as base:
+        status = {"fresh": True, "problem": None, "read_at": None}
+        page.route("**/api/config/energy_dashboard", lambda r: r.fulfill(
+            json={"available": True, "live": True, "status": status, "entries": ENTRIES, "sources": []}))
+        page.route("**/api/config/energy_dashboard/sync", lambda r: r.fulfill(json={
+            "reachable": True, "enabled": True, "applied": True, "new": ["Dryer"], "measured": ["Fridge"],
+            "changed": [], "gone": [], "not_used": []}))
+        page.goto(base + "/#/settings/energy-dashboard")
+        rows = page.get_by_test_id("dashboard-entries")
+        expect(rows).to_contain_text("Estimated from its energy meter. Add its power sensor", timeout=20_000)
+        expect(rows).to_contain_text("Not running yet")
+        page.get_by_test_id("dashboard-fetch").click()
+        expect(page.get_by_test_id("dashboard-fetched")).to_have_text(
+            "New: Dryer; measured now instead of estimated: Fridge.")
