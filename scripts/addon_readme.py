@@ -24,13 +24,13 @@ CHANNELS = {
         "name": "Nornwatt (dev)",
         "slug": "nornwatt-dev",
         "channel_note": (
-            "__This is the development channel of Nornwatt. It runs a build of every merge to the `main` "
-            "branch and may be unstable. Do not use in a production environment unless you fully understand "
-            "the implications.__"
+            "__This is the development channel of Nornwatt. It runs the next version while it is on trial, "
+            "before it goes to the edge channel, and may be unstable. Do not use in a production environment "
+            "unless you fully understand the implications.__"
         ),
         "channel_source": (
-            f"The dev channel tracks the `main` branch of [{REPO}](https://github.com/{REPO}) "
-            "and is updated on every merge to `main`."
+            f"The dev channel tracks the release branches (`release/v…`) of [{REPO}](https://github.com/{REPO}) "
+            "and is updated with every build of the version on trial."
         ),
     },
     "edge": {

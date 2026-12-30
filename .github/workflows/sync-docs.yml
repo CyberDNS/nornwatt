@@ -1,15 +1,36 @@
 # Keeps the documentation site (CyberDNS/nornwatt.com) in step with this repository.
 #
-# The documentation has one branch per channel: main (dev), edge and stable.
+# The documentation has one branch per channel: main (dev), edge and stable,
+# and a frozen branch release/vX.Y.Z per version on trial, named like the
+# release branch of this repository.
 #
-#   push to main        The configuration schema (every device type, preset,
-#                       tariff, forecast and setting) is exported and sent to
-#                       the documentation's main branch as a pull request. The
-#                       site builds its settings tables from it and its build
-#                       fails when a type or preset has no page.
+#   push to main          The configuration schema (every device type, preset,
+#                         tariff, forecast and setting) is exported and sent to
+#                         the documentation's main branch as a pull request
+#                         (branch sync/schema). The site builds its settings
+#                         tables from it and its build fails when a type or
+#                         preset has no page.
 #
-#   release published   The documentation's main branch is tagged with the
-#                       version, and a pull request main → edge is opened.
+#   push to release/v*    The first push creates the documentation's branch of
+#                         the same name from its main at that moment (only
+#                         when it does not exist yet). Every push sends that
+#                         release's schema to it as a pull request (branch
+#                         sync/release-schema-vX.Y.Z, changes only
+#                         src/data/schema.json). Nothing is merged back: a
+#                         documentation fix goes into main first, then the same
+#                         change onto the release branch.
+#
+#   release published     The documentation's branch named like the code's
+#                         release branch that holds the tagged commit
+#                         (scripts/release_branch_of.sh) is tagged with the
+#                         version, and a pull request from it to edge is opened
+#                         (branch promote/edge-v<released version>). A fix
+#                         during the trial raises only the version, so the tag
+#                         can be higher than the branch name: release/v0.9.0
+#                         goes live as v0.9.1. The job fails when no release
+#                         branch or more than one holds the commit, or when that
+#                         documentation branch is missing, describes another
+#                         version or still has a schema pull request open.
 #
 # Promotion to prod opens the pull request edge → stable from that tag; it
 # lives in CyberDNS/hassio-addons-repository (promote-to-prod.yml).
@@ -24,17 +45,21 @@ on:
   push:
     branches:
       - main
+      - release/v*
   release:
     types:
       - published
-  # By hand, as a push to main: for a run GitHub lost.
+  # By hand, as a push of the branch it is run on (main or release/v*): for a
+  # run GitHub lost.
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# One queue per branch or release: the release branches of two versions may
+# run at the same time, two pushes of the same branch run one after the other.
 concurrency:
-  group: sync-docs-${{ github.event_name }}
+  group: sync-docs-${{ github.event_name == 'release' && 'release' || 'push' }}-${{ github.event_name == 'release' && github.event.release.tag_name || github.ref_name }}
   cancel-in-progress: false
 
 env:
@@ -43,7 +68,11 @@ env:
 jobs:
   schema:
     name: Send the schema to the documentation
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    # By hand only on main or a release branch, the two kinds of branch the
+    # documentation has a counterpart for.
+    if: >-
+      github.event_name == 'push' || (github.event_name == 'workflow_dispatch'
+      && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/v')))
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -63,6 +92,7 @@ jobs:
           repository: ${{ env.DOCS_REPO }}
           token: ${{ secrets.DOCS_PAT }}
           path: docs-site
+          fetch-depth: 0
 
       - name: Open or update the pull request
         env:
@@ -70,30 +100,47 @@ jobs:
           SHORT_SHA: ${{ github.sha }}
         run: |
           cd docs-site
-          cp "$RUNNER_TEMP/schema.json" src/data/schema.json
-          if git diff --quiet; then
-            echo "The schema did not change: nothing to send."
-            exit 0
-          fi
-
           git config user.name  "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
 
-          # One branch and one pull request, updated by every push.
-          BRANCH="sync/schema"
+          if [[ "$GITHUB_REF_NAME" == release/v* ]]; then
+            # The documentation of this version: its own branch, frozen when
+            # the release branch is first pushed.
+            BASE="$GITHUB_REF_NAME"
+            BRANCH="sync/release-schema-${GITHUB_REF_NAME#release/}"
+            if ! git ls-remote --exit-code --heads origin "$BASE" > /dev/null; then
+              git push origin "refs/remotes/origin/main:refs/heads/${BASE}"
+              echo "Created ${BASE} in ${DOCS_REPO} from its main ($(git rev-parse --short origin/main))."
+              git fetch origin "$BASE"
+            fi
+          else
+            BASE="main"
+            BRANCH="sync/schema"
+          fi
+
+          # One branch and one pull request per base, updated by every push;
+          # it changes src/data/schema.json only.
+          git checkout -B "$BRANCH" "origin/${BASE}"
+          cp "$RUNNER_TEMP/schema.json" src/data/schema.json
+          if git diff --quiet -- src/data/schema.json; then
+            echo "The schema of ${BASE} did not change: nothing to send."
+            exit 0
+          fi
+
           TITLE="chore: schema of Nornwatt ${SHORT_SHA::7}"
-          git checkout -B "$BRANCH"
-          git commit -am "$TITLE"
+          [[ "$BASE" == main ]] || TITLE="${TITLE} for ${BASE}"
+          git add src/data/schema.json
+          git commit -m "$TITLE"
           git push --force origin "$BRANCH"
 
-          BODY="The configuration schema changed in [CyberDNS/nornwatt@${SHORT_SHA::7}](https://github.com/CyberDNS/nornwatt/commit/${SHORT_SHA}).
+          BODY="The configuration schema changed in [CyberDNS/nornwatt@${SHORT_SHA::7}](https://github.com/CyberDNS/nornwatt/commit/${SHORT_SHA}) on \`${GITHUB_REF_NAME}\`.
 
           The settings tables follow it by themselves. The build of this pull request fails if a device type, preset, tariff or forecast has no page yet, and lists field names on pages that no form has any more: add the missing documentation to this branch before merging."
 
           if [[ -n "$(gh pr list --repo "$DOCS_REPO" --head "$BRANCH" --state open --json number --jq '.[0].number')" ]]; then
             gh pr edit "$BRANCH" --repo "$DOCS_REPO" --title "$TITLE" --body "$BODY"
           else
-            gh pr create --repo "$DOCS_REPO" --head "$BRANCH" --base main --title "$TITLE" --body "$BODY"
+            gh pr create --repo "$DOCS_REPO" --head "$BRANCH" --base "$BASE" --title "$TITLE" --body "$BODY"
           fi
 
   promote-edge:
@@ -101,23 +148,66 @@ jobs:
     if: github.event_name == 'release'
     runs-on: ubuntu-latest
     steps:
+      # The release branch is found by the tagged commit, not by the tag's
+      # name: a fix during the trial goes onto the same branch and raises only
+      # the version (release/v0.9.0 goes live as v0.9.1).
+      - name: Checkout nornwatt
+        uses: actions/checkout@v4
+        with:
+          path: code
+          fetch-depth: 0
+
+      - name: Find the release branch of the tag
+        id: source
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          if ! SOURCE=$(bash code/scripts/release_branch_of.sh "$TAG" 2> "$RUNNER_TEMP/why"); then
+            echo "::error::$(cat "$RUNNER_TEMP/why") The documentation of a release comes from the documentation's branch named like the code's release branch that holds the tagged commit; tag a commit of exactly one release/v* branch."
+            exit 1
+          fi
+          echo "The release ${TAG} comes from ${SOURCE}."
+          echo "branch=${SOURCE}" >> "$GITHUB_OUTPUT"
+
       - name: Checkout the documentation
         uses: actions/checkout@v4
         with:
           repository: ${{ env.DOCS_REPO }}
           token: ${{ secrets.DOCS_PAT }}
-          ref: main
+          path: docs-site
           fetch-depth: 0
 
       - name: Tag the version and open the pull request
+        working-directory: docs-site
         env:
           GH_TOKEN: ${{ secrets.DOCS_PAT }}
           TAG: ${{ github.event.release.tag_name }}
+          SOURCE: ${{ steps.source.outputs.branch }}
         run: |
+          # The documentation of exactly this version: its branch named like
+          # the code's release branch, made when that was first pushed. The
+          # tag and the promotion branch carry the released version, which
+          # can be higher than the branch name.
+          if ! git ls-remote --exit-code --heads origin "$SOURCE" > /dev/null; then
+            echo "::error::${DOCS_REPO} has no branch ${SOURCE}. It is created by the first push of the code's release branch ${SOURCE} (this workflow, push trigger): run \"Sync documentation\" by hand on that branch, merge its schema pull request, then re-run this job."
+            exit 1
+          fi
+          git fetch origin "$SOURCE"
+          git checkout -B "$SOURCE" "origin/${SOURCE}"
+
+          OPEN=$(gh pr list --repo "$DOCS_REPO" --head "sync/release-schema-${SOURCE#release/}" --base "$SOURCE" --state open --json number --jq '.[0].number')
+          if [[ -n "$OPEN" ]]; then
+            echo "::error::The schema pull request #${OPEN} for ${SOURCE} in ${DOCS_REPO} is still open. Merge it first, then re-run this job."
+            exit 1
+          fi
           DESCRIBED="v$(jq -r .version src/data/schema.json)"
           if [[ "$DESCRIBED" != "$TAG" ]]; then
-            echo "::warning::The documentation's main branch describes ${DESCRIBED}, the release is ${TAG}. Merge the open schema pull request in ${DOCS_REPO} first, then re-run this job."
+            echo "::error::The documentation's branch ${SOURCE} describes ${DESCRIBED}, the release is ${TAG}. Merge the open schema pull request in ${DOCS_REPO} first, then re-run this job."
+            exit 1
           fi
+
+          git config user.name  "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
 
           # The tag is the documentation of exactly this version: promotion to
           # stable starts from it, whatever edge holds by then.
@@ -129,11 +219,11 @@ jobs:
           git push --force origin "$BRANCH"
 
           if [[ -z "$(git rev-list origin/edge.."$BRANCH" | head -1)" ]]; then
-            echo "edge already has everything of main: nothing to promote."
+            echo "edge already has everything of ${SOURCE}: nothing to promote."
             exit 0
           fi
           if [[ -z "$(gh pr list --repo "$DOCS_REPO" --head "$BRANCH" --state open --json number --jq '.[0].number')" ]]; then
             gh pr create --repo "$DOCS_REPO" --head "$BRANCH" --base edge \
               --title "docs: promote to edge (${TAG})" \
-              --body "Nornwatt [${TAG}](https://github.com/CyberDNS/nornwatt/releases/tag/${TAG}) is on the edge channel. This brings the documentation of that version to edge.nornwatt.com. Merge with a merge commit, not a squash, so later promotions stay conflict-free."
+              --body "Nornwatt [${TAG}](https://github.com/CyberDNS/nornwatt/releases/tag/${TAG}) is on the edge channel. This brings the documentation of that version (branch \`${SOURCE}\`) to edge.nornwatt.com. Merge with a merge commit, not a squash, so later promotions stay conflict-free."
           fi

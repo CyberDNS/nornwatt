@@ -1,12 +1,19 @@
 # Test, build and publish container images, and sync the dev add-on.
 #
-# Order of a publishing run (push to main, tag push, run by hand):
+# A version is published to dev only once it was reviewed: from a release
+# branch release/v<version>, cut from exactly the reviewed commit plus a
+# commit with the version number.  Fixes during the trial are made on main
+# first and copied onto that branch; each push there gives a newer dev
+# version.  A push to main only runs the tests (tests.yml, push trigger) and
+# publishes nothing.
+#
+# Order of a publishing run (push to release/v*, tag push, run by hand):
 #   1. Tests        → the full test suite (tests.yml, called as a reusable
 #                     workflow, the same steps as on a pull request)
 #   2. Build        → per platform, pushed by digest; starts only when the
 #                     tests passed
 #   3. Manifest     → the multi-arch manifest with the channel's tags
-#   4. Sync add-on  → main only: the nornwatt-dev pull request in
+#   4. Sync add-on  → dev builds only: the nornwatt-dev pull request in
 #                     hassio-addons-repository (sync-hassio-addons.yml, called
 #                     as a reusable workflow), after the manifest, so the
 #                     add-on never names an image that does not exist yet
@@ -17,21 +24,25 @@
 # themselves, with the same version and tags (all from the run's commit).
 #
 # Trigger behaviour:
-#   pull_request    → build only (all platforms), no push, no test job of its
-#                     own (the pull request's "Tests" workflow runs them) —
-#                     used to catch Dockerfile/dependency issues before merge
-#   push to main    → tests, then build + publish :dev + :sha-<short-sha> +
-#                     :<dev version> (e.g. :0.2.1-dev.20261129153012, see
-#                     scripts/dev_version.sh; the nornwatt-dev add-on installs
-#                     exactly that tag), then the dev add-on sync
-#   tag push (v*)   → tests, then build + publish :edge + :<tag> (the edge
-#                     add-on sync follows the published release, in
-#                     sync-hassio-addons.yml)
-#   run by hand     → as a push of the branch or tag it is run on ("Run
-#                     workflow", on main: tests, the dev image and the dev
-#                     sync).  For a run GitHub lost: on 2026-12-07 an Actions
-#                     outage left the runs of a merge queued for good, and
-#                     they could neither be cancelled nor run again.
+#   pull_request        → build only (all platforms), no push, no test job of
+#                         its own (the pull request's "Tests" workflow runs
+#                         them) — used to catch Dockerfile/dependency issues
+#                         before merge
+#   push to release/v*  → tests, then build + publish :dev + :sha-<short-sha> +
+#                         :<dev version> (e.g. :0.2.1-dev.20261129153012, see
+#                         scripts/dev_version.sh; the nornwatt-dev add-on
+#                         installs exactly that tag), then the dev add-on sync
+#   tag push (v*)       → tests, then build + publish :edge + :<tag> (the tag
+#                         sits on the release branch's commit; the edge add-on
+#                         sync follows the published release, in
+#                         sync-hassio-addons.yml)
+#   run by hand         → as a push of the release branch or tag it is run on;
+#                         on main as a release branch: tests, the dev image of
+#                         main's commit and the dev sync; on any other branch
+#                         the tests only.  For a run GitHub lost: on 2026-12-07
+#                         an Actions outage left the runs of a merge queued for
+#                         good, and they could neither be cancelled nor run
+#                         again.
 #
 # :latest is intentionally NOT set here — it only moves when a version is
 # promoted to prod (see hassio-addons-repository's "Promote to prod"
@@ -58,7 +69,7 @@ on:
       - .github/workflows/sync-hassio-addons.yml
   push:
     branches:
-      - main
+      - release/v*
     tags:
       - "v*"
   workflow_dispatch:
@@ -66,6 +77,9 @@ on:
 env:
   REGISTRY: ghcr.io
   IMAGE_NAME: cyberdns/nornwatt
+  # A dev build: a release branch, or main by hand.  (Job conditions cannot
+  # read env, so they spell it out.)
+  DEV_BUILD: ${{ startsWith(github.ref, 'refs/heads/release/v') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') }}
 
 jobs:
   # The gate: nothing is built or published for a commit whose tests fail.
@@ -81,10 +95,14 @@ jobs:
     name: ${{ github.event_name == 'pull_request' && 'Build' || 'Build and push' }} (${{ matrix.platform }})
     runs-on: ${{ matrix.runner }}
     needs: tests
-    # After passing tests; on a pull request the test job is skipped, and the
-    # build check runs anyway.  A failed or cancelled test job stops it.
+    # After passing tests, for a dev build (a release branch, or main by
+    # hand) or a release tag; on a pull request the test job is skipped, and
+    # the build check runs anyway.  A failed or cancelled test job stops it,
+    # and a run by hand on another branch ends after the tests.
     if: >-
-      ${{ !cancelled() && (needs.tests.result == 'success'
+      ${{ !cancelled() && ((needs.tests.result == 'success'
+      && (startsWith(github.ref, 'refs/heads/release/v') || startsWith(github.ref, 'refs/tags/v')
+      || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')))
       || (github.event_name == 'pull_request' && needs.tests.result == 'skipped')) }}
 
     permissions:
@@ -140,10 +158,10 @@ jobs:
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           tags: |
-            # push to main → :dev + short SHA
-            type=raw,value=dev,enable=${{ github.ref == 'refs/heads/main' }}
-            type=sha,prefix=sha-,format=short,enable=${{ github.ref == 'refs/heads/main' }}
-            type=raw,value=${{ steps.version.outputs.dev_version }},enable=${{ github.ref == 'refs/heads/main' }}
+            # dev build (release branch, main by hand) → :dev + short SHA
+            type=raw,value=dev,enable=${{ env.DEV_BUILD }}
+            type=sha,prefix=sha-,format=short,enable=${{ env.DEV_BUILD }}
+            type=raw,value=${{ steps.version.outputs.dev_version }},enable=${{ env.DEV_BUILD }}
             # tag push (v*) → :edge + :<tag>
             type=raw,value=edge,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
             type=semver,pattern={{version}}
@@ -166,7 +184,7 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.platform }}
           cache-to: type=gha,mode=max,scope=${{ matrix.platform }}
 
-      # main / tag push: build and push by digest for multi-arch manifest merge
+      # dev build / tag push: build and push by digest for multi-arch manifest merge
       - name: Build and push by digest
         if: github.event_name != 'pull_request'
         id: build
@@ -175,7 +193,7 @@ jobs:
           context: .
           platforms: ${{ matrix.platform }}
           labels: ${{ steps.meta.outputs.labels }}
-          # main → dev build (0.2.1-dev.<commit time>, the add-on's version);
+          # dev build → 0.2.1-dev.<commit time>, the add-on's version;
           # release tag → plain version
           build-args: |
             GIT_COMMIT=${{ github.sha }}
@@ -240,9 +258,9 @@ jobs:
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           tags: |
-            type=raw,value=dev,enable=${{ github.ref == 'refs/heads/main' }}
-            type=sha,prefix=sha-,format=short,enable=${{ github.ref == 'refs/heads/main' }}
-            type=raw,value=${{ needs.build-and-push.outputs.dev_version }},enable=${{ github.ref == 'refs/heads/main' }}
+            type=raw,value=dev,enable=${{ env.DEV_BUILD }}
+            type=sha,prefix=sha-,format=short,enable=${{ env.DEV_BUILD }}
+            type=raw,value=${{ needs.build-and-push.outputs.dev_version }},enable=${{ env.DEV_BUILD }}
             type=raw,value=edge,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
             type=semver,pattern={{version}}
           labels: |
@@ -257,16 +275,17 @@ jobs:
             $(printf "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@sha256:%s " *)
         working-directory: /tmp/digests
 
-  # The dev add-on follows the image of exactly this commit: only on main,
-  # and only once its manifest (and with it the :<dev version> tag the
-  # add-on's Dockerfile pins) is published.  Inside a called workflow
+  # The dev add-on follows the image of exactly this commit: only for a dev
+  # build (a release branch, or main by hand), and only once its manifest
+  # (and with it the :<dev version> tag the add-on's Dockerfile pins) is
+  # published.  Inside a called workflow
   # github.event_name is this run's (push or workflow_dispatch), so the sync
   # takes its dev path.  The edge sync stays on "release published" in
   # sync-hassio-addons.yml.
   sync-addon:
     name: Sync add-on
     needs: [tests, build-and-push, merge-manifest]
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: github.event_name != 'pull_request' && (startsWith(github.ref, 'refs/heads/release/v') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
     uses: ./.github/workflows/sync-hassio-addons.yml
     permissions:
       contents: read

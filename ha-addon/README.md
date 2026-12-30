@@ -2,8 +2,8 @@
   Template of the README shown on the Nornwatt add-on page in Home Assistant.
 
   scripts/addon_readme.py turns it into <add-on folder>/README.md of each channel
-  in CyberDNS/hassio-addons-repository: sync-hassio-addons.yml for dev (every push
-  to main) and edge (every release), the "Promote to prod" workflow there for prod.
+  in CyberDNS/hassio-addons-repository: sync-hassio-addons.yml for dev (every build
+  of a release branch) and edge (every release), the "Promote to prod" workflow there for prod.
   Edit it here, never in the add-on repository: the next sync overwrites it.
 
   {{about}} is the user part of the repository's README.md (everything above
@@ -38,11 +38,11 @@ Everything can be configured in the web UI (**Settings**). It is stored in `conf
 
 ## Release channels
 
-| Add-on          | Stability          | Updated                                    |
-| --------------- | ------------------ | ------------------------------------------ |
-| Nornwatt (dev)  | Nightly / unstable | on every merge to `main`                   |
-| Nornwatt (edge) | Pre-release        | on every published release                 |
-| Nornwatt        | Stable             | when a release is promoted after edge      |
+| Add-on          | Stability        | Updated                                       |
+| --------------- | ---------------- | --------------------------------------------- |
+| Nornwatt (dev)  | Trial / unstable | with every build of the next version on trial |
+| Nornwatt (edge) | Pre-release      | on every published release                    |
+| Nornwatt        | Stable           | when a release is promoted after edge         |
 
 Each channel is a separate add-on with its own configuration and data. To switch
 channels without starting over, export the installation under **Settings → Backup &
