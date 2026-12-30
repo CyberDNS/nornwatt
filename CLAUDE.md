@@ -80,7 +80,7 @@ uv run --with playwright pytest tests/e2e   # browser tests against the build (f
   document (refactoring, tests, internal fixes).
 - Settings tables are built from the configuration schema, so labels, descriptions and defaults in the plugin and
   category specs are user documentation: write them for a user (`label=`, `description=`). `scripts/export_docs_schema.py`
-  exports the schema; `.github/workflows/sync-docs.yml` sends it to the documentation on every push to `main`, and the
+  exports the schema; `.github/workflows/sync-docs.yml` sends it to the documentation on every push to `main` (and of a release branch, to the documentation's branch of the same name), and the
   documentation's build fails when a type or preset has no page.
 - To check before pushing: `uv run python scripts/export_docs_schema.py > ~/repos/nornwatt.com/src/data/schema.json`
   (in a worktree of the documentation), then `npm run check` there.

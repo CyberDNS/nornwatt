@@ -8,7 +8,9 @@ how versions are managed, images are published, and release notes are produced.
 ## Version source of truth
 
 The canonical application version lives in **`pyproject.toml`** under
-`[project] version`. Version tags (`vX.Y.Z`) must match this value.
+`[project] version`. Version tags (`vX.Y.Z`) must match this value. The
+version is set by the version commit on the release branch (see below); that
+commit stays on the release branch and does not come back to `main`.
 
 Current version: `0.8.0`
 
@@ -23,9 +25,12 @@ later whether/when to promote that exact version to prod.
 
 | Channel   | How a version gets there                                  | Image tag(s)               | Intended audience            |
 |-----------|-------------------------------------------------------------|-----------------------------|-------------------------------|
-| **dev**   | every push to `main` whose tests pass                       | `:dev`, `:sha-<short-sha>`, `:<X.Y.Z>-dev.<commit time>` | Developers; nightly testers  |
-| **edge**  | tag `vX.Y.Z` pushed (tests pass), GitHub Release published   | `:edge`, `:<tag>`          | Early adopters                |
+| **dev**   | every push to a release branch `release/vX.Y.Z` whose tests pass | `:dev`, `:sha-<short-sha>`, `:<X.Y.Z>-dev.<commit time>` | The maintainer's own trial of a reviewed version |
+| **edge**  | tag `vX.Y.Z` on the release branch pushed (tests pass), GitHub Release published | `:edge`, `:<tag>`          | Early adopters                |
 | **prod**  | a maintainer manually promotes an already-published edge version | `:latest` (retagged, not rebuilt) | All users |
+
+A push to `main` runs the tests and publishes nothing: `main` gets merges all
+the time, and the dev add-on must only offer versions that were reviewed.
 
 Images are published to **GHCR**:
 ```
@@ -37,12 +42,18 @@ ghcr.io/cyberdns/nornwatt:<tag>
 ## Workflow overview
 
 ```
-main branch ──► tests ──► :dev, :sha-<sha>, :<dev version> ──► PR opens in
-               (every push; nothing     (multi-arch manifest)      nornwatt-dev
-                is published when
-                they fail)
-
-tag v0.2.0 pushed ─────► tests ──► :edge, :v0.2.0 (image built and pushed)
+main branch ──► tests (every push; nothing is published)
+     │
+     │ reviewed commit
+     ▼
+release/v0.2.0 ──► tests ──► :dev, :sha-<sha>, :<dev version> ──► PR opens in
+ (reviewed commit +        (multi-arch manifest)                  nornwatt-dev
+  version commit,          (every push; nothing is published
+  later copied fixes)       when the tests fail)
+     │                 └──► documentation: release/v0.2.0 created from its
+     │                      main (first push only), schema PR to that branch
+     │
+tag v0.2.0 on the release branch ─► tests ──► :edge, :v0.2.0 (image built and pushed)
                   └────► draft GitHub Release (auto-generated notes)
                               │
                     maintainer rewrites notes,
@@ -50,7 +61,9 @@ tag v0.2.0 pushed ─────► tests ──► :edge, :v0.2.0 (image built
                               │
                               ▼
                     release: published event ─────────────► PR opens in
-                                                              nornwatt-edge
+                              │                               nornwatt-edge
+                              └──► documentation: release/v0.2.0 tagged
+                                   v0.2.0, PR opens to its edge
 
     (some time later, once v0.2.0 has proven stable on edge)
                               │
@@ -62,25 +75,47 @@ tag v0.2.0 pushed ─────► tests ──► :edge, :v0.2.0 (image built
                     PR opens in nornwatt (prod folder)
 ```
 
-- `.github/workflows/docker-publish.yml` is the publishing pipeline on `main`
-  push and tag push: it runs the tests (`tests.yml`, called as a reusable
-  workflow) first, and builds and pushes the image only when they pass. On
-  `main` it then opens the dev add-on pull request (`sync-hassio-addons.yml`,
-  called after the multi-arch manifest is pushed). Each job starts only after
-  the one before succeeded, so a red "Publish Docker image" run at its
-  "Tests" job means nothing was published for that commit.
+- `.github/workflows/tests.yml` runs the tests on every pull request and
+  every push to `main`.
+- `.github/workflows/docker-publish.yml` is the publishing pipeline on a push
+  to a release branch `release/v*` and on a tag push: it runs the tests
+  (`tests.yml`, called as a reusable workflow) first, and builds and pushes
+  the image only when they pass. For a release branch it then opens the dev
+  add-on pull request (`sync-hassio-addons.yml`, called after the multi-arch
+  manifest is pushed). Each job starts only after the one before succeeded,
+  so a red "Publish Docker image" run at its "Tests" job means nothing was
+  published for that commit, and the run is green only when the dev add-on
+  pull request is open.
 - `.github/workflows/release.yml` creates a **draft** GitHub Release on tag
   push.
-- `.github/workflows/sync-hassio-addons.yml` opens the dev PR on `main` push
-  (as the last job of `docker-publish.yml`, see above), and the edge PR when a release is **published** (not on tag push — this
-  gives the curation step in between a chance to happen first).
+- `.github/workflows/sync-hassio-addons.yml` opens the dev PR for a release
+  branch (as the last job of `docker-publish.yml`, see above), and the edge
+  PR when a release is **published** (not on tag push — this gives the
+  curation step in between a chance to happen first).
 - Promotion to prod lives entirely in `CyberDNS/hassio-addons-repository`
   (`promote-to-prod.yml`), not in this repo.
 - `.github/workflows/sync-docs.yml` keeps the documentation site
-  (`CyberDNS/nornwatt.com`, branches `main` / `edge` / `stable`) in step: on
-  `main` push it sends the configuration schema to the documentation's `main`
-  branch as a pull request; when a release is **published** it tags the
-  documentation with the version and opens the pull request `main` → `edge`.
+  (`CyberDNS/nornwatt.com`, branches `main` / `edge` / `stable` and one
+  `release/vX.Y.Z` per version) in step:
+  - on a `main` push it sends the configuration schema to the documentation's
+    `main` as a pull request (branch `sync/schema`);
+  - on the first push of a release branch it creates the documentation's
+    branch of the same name from the documentation's `main` at that moment,
+    so the documentation of the version is fixed when its release branch is
+    made; on every push of the release branch it sends that release's schema
+    to it as a pull request (branch `sync/release-schema-vX.Y.Z`, changing
+    only `src/data/schema.json`);
+  - when a release is **published** it finds the code's release branch that
+    holds the tagged commit (`scripts/release_branch_of.sh`), tags the
+    documentation's branch of the same name with the released version and
+    opens the pull request from it to `edge` (branch
+    `promote/edge-v<released version>`). The released version can be higher
+    than the branch name (see "A fix during the trial" below). It fails when
+    no release branch or more than one holds the tagged commit, or when the
+    documentation's branch is missing, describes another version or its
+    schema pull request is still open: merge that pull request, then re-run
+    the job.
+
   "Promote to prod" opens `edge` → `stable` from that tag. Needs the secret
   `DOCS_PAT`.
 
@@ -90,14 +125,18 @@ tag v0.2.0 pushed ─────► tests ──► :edge, :v0.2.0 (image built
 
 | Workflow | File | Triggered by |
 |---|---|---|
-| Tests | `tests.yml` | every PR; on `main` push and tag push as the first job of "Publish Docker image" |
-| Publish Docker image | `docker-publish.yml` | every PR (build-only), `main` push and tag push (tests first, then build and push) |
+| Tests | `tests.yml` | every PR and `main` push; on a release branch push and tag push as the first job of "Publish Docker image" |
+| Publish Docker image | `docker-publish.yml` | every PR (build-only), `release/v*` push and tag push `v*` (tests first, then build and push) |
 | Create release | `release.yml` | tag push `v*` (creates a draft) |
-| Sync HA add-on repo | `sync-hassio-addons.yml` | `main` push (as the last job of "Publish Docker image", after tests and image), and `release: published` |
+| Sync HA add-on repo | `sync-hassio-addons.yml` | `release/v*` push (as the last job of "Publish Docker image", after tests and image), and `release: published` |
+| Sync documentation | `sync-docs.yml` | `main` push, `release/v*` push, and `release: published` |
 
-All of them can also be run by hand ("Run workflow"). For a `main` commit
-whose runs GitHub lost, run "Publish Docker image" on `main`: it runs the
-tests, the image and the dev sync in order.
+All of them can also be run by hand ("Run workflow"); a run by hand does
+what a push of its branch or tag does. "Publish Docker image" run by hand on
+`main` also publishes: the tests, a dev image of `main`'s commit and the dev
+add-on pull request, in order (on another branch it only runs the tests). For
+a commit whose runs GitHub lost, run "Publish Docker image" on its release
+branch.
 
 ### Required secrets
 
@@ -105,6 +144,7 @@ tests, the image and the dev sync in order.
 |---|---|---|
 | `GITHUB_TOKEN` | all workflows in this repo | default; provided automatically |
 | `HASSIO_ADDONS_PAT` | `sync-hassio-addons.yml` (passed on by `docker-publish.yml` for the dev sync) | push a branch and open a PR in `CyberDNS/hassio-addons-repository` |
+| `DOCS_PAT` | `sync-docs.yml` | push branches and tags and open PRs in `CyberDNS/nornwatt.com` |
 
 `HASSIO_ADDONS_PAT` must be a fine-grained PAT (or classic PAT) with:
 - **Contents: Read & Write** on `CyberDNS/hassio-addons-repository`
@@ -117,51 +157,91 @@ this repo's GHCR image) lives in `CyberDNS/hassio-addons-repository`, not here.
 
 ## Making a release
 
-### Dev (automatic)
-Every push to `main` starts one "Publish Docker image" run, which in this
-order, each step only after the one before succeeded:
-- runs the full test suite (the same as on a pull request),
-- publishes a fresh `:dev` Docker image, `:sha-<short-sha>` and
-  `:<dev version>`,
-- opens a PR in `CyberDNS/hassio-addons-repository` updating
-  `nornwatt-dev/config.yaml` (the dev version), `Dockerfile` (pinned to the
-  `:<dev version>` image), `README.md` and `CHANGELOG.md`.
+A version goes: review, then dev (the trial in a real house), then edge, later
+stable.
 
-A dev deploy therefore takes about the length of a test run longer than the
-build alone. When the tests fail on `main`, the run is red at its "Tests"
-job, the later jobs are skipped, and nothing is published: no image, no add-on
-pull request. "Re-run failed jobs" on that run reruns the tests; if they pass,
-the image and the add-on pull request follow by themselves, with the same
-version (it comes from the commit, not from the time of the run).
+### Dev: the release branch
+Once a version is reviewed, a release branch is pushed:
+1. Create `release/vX.Y.Z` from exactly the reviewed commit of `main`.
+2. Add one commit on it that sets the version in `pyproject.toml` and the
+   "Current version" line above: `chore(release): bump version to X.Y.Z`. No
+   tag yet.
+3. Push the branch. Every push of it starts one "Publish Docker image" run,
+   which in this order, each step only after the one before succeeded:
+   - runs the full test suite (the same as on a pull request),
+   - publishes a fresh `:dev` Docker image, `:sha-<short-sha>` and
+     `:<dev version>`,
+   - opens a PR in `CyberDNS/hassio-addons-repository` (branch
+     `sync/nornwatt-dev-<dev version>-<short-sha>`) updating, in
+     `nornwatt-dev/` only, `config.yaml` (the dev version), `Dockerfile`
+     (pinned to the `:<dev version>` image), `README.md` and `CHANGELOG.md`.
 
-The dev version is the patch after the newest release tag (`v0.2.0` → `0.2.1`),
-then `-dev.` and the commit's time in UTC, e.g. `0.2.1-dev.20261129153012`
-(`scripts/dev_version.sh`). Home Assistant offers an update only when the new
-version is *higher* than the installed one: the commit time grows with every
-commit, and the base after the last release keeps dev builds above it, so each
-merge to `main` shows up as an update of the dev add-on; no rebuild by hand.
+   The same push makes the documentation's `release/vX.Y.Z` (first push only)
+   and sends the schema there (see `sync-docs.yml` above).
 
-No manual steps needed.
+**A fix during the trial** is made on `main` first, as every change, and then
+the same change is copied onto the release branch (for example with
+`git cherry-pick`). Its push gives a newer dev version. Nothing is merged back
+from a release branch into `main`, and the version commit stays on the release
+branch. A fix of the documentation goes the same way: into the documentation's
+`main` first, then the same change onto its `release/vX.Y.Z`.
+
+A fix stays on the **same** release branch and raises only the version: with
+the fix comes a new version commit with the next patch. `release/v0.9.0` is on
+trial as `0.9.0`; after a fix the branch is still `release/v0.9.0`, but its
+version is `0.9.1`, and going live tags `v0.9.1` on it. So the tag can be
+higher than the branch name. The release finds the branch by the tagged
+commit, not by the tag's name: the documentation stays on its
+`release/v0.9.0`, which is tagged `v0.9.1` and promoted as
+`promote/edge-v0.9.1`; its schema says `0.9.1` once the schema pull request of
+the new version commit is merged.
+
+When the tests fail on a release branch, the run is red at its "Tests" job,
+the later jobs are skipped, and nothing is published: no image, no add-on pull
+request. "Re-run failed jobs" on that run reruns the tests; if they pass, the
+image and the add-on pull request follow by themselves, with the same version
+(it comes from the commit, not from the time of the run).
+
+The dev version is the patch after the newest release tag of the repository
+(`v0.2.0` → `0.2.1`), then `-dev.` and a time stamp in UTC, e.g.
+`0.2.1-dev.20261129153012` (`scripts/dev_version.sh`): the newest commit time
+in the history of the commit built. Home Assistant offers an update only when
+the new version is *higher* than the installed one:
+- a fix copied onto the release branch is committed later than the branch's
+  earlier commits, and the stamp never drops along a branch, so it comes out
+  higher;
+- a merge to `main` after the branch was cut changes nothing that is
+  published (and no version of the release branch);
+- the first dev version after a release is based on the patch after it, so it
+  is higher than the release and every dev version before it. All tags count,
+  also those on release branches that are not in `main`'s history.
+
+So during the trial, the release branch's dev version starts from the previous
+release (`0.2.1-dev.…` on `release/v0.3.0` while `v0.2.0` is the newest tag).
 
 ### Edge release
-1. Ensure `pyproject.toml` version matches the planned release (e.g. `0.2.0`).
-2. Commit: `chore(release): bump version to 0.2.0`
-3. Create and push a tag:
+1. Tag the release branch's commit that passed the trial with the version of
+   its newest version commit, and push the tag:
    ```bash
-   git tag v0.2.0
+   git tag v0.2.0 release/v0.2.0
    git push origin v0.2.0
    ```
-4. Automation runs the tests on the tagged commit and, when they pass,
+   After a fix during the trial that is the next patch on the same branch,
+   e.g. `git tag v0.2.1 release/v0.2.0`. The tagged commit must be on exactly
+   one release branch.
+2. Automation runs the tests on the tagged commit and, when they pass,
    publishes `:edge` and `:v0.2.0` Docker images; it also creates a **draft**
-   GitHub Release with auto-generated notes. When the tests fail, no edge image
-   is published ("Re-run failed jobs" as for dev); do not publish the release
-   until the image exists.
-5. Rewrite the release body in the GitHub Releases UI into user-friendly
+   GitHub Release with auto-generated notes (from the previous version's tag).
+   When the tests fail, no edge image is published ("Re-run failed jobs" as
+   for dev); do not publish the release until the image exists.
+3. Rewrite the release body in the GitHub Releases UI into user-friendly
    language, including the **"What you need to do"** section (see
    [Compatibility of configuration and data](#compatibility-of-configuration-and-data)),
    then **publish** it.
-6. Publishing triggers a PR in `CyberDNS/hassio-addons-repository` updating
-   `nornwatt-edge/` with the version and the curated notes.
+4. Publishing triggers a PR in `CyberDNS/hassio-addons-repository` (branch
+   `sync/nornwatt-edge-<version>-<short-sha>`) updating `nornwatt-edge/` with
+   the version and the curated notes, and tags the documentation's
+   `release/v0.2.0` and opens its pull request to `edge`.
 
 ### Promoting to prod
 Once a version has been running on edge long enough to be considered stable:
@@ -203,13 +283,16 @@ update, or pin the previous image tag for a container).
 
 ### dev channel
 - No formal release notes are required.
-- Each commit to `main` is visible in the commit log.
+- Each commit of the release branch is visible in the commit log.
 - The sync workflow adds a brief entry in the HA add-on
-  `nornwatt-dev/CHANGELOG.md` pointing to the commit.
+  `nornwatt-dev/CHANGELOG.md` naming the release branch and pointing to the
+  commit.
 
 ### edge channel (tags)
 - `release.yml` creates a **draft** GitHub Release with notes generated from
-  merged PRs since the previous tag — a starting point, not the final text.
+  merged PRs since the previous version's tag — a starting point, not the
+  final text. That tag is on another release branch, so the list also holds
+  fixes that were copied into the previous release.
 - A maintainer rewrites the body into user-friendly language and publishes
   the release. Auto-generated commit/PR-title dumps never reach end users.
 - Publishing triggers the sync to `nornwatt-edge/CHANGELOG.md`,
@@ -258,7 +341,8 @@ human editing before merging.
 ## Version drift prevention
 
 - The `pyproject.toml` version is the single source of truth.
-- Git tags must match the `pyproject.toml` version (enforced by convention).
+- Git tags must match the `pyproject.toml` version (enforced by convention);
+  they are set on the release branch, where the version commit is.
 - Semver is used throughout: `MAJOR.MINOR.PATCH`. Prerelease suffixes are no
   longer part of the tagging convention — edge/prod is a promotion decision,
   not a tag format.

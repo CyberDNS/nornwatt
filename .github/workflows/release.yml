@@ -8,6 +8,14 @@
 # sync-hassio-addons.yml to open the "edge" PR in the HA add-on repository —
 # so nothing user-facing goes out until the notes have been curated.
 #
+# The tag sits on the commit of the release branch release/vX.Y.Z (the
+# reviewed commit, the version commit and fixes copied over from main), so
+# the previous release's tag is on another branch, not in this tag's history.
+# The notes therefore start explicitly from the previous version by version
+# order (not from whichever release was published last): they list what
+# reached main since the previous release branch was cut, plus the copied
+# fixes, some of which may already be in that release (a draft to rewrite).
+#
 # There is no separate prerelease/stable tag distinction anymore: every tag
 # is a normal release that lands on the edge channel. Promoting a version to
 # prod is a separate manual step in the HA add-on repository, and reuses the
@@ -40,8 +48,12 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${GITHUB_REF_NAME}"
+          # The tag below this one in version order, if any.
+          PREVIOUS=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname \
+            | grep -x -A1 -F "$TAG" | sed -n 2p || true)
           gh release create "$TAG" \
             --draft \
             --generate-notes \
+            ${PREVIOUS:+--notes-start-tag "$PREVIOUS"} \
             --title "$TAG" \
             --repo "$GITHUB_REPOSITORY"

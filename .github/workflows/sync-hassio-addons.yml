@@ -1,17 +1,19 @@
 # Synchronise CyberDNS/hassio-addons-repository after source-repo events.
 #
 # Trigger behaviour:
-#   push to main       → called by "Publish Docker image" (docker-publish.yml)
-#                        as its last job: open/update PR for nornwatt-dev (dev
-#                        channel), only after that commit's tests passed and
-#                        its image was published.  No push trigger here, so a
-#                        commit whose tests fail gets no sync pull request.
-#   release published  → open/update PR for nornwatt-edge (edge channel)
-#   run by hand        → as a push to main, sync only (run it on main, after
-#                        "Publish Docker image" has built the image of that
-#                        commit).  Usually "Run workflow" on "Publish Docker
-#                        image" is the better way: it runs tests, image and
-#                        sync in order.
+#   push to release/v* → called by "Publish Docker image" (docker-publish.yml)
+#                        as its last job: open PR for nornwatt-dev (dev
+#                        channel: the version under trial before edge), only
+#                        after that commit's tests passed and its image was
+#                        published.  The same for "Run workflow" there on
+#                        main.  No push trigger here, so a commit whose tests
+#                        fail gets no sync pull request.
+#   release published  → open PR for nornwatt-edge (edge channel)
+#   run by hand        → the dev sync only (run it on the release branch, or
+#                        main, after "Publish Docker image" has built the
+#                        image of that commit).  Usually "Run workflow" on
+#                        "Publish Docker image" is the better way: it runs
+#                        tests, image and sync in order.
 #
 # There is no direct path to the prod channel here. Promoting an already
 # published (and validated) edge version to prod is a separate, manual step —
@@ -20,15 +22,15 @@
 #
 # Each PR updates:
 #   config.yaml  — version field. Dev: <patch after the newest tag>-dev.<commit time>
-#                  (scripts/dev_version.sh), which grows with every commit,
-#                  so Home Assistant offers each dev build as an update.
+#                  (scripts/dev_version.sh), which grows with every build of a
+#                  release branch, so Home Assistant offers each one as an update.
 #                  Edge: the release version.
 #   Dockerfile   — FROM the image of exactly that version
 #                  (ghcr.io/cyberdns/nornwatt:<version>), so an update installs
 #                  the build the version names, not whatever :dev is by then
 #   README.md    — the add-on page, written by scripts/addon_readme.py from
 #                  ha-addon/README.md and the README of this commit or release
-#   CHANGELOG.md — dev gets a short auto snapshot entry; edge gets the
+#   CHANGELOG.md — dev gets a short entry naming the branch and commit; edge gets the
 #                  curated GitHub Release body verbatim
 #
 # The HA add-on repository is NOT a source of truth for release notes.
@@ -98,12 +100,12 @@ jobs:
             ADDON_FOLDER="nornwatt-dev"
             VERSION=$(scripts/dev_version.sh)
             README_REF="${GITHUB_SHA}"
-            PR_TITLE="chore(nornwatt-dev): sync dev snapshot ${VERSION} (${SHORT_SHA})"
-            PR_BODY="Automated sync from CyberDNS/nornwatt commit [${SHORT_SHA}](https://github.com/CyberDNS/nornwatt/commit/${GITHUB_SHA}) on \`main\`."
+            PR_TITLE="chore(nornwatt-dev): sync dev build ${VERSION} (${SHORT_SHA})"
+            PR_BODY="Automated sync from CyberDNS/nornwatt commit [${SHORT_SHA}](https://github.com/CyberDNS/nornwatt/commit/${GITHUB_SHA}) on \`${GITHUB_REF_NAME}\`."
 
             {
               echo "changelog_entry<<EOF_ENTRY"
-              echo "Dev snapshot from \`main\` (commit [${SHORT_SHA}](https://github.com/CyberDNS/nornwatt/commit/${GITHUB_SHA}))."
+              echo "Dev build from \`${GITHUB_REF_NAME}\` (commit [${SHORT_SHA}](https://github.com/CyberDNS/nornwatt/commit/${GITHUB_SHA}))."
               echo "EOF_ENTRY"
             } >> "$GITHUB_OUTPUT"
           fi
@@ -181,7 +183,7 @@ jobs:
           CONFIG="hassio-addons-repository/${ADDON_FOLDER}/config.yaml"
           DESC="Open-source, vendor-neutral energy management for your home."
           case "${CHANNEL}" in
-            dev)  DESC="${DESC} (dev channel — nightly builds of main, may be unstable)" ;;
+            dev)  DESC="${DESC} (dev channel — the next version on trial before edge, may be unstable)" ;;
             edge) DESC="${DESC} (edge channel — validated pre-release builds)" ;;
           esac
           VERSION="${VERSION}" DESC="${DESC}" \
