@@ -165,7 +165,9 @@ Once a version is reviewed, a release branch is pushed:
 1. Create `release/vX.Y.Z` from exactly the reviewed commit of `main`.
 2. Add one commit on it that sets the version in `pyproject.toml` and the
    "Current version" line above: `chore(release): bump version to X.Y.Z`. No
-   tag yet.
+   tag yet. Its body says in plain sentences what the version brings and
+   what has to be done after the update; that becomes the dev changelog entry
+   (see "Release notes strategy" below).
 3. Push the branch. Every push of it starts one "Publish Docker image" run,
    which in this order, each step only after the one before succeeded:
    - runs the full test suite (the same as on a pull request),
@@ -202,22 +204,34 @@ request. "Re-run failed jobs" on that run reruns the tests; if they pass, the
 image and the add-on pull request follow by themselves, with the same version
 (it comes from the commit, not from the time of the run).
 
-The dev version is the patch after the newest release tag of the repository
-(`v0.2.0` → `0.2.1`), then `-dev.` and a time stamp in UTC, e.g.
-`0.2.1-dev.20261129153012` (`scripts/dev_version.sh`): the newest commit time
-in the history of the commit built. Home Assistant offers an update only when
-the new version is *higher* than the installed one:
+The dev version starts with the version on trial, then `-dev.` and a time
+stamp in UTC, e.g. `0.9.0-dev.20261129153012` (`scripts/dev_version.sh`). The
+version is the higher of the one in `pyproject.toml` of the commit built
+(what the branch's version commit sets: `0.9.0` on `release/v0.9.0`, `0.9.1`
+after a fix with its version commit) and the patch after the newest release
+tag of the repository (`v0.8.0` → `0.8.1`); the stamp is the newest commit
+time in the history of the commit built. Home Assistant offers an update only
+when the new version is *higher* than the installed one:
 - a fix copied onto the release branch is committed later than the branch's
   earlier commits, and the stamp never drops along a branch, so it comes out
-  higher;
+  higher, already before its version commit raises the version
+  (`0.9.0-dev.<later>`, then `0.9.1-dev.…`);
 - a merge to `main` after the branch was cut changes nothing that is
   published (and no version of the release branch);
-- the first dev version after a release is based on the patch after it, so it
-  is higher than the release and every dev version before it. All tags count,
-  also those on release branches that are not in `main`'s history.
+- the first trial after a release names its own, higher version
+  (`0.10.0-dev.…` after `v0.9.0`);
+- a branch for an older version while a newer one is released comes out as
+  the patch after the newest release (`release/v0.8.1` after `v0.9.0`:
+  `0.9.1-dev.…`), so it is still higher than everything before it. All tags
+  count, also those on release branches that are not in `main`'s history.
 
-So during the trial, the release branch's dev version starts from the previous
-release (`0.2.1-dev.…` on `release/v0.3.0` while `v0.2.0` is the newest tag).
+"Run workflow" on `main` while a version is on trial builds `main`'s version,
+which is still the last release's: the patch after the newest tag
+(`0.8.1-dev.…` while `0.9.0` is on trial). That is lower than the trial, so
+Home Assistant does not offer it where the trial is installed; it reaches
+only an installation that has none of the trial's builds yet. This is
+accepted: the dev channel is for the trial, and a build of `main` by hand is
+the exception.
 
 ### Edge release
 1. Tag the release branch's commit that passed the trial with the version of
@@ -282,11 +296,25 @@ update, or pin the previous image tag for a container).
 ## Release notes strategy
 
 ### dev channel
-- No formal release notes are required.
-- Each commit of the release branch is visible in the commit log.
-- The sync workflow adds a brief entry in the HA add-on
-  `nornwatt-dev/CHANGELOG.md` naming the release branch and pointing to the
-  commit.
+- What a version brings is written once, in plain sentences, as the body of
+  the release branch's version commit (`chore(release): bump version to
+  X.Y.Z`), with what has to be done after the update, if anything. The same
+  sentences serve the review and later the release notes.
+- The sync workflow prepends an entry to the HA add-on
+  `nornwatt-dev/CHANGELOG.md` (`scripts/dev_changelog.py`): the version and
+  date, then the version commit's text as written (without its subject and
+  trailers such as `Co-authored-by`), and a last line linking the commit and
+  naming the branch.
+- A version commit without text (made by hand) gets the titles of the
+  changes since the newest release tag instead, without `chore`, `test` and
+  `ci` commits and without the fixes copied into that release.
+- After a fix, the entry first says what was fixed since the version before
+  ("Fixed since the version before"): the newer version commit's text, or the
+  titles of the changes since the version commit before it, or, for a fix
+  pushed ahead of its version commit, its title. Then comes what the version
+  brings: the text of the branch's first version commit.
+- Version commits of releases that are already tagged (such as the one
+  `main` carries) do not count.
 
 ### edge channel (tags)
 - `release.yml` creates a **draft** GitHub Release with notes generated from
@@ -317,7 +345,7 @@ application channel structure:
 
 | Add-on folder              | Tracks                          | `config.yaml` version   |
 |-----------------------------|----------------------------------|--------------------------|
-| `nornwatt-dev/`    | `:<dev version>` image           | `0.2.1-dev.20261129153012` |
+| `nornwatt-dev/`    | `:<dev version>` image           | `0.9.0-dev.20261129153012` |
 | `nornwatt-edge/`   | `:<version>` image               | version from the tag     |
 | `nornwatt/`        | `:latest` image (promoted)       | version last promoted    |
 
