@@ -1,6 +1,6 @@
 import type { Lane, Row, SeriesContext, TimelineData } from './types'
 import { describe, expect, it } from 'vitest'
-import { plotTime } from '../plotTime'
+import { plotFormat, plotTime } from '../plotTime'
 import { buildLanes, buildTimeline, chips, defaultChips, laneChips, laneLayout, MAX_LANES, PRICE_DOMAIN, visibleLanes } from './build'
 import { carTargetTraces, COMBINED, LAYERS, laneSeries, lineStyle, price, seriesFor, TINT } from './series'
 
@@ -10,6 +10,12 @@ const COLORS = {
   soc: '#3d4a63', appliance: '#6250d6', gridImport: '#e34948', gridExport: '#e87ba4',
 }
 const ctx = (category: string): SeriesContext => ({ category, colors: COLORS })
+/** A battery alone on its chart, with its price strip. */
+const laneOf = (d: TimelineData): [Lane[], { data: TimelineData, descriptor: typeof price }] => {
+  const series = seriesFor('battery')
+  return [[{ key: 'bat', title: null, data: d, ctx: ctx('battery'), descriptors: series.filter(s => s.axis !== 'price') }],
+    { data: d, descriptor: series.find(s => s.axis === 'price')! }]
+}
 
 const past = (rows: Row[]) => ({ kind: 'past' as const, start: '2026-12-08T00:05:00+00:00', end: '2026-12-08T12:07:00+00:00', step_minutes: 5, rows })
 const plan = (rows: Row[]) => ({ kind: 'plan' as const, start: '2026-12-08T12:00:00+00:00', end: '2026-12-08T18:00:00+00:00', step_minutes: 15, rows })
@@ -91,6 +97,33 @@ describe('segment styles', () => {
     expect(prices[2].x![1]).toBe(plotTime('2026-12-08T12:30:00.000Z'))
     expect(prices[2].y).toEqual([25, 25, null, 30, 30])
     expect((layout.annotations as { text: string }[]).map(a => a.text)).toContain('Price · Spot')
+  })
+
+  it('names the tariff above the price strip, off the price line, cut on a narrow chart with its whole text on hover', () => {
+    const label = (narrow: boolean, tariff: string) => {
+      const d = data({ tariff: { id: 'spot', label: tariff, variable: true } })
+      const { layout } = buildLanes(...laneOf(d), {}, COLORS, { narrow })
+      const strip = (layout.yaxis3 as { domain: [number, number] }).domain
+      const a = (layout.annotations as { text: string, y: number, yanchor: string, hovertext?: string }[])
+        .find(x => x.text.startsWith('Price'))!
+      return { a, top: strip[1] }
+    }
+    const { a, top } = label(false, 'Spot')
+    expect([a.y, a.yanchor]).toEqual([top, 'bottom'])
+    const long = 'Household · Heatpump 17,80 ct, fixed · Second tariff'
+    expect(label(false, long).a.text).toBe(`Price · ${long}`)
+    const cut = label(true, long).a
+    expect(cut.text.length).toBeLessThanOrEqual(48)
+    expect(cut.text.endsWith('…')).toBe(true)
+    expect(cut.hovertext).toBe(`Price · ${long}`)
+    expect(label(true, 'Spot').a.hovertext).toBeUndefined()
+  })
+
+  it('keeps the date at every tick on a wide chart and leaves it to the narrow axis on a narrow one', () => {
+    const x = (narrow: boolean) => buildLanes(...laneOf(data()), {}, COLORS, { narrow }).layout.xaxis as Record<string, unknown>
+    expect(x(false).tickformat).toBe(plotFormat('timeOverDay'))
+    expect(x(true).tickformat).toBeUndefined()
+    expect((x(true).tickformatstops as { value: string }[])[0].value).toBe(`${plotFormat('time')}\n%a ${plotFormat('date')}`)
   })
 
   it('names both edges of an estimated price\'s range in its tooltip, the price without a range alone', () => {

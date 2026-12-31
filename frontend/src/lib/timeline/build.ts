@@ -7,7 +7,7 @@ import type { Axis, Lane, SeriesContext, SeriesDescriptor, TimelineData, Trace }
 import { withAlpha } from '../chartTheme'
 import { shownUnit, toShownIn } from '../format'
 import { priceScale } from '../money'
-import { dayTickStops, plotFormat, plotTime } from '../plotTime'
+import { dayTickStops, narrowTickStops, plotFormat, plotTime } from '../plotTime'
 import { expectedAsPlan, powerColor, seg } from './series'
 import { cycleMarks } from '../cycle'
 import { t } from '../../i18n'
@@ -94,13 +94,24 @@ export function defaultChips(data: TimelineData, descriptors: SeriesDescriptor[]
   return Object.fromEntries(descriptors.filter(d => !d.always).map(d => [d.key, d.defaultOn(data)]))
 }
 
-// Ticks per view: hours with the date under each midnight (Plotly's own
-// labels); days (hours when zoomed in) as many as the width takes; months.
-const ticks = (): Record<TimelineData['view'], Record<string, unknown>> => ({
-  short: { tickangle: 0, tickformat: plotFormat('timeOverDay') },
-  mid: { tickangle: 0, tickformatstops: dayTickStops() },
-  long: { dtick: 'M1', tick0: '2000-01-01', tickformat: plotFormat('monthOverYear'), tickangle: 0 },
-})
+// Ticks per view: hours with the weekday; days (hours when zoomed in) as
+// many as the width takes; months.  A narrow chart has no room for a date at
+// every tick: the time alone and the day once where it starts, in every view.
+const ticks = (narrow: boolean): Record<TimelineData['view'], Record<string, unknown>> => (narrow
+  ? {
+      short: { tickangle: 0, tickformatstops: narrowTickStops() },
+      mid: { tickangle: 0, tickformatstops: narrowTickStops() },
+      long: { tickangle: 0, tickformatstops: narrowTickStops() },
+    }
+  : {
+      short: { tickangle: 0, tickformat: plotFormat('timeOverDay') },
+      mid: { tickangle: 0, tickformatstops: dayTickStops() },
+      long: { dtick: 'M1', tick0: '2000-01-01', tickformat: plotFormat('monthOverYear'), tickangle: 0 },
+    })
+
+/** The longest tariff label a narrow chart shows in full; a longer one is
+ *  cut, its whole text on hover. */
+const NARROW_LABEL = 48
 
 /** The energy of a lane in the range shown (kWh), to pick the lanes that
  *  matter most when there are many. */
@@ -152,7 +163,7 @@ export function buildLanes(
   price: Price | null,
   on: Record<string, boolean>,
   colors: Record<string, string>,
-  opts: { stripPx?: number } = {},
+  opts: { stripPx?: number, narrow?: boolean } = {},
 ): { traces: Trace[], layout: Record<string, unknown>, shown: SeriesDescriptor[], height: number } {
   const data = lanes[0].data
   const long = data.view === 'long'
@@ -213,10 +224,14 @@ export function buildLanes(
     }
     shown.push(price!.descriptor)
     layout[key(priceAxis)] = { title: priceScale().perKwh, domain: frame.price, anchor: 'x', nticks: 3, zeroline: false }
-    // Which tariff's price (a heat pump on its own tariff shows its own).
+    // Which tariff's price (a heat pump on its own tariff shows its own),
+    // above the strip: inside it, it would lie on the price line.
     if (price!.data.tariff.label) {
-      annotations.push({ x: 0, xref: 'paper', xanchor: 'left', xshift: 4, y: frame.price![1], yref: 'paper', yanchor: 'top',
-        text: t('timeline.priceOf', { tariff: price!.data.tariff.label }), showarrow: false, font: { size: 10, color: colors.neutral } })
+      const full = t('timeline.priceOf', { tariff: price!.data.tariff.label })
+      const cut = opts.narrow && full.length > NARROW_LABEL
+      annotations.push({ x: 0, xref: 'paper', xanchor: 'left', y: frame.price![1], yref: 'paper', yanchor: 'bottom',
+        yshift: 1, text: cut ? `${full.slice(0, NARROW_LABEL - 1).trimEnd()}…` : full, hovertext: cut ? full : undefined,
+        showarrow: false, font: { size: 10, color: colors.neutral } })
     }
   }
 
@@ -281,7 +296,7 @@ export function buildLanes(
   const anySecond = Object.keys(layout).some(k => (layout[k] as { overlaying?: string }).overlaying)
   Object.assign(layout, {
     xaxis: {
-      type: 'date', range: [plotTime(data.start), plotTime(data.end)], anchor: ref(bottom), ...ticks()[data.view],
+      type: 'date', range: [plotTime(data.start), plotTime(data.end)], anchor: ref(bottom), ...ticks(!!opts.narrow)[data.view],
     },
     // Several devices stacked in one lane: charging up, giving back down.
     barmode: lanes.some(l => l.ctx.parts?.length || l.ctx.stack) ? 'relative' : 'overlay',

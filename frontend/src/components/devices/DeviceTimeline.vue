@@ -109,7 +109,8 @@ const kind = computed(() => {
   return cats.size === 1 ? [...cats][0] : null
 })
 
-// A phone: lower lanes, so the house stays within about 420 px.
+// A phone: lower lanes, so the house stays within about 420 px, and the
+// time axis of a narrow chart.
 const phone = useMediaQuery('(max-width: 640px)')
 
 const allLanes = computed<{ device: Lane[], combined: Lane | null, price: Price | null }>(() => {
@@ -172,7 +173,7 @@ const hidden = computed(() => allLanes.value.device.length - (lanes.value.length
 const chart = computed(() => {
   if (!lanes.value.length) return null
   const built = buildLanes(lanes.value, allLanes.value.price, on.value, chartColors(),
-    houseMode.value && phone.value ? { stripPx: 50 } : {})
+    { narrow: phone.value, ...(houseMode.value && phone.value ? { stripPx: 50 } : {}) })
   const d = lanes.value[0].data
   // The plan in focus: from a few hours back to the end of the outlook
   // (double-click shows the whole week).
@@ -276,7 +277,7 @@ const looks = computed(() => (hasOutlook.value ? t('timeline.hint.looksOutlook')
       </button>
     </div>
     <p v-for="note in expectedNotes" :key="note" class="chart-hint" style="margin:0 0 4px" data-testid="timeline-expected">{{ note }}</p>
-    <PlotlyChart v-if="chart && chart.traces.length" :traces="chart.traces" :layout="chart.layout" :height="height" />
+    <PlotlyChart v-if="chart && chart.traces.length" :traces="chart.traces" :layout="chart.layout" :height="height" :narrow-time="phone" />
     <p v-else class="text-muted-foreground py-6 text-sm">
       {{ loaded ? $t('timeline.empty') : $t('timeline.loading') }}
     </p>
