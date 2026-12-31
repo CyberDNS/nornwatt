@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { changeBars, figureWords, hourlyFor, LANES, nowLabel, openWords, savedWords, sinceWords, splitAtZero, windowName, windowTitle } from './index'
+import { changeBars, figureWords, hourlyFor, LANES, measuredWords, nowLabel, openWords, savedWords, sinceWords, splitAtZero, waitWords, windowName, windowTitle } from './index'
+import { fmtDateTime } from '../format'
 import { moneyTickFormat } from '../money'
 
 describe('the saved figure in words', () => {
@@ -88,5 +89,33 @@ describe('the windows', () => {
   it('name today and the last days, also as a heading', () => {
     expect([windowName(1), windowName(3)]).toEqual(['today', '3 days'])
     expect([windowTitle(1), windowTitle(7)]).toEqual(['Today', 'Last 7 days'])
+  })
+})
+
+describe('a saved figure with its measurement state', () => {
+  const since = '2026-12-31T13:45:00Z'
+  it('says nothing is measured instead of about even', () => {
+    expect(measuredWords(null, 'not_measured')).toEqual({ text: 'Not measured yet', tone: null, hint: null })
+    expect(measuredWords(0, 'not_measured').text).toBe('Not measured yet')
+  })
+  it('says since when it measures in the first day', () => {
+    expect(measuredWords(0, 'measuring', since).text).toBe(`Measuring since ${fmtDateTime(since)}`)
+  })
+  it('reads as before once measured: about even at exactly 0 and within the margin, else the amount', () => {
+    expect(measuredWords(0, 'measured', since)).toEqual({ text: 'about even', tone: 'even', hint: null })
+    expect(measuredWords(0.1, 'measured').text).toBe('about even')
+    expect(measuredWords(0.11, 'measured').text).toBe('+0.11 €')
+    expect(measuredWords(-0.11, undefined).text).toBe('−0.11 €')
+  })
+  it('puts the words behind an i in a narrow column', () => {
+    expect(measuredWords(null, 'not_measured', null, true)).toEqual({ text: '—', tone: null, hint: 'Not measured yet' })
+    expect(measuredWords(0.04, 'measured', since, true)).toEqual({ text: '0.04 €', tone: 'even', hint: null })
+  })
+  it('gives one line for the windows only while none is measured and all say the same', () => {
+    const wait = { saved: 0, state: 'measuring' as const, since }
+    expect(waitWords([wait, wait, wait])).toBe(`Measuring since ${fmtDateTime(since)}`)
+    expect(waitWords([{ saved: null, state: 'not_measured' }, wait])).toBeNull()
+    expect(waitWords([wait, { saved: 0, state: 'measured' }])).toBeNull()
+    expect(waitWords([])).toBeNull()
   })
 })

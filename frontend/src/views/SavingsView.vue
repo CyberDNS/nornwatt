@@ -10,10 +10,10 @@ import ProfileSummary from '../components/profiles/ProfileSummary.vue'
 import SavingsLevels from '../components/savings/SavingsLevels.vue'
 import SavingsTimeline from '../components/savings/SavingsTimeline.vue'
 import { savingsLink } from '../lib/deviceLinks'
-import type { Open } from '../lib/savings'
+import type { Figure, Open } from '../lib/savings'
 import { fmt, fmtDateTime, fmtKwh } from '../lib/format'
 import { fmtMoney, roundsToZero } from '../lib/money'
-import { figureWords, savedWords, sinceWords, toneClass, windowTitle } from '../lib/savings'
+import { figureWords, measuredWords, sinceWords, toneClass, waitWords, windowTitle } from '../lib/savings'
 import { backendText } from '../i18n/backend'
 import { rangeWords, savedHeader } from '../lib/savingsRange'
 import { savingsRange } from '../stores/savingsRange'
@@ -37,7 +37,10 @@ const windowText = computed(() => rangeWords(savingsRange.value))
 // Per group: saved over the range, and the money open now with its kWh.
 const byGroup = computed(() => groups.value.map(g => ({
   ...g,
-  saved: shownWindow.value?.by_group?.[g.id] ?? 0,
+  // Nothing measured for the group in the range: no amount, the state says so.
+  saved: measuredWords(shownWindow.value?.by_group?.[g.id],
+    shownWindow.value ? (shownWindow.value.group_states?.[g.id] ?? shownWindow.value.state) : 'not_measured',
+    shownWindow.value?.since, true),
   held: shownWindow.value?.held_by_group?.[g.id] ?? null,
   // The batteries' saving is net of their wear; this is that part of it
   // (+ = the real batteries were cycled less than those without Nornwatt).
@@ -59,8 +62,9 @@ function heldText(held: Open | null, unit: string | null | undefined): string {
 const answer = computed<Answer | null>(() => {
   if (!loaded.value) return null
   if (!week.value) return { tone: 'neutral', parts: [t('savings.answer.none')] }
-  const w = savedWords(week.value.saved)
-  const head = w.tone === 'gain' ? t('savings.answer.saved', { amount: w.text })
+  const w = measuredWords(week.value.saved, week.value.state, week.value.since)
+  const head = week.value.state === 'not_measured' || week.value.state === 'measuring' ? w.text
+    : w.tone === 'gain' ? t('savings.answer.saved', { amount: w.text })
     : w.tone === 'loss' ? t('savings.answer.lost', { amount: w.text }) : t('savings.answer.even')
   return { tone: w.tone === 'gain' ? 'ok' : 'neutral', parts: [head, windowTitle(7)] }
 })
@@ -74,6 +78,11 @@ const groupDetails = computed(() => byGroup.value
 // ("0.04 €"), not as words: a phrase does not fit the narrow table columns.
 const words = figureWords
 const money = (v: number | null | undefined) => (v == null ? '—' : words(v).text)
+/** A key figure: its amount (as in the table), or that nothing is measured yet. */
+const shown = (f: Figure) => (f.state === 'not_measured' || f.state === 'measuring'
+  ? measuredWords(f.saved, f.state, f.since) : words(f.saved))
+/** Nothing measured yet in any window: one line instead of three. */
+const figuresWait = computed(() => waitWords(figures.value))
 </script>
 
 <template>
@@ -98,10 +107,11 @@ const money = (v: number | null | undefined) => (v == null ? '—' : words(v).te
 
       <section class="panel area-figures" :aria-label="$t('savings.page.saved')" data-testid="savings-summary">
         <h2>{{ $t('savings.page.saved') }}</h2>
-        <dl v-if="figures.length" class="key-figures">
+        <p v-if="figuresWait" class="figures-wait" data-testid="savings-wait">{{ figuresWait }}</p>
+        <dl v-else-if="figures.length" class="key-figures">
           <div v-for="f in figures" :key="f.days" :data-testid="`savings-figure-${f.days}d`">
             <dt>{{ windowTitle(f.days) }}</dt>
-            <dd :class="toneClass(words(f.saved).tone)">{{ words(f.saved).text }}</dd>
+            <dd :class="[toneClass(shown(f).tone), { 'figure-words': shown(f).tone == null }]">{{ shown(f).text }}</dd>
           </div>
         </dl>
         <p v-if="week" class="panel-hint open-line" data-testid="savings-open">
@@ -126,7 +136,7 @@ const money = (v: number | null | undefined) => (v == null ? '—' : words(v).te
         </div>
         <RouterLink v-for="g in byGroup" :key="g.id" :to="savingsLink(g)" class="link-row" :data-testid="`savings-group-${g.id}`">
           <span class="link-row-main">{{ backendText(g.label) }}</span>
-          <span class="link-row-value" :class="toneClass(words(g.saved).tone)">{{ words(g.saved).text }}</span>
+          <span class="link-row-value" :class="toneClass(g.saved.tone)">{{ g.saved.text }}<InfoHint v-if="g.saved.hint" :label="g.saved.hint">{{ g.saved.hint }}</InfoHint></span>
           <span class="link-row-value">{{ money(g.held?.open ?? 0) }}</span>
           <ChevronRight class="link-row-chevron" />
         </RouterLink>
@@ -156,6 +166,8 @@ const money = (v: number | null | undefined) => (v == null ? '—' : words(v).te
 .savings-detail-name { flex: 0 0 9em; font-weight: 600; }
 .link-row-chevron:empty { width: 16px; flex: none; }
 .link-row .link-row-value { min-width: 5.5em; text-align: right; }
+.figures-wait { margin: 0 0 6px; color: var(--muted-foreground); }
+.figure-words { font-size: .95rem; font-weight: 500; color: var(--muted-foreground); }
 .savings-cols { border-top: none; padding-top: 0; padding-bottom: 2px; }
 .savings-cols .link-row-value { font-weight: 500; font-size: .78rem; color: var(--muted-foreground); }
 /* The same grid as the Plan page: the timeline across the top, the table

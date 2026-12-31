@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { LevelStep, Levels } from './levels'
-import { hoverText, spanWords, splitSigns, startNote } from './levels'
+import { hoverText, levelsShown, spanWords, splitSigns, startNote } from './levels'
 
 const step = (id: string, label: string, saved: number[], extra: Partial<LevelStep> = {}): LevelStep => ({
   id, name: label, label, from: 'A', to: 'B', folded: [], same: [], saved,
@@ -47,5 +47,23 @@ describe('startNote', () => {
   })
   it('says when a level has no data yet', () => {
     expect(startNote({ ...base, since: null })).toBe('Not every level has data yet.')
+  })
+})
+
+describe('the levels before anything is measured', () => {
+  const base = { window_start: '2026-12-10T00:00:00Z', since: '2026-12-12T10:00:00Z', pending: [],
+    t: ['2026-12-12T10:15:00Z'] } as unknown as Levels
+  it('say since when they measure during their first day, without figures', () => {
+    const d = { ...base, state: 'measuring' } as Levels
+    expect(startNote(d)).toMatch(/^Measuring since /)
+    expect(levelsShown(d)).toBe(false)
+  })
+  it('say nothing is measured without a slot in the range', () => {
+    const d = { ...base, state: 'not_measured', t: [] } as unknown as Levels
+    expect(startNote(d)).toBe('Not measured yet')
+    expect(levelsShown(d)).toBe(false)
+  })
+  it('show their figures once measured', () => {
+    expect(levelsShown({ ...base, state: 'measured' } as Levels)).toBe(true)
   })
 })

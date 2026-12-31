@@ -21,6 +21,7 @@ import asyncio
 import contextlib
 import http.server
 import json
+import re
 import socket
 import threading
 import time
@@ -253,10 +254,10 @@ def test_fresh_install_is_set_up_in_the_ui(fresh_app, fake_ha, page) -> None:
     expect(page.get_by_test_id("group-tiles").get_by_role("region", name="Appliances")).to_be_visible()
     expect(page.get_by_test_id("house-timeline")).to_be_visible()
     expect(page.get_by_test_id("saving-windows")).to_contain_text("Saved by planning")
-    # Today, the last 3 and 7 days, as on the Savings page: a fresh house is about even.
-    for days, name in ((1, "today"), (3, "3 days"), (7, "7 days")):
-        expect(page.get_by_test_id(f"saving-{days}d")).to_contain_text(name)
-        expect(page.get_by_test_id(f"saving-{days}d")).to_contain_text("about even")
+    # A fresh house has measured nothing yet: one line says so, never "about even".
+    expect(page.get_by_test_id("saving-wait")).to_have_text(
+        re.compile(r"^(Not measured yet|Measuring since .+)$"))
+    expect(page.get_by_test_id("saving-windows")).not_to_contain_text("about even")
     for gone in ("today-chart", "price-chart", "next-up"):
         expect(page.get_by_test_id(gone)).to_have_count(0)
 

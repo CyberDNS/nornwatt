@@ -9,10 +9,10 @@ import type { GroupKey } from '../colors'
 import type { Bar, Lane, LaneKind } from './index'
 import { t } from '../../i18n'
 import { withAlpha } from '../chartTheme'
-import { currencySymbol, fmtMoney, fmtPricePerKwh, moneyTickFormat, priceScale, priceValue } from '../money'
+import { currencySymbol, fmtMoney, fmtPricePerKwh, minorUnit, moneyTickFormat, priceScale, priceValue } from '../money'
 import { dayTickStops, plotTime } from '../plotTime'
 import { laneLayout } from '../timeline/build'
-import { LANES, laneTitle, nowLabel, openWords, splitAtZero } from './index'
+import { LANES, laneTitle, measuredWords, nowLabel, openWords, splitAtZero } from './index'
 
 type Trace = Record<string, unknown>
 type Layout = Record<string, unknown>
@@ -129,8 +129,10 @@ export function timelineTraces(
         : t('savings.timeline.changeThisDay', { amount: fmtMoney(b.change, true) })))),
     })
   }
+  // Nothing measured yet: no saved line (the lane says so, timelineLayout).
+  const wait = savedWait(d) != null
   // The saved line: green above zero, red below; up to now only.
-  const split = splitAtZero(d.t.map(ms), d.saved)
+  const split = splitAtZero(d.t.map(ms), wait ? [] : d.saved)
   const sx = split.x.map(v => plotTime(new Date(v).toISOString()))
   for (const [ys, colour] of [[split.above, c.saving], [split.below, c.import]] as const) {
     if (!ys.some(v => v != null && v !== 0)) continue
@@ -141,7 +143,12 @@ export function timelineTraces(
     })
   }
   // A line at zero for a window without any change keeps the axis.
-  if (!out.some(x => x.type === 'scatter')) {
+  // Nothing measured: an invisible point keeps the saved lane (and its words) in place.
+  if (wait) {
+    out.push({ type: 'scatter', mode: 'lines', name: t('savings.timeline.saved'), yaxis: 'y', x: [plotTime(d.start)], y: [0],
+               line: { width: 0 }, showlegend: false, hoverinfo: 'skip' })
+  }
+  if (!wait && !out.some(x => x.type === 'scatter')) {
     out.push({ type: 'scatter', mode: 'lines', name: t('savings.timeline.saved'), yaxis: 'y', x: d.t.map(plotTime), y: d.t.map(() => 0),
                line: { color: c.neutral, width: 2 }, ...hover(savedHover(d.t.map(() => 0))) })
   }
@@ -179,6 +186,26 @@ export function timelineTraces(
     ...hover(raw.map(v => (v == null ? null : t('savings.timeline.priceHover', { price: fmtPricePerKwh(v) })))),
   })
   return out
+}
+
+/** While the range's saved figure has no measured result (none in the range,
+ *  or the profile's first day): the words the saved lane shows instead of a
+ *  line ("Measuring since 31/12 14:45"); null once it is measured. */
+export function savedWait(d: SavingsTimelineResponse): string | null {
+  return d.state === 'not_measured' || d.state === 'measuring'
+    ? measuredWords(null, d.state, d.since).text : null
+}
+
+/** The saved line's range when it hardly moves: at least twenty minor units
+ *  around it, so no two ticks read the same ("0.00" twice); undefined (the
+ *  chart's own) once it moves more. */
+export function savedRange(values: number[]): [number, number] | undefined {
+  const lo = Math.min(0, ...values)
+  const hi = Math.max(0, ...values)
+  const half = 10 * minorUnit()
+  if (hi - lo >= 2 * half) return undefined
+  const mid = (lo + hi) / 2
+  return [mid - half, mid + half]
 }
 
 /** A small lane's range: zero and every value, with room above and below. */
@@ -223,15 +250,26 @@ export function timelineLayout(
         : [...(row.lane?.open ?? []), ...(row.lane?.series.flatMap(x => x.open) ?? [])]
     // The small lanes keep zero off their edges (its label would stand in
     // the next lane's title row); one with nothing open a scale around zero.
+    const flat = row.key === 'saved' ? savedRange(money) : undefined
     out[yKey(i)] = axis(s.lanes[i], {
       title: { text: currencySymbol(), standoff: 4 }, tickformat: moneyTickFormat(money),
-      ...(row.key === 'saved' ? {} : { nticks: 2, range: padded(money) }),
+      ...(row.key === 'saved' ? (flat ? { range: flat } : {}) : { nticks: 2, range: padded(money) }),
     })
   })
+  // Nothing measured yet: the saved lane carries the words, no scale.
+  const wait = savedWait(d)
+  const savedAt = rows.findIndex(r => r.key === 'saved')
+  if (wait && savedAt >= 0) {
+    out[yKey(savedAt)] = axis(s.lanes[savedAt], { range: [-1, 1], showticklabels: false, zeroline: false, showgrid: false })
+  }
   out[yKey(rows.length)] = axis(s.price!, { title: { text: priceScale().unit, standoff: 4 }, zeroline: false, nticks: 2 })
   // Now: a line through every lane, and each lane's value there, inside the
   // plot on the side of the line that has room.
   const annotations: Record<string, unknown>[] = []
+  if (wait && savedAt >= 0) {
+    annotations.push({ x: 0.5, y: 0.5, xref: 'paper', yref: `${yRef(savedAt)} domain`, text: wait,
+                       showarrow: false, font: { color: c.neutral, size: 13 } })
+  }
   const nowX = d.t.length ? plotTime(d.t.at(-1)!) : null
   const whole = wholeSpan(d)
   if (nowX) {
@@ -246,9 +284,11 @@ export function timelineLayout(
     const rising = last >= (d.saved.at(-9) ?? d.saved[0] ?? 0)
     const frac = whole ? (ms(d.t.at(-1)!) - ms(d.start)) / whole : 1
     const savedLeft = frac < 0.25 ? false : frac > 0.8 ? true : (last >= 0) === rising
-    annotations.push({ x: nowX, y: last, xref: 'x', yref: 'y', text: `<b>${fmtMoney(last, true)}</b>`,
-                       ...at(savedLeft), yanchor: last >= 0 ? 'bottom' : 'top', yshift: last >= 0 ? 6 : -6,
-                       font: { color: last < 0 ? c.import : c.saving, size: 12 } })
+    if (!wait) {
+      annotations.push({ x: nowX, y: last, xref: 'x', yref: 'y', text: `<b>${fmtMoney(last, true)}</b>`,
+                         ...at(savedLeft), yanchor: last >= 0 ? 'bottom' : 'top', yshift: last >= 0 ? 6 : -6,
+                         font: { color: last < 0 ? c.import : c.saving, size: 12 } })
+    }
     rows.forEach((row, i) => {
       if (!row.lane) return
       annotations.push({ x: nowX, y: 1, xref: 'x', yref: `${yRef(i)} domain`,

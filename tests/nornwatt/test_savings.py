@@ -1121,6 +1121,48 @@ class TestServerWiring:
         finally:
             await app._storage.stop()
 
+    async def test_api_says_nothing_is_measured_before_the_first_slot(self, tmp_path: Path) -> None:
+        """A fresh profile: every figure is null with ``not_measured`` (not
+        0), the timeline says so, and the savings sensor is unknown.  The
+        first slot makes it ``measuring`` with its time."""
+        import httpx
+
+        from nornwatt.core.savings import window_start
+
+        app = await self._app(tmp_path)
+        published: list[dict] = []
+
+        class Publisher:
+            async def publish_savings(self, totals, planned, entity_id) -> None:
+                published.append(totals)
+
+        try:
+            transport = httpx.ASGITransport(app=app._build_api(), client=("127.0.0.1", 1))
+            async with httpx.AsyncClient(transport=transport, base_url="http://ea") as c:
+                empty = (await c.get("/api/savings", params={"days": 7})).json()
+                line = (await c.get("/api/savings/timeline", params={"days": 7})).json()
+                assert {f["state"] for f in [*empty["figures"], empty["window"]]} == {"not_measured"}
+                assert [f["saved"] for f in empty["figures"]] == [None, None, None]
+                assert empty["totals"]["saved"] is None and empty["since"] is None
+                assert line["state"] == "not_measured" and line["since"] is None
+                app._mqtt_publisher = Publisher()
+                await app._publish_savings()
+                assert published[-1]["real"] is None
+
+                first = window_start(1, datetime.now(UTC))
+                await app._storage.save_savings_slot(SavingsSlot(
+                    first, 0.25, 0.30, 0.30, 0.30, 0.30, 0.0, components={"batteries": 0.0}))
+                one = (await c.get("/api/savings", params={"days": 7})).json()
+                line = (await c.get("/api/savings/timeline", params={"days": 7})).json()
+            fig = one["figures"][0]
+            assert fig["state"] == "measuring" and fig["since"] == first.isoformat()
+            assert fig["saved"] == 0.0 and fig["group_states"]["batteries"] == "measuring"
+            assert line["state"] == "measuring" and line["since"] == first.isoformat()
+            await app._publish_savings()
+            assert published[-1]["real"] == 0.0
+        finally:
+            await app._storage.stop()
+
     async def test_api_window_figure_per_group_follows_the_asked_days(self, tmp_path: Path) -> None:
         import httpx
 
@@ -1181,7 +1223,9 @@ class TestServerWiring:
             assert lane["kind"] == "batteries" and lane["series"][0]["open"] == [0.0]
             assert lane["open"] == [0.0]
             assert timeline["saved"] == [0.0]
-            assert [f["saved"] for f in timeline["figures"]] == [0.0, 0.0, 0.0]
+            # Nothing measured yet: no figure, not 0.
+            assert [f["saved"] for f in timeline["figures"]] == [None, None, None]
+            assert timeline["state"] == "not_measured"
         finally:
             await app._storage.stop()
 

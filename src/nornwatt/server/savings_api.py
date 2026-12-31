@@ -12,7 +12,13 @@ from typing import TYPE_CHECKING, Any
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
-from ..core.savings import open_by_kind, open_total, saved_series, window_start
+from ..core.savings import (
+    NOT_MEASURED,
+    open_by_kind,
+    open_total,
+    saved_series,
+    window_start,
+)
 from ..core.savings.bridge import bill_bridge
 from ..core.timeutil import as_utc
 from .savings_figures import (
@@ -80,18 +86,23 @@ def mount_savings_api(api: FastAPI, app: Application) -> None:
             by_bucket[_bucket_start(row["slot_start"], bucket)].append(i)
         window = saved_series(all_rows, start, app._savings.step_minutes)
         held_now = rows[-1].get("held") if rows else None
+        figures = app._saved_figures(all_rows, end, pid=pid)
+        shown = (app._saved_figures(all_rows, end, pid=pid, windows=(days,))[0]
+                 if days is not None else None)
+        measured = (shown or {}).get("state") != NOT_MEASURED if days is not None else bool(rows)
         return {
             "start": start.isoformat(),
             "end": end.isoformat(),
             "bucket": bucket,
-            "totals": {**_savings_totals(rows), "saved": window["saved"],
+            "totals": {**_savings_totals(rows), "saved": window["saved"] if measured else None,
                        "open": open_total(held_now),
                        "open_by_kind": open_by_kind(held_now)},
-            "figures": app._saved_figures(all_rows, end, pid=pid),
+            # Each with its measurement state (core/savings.measurement):
+            # a figure nothing was measured for is None.
+            "figures": figures,
             # The same figure for the requested *days* (None: a rolling
             # window of hours has none): what the Savings page's table shows.
-            "window": (app._saved_figures(all_rows, end, pid=pid, windows=(days,))[0]
-                       if days is not None else None),
+            "window": shown,
             "buckets": [
                 {"start": b.isoformat(), **_savings_totals([all_rows[i] for i in idx])}
                 for b, idx in sorted(by_bucket.items())

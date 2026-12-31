@@ -6,7 +6,7 @@ import type { Flow, FlowNode } from '../lib/energyFlows'
 import type { ExpectedSession, NotExpected } from '../lib/expected'
 import type { Journey } from '../lib/journey'
 import type { LearnedEntry, LearnedItem, LearnedPrice } from '../lib/learned/types'
-import type { Figure, Group, Lane } from '../lib/savings'
+import type { Figure, FigureState, Group, Lane } from '../lib/savings'
 
 export type { LearnedEntry, LearnedItem, LearnedPrice }
 
@@ -334,7 +334,7 @@ export interface SavingsTotals {
   /** Battery wear of the real house and of the one without Nornwatt (in the currency). */
   real_wear?: number
   uncontrolled_wear?: number
-  saved?: number
+  saved?: number | null
   open?: number
   [key: string]: unknown
 }
@@ -390,6 +390,8 @@ export interface SavingsTimelineResponse {
   lanes: Lane[]
   /** The comparison profile's first recorded slot: no data before it. */
   since?: string | null
+  /** Whether the range's saved line has a measurement behind it. */
+  state?: FigureState
 }
 
 // ── energy (/api/energy, /api/devices/energy) ───────────────────────────────

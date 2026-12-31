@@ -6,11 +6,13 @@ import { computed, ref, watch } from 'vue'
 import { fetchEnergy, fetchSavingsDays, fetchSavingsSince } from '../api'
 import { t } from '../i18n'
 import { startOfToday } from '../lib/plotTime'
+import type { FigureState } from '../lib/savings'
 import { chosenProfile } from '../stores/savingsProfile'
 import { usePolling } from './usePolling'
 
-/** The saved figure of a window of local days, today included (in the currency). */
-export interface SavingWindow { days: number, saving: number | null }
+/** The saved figure of a window of local days, today included (in the currency),
+ *  with whether anything is measured behind it and since when. */
+export interface SavingWindow { days: number, saving: number | null, state?: FigureState, since?: string | null }
 
 /** The windows "Saved by planning" shows: today, 3 and 7 days. */
 export const SAVING_WINDOWS = [1, 3, 7] as const
@@ -19,9 +21,13 @@ export const SAVING_WINDOWS = [1, 3, 7] as const
  *  each with its ``days`` and ``saved``): the same numbers as the Savings
  *  page.  A window without a figure has ``null``. */
 export function savingWindows(
-  figures: { days: number, saved: number }[], windows: readonly number[] = SAVING_WINDOWS,
+  figures: { days: number, saved: number | null, state?: FigureState, since?: string | null }[],
+  windows: readonly number[] = SAVING_WINDOWS,
 ): SavingWindow[] {
-  return windows.map(days => ({ days, saving: figures.find(f => f.days === days)?.saved ?? null }))
+  return windows.map((days) => {
+    const f = figures.find(x => x.days === days)
+    return { days, saving: f?.saved ?? null, state: f?.state, since: f?.since }
+  })
 }
 
 /** How a tariff's row is named: "<label> tariff", and under it "for

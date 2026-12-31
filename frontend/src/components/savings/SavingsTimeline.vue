@@ -11,7 +11,7 @@ import { series } from '../../lib/chartTheme'
 import { fmtDateTime } from '../../lib/format'
 import { changeBars, hourlyFor } from '../../lib/savings'
 import {
-  drawnSeries, priceTitle, timelineLayout, timelineRows, timelineShape, timelineTraces, TITLE_PX, wholeSpan,
+  drawnSeries, priceTitle, savedWait, timelineLayout, timelineRows, timelineShape, timelineTraces, TITLE_PX, wholeSpan,
 } from '../../lib/savings/timelineChart'
 import { SAVINGS_RANGES } from '../../lib/savingsRange'
 import { colours } from '../../stores/appearance'
@@ -67,7 +67,8 @@ const ms = (iso: string) => new Date(iso).getTime()
 /** The window starts before the profile has data: say so, never show another profile's. */
 const noDataBefore = computed(() => {
   const d = data.value
-  if (!d) return null
+  // Nothing measured yet: the saved lane says so itself.
+  if (!d || savedWait(d)) return null
   if (!d.since) return t('savings.timeline.noData')
   const first = d.start ?? d.t[0]
   if (first == null || ms(d.since) <= ms(first)) return null
@@ -78,7 +79,8 @@ const hourly = computed(() => hourlyFor(span.value ?? wholeSpan(data.value)))
 
 const bars = computed(() => {
   const d = data.value
-  return d ? changeBars(d.t, d.saved, [], [], hourly.value) : []
+  // No change bars before anything is measured.
+  return d && !savedWait(d) ? changeBars(d.t, d.saved, [], [], hourly.value) : []
 })
 
 /** A narrow screen (a phone): the cars' names get a line of their own

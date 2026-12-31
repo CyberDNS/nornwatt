@@ -10,7 +10,7 @@ import { dayTickStops, plotTime } from '../../lib/plotTime'
 import { SAVINGS_RANGES } from '../../lib/savingsRange'
 import { chooseRange, savingsRange } from '../../stores/savingsRange'
 import type { Range } from '../../lib/savingsRange'
-import { hoverText, splitSigns, startNote, STEP_COLOUR, spanWords } from '../../lib/savings/levels'
+import { hoverText, levelsShown, splitSigns, startNote, STEP_COLOUR, spanWords } from '../../lib/savings/levels'
 import InfoHint from '../InfoHint.vue'
 import { t } from '../../i18n'
 import { backendText } from '../../i18n/backend'
@@ -44,7 +44,8 @@ async function load() {
 watch(savingsRange, () => load())
 usePolling(() => load(), 5 * 60_000)
 
-const filled = computed(() => (data.value?.t.length ?? 0) > 0)
+// No chart and no figures before the levels have a measured result.
+const filled = computed(() => levelsShown(data.value))
 const note = computed(() => startNote(data.value))
 // A level's step in its group's colour (lib/colors); Nornwatt's own as the saving.
 const colourOf = (id: string) => chartColors()[STEP_COLOUR[id] ?? 'neutral']

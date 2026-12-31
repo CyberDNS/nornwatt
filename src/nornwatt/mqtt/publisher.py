@@ -389,17 +389,19 @@ class EvMqttPublisher:
         await self._queue.put((_savings_topic(entity_id), "", True))
 
     async def publish_savings(
-        self, totals: dict[str, float], planned: dict[str, float | None] | None = None,
+        self, totals: dict[str, float | None], planned: dict[str, float | None] | None = None,
         entity_id: str = _FIRST_ENTITY,
     ) -> None:
         """Publish a profile's cumulative savings totals (in the currency,
-        ``_SAVINGS_SENSORS``) and what the active plan expects of today and
-        tomorrow (``_PLANNED_SENSORS``; None: not known)."""
+        ``_SAVINGS_SENSORS``; None: nothing measured yet, the sensor is
+        unknown) and what the active plan expects of today and tomorrow
+        (``_PLANNED_SENSORS``; None: not known)."""
         if not self._savings_kpis:
             return
-        payload: dict[str, float | None] = {
-            key: round(float(totals.get(key, 0.0)), 4) for key, _, _ in _SAVINGS_SENSORS
-        }
+        payload: dict[str, float | None] = {}
+        for key, _, _ in _SAVINGS_SENSORS:
+            total = totals.get(key, 0.0)
+            payload[key] = None if total is None else round(float(total), 4)
         for key, _, _ in _PLANNED_SENSORS:
             value = (planned or {}).get(key)
             payload[key] = None if value is None else round(float(value), 4)
