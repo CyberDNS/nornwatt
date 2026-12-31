@@ -76,7 +76,7 @@
       "levelsTitle": "What each level brought",
       "saved": "Saved",
       "openLine": "Held for later, not counted yet: {amount}",
-      "empty": "Savings are booked per 15-minute slot by comparing the real house with the same house without Nornwatt, on the same load, PV and prices. The first numbers appear a few minutes after start.",
+      "empty": "Savings are counted every 15 minutes by comparing the real house with the same house without Nornwatt, on the same consumption, solar and prices. The first numbers appear a few minutes after start.",
       "breakdownTitle": "Where it comes from",
       "breakdownHelp": {
         "range": "Per group of devices, for the range picked above ({range}).",
@@ -84,7 +84,8 @@
       },
       "heldNow": "Held for later, now",
       "wear": "of which wear {amount}",
-      "recomputed": "Savings from {from} to {to} were recomputed for this profile from the 5-minute measurements."
+      "recomputed": "Savings from {from} to {to} were recomputed for this profile from the 5-minute measurements.",
+      "heldFor": "Held for later: {what}"
     },
     "device": {
       "title": "What it saved",
@@ -135,6 +136,12 @@
         "copyName": "{name} (copy)",
         "confirmDelete": "Delete \"{name}\" with all its figures and its Home Assistant entities? This cannot be undone."
       }
+    },
+    "answer": {
+      "saved": "Saved {amount}",
+      "lost": "{amount} behind",
+      "even": "About even",
+      "none": "Nothing counted yet"
     }
   }
 }

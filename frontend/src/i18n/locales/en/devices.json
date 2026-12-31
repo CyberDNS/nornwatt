@@ -239,7 +239,7 @@
       "onlyObserve": "Only observe"
     },
     "ledger": {
-      "saveFailed": "Could not save the cost basis: {error}",
+      "saveFailed": "Could not save the value: {error}",
       "valueOf": "Value for planning of {name}",
       "edit": "Edit the value for planning",
       "editOf": "Edit the value for planning of {name}"

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import DetailsFold from '../DetailsFold.vue'
 // A device kept between two thresholds (aquarium, fridge, AC): how fast its
 // value drifts while idle and moves while running.
 import { computed } from 'vue'
@@ -145,8 +146,7 @@ const layout = computed(() => thermalLayout(props.item, fitColours()))
     </div>
   </div>
 
-  <details class="learn-details">
-    <summary>{{ $t('learning.howItWorks') }}</summary>
+  <DetailsFold id="learning.thermal">
     <div class="kpis">
       <div class="card learn-wide">
         <div class="k">{{ $t('learning.thermal.form.title') }}</div>
@@ -169,5 +169,5 @@ const layout = computed(() => thermalLayout(props.item, fitColours()))
       </i18n-t>
       {{ footnoteMore }}
     </div>
-  </details>
+  </DetailsFold>
 </template>

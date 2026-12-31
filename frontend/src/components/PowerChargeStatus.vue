@@ -3,7 +3,7 @@ import type { PowerChargeStatus } from '../api'
 import { computed } from 'vue'
 import { fmt, fmtDateTime, fmtTime } from '../lib/format'
 import { fmtPrice, priceScale } from '../lib/money'
-import { t } from '../i18n'
+import DetailsFold from './DetailsFold.vue'
 
 // Power-dependent grid charges (threshold / month peak): the energy drawn in
 // the running 15-minute interval against what it may draw without a charge,
@@ -25,10 +25,6 @@ const used = computed(() => {
 const tone = computed(() => (used.value == null ? '' : used.value > 1 ? 'bad' : used.value > 0.85 ? 'warn' : ''))
 const curtailed = computed(() => Object.keys(props.pc.curtailed ?? {}))
 const minimum = computed(() => Math.max(0, ...props.pc.peaks.map(p => p.minimum_kw)))
-const peakNote = computed(() => [
-  props.pc.month_peak_at ? day(props.pc.month_peak_at) : null,
-  minimum.value > 0 ? t('home.powerCharges.billedAtLeast', { power: kw(minimum.value) }) : null,
-].filter(Boolean).join(' · '))
 </script>
 
 <template>
@@ -45,27 +41,35 @@ const peakNote = computed(() => [
           <div class="soc-bar"><div class="soc-fill" :class="tone" :style="{ width: Math.min(100, used * 100) + '%' }" /></div>
           <span class="soc-num">{{ fmt(used * 100, 0) }} %</span>
         </div>
-        <span class="link-row-sub">{{ $t('home.powerCharges.intervalEnergy', { used: fmt(pc.interval_import_kwh, 2), free: fmt((pc.free_kw ?? 0) * INTERVAL_H, 2) }) }}</span>
-      </div>
-      <div>
-        <dt>{{ $t('home.powerCharges.free') }}</dt>
-        <dd>{{ kw(pc.free_kw) }}</dd>
-        <span v-if="pc.planned_import_kw != null" class="link-row-sub">{{ $t('home.powerCharges.planned', { power: kw(pc.planned_import_kw) }) }}</span>
-      </div>
-      <div v-for="(th, i) in pc.thresholds" :key="'t' + i">
-        <dt>{{ $t('home.powerCharges.threshold') }}</dt>
-        <dd>{{ kw(th.threshold_kw) }}</dd>
-        <span class="link-row-sub">{{ $t('home.powerCharges.excess', { price: fmtPrice(th.excess_per_kwh, priceScale().short) }) }}</span>
       </div>
       <div v-if="pc.peaks.length">
         <dt>{{ $t('home.powerCharges.peak') }}</dt>
         <dd>{{ kw(pc.month_peak_kw) }}</dd>
-        <span class="link-row-sub">{{ peakNote }}</span>
+        <span v-if="pc.month_peak_at" class="link-row-sub">{{ day(pc.month_peak_at) }}</span>
       </div>
     </dl>
     <p v-if="curtailed.length" class="link-row-sub pc-note" data-testid="power-charges-curtailed">
       {{ $t('home.powerCharges.curtailed', { devices: curtailed.join(', ') }) }}
     </p>
+    <DetailsFold id="home.powerCharges">
+      <dl class="pc-figures" data-testid="power-charges-details">
+        <div>
+          <dt>{{ $t('home.powerCharges.free') }}</dt>
+          <dd>{{ kw(pc.free_kw) }}</dd>
+          <span class="link-row-sub">{{ $t('home.powerCharges.intervalEnergy', { used: fmt(pc.interval_import_kwh, 2), free: fmt((pc.free_kw ?? 0) * INTERVAL_H, 2) }) }}</span>
+          <span v-if="pc.planned_import_kw != null" class="link-row-sub pc-line">{{ $t('home.powerCharges.planned', { power: kw(pc.planned_import_kw) }) }}</span>
+        </div>
+        <div v-for="(th, i) in pc.thresholds" :key="'t' + i">
+          <dt>{{ $t('home.powerCharges.threshold') }}</dt>
+          <dd>{{ kw(th.threshold_kw) }}</dd>
+          <span class="link-row-sub">{{ $t('home.powerCharges.excess', { price: fmtPrice(th.excess_per_kwh, priceScale().short) }) }}</span>
+        </div>
+        <div v-if="minimum > 0">
+          <dt>{{ $t('home.powerCharges.minimum') }}</dt>
+          <dd>{{ kw(minimum) }}</dd>
+        </div>
+      </dl>
+    </DetailsFold>
   </section>
 </template>
 
@@ -77,4 +81,5 @@ const peakNote = computed(() => [
 .soc-fill.warn { background: var(--warning, #d99a00); }
 .soc-fill.bad { background: var(--destructive, #c2553f); }
 .pc-note { margin-top: 10px; }
+.pc-line { display: block; }
 </style>

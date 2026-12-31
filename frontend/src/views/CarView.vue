@@ -4,6 +4,8 @@ import { computed, inject, nextTick, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { fetchLearned } from '../api'
 import { isDeviceModel } from '../lib/learned/types'
+import AnswerLine from '../components/AnswerLine.vue'
+import DetailsFold from '../components/DetailsFold.vue'
 import ControllableDeviceCard from '../components/devices/ControllableDeviceCard.vue'
 import DeviceControls from '../components/devices/DeviceControls.vue'
 import DeviceSavings from '../components/savings/DeviceSavings.vue'
@@ -14,6 +16,9 @@ import JourneyBreakdown from '../components/cars/JourneyBreakdown.vue'
 import LearnedModel from '../components/learned/LearnedModel.vue'
 import TimeSection from '../components/TimeSection.vue'
 import { useCars } from '../composables/useCars'
+import { useAnswer } from '../composables/useAnswer'
+import { useControllable } from '../composables/useControllable'
+import { comingNext } from '../lib/comingNext'
 import { usePageTitle } from '../composables/usePageTitle'
 import { planning } from '../stores/status'
 import { chargerOf } from '../stores/inventory'
@@ -35,6 +40,14 @@ const wanted = computed(() => String(route.params.vehicle ?? '').trim().toLowerC
 const car = computed(() => cars.value.find(e =>
   e.vehicle_id.toLowerCase() === wanted.value || e.label?.toLowerCase() === wanted.value))
 const plan = computed(() => car.value && planOf(car.value.vehicle_id))
+// In short: what the car's charging does next.
+const { now: planNow } = useControllable()
+const answer = useAnswer(() => ({
+  devices: 1,
+  next: plan.value ? comingNext([plan.value], planNow.value, 24, 1).items[0] ?? null : null,
+  loaded: loaded.value,
+  now: planNow.value,
+}))
 // The charger of the car: where it is plugged in, else the one it is the
 // default car of.  Its power is the car's charging history, and the savings
 // are kept per charger.
@@ -92,6 +105,7 @@ usePageTitle(() => car.value?.label ?? (loaded.value ? t('cars.car.unknownTitle'
     </template>
 
     <template v-else-if="car">
+      <AnswerLine :answer="answer" />
       <DeviceTimeline :devices="timelineDevices" />
       <p v-if="charger" class="footnote" style="margin:-14px 2px 18px">
         <i18n-t keypath="cars.car.measuredAt" scope="global">
@@ -138,7 +152,9 @@ usePageTitle(() => car.value?.label ?? (loaded.value ? t('cars.car.unknownTitle'
         />
         <div v-for="item in learned" id="learned" :key="item.id" class="full panel">
           <h3>{{ $t('cars.car.learned') }}<span class="link-row-sub"> · {{ learnedTitle(item) }}</span></h3>
-          <LearnedModel :item="item" part="learned" @refresh="loadLearned(car.vehicle_id)" />
+          <DetailsFold id="device.learned" :reveal="route.hash === '#learned'">
+            <LearnedModel :item="item" part="learned" @refresh="loadLearned(car.vehicle_id)" />
+          </DetailsFold>
         </div>
         <p v-if="learnedLoaded && !learned.length" class="section-note" data-testid="device-learned-none">
           <i18n-t keypath="cars.car.learnedNone" scope="global">

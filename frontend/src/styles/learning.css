@@ -15,9 +15,6 @@
 .savings-breakdown b { font-variant-numeric:tabular-nums; }
 
 .learned .kpis { margin-bottom:16px; }
-.learn-details { border-top:1px solid var(--border); padding-top:10px; }
-.learn-details > summary { cursor:pointer; font-size:.86rem; font-weight:600; color:var(--muted-foreground); padding:2px 0 10px; }
-.learn-details > summary:hover { color:var(--foreground); }
 
 /* The household's day class a learned forecast was made for (LearnedModel, LearningView). */
 .day-class-tag { display:inline-block; margin-left:6px; padding:0 6px; border-radius:10px; font-size:.72rem; background:var(--muted); color:var(--muted-foreground); white-space:nowrap; }

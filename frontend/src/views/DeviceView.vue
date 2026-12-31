@@ -4,6 +4,8 @@ import { RouterLink, useRoute, useRouter } from 'vue-router'
 import type { LearnedItem } from '../api'
 import { fetchLearned } from '../api'
 import { isDeviceModel } from '../lib/learned/types'
+import AnswerLine from '../components/AnswerLine.vue'
+import DetailsFold from '../components/DetailsFold.vue'
 import ControllableDeviceCard from '../components/devices/ControllableDeviceCard.vue'
 import DeviceCard from '../components/devices/DeviceCard.vue'
 import DeviceControls from '../components/devices/DeviceControls.vue'
@@ -13,6 +15,8 @@ import LearnedModel from '../components/learned/LearnedModel.vue'
 import LedgerBasis from '../components/devices/LedgerBasis.vue'
 import TimeSection from '../components/TimeSection.vue'
 import { useControllable } from '../composables/useControllable'
+import { useAnswer } from '../composables/useAnswer'
+import { comingNext } from '../lib/comingNext'
 import { useDeviceEnergy } from '../composables/useDeviceEnergy'
 import { isPart, useLiveDevices } from '../composables/useLiveDevices'
 import { usePageTitle } from '../composables/usePageTitle'
@@ -71,8 +75,16 @@ usePageTitle(
 )
 
 // ── plan and learned models of this device ──
-const { entryOf, refresh: loadPlan } = useControllable()
+const { entryOf, refresh: loadPlan, loaded: planLoaded, now: planNow } = useControllable()
 const planned = computed(() => entryOf(id.value) ?? null)
+// In short: what this device does next, or that Nornwatt only watches it.
+const answer = useAnswer(() => ({
+  devices: 1,
+  next: planned.value ? comingNext([planned.value], planNow.value, 24, 1).items[0] ?? null : null,
+  loaded: planLoaded.value,
+  watched: planLoaded.value && !planned.value,
+  now: planNow.value,
+}))
 const learned = ref<LearnedItem[]>([])
 const learnedLoaded = ref(false)
 
@@ -147,6 +159,7 @@ const noLearned = computed(() => {
 
 <template>
   <div v-if="device && !isPart(device)" :key="id">
+    <AnswerLine :answer="answer" />
     <DeviceTimeline :devices="timelineDevices" />
 
     <TimeSection when="now">
@@ -155,20 +168,6 @@ const noLearned = computed(() => {
           <dl class="facts">
             <div><dt>{{ $t('devices.page.kind') }}</dt><dd>{{ KIND_TITLES[category ?? ''] ?? $t('devices.page.device') }}</dd></div>
             <div><dt>Nornwatt</dt><dd data-testid="control-level">{{ calculated ? $t('devices.page.calculated') : device.is_virtual ? $t('devices.page.derived') : CONTROL_TITLES[level] }}</dd></div>
-            <template v-if="calculated">
-              <div data-testid="calculated-from">
-                <dt>{{ $t('devices.page.consumptionBehind') }}</dt>
-                <dd>
-                  {{ calculated.meters.join(', ') }}
-                  <span v-if="calculated.solar.length" class="link-row-sub calc-part">+ {{ calculated.solar.join(', ') }}</span>
-                  <span v-if="calculated.batteries.length" class="link-row-sub calc-part"> {{ $t('devices.page.minusBatteries', { names: calculated.batteries.join(', ') }) }}</span>
-                </dd>
-              </div>
-              <div data-testid="taken-off">
-                <dt>{{ $t('devices.page.takenOff') }}</dt>
-                <dd>{{ calculated.takenOff.length ? calculated.takenOff.join(', ') : $t('devices.page.none') }}</dd>
-              </div>
-            </template>
             <div v-if="through" data-testid="switched-through">
               <dt>{{ $t('devices.page.switchedThrough') }}</dt>
               <dd>
@@ -187,26 +186,10 @@ const noLearned = computed(() => {
                 </i18n-t></span>
               </dd>
             </div>
-            <template v-if="ledger">
-              <div>
-                <dt>{{ $t('devices.page.stored') }}</dt>
-                <dd>{{ $t('devices.page.storedOf', { stored: fmt(ledger.stored_energy_kwh, 1), capacity: fmt(ledger.capacity_kwh, 1) }) }}</dd>
-              </div>
-              <div>
-                <dt :title="$t('devices.page.paidHint')">{{ $t('devices.page.paid') }}</dt>
-                <dd data-testid="ledger-paid">{{ fmtPricePerKwh(ledger.paid_per_kwh) }}</dd>
-              </div>
-              <div>
-                <dt :title="$t('devices.page.valueHint')">{{ $t('devices.page.value') }}</dt>
-                <dd><LedgerBasis :entry="ledger" :label="device.label ?? id" @saved="refresh" /></dd>
-              </div>
-              <div v-if="ledger.wear_per_kwh != null" data-testid="device-wear">
-                <dt :title="$t('devices.page.wearHint')">{{ $t('devices.page.wear') }}</dt>
-                <dd>{{ fmtPricePerKwh(ledger.wear_per_kwh) }}
-                  <span v-if="ledger.trade_margin_per_kwh" class="link-row-sub">· {{ $t('devices.page.tradeMargin', { price: fmtPricePerKwh(ledger.trade_margin_per_kwh) }) }}</span>
-                  <span class="link-row-sub block">{{ $t('devices.page.wearNote') }}</span></dd>
-              </div>
-            </template>
+            <div v-if="ledger">
+              <dt>{{ $t('devices.page.stored') }}</dt>
+              <dd>{{ $t('devices.page.storedOf', { stored: fmt(ledger.stored_energy_kwh, 1), capacity: fmt(ledger.capacity_kwh, 1) }) }}</dd>
+            </div>
             <div v-if="defaultCar">
               <dt>{{ $t('devices.page.defaultCar') }}</dt>
               <dd><RouterLink class="section-link" :to="'/cars/' + encodeURIComponent(defaultCar.vehicle_id)">{{ defaultCar.label }} ›</RouterLink></dd>
@@ -215,6 +198,40 @@ const noLearned = computed(() => {
               <dt>{{ $t('devices.page.state') }}</dt><dd class="bad">{{ $t('devices.badge.notResponding') }}</dd>
             </div>
           </dl>
+          <DetailsFold v-if="calculated || ledger" id="device.facts">
+            <dl class="facts" data-testid="device-details">
+              <template v-if="calculated">
+                <div data-testid="calculated-from">
+                  <dt>{{ $t('devices.page.consumptionBehind') }}</dt>
+                  <dd>
+                    {{ calculated.meters.join(', ') }}
+                    <span v-if="calculated.solar.length" class="link-row-sub calc-part">+ {{ calculated.solar.join(', ') }}</span>
+                    <span v-if="calculated.batteries.length" class="link-row-sub calc-part"> {{ $t('devices.page.minusBatteries', { names: calculated.batteries.join(', ') }) }}</span>
+                  </dd>
+                </div>
+                <div data-testid="taken-off">
+                  <dt>{{ $t('devices.page.takenOff') }}</dt>
+                  <dd>{{ calculated.takenOff.length ? calculated.takenOff.join(', ') : $t('devices.page.none') }}</dd>
+                </div>
+              </template>
+              <template v-if="ledger">
+                <div>
+                  <dt :title="$t('devices.page.paidHint')">{{ $t('devices.page.paid') }}</dt>
+                  <dd data-testid="ledger-paid">{{ fmtPricePerKwh(ledger.paid_per_kwh) }}</dd>
+                </div>
+                <div>
+                  <dt :title="$t('devices.page.valueHint')">{{ $t('devices.page.value') }}</dt>
+                  <dd><LedgerBasis :entry="ledger" :label="device.label ?? id" @saved="refresh" /></dd>
+                </div>
+                <div v-if="ledger.wear_per_kwh != null" data-testid="device-wear">
+                  <dt :title="$t('devices.page.wearHint')">{{ $t('devices.page.wear') }}</dt>
+                  <dd>{{ fmtPricePerKwh(ledger.wear_per_kwh) }}
+                    <span v-if="ledger.trade_margin_per_kwh" class="link-row-sub">· {{ $t('devices.page.tradeMargin', { price: fmtPricePerKwh(ledger.trade_margin_per_kwh) }) }}</span>
+                    <span class="link-row-sub block">{{ $t('devices.page.wearNote') }}</span></dd>
+                </div>
+              </template>
+            </dl>
+          </DetailsFold>
         </DeviceCard>
       </div>
       <DeviceControls :device-id="id" @changed="refresh(); loadPlan()" />
@@ -251,7 +268,9 @@ const noLearned = computed(() => {
 
       <div v-for="item in learned" id="learned" :key="item.id" class="full panel">
         <h3>{{ $t('devices.page.learned') }}<span class="link-row-sub"> · {{ learnedTitle(item) }}</span></h3>
-        <LearnedModel :item="item" part="learned" @refresh="loadLearned" />
+        <DetailsFold id="device.learned" :reveal="route.hash === '#learned'">
+          <LearnedModel :item="item" part="learned" @refresh="loadLearned" />
+        </DetailsFold>
       </div>
       <p v-if="learnedLoaded && !learned.length" class="section-note" data-testid="device-learned-none">
         <b>{{ $t('devices.page.learnedLead') }}</b> {{ noLearned }}

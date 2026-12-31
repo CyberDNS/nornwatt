@@ -1,4 +1,8 @@
 <script setup lang="ts">
+import AnswerLine from '../components/AnswerLine.vue'
+import { useAnswer } from '../composables/useAnswer'
+import { comingNext } from '../lib/comingNext'
+import { useControllable } from '../composables/useControllable'
 import type { Charger } from '../api'
 import type { LiveDevice } from '../composables/useLiveDevices'
 import type { DeviceRow } from '../composables/useDeviceRows'
@@ -77,10 +81,18 @@ const groups = computed(() => PURPOSE_ORDER
   }))
   .map(g => ({ ...g, scale: g.id === 'mobility' ? 11000 : scaleOf(g.items) }))
   .filter(g => g.items.length))
+// In short: what the plan changes next across every device.
+const { loaded: planLoaded, now: planNow } = useControllable()
+const answer = useAnswer(() => ({
+  devices: status.value?.configuration?.devices ?? 1,
+  next: comingNext(controllable.value, planNow.value, 24, 1).items[0] ?? null,
+  loaded: planLoaded.value, now: planNow.value,
+}))
 </script>
 
 <template>
   <div>
+    <AnswerLine v-if="groups.length" :answer="answer" />
     <div v-if="groups.length" class="group-tiles devices-cards" data-testid="devices-groups">
       <DeviceGroupCard
         v-for="g in groups" :key="g.id" :title="g.title" :icon="g.icon" :to="g.to" :link-text="g.link"

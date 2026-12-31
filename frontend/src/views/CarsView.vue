@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import AnswerLine from '../components/AnswerLine.vue'
+import { useAnswer } from '../composables/useAnswer'
 import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
 import CarRow from '../components/cars/CarRow.vue'
@@ -35,10 +37,16 @@ const savedMembers = computed(() => saved.value.map(s => ({
   id: s.group, label: s.car.label ?? s.car.vehicle_id, to: carLink(s.car.vehicle_id) + '#saved', anchor: 'saved-' + s.car.vehicle_id,
 })))
 const timelineDevices = computed(() => cars.value.map(c => ({ device_id: c.vehicle_id, category: 'vehicle', label: c.label })))
+
+// In short: what the cars do next.
+const answer = useAnswer(() => ({
+  devices: cars.value.length, next: coming.value.items[0] ?? null, loaded: loaded.value, now: now.value,
+}))
 </script>
 
 <template>
   <div>
+    <AnswerLine v-if="cars.length" :answer="answer" />
     <div v-if="cars.length" class="group-grid">
       <DeviceTimeline :devices="timelineDevices" class="area-timeline" />
 

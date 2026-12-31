@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import AnswerLine from '../components/AnswerLine.vue'
+import { useAnswer } from '../composables/useAnswer'
 import { RouterLink } from 'vue-router'
 import ComingNextList from '../components/devices/ComingNextList.vue'
 import DeviceNow from '../components/devices/DeviceNow.vue'
@@ -20,10 +22,16 @@ const {
   nowRow: batteryNow,
   comingNext: (entries, _ids, now) => batteriesComingNext(entries, now),
 })
+
+// In short: what the batteries do next.
+const answer = useAnswer(() => ({
+  devices: batteries.value.length, next: coming.value.items[0] ?? null, loaded: planLoaded.value, now: now.value,
+}))
 </script>
 
 <template>
   <div>
+    <AnswerLine v-if="batteries.length" :answer="answer" />
     <div v-if="batteries.length" class="group-grid">
       <DeviceTimeline :devices="timelineDevices" class="area-timeline" />
 

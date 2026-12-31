@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import DetailsFold from '../DetailsFold.vue'
 // A battery's efficiency and self-consumption, learned from its energy
 // balance (and measured at the battery where it reports that).
 import { computed } from 'vue'
@@ -109,8 +110,7 @@ const socChartLayout = computed(() => socLayout(props.item.series ?? [], props.i
     <div class="footnote">{{ $t('learning.efficiency.chartFootnote') }}</div>
   </div>
 
-  <details class="learn-details">
-    <summary>{{ $t('learning.efficiency.howLearned') }}</summary>
+  <DetailsFold id="learning.efficiency">
     <div class="kpis" v-if="bal">
       <div class="card">
         <div class="k">{{ $t('learning.efficiency.windows') }}</div>
@@ -168,5 +168,5 @@ const socChartLayout = computed(() => socLayout(props.item.series ?? [], props.i
         <template #setting><code>{{ LEARNED_SETTING }}</code></template>
       </i18n-t>
     </div>
-  </details>
+  </DetailsFold>
 </template>
