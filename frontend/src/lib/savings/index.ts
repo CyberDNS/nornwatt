@@ -4,7 +4,7 @@
 // change bars of the timeline.  Every figure comes from the server.
 import { t } from '../../i18n'
 import { addDays, startOfDay, zoneOffset } from '../regional'
-import { daysFrom, fmt, fmtSigned, fmtTime, fmtWeekday, shownUnit, toShownDiff } from '../format'
+import { daysFrom, fmt, fmtDateTime, fmtSigned, fmtTime, fmtWeekday, shownUnit, toShownDiff } from '../format'
 import { fmtMoney, minorUnit, roundsToZero } from '../money'
 
 /** Within this much of zero (ten minor units: 0.10 €, 10 Ft) a figure reads "about even". */
@@ -27,6 +27,36 @@ export function figureWords(v: number | null | undefined): { text: string, tone:
   return w.tone === 'even' ? { text: fmtMoney(v as number), tone: 'even' } : w
 }
 
+/** Whether a saved figure has a measurement behind it (server:
+ *  core/savings.measurement): none in its window, the profile's first day,
+ *  or a result. */
+export type FigureState = 'not_measured' | 'measuring' | 'measured'
+
+/** A saved figure in words with its measurement state: "Not measured yet",
+ *  "Measuring since 31/12 14:45" (the profile's first day), else the amount or
+ *  "about even" (`savedWords`).  *compact* (a narrow column, a card): those
+ *  two states as a dash with the words as `hint` (behind an "i"), a result as
+ *  `figureWords`.  Planned figures do not come here. */
+export function measuredWords(
+  v: number | null | undefined, state: FigureState | null | undefined,
+  since?: string | null, compact = false,
+): { text: string, tone: Tone | null, hint: string | null } {
+  const words = state === 'not_measured' ? t('savings.figure.notMeasured')
+    : state === 'measuring' && since ? t('savings.figure.measuringSince', { at: fmtDateTime(since) })
+    : null
+  if (words) return compact ? { text: '—', tone: null, hint: words } : { text: words, tone: null, hint: null }
+  return { ...(compact ? figureWords(v) : savedWords(v)), hint: null }
+}
+
+/** One line for several figures (today, 3, 7 days) while none of them has a
+ *  measured result and all say the same: "Measuring since 31/12 14:45" or
+ *  "Not measured yet"; null as soon as one has a result. */
+export function waitWords(figures: { saved: number | null, state?: FigureState, since?: string | null }[]): string | null {
+  if (!figures.length || figures.some(f => f.state !== 'not_measured' && f.state !== 'measuring')) return null
+  const words = figures.map(f => measuredWords(f.saved, f.state, f.since).text)
+  return words.every(w => w === words[0]) ? words[0] : null
+}
+
 /** The CSS class of a figure's tone (`ok` / `bad`, as gainClass). */
 export function toneClass(tone: Tone | null): string {
   return tone === 'gain' ? 'ok' : tone === 'loss' ? 'bad' : ''
@@ -43,11 +73,16 @@ export interface Open { kind: LaneKind, open: number, kwh: number, cost: number,
 export interface Figure {
   days: number
   start: string
-  saved: number
+  /** null: nothing measured in the window (`state` not_measured). */
+  saved: number | null
+  state?: FigureState
+  /** The profile's first slot. */
+  since?: string | null
   open: number
   open_by_kind: Record<LaneKind, number>
   held_by_group?: Record<string, Open>
-  by_group: Record<string, number>
+  by_group: Record<string, number | null>
+  group_states?: Record<string, FigureState>
 }
 
 /** The windows' names: today, the last 3 and 7 days. */

@@ -2,7 +2,7 @@ import type { SavingsTimelineResponse } from '../../api'
 import { describe, expect, it } from 'vitest'
 import { changeBars } from './index'
 import {
-  drawnSeries, nowSide, padded, timelineLayout, timelineRows, timelineShape, timelineTraces, wholeSpan,
+  drawnSeries, nowSide, padded, savedRange, savedWait, timelineLayout, timelineRows, timelineShape, timelineTraces, wholeSpan,
 } from './timelineChart'
 
 const at = (day: number, h: number) => new Date(2026, 11, day, h).toISOString()
@@ -100,5 +100,34 @@ describe('the savings timeline chart', () => {
     expect(padded([0, 0])).toEqual([-1, 1])
     expect(padded([0, 1])).toEqual([-0.15, 1.15])
     expect(padded([-2, 2])[0]).toBeCloseTo(-2.6)
+  })
+})
+
+describe('the savings timeline before anything is measured', () => {
+  const rowsOf = (d: SavingsTimelineResponse) => timelineRows(d, false, false, false)
+  it('draws no saved line and says since when it measures', () => {
+    const d = timeline({ state: 'measuring', since: at(1, 12), saved: [0, 0, 0, 0] })
+    const rows = rowsOf(d)
+    const traces = timelineTraces(d, rows, [], false, COLOURS, colourOf)
+    expect(traces.filter(x => x.yaxis === 'y').every(x => (x.line as { width: number }).width === 0)).toBe(true)
+    const layout = timelineLayout(d, rows, timelineShape(rows), [], COLOURS, false) as Record<string, any>
+    const words = layout.annotations.map((a: { text: string }) => a.text)
+    expect(words.some((w: string) => w.startsWith('Measuring since'))).toBe(true)
+    expect(layout.annotations.some((a: { yref: string }) => a.yref === 'y')).toBe(false)   // no amount at now
+    expect(layout.yaxis.showticklabels).toBe(false)
+  })
+  it('says nothing is measured without a slot in the range', () => {
+    expect(savedWait(timeline({ state: 'not_measured', since: null }))).toBe('Not measured yet')
+    expect(savedWait(timeline({ state: 'measured' }))).toBeNull()
+    expect(savedWait(timeline())).toBeNull()
+  })
+  it('never shows the same money twice on the axis of a flat measured line', () => {
+    expect(savedRange([0, 0, 0])).toEqual([-0.1, 0.1])
+    expect(savedRange([0, 0.19])).toEqual([expect.closeTo(-0.005), expect.closeTo(0.195)])
+    expect(savedRange([0, 0.2])).toBeUndefined()
+    const d = timeline({ state: 'measured', saved: [0, 0, 0, 0] })
+    const rows = rowsOf(d)
+    const layout = timelineLayout(d, rows, timelineShape(rows), [], COLOURS, false) as Record<string, any>
+    expect(layout.yaxis.range).toEqual([-0.1, 0.1])
   })
 })

@@ -19,6 +19,7 @@ from ...core.savings import (
     EvLive,
     LiveSample,
     SavingsTracker,
+    measurement,
     open_by_group,
     open_by_kind,
     planned_saving,
@@ -46,7 +47,8 @@ class SavingsViewsMixin:
              "lanes": [{"kind": "batteries" | "car" | "device", "open": [money],
                         "series": [{"id", "label", "unit", "open": [...], "kwh": [...],
                                     "cost": [...], "delta": [...], "since": [...]}]}],
-             "figures": [...]}                              # today, 3 and 7 days
+             "figures": [...],                              # today, 3 and 7 days
+             "state", "since"}                              # core/savings.measurement
 
         ``saved`` is the settled saving since the start of the window
         (``core/savings.saved_series``).  A lane per kind of controlled
@@ -57,7 +59,9 @@ class SavingsViewsMixin:
         group, car and device, with the kWh it waits for (< 0 where the real
         house is behind), what they cost (real minus uncontrolled), a
         device's value difference in its own unit and since when.  Nothing
-        of the open part is forecast: the plan gives only its prices."""
+        of the open part is forecast: the plan gives only its prices.
+        ``state``: whether the range's saved figure has a measurement behind
+        it; until it is ``measured`` the saved line says nothing yet."""
         now = datetime.now(UTC)
         step_min = self._savings.step_minutes
         step = timedelta(minutes=step_min)
@@ -149,7 +153,7 @@ class SavingsViewsMixin:
             "lanes": lanes,
             "figures": self._saved_figures(rows, now, groups, pid),
             "profile": pid,
-            "since": rows[0]["slot_start"].isoformat() if rows else None,
+            **measurement(rows, start, now, groups),
         }
 
     async def _level_figures(self, days: int) -> dict[str, Any]:
@@ -177,7 +181,7 @@ class SavingsViewsMixin:
             rows[spec.key] = await self._saved_rows(now, pid, start - timedelta(minutes=step_min))
             if self._tracker_of(pid).state.baseline < BASELINE_VERSION:
                 pending.append(spec.key)
-        figures = level_figures(site, rows, since, start, step_min, days > 7, pending)
+        figures = level_figures(site, rows, since, start, step_min, days > 7, pending, now)
         return {**figures, "now": now.isoformat(), "days": days}
 
     async def _savings_days(

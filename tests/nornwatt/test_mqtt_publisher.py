@@ -607,3 +607,14 @@ async def test_renamed_savings_profile_gets_its_discovery_again() -> None:
     await pub.set_savings_profiles([("savings_pv_only", "PV only, cars charge at plug-in")])
     sent = drain()
     assert sent and any("cars charge at plug-in" in payload for _, payload, _ in sent)
+
+
+async def test_savings_sensor_is_unknown_before_anything_is_measured() -> None:
+    async def noop(*a, **k) -> None:
+        pass
+
+    pub = EvMqttPublisher(None, [], noop, noop, noop, savings_kpis=True)
+    await pub.publish_savings({"real": None}, entity_id="savings")
+    await pub.publish_savings({"real": 0.0}, entity_id="other")
+    assert json.loads(pub._savings_payloads["savings"])["real"] is None    # HA: unknown
+    assert json.loads(pub._savings_payloads["other"])["real"] == 0.0

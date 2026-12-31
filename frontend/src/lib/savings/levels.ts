@@ -5,6 +5,7 @@ import { fmtMoney } from '../money'
 import { t } from '../../i18n'
 import { backendText } from '../../i18n/backend'
 import { fmtDateTime } from '../format'
+import { measuredWords, type FigureState } from './index'
 
 /** One step between neighbouring built-in levels. */
 export interface LevelStep {
@@ -29,6 +30,8 @@ export interface Levels {
   window_start: string
   start: string
   since: string | null
+  /** Whether the levels have a measured result in the range (server: level_figures). */
+  state?: FigureState
   now: string
   days: number
   step_minutes: number
@@ -75,11 +78,19 @@ export function spanWords(s: LevelStep): string {
   return out.join(' ')
 }
 
+/** Whether the panel shows its figures: not before the levels have a
+ *  measured result (none in the range, or their first day). */
+export function levelsShown(d: Levels | null): boolean {
+  return !!d && d.t.length > 0 && d.state !== 'not_measured' && d.state !== 'measuring'
+}
+
 /** The panel's note on where the figures start, or why there are none. */
 export function startNote(d: Levels | null): string | null {
   if (!d) return null
   if (d.pending.length) return t('savings.levels.pending', { levels: d.pending.map(backendText).join(', ') })
+  if (d.state === 'measuring' && d.since) return measuredWords(null, d.state, d.since).text
   if (!d.since) return t('savings.levels.notAllData')
+  if (d.state === 'not_measured') return measuredWords(null, d.state, d.since).text
   if (new Date(d.since).getTime() <= new Date(d.window_start).getTime()) return null
   const at = fmtDateTime(d.since)
   return t('savings.levels.dataFrom', { at })

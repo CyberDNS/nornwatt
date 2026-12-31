@@ -3,7 +3,9 @@
     "about": "About {name}",
     "noneYet": "No savings recorded yet.",
     "figure": {
-      "aboutEven": "about even"
+      "aboutEven": "about even",
+      "notMeasured": "Not measured yet",
+      "measuringSince": "Measuring since {at}"
     },
     "window": {
       "today": "today",

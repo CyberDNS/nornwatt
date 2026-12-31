@@ -18,7 +18,7 @@ onBeforeUnmount(() => document.removeEventListener('click', outside))
 <template>
   <span ref="root" class="info-hint" @keydown.esc="open = false">
     <button type="button" class="info-hint-button" :aria-label="label ?? $t('shell.infoHint.label')" :aria-expanded="open" data-testid="info-hint"
-            @click.stop="open = !open">
+            @click.stop.prevent="open = !open">
       <Info :size="15" />
     </button>
     <span v-if="open" class="info-hint-text" role="note"><slot /></span>

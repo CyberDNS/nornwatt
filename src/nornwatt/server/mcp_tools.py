@@ -190,7 +190,10 @@ def build_mcp_server(api: FastAPI) -> MCPServer:
         'by_group', with what is held now ('open', 'open_by_kind',
         'held_by_group': open (held for later), kwh, cost, set_aside (its
         part not booked yet), delta, since); 'window': the same figure for *days*, per group (null for a rolling
-        *hours* window). 'days': saved and open (at the day's end) per local day for
+        *hours* window). Each figure has a 'state' ('group_states' per
+        group): 'not_measured' (no slot of the profile or of that group in
+        the window: the figure is null, not 0), 'measuring' (the profile's
+        first slot, 'since', is less than a day old) or 'measured'. 'days': saved and open (at the day's end) per local day for
         the last week, and 'planned' for today and the days the plan reaches.
         'planned': the active plan's expected saving in detail (a forecast,
         never part of a total). *profile*: id of the comparison profile
@@ -237,7 +240,9 @@ def build_mcp_server(api: FastAPI) -> MCPServer:
         has already paid for energy it still holds beyond the other), never
         in a step. It starts at 'start', the later of the window's start and the
         newest level's first slot; 'pending': levels being recomputed from the
-        history (no figures until done). User profiles are not part of it."""
+        history (no figures until done). 'state': 'not_measured' (no slot
+        in the window: no 'final'), 'measuring' (the levels have less than a
+        day of data) or 'measured'. User profiles are not part of it."""
         return await get("/api/savings/levels", days=days)
 
     @mcp.tool(annotations=_READ_ONLY)

@@ -15,7 +15,8 @@ import { useControllable } from '../composables/useControllable'
 import { useCarRows } from '../composables/useCarRows'
 import { usePowerFlow } from '../composables/usePowerFlow'
 import { tariffRow, useToday } from '../composables/useToday'
-import { savedWords, toneClass, windowName } from '../lib/savings'
+import { measuredWords, toneClass, waitWords, windowName } from '../lib/savings'
+import type { SavingWindow } from '../composables/useToday'
 import { scaleOf, useDeviceRows } from '../composables/useDeviceRows'
 import { fmt } from '../lib/format'
 import { fmtMoney } from '../lib/money'
@@ -34,6 +35,11 @@ import { comingNext } from '../lib/comingNext'
 const status = injectStatus()
 const { tiles, batterySocPct } = usePowerFlow(status)
 const { energy, tariffs, cost, savings, open, selfSufficiency } = useToday()
+/** A saved figure, or that nothing is measured behind it yet. */
+const savingText = (w: SavingWindow) => measuredWords(w.saving, w.state, w.since)
+/** While no window has a measured result (a fresh installation, the profile's
+ *  first day), one line says so instead of three. */
+const savingsWait = computed(() => waitWords(savings.value.map(w => ({ saved: w.saving, state: w.state, since: w.since }))))
 const { devices: controllable, loaded: planLoaded, now: planNow } = useControllable()
 const { cars, chargers } = useCars()
 
@@ -177,9 +183,10 @@ const tariffRows = computed(() => tariffs.value.map(t => ({ ...t, ...tariffRow(t
               {{ $t('home.today.saved') }}
               <RouterLink to="/savings" class="section-link">{{ $t('home.today.savingsLink') }}</RouterLink>
             </dt>
-            <dd class="saving-row">
+            <dd v-if="savingsWait" class="saving-wait" data-testid="saving-wait">{{ savingsWait }}</dd>
+            <dd v-else class="saving-row">
               <span v-for="w in savings" :key="w.days" :data-testid="`saving-${w.days}d`">
-                <span :class="['saving-value', toneClass(savedWords(w.saving).tone)]">{{ savedWords(w.saving).text }}</span>
+                <span :class="['saving-value', toneClass(savingText(w).tone), { 'saving-words': savingText(w).tone == null }]">{{ savingText(w).text }}</span>
                 <span class="link-row-sub">{{ windowName(w.days) }}</span>
               </span>
               <span v-if="!savings.length" class="text-muted-foreground text-sm">—</span>
@@ -213,6 +220,8 @@ const tariffRows = computed(() => tariffs.value.map(t => ({ ...t, ...tariffRow(t
 
 <style scoped>
 .saving-open { margin: 4px 0 0; }
+.saving-wait { margin: 0; font-size: 1rem; color: var(--muted-foreground); }
+.saving-words { font-size: .95rem; color: var(--muted-foreground); }
 /* A phone reads it in order: now, the devices, the house, today, the flows.
    A desktop puts today's figures next to "Right now". */
 .home-grid { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr);

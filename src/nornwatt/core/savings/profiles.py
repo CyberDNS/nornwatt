@@ -53,7 +53,11 @@ from ..regional import site_zone
 from . import (
     CHARGER_BASELINES,
     LAST_MOMENT,
+    MEASURED,
+    MEASURING,
+    MEASURING_FOR,
     MIN_PV,
+    NOT_MEASURED,
     PLUG_IN,
     PV_CAR_FIRST,
     PV_SURPLUS,
@@ -726,6 +730,7 @@ def level_figures(
     step_minutes: int = 15,
     hourly: bool = False,
     pending: Iterable[str] = (),
+    now: datetime | None = None,
 ) -> dict[str, Any]:
     """What each level brought from *start* on: per step between neighbouring
     built-in levels (``level_steps``) the settled saving of the level below
@@ -743,9 +748,12 @@ def level_figures(
     The figures start at the latest of *start* and those (``start``), and
     there are none while a level has no data or is *pending* (keys of levels
     being recomputed from the history).  *hourly*: one point per local hour
-    (the timeline's step beyond 7 days) instead of one per slot::
+    (the timeline's step beyond 7 days) instead of one per slot.
+    ``state`` (``reporting.measurement``): ``not_measured`` without a slot
+    of every level in the window (then no ``final``), ``measuring`` while
+    the levels have less than ``MEASURING_FOR`` of data before *now*::
 
-        {"window_start", "start", "since", "step_minutes",
+        {"window_start", "start", "since", "state", "step_minutes",
          "pending": [level names], "levels": [{"key", "name", "since"}],
          "t": [ISO end of each step, the first one the start],
          "steps": [{"id", "name", "label", "from", "to", "folded": [names],
@@ -792,6 +800,10 @@ def level_figures(
 
     by_key = {spec.key: values(spec) for spec in levels} if filled else {}
     nothing = values(None) if filled else []
+    state = (NOT_MEASURED if not order
+             else MEASURING if now is not None and first is not None and now - first < MEASURING_FOR
+             else MEASURED)
+    measured = state != NOT_MEASURED
 
     def name_of(spec: BuiltinSpec | None) -> str:
         return display_name(spec, site) if spec is not None else REAL_HOUSE
@@ -807,7 +819,7 @@ def level_figures(
             "from": name_of(s.lower), "to": name_of(s.upper),
             "folded": [name_of(f) for f in s.folded], "same": [name_of(f) for f in s.same],
             "saved": saved,
-            "final": saved[-1] if filled else None,
+            "final": saved[-1] if measured else None,
             "open": round(open_end[s.lower.key] - upper_open, 4) if filled else None,
         })
     total = [round(v, 4) for v in by_key.get(levels[0].key, [])]
@@ -815,6 +827,7 @@ def level_figures(
         "window_start": start.isoformat(),
         "start": begin.isoformat(),
         "since": first.isoformat() if first is not None else None,
+        "state": state,
         "step_minutes": 60 if hourly else step_minutes,
         "pending": waiting,
         "levels": [{"key": spec.key, "name": name_of(spec),
@@ -823,6 +836,6 @@ def level_figures(
         "t": ([begin.isoformat()] + [(order[i] + step).isoformat() for i in keep]) if filled else [],
         "steps": out_steps,
         "total": {"against": name_of(levels[0]), "saved": total,
-                  "final": total[-1] if filled else None,
+                  "final": total[-1] if measured else None,
                   "open": round(open_end[levels[0].key], 4) if filled else None},
     }

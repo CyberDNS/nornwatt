@@ -8,7 +8,7 @@ import SavingsTimeline from './SavingsTimeline.vue'
 import { useSavings } from '../../composables/useSavings'
 import { fmt } from '../../lib/format'
 import { fmtMoney } from '../../lib/money'
-import { figureWords, toneClass, windowTitle } from '../../lib/savings'
+import { measuredWords, toneClass, windowTitle } from '../../lib/savings'
 import { t } from '../../i18n'
 import { backendText } from '../../i18n/backend'
 import { useSavingsProfiles } from '../../stores/savingsProfile'
@@ -56,7 +56,9 @@ const rows = computed(() => shown.value.map(m => ({
   ...m,
   figures: WINDOWS.map(days => {
     const f = figures.value.find(x => x.days === days)
-    return { days, name: windowTitle(days), words: figureWords(f?.by_group?.[m.id] ?? 0) }
+    // A group with nothing measured in the window shows a dash, the reason behind the "i".
+    return { days, name: windowTitle(days),
+      words: measuredWords(f?.by_group?.[m.id], f ? (f.group_states?.[m.id] ?? f.state) : 'not_measured', f?.since, true) }
   }),
   open: fmtMoney(figures.value.find(x => x.days === 1)?.held_by_group?.[m.id]?.open ?? 0, true),
 })))
@@ -86,7 +88,7 @@ watch([loaded, ids], async () => {
         <dl class="savings-row-figures">
           <div v-for="f in m.figures" :key="f.days" :data-testid="`device-savings-figure-${f.days}d`">
             <dt>{{ f.name }}</dt>
-            <dd :class="toneClass(f.words.tone)">{{ f.words.text }}</dd>
+            <dd :class="toneClass(f.words.tone)">{{ f.words.text }}<InfoHint v-if="f.words.hint" :label="f.words.hint">{{ f.words.hint }}</InfoHint></dd>
           </div>
           <div class="savings-row-open" data-testid="device-savings-open">
             <dt>{{ $t('savings.held.title') }}</dt>

@@ -171,6 +171,52 @@ def saved_series(
     }
 
 
+NOT_MEASURED, MEASURING, MEASURED = "not_measured", "measuring", "measured"
+"""Whether a saved figure has a measurement behind it (``measurement``)."""
+
+MEASURING_FOR = timedelta(days=1)
+"""How long a profile's figures read "measuring" after its first slot: less
+than one whole day of it says too little to stand as a result."""
+
+
+def _groups_in(row: Mapping[str, Any]) -> set[str]:
+    """The savings groups a slot row has a record of: what it booked, what is
+    held at its end, and the cars and devices it measured."""
+    detail = row.get("detail") or {}
+    return ({*(row.get("components") or {})}
+            | {_group_of(k, e) for k, e in (row.get("held") or {}).items()}
+            | {*(detail.get("evs") or {})} | {*(detail.get("devices") or {})})
+
+
+def measurement(
+    rows: Sequence[Mapping[str, Any]],
+    start: datetime,
+    now: datetime,
+    groups: AbstractSet[str] | None = None,
+    since: datetime | None = None,
+) -> dict[str, Any]:
+    """Whether the saved figure of the window from *start* to *now* (of
+    *groups* when given) has a measurement behind it::
+
+        {"state": NOT_MEASURED | MEASURING | MEASURED, "since": ISO or None}
+
+    *rows*: the profile's savings slots oldest first, from its first one
+    (else *since* gives that first slot).  ``not_measured``: the window has
+    no slot of the profile, or the groups have no record up to its end (a
+    device added later, a car that never charged): the figure has no
+    amount.  ``measuring``: the profile's first slot is less than
+    ``MEASURING_FOR`` before *now*.  ``since``: the profile's first slot."""
+    first = since if since is not None else (rows[0]["slot_start"] if rows else None)
+    out = {"state": NOT_MEASURED, "since": first.isoformat() if first is not None else None}
+    if not any(start <= r["slot_start"] < now for r in rows):
+        return out
+    if groups is not None and not any(
+            _groups_in(r) & groups for r in rows if r["slot_start"] < now):
+        return out
+    out["state"] = MEASURING if first is not None and now - first < MEASURING_FOR else MEASURED
+    return out
+
+
 SAVED_WINDOWS = (1, 3, 7)
 """The windows of local days the saved figure is given for (today, 3, 7)."""
 
@@ -188,13 +234,16 @@ def saved_figures(
     give ``by_group`` for (with ``power_charges`` and any component the
     window books).  The one place the figures are summed::
 
-        {"days", "start", "saved": settled €,
+        {"days", "start", "saved": settled € or None,
+         "state", "since",                       # measurement()
          "open": € open now, "open_by_kind": {kind: €},
          "held_by_group": {group: open_by_group entry},
-         "by_group": {group: settled €}}
+         "by_group": {group: settled € or None},
+         "group_states": {group: measurement() state}}
 
     ``saved`` is the sum of ``by_group``; the open money is not part of it
-    (shown next to it, never added)."""
+    (shown next to it, never added).  A figure without a measurement behind
+    it (``NOT_MEASURED``) is None, not 0."""
     held = rows[-1].get("held") if rows else None
     held_now = open_by_group(held, groups)
     out = []
@@ -202,15 +251,20 @@ def saved_figures(
         start = window_start(days, now)
         seen = {k for r in rows if r["slot_start"] >= start for k in (r.get("components") or {})}
         names = sorted(set(ids) | (seen if groups is None else seen & set(groups)))
-        by_group = {gid: saved_series(rows, start, step_minutes, {gid})["saved"] for gid in names}
+        states = {gid: measurement(rows, start, now, {gid})["state"] for gid in names}
+        by_group = {gid: (saved_series(rows, start, step_minutes, {gid})["saved"]
+                          if states[gid] != NOT_MEASURED else None) for gid in names}
+        state = measurement(rows, start, now, groups)
         out.append({
-            "days": days, "start": start.isoformat(),
-            "saved": saved_series(rows, start, step_minutes, groups)["saved"],
+            "days": days, "start": start.isoformat(), **state,
+            "saved": (saved_series(rows, start, step_minutes, groups)["saved"]
+                      if state["state"] != NOT_MEASURED else None),
             "open": sum(g["open"] for g in held_now.values()),
             "open_by_kind": open_by_kind(held, groups),
             "held_by_group": {gid: {k: v for k, v in g.items() if k != "entries"}
                               for gid, g in held_now.items()},
             "by_group": by_group,
+            "group_states": states,
         })
     return out
 

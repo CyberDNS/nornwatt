@@ -20,11 +20,13 @@ from ...core.price_curve import build_price_slots
 from ...core.regional import site_zone
 from ...core.savings import (
     BASELINE_VERSION,
+    NOT_MEASURED,
     SAVED_WINDOWS,
     DeviceLive,
     EvLive,
     LiveSample,
     SavingsState,
+    measurement,
     saved_figures,
 )
 from ...core.savings import PV as PV_COMPONENT
@@ -422,15 +424,22 @@ class SavingsMixin:
             return
         today = datetime.now(UTC).astimezone(site_zone()).date()
         profiles = self.__dict__.get("_profiles") or {FIRST_PROFILE: self._profile(FIRST_PROFILE)}
+        now = datetime.now(UTC)
         for pid, profile in profiles.items():
             if pid == FIRST_PROFILE:
                 # Slots from before wear was booked with them get it here.
                 rows = await self._storage.query_savings_slots(
                     datetime.min.replace(tzinfo=timezone.utc),
                     datetime.max.replace(tzinfo=timezone.utc))
-                totals = _savings_totals(_with_battery_wear(rows, self._savings.batteries))
+                totals: dict[str, Any] = _savings_totals(
+                    _with_battery_wear(rows, self._savings.batteries))
             else:
+                rows = await self._storage.query_savings_slots(
+                    datetime.min.replace(tzinfo=UTC), now, profile=pid, limit=1)
                 totals = {"real": await self._storage.savings_total(pid)}
+            if measurement(rows, datetime.min.replace(tzinfo=UTC), now)["state"] == NOT_MEASURED:
+                # Nothing measured yet: the sensor is unknown, not 0.
+                totals = {**totals, "real": None}
             planned = self._planned_of(pid)
             by_day = {d["date"]: d["planned"] for d in (planned or {}).get("days", [])}
             await self._mqtt_publisher.publish_savings(totals, {
