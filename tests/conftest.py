@@ -14,17 +14,77 @@ Shared pytest fixtures, and the two rules that keep the suite fast.
   A test that passes but goes over the budget is run once more and fails only
   when it is over it again: a machine that does other work slows a test down
   now and then, a slow test is slow every time.
+* **No online services.**  A test fails when the code it runs sends an HTTP
+  request to a host on the internet: the request is refused as if the
+  network were down, so the test cannot depend on the network, and the test
+  names the host.  Point the setting at a local port instead (a plugin's
+  ``api_url``, ``httpx.MockTransport``).
 """
 
 from __future__ import annotations
 
+import ipaddress
 import os
 from pathlib import Path
 
+import httpx
 import pytest
 
 _E2E = Path(__file__).parent / "e2e"
 _BUDGET_S = float(os.environ.get("NORNWATT_TEST_BUDGET_S", "3.0"))
+
+
+# Names that never leave the machine or the home network: a test may use them.
+_LOCAL_SUFFIXES = (".local", ".lan", ".test", ".invalid", ".example", ".localhost", ".home.arpa")
+_outside_requests: list[str] = []
+
+
+def _is_outside(host: str) -> bool:
+    """True when *host* is on the internet, not this machine or the home network."""
+    host = host.strip("[]").lower().rstrip(".")
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        # A bare name ("supervisor", "ha") is resolved in the home network.
+        return "." in host and not host.endswith(_LOCAL_SUFFIXES)
+    return address.is_global
+
+
+def _refuse_outside(request: httpx.Request) -> None:
+    if _is_outside(request.url.host):
+        _outside_requests.append(f"{request.method} {request.url.scheme}://{request.url.host}")
+        raise httpx.ConnectError(f"tests do not reach online services ({request.url.host})",
+                                 request=request)
+
+
+_real_handle = httpx.HTTPTransport.handle_request
+_real_handle_async = httpx.AsyncHTTPTransport.handle_async_request
+
+
+def _handle(self, request):
+    _refuse_outside(request)
+    return _real_handle(self, request)
+
+
+async def _handle_async(self, request):
+    _refuse_outside(request)
+    return await _real_handle_async(self, request)
+
+
+httpx.HTTPTransport.handle_request = _handle
+httpx.AsyncHTTPTransport.handle_async_request = _handle_async
+
+
+@pytest.fixture(autouse=True)
+def _no_online_services():
+    _outside_requests.clear()
+    yield
+    if _outside_requests:
+        hosts = sorted(set(_outside_requests))
+        _outside_requests.clear()
+        pytest.fail("the test sent requests to online services: " + ", ".join(hosts)
+                    + ". Point the setting at a local port (e.g. a plugin's api_url) "
+                    "or use httpx.MockTransport.", pytrace=False)
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:

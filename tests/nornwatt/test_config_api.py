@@ -351,9 +351,11 @@ async def test_secrets_are_set_in_secrets_yaml_and_never_returned(running) -> No
     assert secrets.read_text() == "meter_password: hunter2\ntibber_token: tok-123\n"
     assert secrets.stat().st_mode & 0o777 == 0o600
 
-    # Use it, by name, in a new tariff.
+    # Use it, by name, in a new tariff.  The tariff is applied live, so it asks
+    # a local port where nothing listens instead of the real Tibber API.
     resp = await client.put("/api/config/tariffs/spot", json={
-        "value": {"type": "tibber", "settings": {"token": {"!secret": "tibber_token"}}},
+        "value": {"type": "tibber", "settings": {"token": {"!secret": "tibber_token"},
+                                                 "api_url": "http://127.0.0.1:9/gql"}},
         "create": True,
     })
     assert resp.status_code == 200, resp.text
