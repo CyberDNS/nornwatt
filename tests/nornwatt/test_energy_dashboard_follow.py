@@ -329,6 +329,24 @@ def test_a_power_sensor_for_a_solar_system_is_offered(capabilities, missing) -> 
     assert source["power_missing"] is missing
 
 
+@pytest.mark.parametrize("type_", ["sma", "calculated", "some_integration"])
+def test_no_power_sensor_is_offered_to_a_device_that_reads_its_own_power(type_) -> None:
+    battery = DeviceSpec(id="bat", category=DeviceCategory.BATTERY, type=type_, capabilities={},
+                         params={"energy": "sensor.bat_energy"})
+    prefs = {"energy_sources": [{"type": "battery", "stat_energy_from": "sensor.bat_energy",
+                                 "stat_energy_to": "sensor.bat_in", "stat_rate": "sensor.bat_power"}]}
+    (source,) = dashboard_sources(prefs, [battery], [])
+    assert source["device_id"] == "bat"
+    assert source["power_missing"] is False
+
+
+def test_an_offer_without_a_friendly_name_is_not_shown_by_its_sensor_id() -> None:
+    prefs = {"energy_sources": [{"type": "grid", "stat_energy_from": "sensor.grid_import_household_energy"}]}
+    (unknown,) = dashboard_sources(prefs, [], [])
+    (nameless,) = dashboard_sources(prefs, [], [{"entity_id": "sensor.grid_import_household_energy"}])
+    assert unknown["sensor"] == nameless["sensor"] == "Grid import household energy"
+
+
 async def test_a_new_solar_system_is_offered_not_added(tmp_path) -> None:
     app, ha = await _started(tmp_path, _prefs(FRIDGE))
     ha.energy_prefs = {**_prefs(FRIDGE), "energy_sources": [
