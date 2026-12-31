@@ -2,6 +2,8 @@
 import { ChevronRight } from '@lucide/vue'
 import { computed, onMounted } from 'vue'
 import { RouterLink } from 'vue-router'
+import AnswerLine from '../components/AnswerLine.vue'
+import DetailsFold from '../components/DetailsFold.vue'
 import InfoHint from '../components/InfoHint.vue'
 import LevelsHelp from '../components/savings/LevelsHelp.vue'
 import ProfileSummary from '../components/profiles/ProfileSummary.vue'
@@ -11,11 +13,13 @@ import { savingsLink } from '../lib/deviceLinks'
 import type { Open } from '../lib/savings'
 import { fmt, fmtDateTime, fmtKwh } from '../lib/format'
 import { fmtMoney, roundsToZero } from '../lib/money'
-import { figureWords, sinceWords, toneClass, windowTitle } from '../lib/savings'
+import { figureWords, savedWords, sinceWords, toneClass, windowTitle } from '../lib/savings'
 import { backendText } from '../i18n/backend'
 import { rangeWords, savedHeader } from '../lib/savingsRange'
 import { savingsRange } from '../stores/savingsRange'
 import { useSavings } from '../composables/useSavings'
+import type { Answer } from '../lib/answer'
+import { t } from '../i18n'
 
 // What Nornwatt saved against a simulated house without it, on the same
 // load, PV and prices.  Saved is what is settled: a saving counts once both
@@ -51,6 +55,21 @@ function heldText(held: Open | null, unit: string | null | undefined): string {
   return parts.join(' · ')
 }
 
+// In short: what was really saved over the last 7 days (never a forecast).
+const answer = computed<Answer | null>(() => {
+  if (!loaded.value) return null
+  if (!week.value) return { tone: 'neutral', parts: [t('savings.answer.none')] }
+  const w = savedWords(week.value.saved)
+  const head = w.tone === 'gain' ? t('savings.answer.saved', { amount: w.text })
+    : w.tone === 'loss' ? t('savings.answer.lost', { amount: w.text }) : t('savings.answer.even')
+  return { tone: w.tone === 'gain' ? 'ok' : 'neutral', parts: [head, windowTitle(7)] }
+})
+// The expert lines of the table per group: the batteries' wear, and the kWh
+// and since when of what is held for later.
+const groupDetails = computed(() => byGroup.value
+  .map(g => ({ id: g.id, label: backendText(g.label), wear: g.wear, held: heldText(g.held, g.unit) }))
+  .filter(g => g.wear != null || g.held))
+
 // Within ten minor units (10 cents) of zero the amount is shown plainly in the neutral colour
 // ("0.04 €"), not as words: a phrase does not fit the narrow table columns.
 const words = figureWords
@@ -60,6 +79,8 @@ const money = (v: number | null | undefined) => (v == null ? '—' : words(v).te
 <template>
   <div>
     <div v-if="error" class="bad" style="margin-bottom:8px;font-size:.82rem">⚠ {{ error }}</div>
+
+    <AnswerLine v-if="answer" :answer="answer" />
 
     <div class="savings-grid">
       <div class="panel area-timeline" data-testid="savings-timeline-panel">
@@ -77,7 +98,7 @@ const money = (v: number | null | undefined) => (v == null ? '—' : words(v).te
 
       <section class="panel area-figures" :aria-label="$t('savings.page.saved')" data-testid="savings-summary">
         <h2>{{ $t('savings.page.saved') }}</h2>
-        <dl v-if="figures.length" class="figures">
+        <dl v-if="figures.length" class="key-figures">
           <div v-for="f in figures" :key="f.days" :data-testid="`savings-figure-${f.days}d`">
             <dt>{{ windowTitle(f.days) }}</dt>
             <dd :class="toneClass(words(f.saved).tone)">{{ words(f.saved).text }}</dd>
@@ -104,14 +125,23 @@ const money = (v: number | null | undefined) => (v == null ? '—' : words(v).te
           <span class="link-row-chevron" />
         </div>
         <RouterLink v-for="g in byGroup" :key="g.id" :to="savingsLink(g)" class="link-row" :data-testid="`savings-group-${g.id}`">
-          <span class="link-row-main">{{ backendText(g.label) }}<span v-if="g.wear != null" class="savings-sub block"
-              data-testid="savings-breakdown-wear">{{ $t('savings.page.wear', { amount: fmtMoney(g.wear, true) }) }}</span></span>
+          <span class="link-row-main">{{ backendText(g.label) }}</span>
           <span class="link-row-value" :class="toneClass(words(g.saved).tone)">{{ words(g.saved).text }}</span>
-          <span class="link-row-value">{{ money(g.held?.open ?? 0) }}<span v-if="heldText(g.held, g.unit)"
-              class="savings-sub block held-sub" data-testid="savings-breakdown-held">{{ heldText(g.held, g.unit) }}</span></span>
+          <span class="link-row-value">{{ money(g.held?.open ?? 0) }}</span>
           <ChevronRight class="link-row-chevron" />
         </RouterLink>
       </div>
+      <DetailsFold v-if="groupDetails.length" id="savings.breakdown">
+        <ul class="row-list">
+          <li v-for="g in groupDetails" :key="g.id" :data-testid="`savings-details-${g.id}`">
+            <span class="savings-detail-name">{{ g.label }}</span>
+            <span class="savings-sub">
+              <span v-if="g.wear != null" class="block" data-testid="savings-breakdown-wear">{{ $t('savings.page.wear', { amount: fmtMoney(g.wear, true) }) }}</span>
+              <span v-if="g.held" class="block" data-testid="savings-breakdown-held">{{ $t('savings.page.heldFor', { what: g.held }) }}</span>
+            </span>
+          </li>
+        </ul>
+      </DetailsFold>
     </div>
     </div>
 
@@ -123,6 +153,7 @@ const money = (v: number | null | undefined) => (v == null ? '—' : words(v).te
 </template>
 
 <style scoped>
+.savings-detail-name { flex: 0 0 9em; font-weight: 600; }
 .link-row-chevron:empty { width: 16px; flex: none; }
 .link-row .link-row-value { min-width: 5.5em; text-align: right; }
 .savings-cols { border-top: none; padding-top: 0; padding-bottom: 2px; }
@@ -140,10 +171,5 @@ const money = (v: number | null | undefined) => (v == null ? '—' : words(v).te
 .area-table { grid-area: table; }
 .area-figures { grid-area: figures; }
 .area-levels { grid-area: levels; }
-.figures { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 12px 18px; margin: 0; }
-.figures dt { color: var(--muted-foreground); font-size: .76rem; }
 .open-line { margin: 10px 0 0; }
-/* What the open money waits for wraps under it, so the names keep their room. */
-.held-sub { white-space: normal; max-width: 9.5em; margin-left: auto; line-height: 1.25; }
-.figures dd { font-size: 1.2rem; font-weight: 650; font-variant-numeric: tabular-nums; margin: 0; }
 </style>

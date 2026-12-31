@@ -243,7 +243,11 @@ def server():
 def test_the_plan_page_reads_timeline_coming_next_and_planned_saving(server, page) -> None:  # noqa: F811
     expect = sync_api.expect
     page.goto(f"{server}/#/plan")
-    expect(page.get_by_test_id("plan-meta")).to_contain_text("Plan created:")
+    # In short: what happens next; when the plan was made is behind Details.
+    expect(page.get_by_test_id("answer-line")).to_be_visible()
+    expect(page.get_by_test_id("plan-meta")).to_have_count(0)
+    page.get_by_test_id("plan-coming-next").get_by_test_id("details-toggle").click()
+    expect(page.get_by_test_id("plan-meta")).to_contain_text("Plan made")
     expect(page.get_by_role("button", name="Refresh plan")).to_be_visible()
 
     timeline = page.get_by_test_id("plan-timeline")

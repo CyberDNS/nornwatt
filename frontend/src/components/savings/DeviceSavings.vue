@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import DetailsFold from '../DetailsFold.vue'
 import { ChevronRight } from '@lucide/vue'
 import { computed, nextTick, onMounted, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
@@ -92,32 +93,34 @@ watch([loaded, ids], async () => {
         <ChevronRight v-if="m.to" class="savings-row-chevron" :size="16" />
       </component>
     </div>
-    <ul v-if="behaviour.length" class="savings-behaviour" data-testid="device-savings-profile">
-      <li v-for="b in behaviour" :key="b.device_id">
-        <i18n-t v-if="profile" keypath="savings.device.behaviourProfile" scope="global">
-          <template #profile>{{ backendText(profile.name) }}</template>
-          <template #device><b>{{ b.label }}</b></template>
-          <template #text>{{ backendText(b.text) }}</template>
-        </i18n-t>
-        <i18n-t v-else keypath="savings.device.behaviourDefault" scope="global">
-          <template #device><b>{{ b.label }}</b></template>
-          <template #text>{{ backendText(b.text) }}</template>
-        </i18n-t>
-      </li>
-    </ul>
-    <p v-if="group === 'batteries'" class="footnote">
-      {{ $t('savings.device.batteriesTogether') }}
-      <span v-if="wear != null" data-testid="device-savings-wear">
-        <i18n-t v-if="savingsRange.days === 1" keypath="savings.device.wearToday" scope="global">
-          <template #amount><b :class="wear > 0 ? 'ok' : wear < 0 ? 'bad' : ''">{{ fmtMoney(wear, true) }}</b></template>
-        </i18n-t>
-        <i18n-t v-else keypath="savings.device.wearOver" :plural="savingsRange.days" scope="global">
-          <template #n>{{ fmt(savingsRange.days) }}</template>
-          <template #amount><b :class="wear > 0 ? 'ok' : wear < 0 ? 'bad' : ''">{{ fmtMoney(wear, true) }}</b></template>
-        </i18n-t>
-        {{ $t('savings.device.wearExplain') }}
-      </span>
-    </p>
+    <p v-if="group === 'batteries'" class="footnote">{{ $t('savings.device.batteriesTogether') }}</p>
+    <DetailsFold v-if="behaviour.length || wear != null" id="savings.device">
+      <ul v-if="behaviour.length" class="savings-behaviour" data-testid="device-savings-profile">
+        <li v-for="b in behaviour" :key="b.device_id">
+          <i18n-t v-if="profile" keypath="savings.device.behaviourProfile" scope="global">
+            <template #profile>{{ backendText(profile.name) }}</template>
+            <template #device><b>{{ b.label }}</b></template>
+            <template #text>{{ backendText(b.text) }}</template>
+          </i18n-t>
+          <i18n-t v-else keypath="savings.device.behaviourDefault" scope="global">
+            <template #device><b>{{ b.label }}</b></template>
+            <template #text>{{ backendText(b.text) }}</template>
+          </i18n-t>
+        </li>
+      </ul>
+      <p v-if="wear != null" class="footnote" style="margin-bottom:0">
+        <span v-if="wear != null" data-testid="device-savings-wear">
+          <i18n-t v-if="savingsRange.days === 1" keypath="savings.device.wearToday" scope="global">
+            <template #amount><b :class="wear > 0 ? 'ok' : wear < 0 ? 'bad' : ''">{{ fmtMoney(wear, true) }}</b></template>
+          </i18n-t>
+          <i18n-t v-else keypath="savings.device.wearOver" :plural="savingsRange.days" scope="global">
+            <template #n>{{ fmt(savingsRange.days) }}</template>
+            <template #amount><b :class="wear > 0 ? 'ok' : wear < 0 ? 'bad' : ''">{{ fmtMoney(wear, true) }}</b></template>
+          </i18n-t>
+          {{ $t('savings.device.wearExplain') }}
+        </span>
+      </p>
+    </DetailsFold>
   </div>
   <p v-else-if="loaded && reason" :id="anchor" class="section-note" data-testid="device-savings-none">
     <b>{{ $t('savings.device.noneTitle', { title: heading }) }}</b> {{ reason }}
@@ -136,6 +139,7 @@ a.savings-row:hover .savings-row-name { text-decoration: underline; }
 .savings-row-figures dd { font-size: 1.1rem; font-weight: 650; font-variant-numeric: tabular-nums; margin: 0; }
 .savings-row-open dd { color: var(--muted-foreground); font-weight: 500; }
 .savings-row-chevron { color: var(--muted-foreground); flex: none; }
+.details-body .savings-behaviour { border-top: none; margin-top: 0; padding-top: 0; }
 .savings-behaviour { list-style: none; margin: 8px 0 0; padding: 8px 0 0; border-top: 1px solid var(--border);
   font-size: .82rem; color: var(--muted-foreground); }
 .panel-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }

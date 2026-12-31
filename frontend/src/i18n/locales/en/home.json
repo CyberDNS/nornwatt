@@ -118,12 +118,12 @@
       "interval": "This interval (until {time})",
       "intervalEnergy": "{used} kWh of {free} kWh without charge",
       "free": "Without charge up to",
-      "planned": "plan for this slot {power}",
+      "planned": "Planned now: {power}",
       "threshold": "Threshold",
       "excess": "+{price} per kWh above",
       "peak": "Peak this month",
-      "billedAtLeast": "billed at least {power}",
-      "curtailed": "Held back to stay below it: {devices}"
+      "curtailed": "Held back to stay below it: {devices}",
+      "minimum": "Billed at least"
     }
   }
 }

@@ -270,7 +270,6 @@
       "sourceConfigured": "configured",
       "chartTitle": "State of charge and power",
       "chartFootnote": "Shaded: the rest-to-rest windows the values are learned from.",
-      "howLearned": "How it is learned",
       "windows": "Windows",
       "restToRest": "{n} rest to rest",
       "monthWindows": "{n} of a month (power only)",
@@ -578,7 +577,6 @@
       "turnedOff": "It is turned off in the forecast's settings."
     },
     "kwhPerDay": "{value} kWh/day",
-    "howItWorks": "How the model works",
     "days": "{n} day | {n} days",
     "planNote": {
       "inPlan": "In the plan:",

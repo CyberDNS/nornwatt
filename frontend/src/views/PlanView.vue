@@ -5,7 +5,10 @@ import { RouterLink } from 'vue-router'
 import type { Plan, SavingsDay } from '../api'
 import { fetchPlan, fetchSavingsDays, triggerPlanRefresh } from '../api'
 import { chosenProfile } from '../stores/savingsProfile'
+import AnswerLine from '../components/AnswerLine.vue'
 import ComingNextList from '../components/devices/ComingNextList.vue'
+import DetailsFold from '../components/DetailsFold.vue'
+import { useAnswer } from '../composables/useAnswer'
 import DeviceTimeline from '../components/devices/DeviceTimeline.vue'
 import { useControllable } from '../composables/useControllable'
 import { useLiveDevices } from '../composables/useLiveDevices'
@@ -71,6 +74,14 @@ const groups = computed<PlanGroup[]>(() => {
 // ── coming next ──
 const coming = computed(() => comingNext(controllable.value, now.value))
 
+// ── in short: what happens next ──
+const answer = useAnswer(() => ({
+  devices: status.value?.configuration?.devices ?? 1,
+  next: coming.value.items[0] ?? null,
+  loaded: loaded.value,
+  now: now.value,
+}))
+
 // ── planned saving: the active plan's expectation per day to come ──
 function dayName(iso: string): string {
   const day = localDay(iso)
@@ -87,7 +98,7 @@ const planned = computed(() => savingDays.value
 <template>
   <div class="plan-page">
     <div class="view-toolbar">
-      <p class="footnote" style="margin:0" data-testid="plan-meta">{{ planMeta }}</p>
+      <AnswerLine :answer="answer" class="toolbar-answer" />
       <span class="ev-actions-spacer" />
       <button class="btn btn-neutral" :disabled="refreshing || planning" @click="triggerRefresh">
         {{ refreshing ? '…' : $t('plan.refresh') }}
@@ -105,6 +116,9 @@ const planned = computed(() => savingDays.value
           <template v-if="controllable.length">{{ $t('plan.comingNext.nothing', { n: fmt(COMING_HOURS) }, COMING_HOURS) }}</template>
           <template v-else>{{ $t('plan.comingNext.noDevice') }}</template>
         </ComingNextList>
+        <DetailsFold v-if="planMeta" id="plan.comingNext">
+          <p class="footnote" style="margin:0" data-testid="plan-meta">{{ planMeta }}</p>
+        </DetailsFold>
       </section>
 
       <section class="panel area-saving" :aria-label="$t('plan.saving.title')" data-testid="plan-saving">
@@ -113,16 +127,17 @@ const planned = computed(() => savingDays.value
           <span class="ev-actions-spacer" />
           <RouterLink to="/savings" class="section-link">{{ $t('plan.saving.link') }}</RouterLink>
         </div>
-        <dl v-if="planned.length" class="planned">
+        <dl v-if="planned.length" class="key-figures">
           <div v-for="d in planned" :key="d.date" :data-testid="'planned-' + d.date">
             <dt>{{ d.name }}</dt>
             <dd :class="toneClass(d.words.tone)">{{ d.words.text }}</dd>
           </div>
         </dl>
         <p v-else-if="loaded" class="panel-hint" style="margin:0">{{ $t('plan.saving.none') }}</p>
-        <p class="panel-hint planned-hint">
-          {{ $t('plan.saving.hint') }}
-        </p>
+        <p class="panel-hint planned-hint">{{ $t('plan.saving.forecast') }}</p>
+        <DetailsFold id="plan.saving">
+          <p class="panel-hint" style="margin:0" data-testid="plan-saving-hint">{{ $t('plan.saving.hint') }}</p>
+        </DetailsFold>
       </section>
     </div>
   </div>
@@ -140,8 +155,6 @@ const planned = computed(() => savingDays.value
 .area-timeline { grid-area: timeline; }
 .area-next { grid-area: next; }
 .area-saving { grid-area: saving; }
-.planned { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 12px 18px; margin: 0; }
-.planned dt { color: var(--muted-foreground); font-size: .76rem; }
-.planned dd { font-size: 1.2rem; font-weight: 650; font-variant-numeric: tabular-nums; margin: 0; }
 .planned-hint { margin: 10px 0 0; }
+.toolbar-answer { margin: 0; }
 </style>

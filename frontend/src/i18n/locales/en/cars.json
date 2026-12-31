@@ -24,7 +24,7 @@
       "savingsReason": "savings are kept per charger, under its default car. This car is no charger's default car, so its charging counts for the car that is.",
       "learned": "What was learned",
       "learnedLabel": "What was learned:",
-      "learnedNone": "{label} nothing yet. Nornwatt learns the car's driving habits from its SoC once it has a capacity and a SoC with history.",
+      "learnedNone": "{label} nothing yet. Nornwatt learns the car's driving habits from its charge level once it knows the car's battery size and has a history of its charge level.",
       "unknown": "Unknown car “{vehicle}”",
       "available": "Available: {list}",
       "allCars": "All cars"
@@ -59,7 +59,7 @@
       "modeTarget": "Own target",
       "hint": "The charge target on the days of each type. A change for one day on the strip above comes first, then this, then the weekly plan.",
       "targetLabel": "{label}: target",
-      "socLabel": "{label}: SoC",
+      "socLabel": "{label}: charge level",
       "byLabel": "{label}: by",
       "save": "Save targets by day type"
     },
@@ -69,7 +69,7 @@
       "journeyTargets": "{n} later target | {n} later targets",
       "journeyBoth": "{trips} and {targets}",
       "journeyTitle": "The plan follows the car over the next days: {what}. It charges where that is cheapest over all of them, also ahead of the next target, and so that the car comes home with {reserve}% left.",
-      "socReported": "SoC reported by the vehicle",
+      "socReported": "Charge level reported by the car",
       "socEstimated": "Estimated: the car reported {soc}% at {when}, plus the energy charged since",
       "socReportedAt": "Reported by the vehicle at {when}",
       "forceCharging": "⚡ force charging",
@@ -94,7 +94,7 @@
     },
     "dayEditor": {
       "modified": "modified",
-      "soc": "SoC %",
+      "soc": "Charge level %",
       "time": "Time",
       "save": "Save for this day",
       "skip": "Skip day",

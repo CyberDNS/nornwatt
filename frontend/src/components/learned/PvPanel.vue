@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import DetailsFold from '../DetailsFold.vue'
 // The PV system learned from its measured production: the forecast for the
 // next days, and the model with how well it fitted.
 import { computed } from 'vue'
@@ -99,8 +100,7 @@ const shadedBins = computed(() => Object.values(model.value?.shading ?? {}).filt
     </div>
   </div>
 
-  <details class="learn-details">
-    <summary>{{ $t('learning.howItWorks') }}</summary>
+  <DetailsFold id="learning.pv">
     <div v-if="model" class="kpis">
       <div class="card">
         <div class="k">{{ $t('learning.pv.shaded') }}</div>
@@ -122,6 +122,6 @@ const shadedBins = computed(() => Object.values(model.value?.shading ?? {}).filt
         <template #hours>{{ fmt(item.refit_interval_h, 0) }}</template>
       </i18n-t>
     </div>
-  </details>
+  </DetailsFold>
   </template>
 </template>

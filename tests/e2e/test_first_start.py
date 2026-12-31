@@ -242,7 +242,9 @@ def test_fresh_install_is_set_up_in_the_ui(fresh_app, fake_ha, page) -> None:
         "homeassistant": {"source": "config", "label": fake_ha},
     }
     page.get_by_role("link", name="Plan", exact=True).click()
-    expect(page.get_by_text("Plan created:")).to_be_visible(timeout=20_000)
+    expect(page.get_by_test_id("answer-line")).to_be_visible(timeout=20_000)
+    page.get_by_test_id("plan-coming-next").get_by_test_id("details-toggle").click(timeout=20_000)
+    expect(page.get_by_text("Plan made")).to_be_visible(timeout=20_000)
 
     # Home: the device cards, the house on its timeline (with the price below
     # it) and the saving of today and the last 3 and 7 days; no separate today or price chart,

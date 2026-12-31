@@ -1,0 +1,42 @@
+/* The shared pieces of the simple view (one look on every page):
+   the answer line, the Details fold, key figures, a list of rows and an
+   empty state.  Later page overhauls build on these instead of their own copy. */
+
+/* The answer line at the top of a page: a few words, never a paragraph. */
+.answer-line { display:inline-flex; align-items:center; gap:8px; max-width:100%; margin:0 0 14px;
+  padding:6px 12px 6px 10px; border-radius:999px; font-size:.88rem; font-weight:550; line-height:1.3;
+  background:var(--muted); color:var(--foreground); }
+.answer-line.answer-ok { background:var(--success-soft); }
+.answer-line.answer-ok .answer-icon, .answer-line .answer-lead { color:var(--success); }
+.answer-line.answer-warn { background:var(--warning-soft); }
+.answer-line.answer-warn .answer-icon { color:var(--warning); }
+.answer-icon { flex:none; color:var(--muted-foreground); }
+.answer-text { min-width:0; overflow-wrap:anywhere; }
+.answer-lead { font-weight:650; }
+.answer-sep { margin:0 6px; color:var(--muted-foreground); }
+
+/* Details: the fold at the foot of a card, for what only an expert needs. */
+.details-fold { margin-top:12px; border-top:1px solid var(--border); }
+.details-toggle { display:inline-flex; align-items:center; gap:6px; margin-top:6px; padding:4px 6px 4px 2px;
+  border:0; background:none; border-radius:6px; cursor:pointer;
+  font-size:.82rem; font-weight:600; color:var(--muted-foreground); }
+.details-toggle:hover { color:var(--foreground); }
+.details-toggle:focus-visible { outline:2px solid var(--ring); outline-offset:1px; }
+.details-chevron { flex:none; }
+.details-fold.open .details-chevron { transform:rotate(180deg); }
+.details-body { padding-top:8px; }
+
+/* Key figures: a small label above a large value. */
+.key-figures { display:grid; grid-template-columns:repeat(auto-fill, minmax(120px, 1fr)); gap:14px 18px; margin:0; }
+.key-figures dt { color:var(--muted-foreground); font-size:.76rem; }
+.key-figures dd { margin:0; font-size:1.25rem; font-weight:650; letter-spacing:-.01em; font-variant-numeric:tabular-nums; }
+
+/* A list of rows, divided by thin lines. */
+.row-list { list-style:none; margin:0; padding:0; }
+.row-list > li { display:flex; align-items:baseline; gap:10px; padding:6px 0; border-top:1px solid var(--border); font-size:.86rem; }
+.row-list > li:first-child { border-top:none; }
+
+/* Nothing to show yet: one short line, centred in its card (a whole empty
+   page with a way out is .empty-state in layout.css). */
+.empty-note { color:var(--muted-foreground); font-size:.875rem; text-align:center; padding:28px 8px; margin:0; }
+.details-label { color:var(--muted-foreground); font-size:.76rem; margin:0 0 2px; }

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import DetailsFold from '../DetailsFold.vue'
 // A consumption forecast: what it expects for the next days, and the model
 // (daily energy from the temperature and the kind of day, times an hourly
 // shape) with how well it fitted.
@@ -156,8 +157,7 @@ const excludedDays = computed(() =>
 
   <LoadCyclePanel v-if="cycle" :cycle="cycle" />
 
-  <details class="learn-details">
-    <summary>{{ $t('learning.howItWorks') }}</summary>
+  <DetailsFold id="learning.loadForecast">
     <div v-if="model" class="kpis">
       <div class="card learn-wide">
         <div class="k">{{ $t('learning.cycle.dailyEnergy') }}</div>
@@ -220,6 +220,6 @@ const excludedDays = computed(() =>
         </table>
       </div>
     </div>
-  </details>
+  </DetailsFold>
   </template>
 </template>

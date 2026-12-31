@@ -61,6 +61,20 @@
       "oct": "Oct",
       "nov": "Nov",
       "dec": "Dec"
+    },
+    "details": {
+      "show": "Details",
+      "hide": "Hide details"
+    },
+    "answer": {
+      "allFine": "All fine",
+      "next": "Next: {what}",
+      "nextAt": "{what} · {when}",
+      "nothingPlanned": "Nothing planned to change",
+      "noDevices": "No devices yet",
+      "waiting": "Waiting for the plan",
+      "onlyWatched": "Only watched, not run by Nornwatt",
+      "aria": "In short"
     }
   }
 }

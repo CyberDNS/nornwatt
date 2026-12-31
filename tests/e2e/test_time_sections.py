@@ -350,12 +350,17 @@ def test_savings_rows_open_the_page_that_shows_them(server, page) -> None:  # no
     expect(page.get_by_test_id("device-savings")).to_be_visible()
 
     page.goto(f"{server}/#/savings")
-    # Battery wear is part of what the batteries saved, named on their row and their page.
-    row = page.get_by_test_id("savings-breakdown").locator(".link-row", has_text="Batteries")
-    expect(row.get_by_test_id("savings-breakdown-wear")).to_contain_text("of which wear")
-    expect(row.get_by_test_id("savings-breakdown-wear")).to_contain_text("0.02")
-    row.click()
+    # Battery wear is part of what the batteries saved, named behind Details of the
+    # table and of their page.
+    breakdown = page.get_by_test_id("savings-breakdown")
+    expect(breakdown.get_by_test_id("savings-breakdown-wear")).to_have_count(0)
+    breakdown.get_by_test_id("details-toggle").click()
+    wear = breakdown.get_by_test_id("savings-details-batteries").get_by_test_id("savings-breakdown-wear")
+    expect(wear).to_contain_text("of which wear")
+    expect(wear).to_contain_text("0.02")
+    breakdown.locator(".link-row", has_text="Batteries").click()
     page.wait_for_url("**/#/batteries#saved")
+    page.get_by_test_id("device-savings").get_by_test_id("details-toggle").click()
     expect(page.get_by_test_id("device-savings-wear")).to_contain_text("Of which battery wear")
     assert page.errors == []
 
@@ -463,6 +468,7 @@ def test_the_appliances_page_is_a_glance_like_the_cars_page(server, page) -> Non
     coming = page.get_by_test_id("appliances-coming-next").get_by_test_id("coming-item")
     expect(coming).to_have_count(1)
     expect(coming).to_contain_text("Washer starts running")
+    expect(page.get_by_test_id("answer-line")).to_contain_text("Washer starts running")
     expect(page.locator('[data-testid^="section-"]')).to_have_count(0)
     expect(page.get_by_test_id("purpose-plan")).to_have_count(0)
     expect(page.get_by_test_id("device-timeline")).to_be_visible()
@@ -519,6 +525,8 @@ def test_the_heating_page_is_a_glance_like_the_cars_page(server, page) -> None: 
     coming = page.get_by_test_id("heating-coming-next").get_by_test_id("coming-item")
     expect(coming).to_have_count(1)
     expect(coming).to_contain_text("Aquarium")
+    # In short: what the plan changes next on them.
+    expect(page.get_by_test_id("answer-line")).to_contain_text("Aquarium")
     # The old page is gone.
     expect(page.locator('[data-testid^="section-"]')).to_have_count(0)
     expect(page.locator(".dev-card, [data-testid=purpose-plan]")).to_have_count(0)
@@ -558,11 +566,15 @@ def test_the_baseline_says_what_it_is_calculated_from(server, page) -> None:  # 
     status = {**STATUS, "devices": [*STATUS["devices"], baseline]}
     page.route("**/api/status", lambda route: route.fulfill(json=status))
     page.goto(f"{server}/#/devices")
+    expect(page.get_by_test_id("answer-line")).to_be_visible()
     row = page.get_by_test_id("devices-appliance").locator(".now-row", has_text="Baseline")
     expect(row.locator(".now-badge")).to_contain_text(["Calculated"])
     expect(row).to_contain_text("240 W")
     row.click()
     expect(page.get_by_test_id("control-level")).to_have_text("Calculated, not measured")
+    # What the calculated consumption is made of is behind Details.
+    expect(page.get_by_test_id("calculated-from")).to_have_count(0)
+    page.get_by_test_id("details-toggle").first.click()
     expect(page.get_by_test_id("calculated-from")).to_contain_text("Grid meter")
     expect(page.get_by_test_id("calculated-from")).to_contain_text("battery power of Battery")
     expect(page.get_by_test_id("taken-off")).to_contain_text("Heat pump, Wallbox")
@@ -599,6 +611,7 @@ def test_the_cars_page_is_a_glance_with_actions(server, page) -> None:  # noqa: 
     page.route("**/api/controllable", lambda route: route.fulfill(json={"devices": [car, battery]}))
     page.goto(f"{server}/#/cars")
     rows = page.get_by_test_id("cars-rows")
+    sync_api.expect(page.get_by_test_id("answer-line")).to_be_visible()
     row = rows.get_by_test_id("device-now-car")
     expect(row).to_contain_text("Family car")
     expect(row).to_contain_text("Not plugged in")
@@ -654,6 +667,7 @@ def test_the_batteries_page_is_a_glance_like_the_cars_page(server, page) -> None
     page.route("**/api/controllable", lambda route: route.fulfill(json={"devices": [car, battery]}))
     page.goto(f"{server}/#/batteries")
     rows = page.get_by_test_id("batteries-rows")
+    expect(page.get_by_test_id("answer-line")).to_be_visible()
     expect(rows.get_by_test_id("device-now-bat")).to_contain_text("Battery")
     expect(rows.get_by_test_id("device-now-bat")).to_contain_text("50")
     expect(rows.get_by_test_id("device-now-bat2")).to_contain_text("Discharging")
@@ -715,6 +729,10 @@ def test_the_value_for_planning_is_set_on_the_batterys_page(server, page) -> Non
     page.route("**/api/status", status)
     page.route("**/api/ledger/set_basis*", set_basis)
     page.goto(f"{server}/#/devices/bat")
+    # In short on top; what the stored energy cost is behind Details.
+    expect(page.get_by_test_id("answer-line")).to_be_visible()
+    expect(page.get_by_test_id("ledger-paid")).to_have_count(0)
+    page.get_by_test_id("details-toggle").first.click()
     expect(page.get_by_test_id("ledger-paid")).to_have_text("10.0 ct/kWh")
     basis = page.get_by_test_id("ledger-basis")
     expect(basis).to_contain_text("12.0 ct/kWh")
@@ -742,11 +760,12 @@ def test_a_rejected_value_for_planning_says_why(server, page) -> None:  # noqa: 
     page.route("**/api/ledger/set_basis*", lambda route: route.fulfill(
         status=400, json={"detail": "cost_basis_per_kwh must be >= 0"}))
     page.goto(f"{server}/#/devices/bat")
+    page.get_by_test_id("details-toggle").first.click()
     basis = page.get_by_test_id("ledger-basis")
     basis.get_by_role("button", name="Edit the value for planning of Battery").click()
     basis.get_by_label("Value for planning of Battery").fill("5")
     basis.get_by_role("button", name="Save").click()
-    expect(basis.get_by_role("alert")).to_contain_text("Could not save the cost basis")
+    expect(basis.get_by_role("alert")).to_contain_text("Could not save the value")
 
 
 def test_every_device_and_group_page_opens_with_the_timeline(server, page) -> None:  # noqa: F811

@@ -21,6 +21,10 @@ import { fmt } from '../lib/format'
 import { fmtMoney } from '../lib/money'
 import { PURPOSE_ICONS } from '../lib/purposes'
 import { injectStatus } from '../composables/useStatus'
+import AnswerLine from '../components/AnswerLine.vue'
+import DetailsFold from '../components/DetailsFold.vue'
+import { useAnswer } from '../composables/useAnswer'
+import { comingNext } from '../lib/comingNext'
 
 // Home: the house at a glance, now and next.  What flows where right now,
 // each device with what it does and what the plan changes next, the house
@@ -29,7 +33,7 @@ import { injectStatus } from '../composables/useStatus'
 const status = injectStatus()
 const { tiles, batterySocPct } = usePowerFlow(status)
 const { energy, tariffs, cost, savings, open, selfSufficiency } = useToday()
-const { devices: controllable } = useControllable()
+const { devices: controllable, loaded: planLoaded, now: planNow } = useControllable()
 const { cars, chargers } = useCars()
 
 // ── nothing configured yet: the first steps instead of empty charts ──
@@ -52,6 +56,14 @@ const appliances = computed(() => rowsOf('appliance'))
 const running = computed(() => appliances.value.filter(a => a.row.powerW > 5)
   .sort((a, b) => b.row.powerW - a.row.powerW).slice(0, APPLIANCES_SHOWN))
 const appliancesRest = computed(() => appliances.value.length - running.value.length)
+
+// ── in short: what happens next (and "All fine" when the banner has nothing to say) ──
+const answer = useAnswer(() => ({
+  devices: configuration.value?.devices ?? 1,
+  next: comingNext(controllable.value, planNow.value, 24, 1).items[0] ?? null,
+  loaded: planLoaded.value,
+  now: planNow.value,
+}))
 
 // ── today in figures ──
 const kwh = (v: number | null | undefined) => (v == null ? '—' : `${fmt(v, v < 10 ? 2 : 1)} kWh`)
@@ -99,6 +111,7 @@ const tariffRows = computed(() => tariffs.value.map(t => ({ ...t, ...tariffRow(t
     </section>
   </div>
   <div v-else class="home">
+    <AnswerLine :answer="answer" />
     <SetupChecklist />
     <ObservingBanner />
     <div class="home-grid">
@@ -108,7 +121,7 @@ const tariffRows = computed(() => tariffs.value.map(t => ({ ...t, ...tariffRow(t
           <RouterLink to="/devices" class="section-link">{{ $t('home.now.allDevices') }}</RouterLink>
         </div>
         <EnergyFlow v-if="tiles.length" :tiles="tiles" :battery-soc-pct="batterySocPct" />
-        <p v-else class="text-muted-foreground py-10 text-center text-sm">{{ $t('home.now.waiting') }}</p>
+        <p v-else class="empty-note">{{ $t('home.now.waiting') }}</p>
         <div v-if="status?.power_charges" id="power-charges" class="mt-3">
           <PowerChargeStatus :pc="status.power_charges" />
         </div>
@@ -148,7 +161,7 @@ const tariffRows = computed(() => tariffs.value.map(t => ({ ...t, ...tariffRow(t
 
       <section class="panel area-today" :aria-label="$t('home.today.aria')" data-testid="today-figures">
         <h2>{{ $t('home.today.title') }}</h2>
-        <dl class="figures">
+        <dl class="key-figures figures">
           <div><dt>{{ $t('home.today.solar') }}</dt><dd>{{ kwh(energy?.solar) }}</dd></div>
           <div><dt>{{ $t('home.today.used') }}</dt><dd>{{ kwh(energy?.used) }}</dd></div>
           <div><dt>{{ $t('home.today.fromGrid') }}</dt><dd>{{ kwh(energy?.imported) }}</dd></div>
@@ -158,19 +171,6 @@ const tariffRows = computed(() => tariffs.value.map(t => ({ ...t, ...tariffRow(t
             <dd>{{ selfSufficiency == null ? '—' : fmt(selfSufficiency * 100, 0) + ' %' }}</dd>
           </div>
           <div><dt>{{ $t('home.today.cost') }}</dt><dd>{{ fmtMoney(cost) }}</dd></div>
-          <div v-if="tariffs.length > 1" class="figures-wide" data-testid="today-tariffs">
-            <dt>{{ $t('home.today.byTariff') }}</dt>
-            <table class="tariff-table">
-              <tr v-for="t in tariffRows" :key="t.tariff_id">
-                <th scope="row">
-                  {{ t.title }}
-                  <span v-if="t.sub" class="link-row-sub">{{ t.sub }}</span>
-                </th>
-                <td>{{ kwh(t.import_kwh) }}</td>
-                <td>{{ fmtMoney(t.cost) }}</td>
-              </tr>
-            </table>
-          </div>
           <div class="figures-wide" data-testid="saving-windows">
             <dt class="saving-head">
               {{ $t('home.today.saved') }}
@@ -188,6 +188,21 @@ const tariffRows = computed(() => tariffs.value.map(t => ({ ...t, ...tariffRow(t
             </dd>
           </div>
         </dl>
+        <DetailsFold v-if="tariffs.length > 1" id="home.today">
+        <div data-testid="today-tariffs">
+          <p class="details-label">{{ $t('home.today.byTariff') }}</p>
+          <table class="tariff-table">
+            <tr v-for="t in tariffRows" :key="t.tariff_id">
+              <th scope="row">
+                {{ t.title }}
+                <span v-if="t.sub" class="link-row-sub">{{ t.sub }}</span>
+              </th>
+              <td>{{ kwh(t.import_kwh) }}</td>
+              <td>{{ fmtMoney(t.cost) }}</td>
+            </tr>
+          </table>
+        </div>
+        </DetailsFold>
       </section>
 
       <EnergyFlowsPanel class="area-flows" />
@@ -215,9 +230,7 @@ const tariffRows = computed(() => tariffs.value.map(t => ({ ...t, ...tariffRow(t
 .area-flows { grid-area: flows; }
 .group-foot { white-space: normal; padding: 6px 4px 0; }
 .house-plan-link { margin-left: 0; }
-.figures { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 18px; }
-.figures dt { color: var(--muted-foreground); font-size: .76rem; }
-.figures dd { font-size: 1.25rem; font-weight: 650; letter-spacing: -.01em; font-variant-numeric: tabular-nums; }
+.figures { grid-template-columns: 1fr 1fr; }
 .figures-wide { grid-column: 1 / -1; padding-top: 12px; border-top: 1px solid var(--border); }
 .figures-wide dd { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
 .saving-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 4px; }

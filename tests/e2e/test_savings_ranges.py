@@ -407,10 +407,16 @@ def test_groups_saved_and_held_for_later(server, page) -> None:
     breakdown = page.get_by_test_id("savings-breakdown")
     breakdown.wait_for()
     batteries = breakdown.get_by_test_id("savings-group-batteries").inner_text()
-    assert "+2.50" in batteries and "2.00 kWh" in batteries and "0.50" in batteries and "since" in batteries
-    assert "of which wear" in batteries and "0.02" in batteries
+    assert "+2.50" in batteries and "0.50" in batteries
     aquarium = breakdown.get_by_test_id("savings-group-aq").inner_text()
     assert "0.10 €" in aquarium and "about even" not in aquarium and "−0.03 €" in aquarium
+    # The kWh, since when and the wear are behind Details.
+    assert "2.00 kWh" not in batteries
+    breakdown.get_by_test_id("details-toggle").click()
+    batteries = breakdown.get_by_test_id("savings-details-batteries").inner_text()
+    assert "2.00 kWh" in batteries and "since" in batteries
+    assert "of which wear" in batteries and "0.02" in batteries
+    aquarium = breakdown.get_by_test_id("savings-details-aq").inner_text()
     assert "0.60 kWh" in aquarium and "+0.8 °C" in aquarium
     assert "Expected" not in breakdown.inner_text()
 
@@ -747,7 +753,8 @@ def test_one_range_for_every_savings_view(server, page) -> None:
     # 30 days: 2.50 × 30 / 7 per group, whatever the fixed 7-day figure says.
     expect(page.get_by_test_id("savings-group-batteries")).to_contain_text("+10.71")
     expect(page.get_by_test_id("savings-col-held")).to_contain_text("Held for later")
-    expect(page.get_by_test_id("savings-group-batteries")).to_contain_text("2.00 kWh")
+    table.get_by_test_id("details-toggle").click()
+    expect(page.get_by_test_id("savings-details-batteries")).to_contain_text("2.00 kWh")
     assert _active(page, "savings-levels") == "30 d"
     assert _active(page, "savings-timeline") == "30 d"
     # The summary keeps its fixed windows.
@@ -765,6 +772,7 @@ def test_one_range_for_every_savings_view(server, page) -> None:
     section = page.get_by_test_id("device-savings")
     section.wait_for()
     assert _active(page, "device-savings") == "30 d"
+    section.get_by_test_id("details-toggle").click()   # the wear is behind Details
     expect(page.get_by_test_id("device-savings-wear")).to_contain_text("over the last 30 days")
     expect(page.get_by_test_id("device-savings-figure-7d")).to_be_visible()   # fixed windows stay
     _pick(page, "device-savings", "3 d")

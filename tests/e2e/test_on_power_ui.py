@@ -112,6 +112,8 @@ def test_learned_power_while_on_and_unbound_sensor(tmp_path: Path, monkeypatch, 
     with _app_in_thread(tmp_path, monkeypatch) as base:
         _mock(page)
         page.goto(base + "/#/devices/cooler")
+        # What was learned is behind Details of its panel.
+        page.locator("#learned").get_by_test_id("details-toggle").click(timeout=20_000)
         learned = page.get_by_test_id("on-power")
         expect(learned.get_by_test_id("on-power-learned")).to_have_text("182 W", timeout=20_000)
         expect(learned).to_contain_text("from 6.4 h on in 15 runs")

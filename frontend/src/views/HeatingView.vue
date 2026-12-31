@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import AnswerLine from '../components/AnswerLine.vue'
+import { useAnswer } from '../composables/useAnswer'
 import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
 import ComingNextList from '../components/devices/ComingNextList.vue'
@@ -25,10 +27,17 @@ const {
   comingNext: (entries, ids, now) => devicesComingNext(entries, ids.all, now),
 })
 const empty = computed(() => loaded.value && statusLoaded.value && !live.value.length)
+
+// In short: what the plan changes next, or that Nornwatt only watches them.
+const answer = useAnswer(() => ({
+  devices: live.value.length, next: coming.value.items[0] ?? null, loaded: loaded.value, now: now.value,
+  watched: !run.value.length,
+}))
 </script>
 
 <template>
   <div>
+    <AnswerLine v-if="live.length" :answer="answer" />
     <div v-if="live.length" class="heating-grid">
       <DeviceTimeline :devices="timelineDevices" class="area-timeline" />
 
