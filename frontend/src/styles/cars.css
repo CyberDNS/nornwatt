@@ -118,7 +118,7 @@
 .ev-error { font-size:.78rem; color:var(--danger); }
 
 /* Vehicle location / estimated SoC (EvCard) */
-.ev-soc-est { font-size:.65rem; font-weight:500; color:var(--muted-foreground); margin-left:2px; }
+.ev-soc-est { font-size:.65rem; font-weight:500; color:var(--muted-foreground); margin-left:4px; }
 .ev-where { font-size:.75rem; color:var(--muted-foreground); font-weight:400; margin-left:.3rem; }
 
 /* Charger selector on a car (EvCard, GuestCard) */

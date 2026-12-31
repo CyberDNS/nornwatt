@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
+import InfoHint from '../components/InfoHint.vue'
 import PriceForecast from '../components/learned/PriceForecast.vue'
 import { LEARNED_KINDS } from '../lib/learned'
 
@@ -14,8 +15,7 @@ const about = computed(() => LEARNED_KINDS.find(k => k.id === 'price')!.about)
 <template>
   <div>
     <div class="panel full" data-testid="price-learning">
-      <h2>{{ $t('learning.title.price') }}</h2>
-      <p class="panel-hint">{{ about }}</p>
+      <h2>{{ $t('learning.title.price') }} <InfoHint>{{ about }}</InfoHint></h2>
       <PriceForecast :id="id" :key="id" />
     </div>
     <RouterLink class="btn btn-neutral" to="/learning">{{ $t('learning.view.backToLearning') }}</RouterLink>

@@ -58,9 +58,6 @@ async function save() {
 
 <template>
   <div class="dt-targets" data-testid="day-type-targets">
-    <p class="panel-hint" style="margin:0 0 8px">
-      {{ $t('cars.dayTypes.hint') }}
-    </p>
     <div class="dt-grid">
       <div v-for="row in rows" :key="row.day_type" class="dt-row" :data-testid="'dt-' + row.day_type">
         <span class="dt-name">{{ row.label }}</span>

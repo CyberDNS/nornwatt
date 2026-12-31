@@ -11,6 +11,7 @@ import { learnedStatus, pricePlanUse } from '../../lib/learned'
 import { priceHover, priceScale, priceValueMwh } from '../../lib/money'
 import { hoverX, plotFormat, plotTime } from '../../lib/plotTime'
 import PlotlyChart from '../PlotlyChart'
+import InfoHint from '../InfoHint.vue'
 
 // The learned spot price forecast (an entry of /api/learned with kind
 // "price"): the estimates for the days after the published prices with the
@@ -168,15 +169,12 @@ const chartNote = computed(() => {
 
       <div class="row2">
         <div class="subpanel">
-          <h3>{{ $t('learning.price.chartTitle', { zone: item.zone }) }}</h3>
+          <h3>{{ $t('learning.price.chartTitle', { zone: item.zone }) }} <InfoHint><span data-testid="price-chart-note">{{ chartNote }}</span></InfoHint></h3>
           <PlotlyChart :traces="forecastTraces" :layout="{ yaxis: { title: scale.perKwh }, xaxis: xaxis() }" height="260px" data-testid="price-forecast-chart" />
-          <div class="footnote">
-            {{ chartNote }}
-          </div>
         </div>
         <div class="subpanel">
-          <h3>{{ $t('learning.price.accuracyTitle') }}</h3>
-          <table data-testid="price-forecast-accuracy">
+          <h3>{{ $t('learning.price.accuracyTitle') }} <InfoHint>{{ $t('learning.price.accuracyFootnote', { unit: scale.perKwh }) }}</InfoHint></h3>
+          <div class="table-scroll"><table data-testid="price-forecast-accuracy">
             <thead>
               <tr>
                 <th>{{ $t('learning.price.col.after') }}</th><th>{{ $t('learning.accuracy.chart.measured') }}</th>
@@ -194,10 +192,7 @@ const chartNote = computed(() => {
                 <td>{{ r.trained == null ? '—' : $t('learning.price.error', { error: priceError(r.trained) }) }}</td>
               </tr>
             </tbody>
-          </table>
-          <div class="footnote">
-            {{ $t('learning.price.accuracyFootnote', { unit: scale.perKwh }) }}
-          </div>
+          </table></div>
         </div>
       </div>
 

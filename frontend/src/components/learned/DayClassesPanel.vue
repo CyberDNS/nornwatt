@@ -3,6 +3,7 @@
 // (someone home all day, away), and the held-out error with and without them.
 import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
+import InfoHint from '../InfoHint.vue'
 import { dayClassRows, dayTypesHeadline } from '../../lib/dayClasses'
 import { fmt } from '../../lib/format'
 import type { DayTypesView } from '../../lib/learned/types'
@@ -15,15 +16,16 @@ const pct = computed(() => Math.round((props.view?.min_gain_share ?? 0.1) * 100)
 
 <template>
   <div class="subpanel" data-testid="day-types">
-    <h3>{{ $t('learning.dayTypes.panel.title') }}</h3>
-    <p class="day-types-headline">{{ headline }}</p>
-    <p v-if="!view?.configured" class="footnote">
+    <h3>{{ $t('learning.dayTypes.panel.title') }} <InfoHint v-if="!view?.configured">
       <i18n-t keypath="learning.dayTypes.panel.notConfigured" scope="global">
         <template #calendar><RouterLink to="/calendar">{{ $t('learning.dayTypes.panel.calendar') }}</RouterLink></template>
       </i18n-t>
-    </p>
-    <template v-else-if="rows.length">
-      <table>
+    </InfoHint><InfoHint v-else-if="rows.length">
+      {{ $t('learning.dayTypes.panel.footnote', { pct, gain: fmt(view.min_gain_kwh, 2), days: view.min_days ?? '' }) }}
+    </InfoHint></h3>
+    <p class="day-types-headline">{{ headline }}</p>
+    <template v-if="view?.configured && rows.length">
+      <div class="table-scroll"><table>
         <thead>
           <tr>
             <th>{{ $t('learning.dayTypes.panel.dayClass') }}</th><th>{{ $t('learning.dayTypes.panel.days') }}</th>
@@ -40,10 +42,7 @@ const pct = computed(() => Math.round((props.view?.min_gain_share ?? 0.1) * 100)
             <td>{{ r.result }}</td>
           </tr>
         </tbody>
-      </table>
-      <div class="footnote">
-        {{ $t('learning.dayTypes.panel.footnote', { pct, gain: fmt(view.min_gain_kwh, 2), days: view.min_days ?? '' }) }}
-      </div>
+      </table></div>
     </template>
   </div>
 </template>

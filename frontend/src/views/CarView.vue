@@ -5,6 +5,7 @@ import { RouterLink, useRoute } from 'vue-router'
 import { fetchLearned } from '../api'
 import { isDeviceModel } from '../lib/learned/types'
 import AnswerLine from '../components/AnswerLine.vue'
+import InfoHint from '../components/InfoHint.vue'
 import DetailsFold from '../components/DetailsFold.vue'
 import ControllableDeviceCard from '../components/devices/ControllableDeviceCard.vue'
 import DeviceControls from '../components/devices/DeviceControls.vue'
@@ -130,7 +131,7 @@ usePageTitle(() => car.value?.label ?? (loaded.value ? t('cars.car.unknownTitle'
         <DeviceControls :device-id="car.vehicle_id" @changed="refreshStatus(); refresh()" />
       </TimeSection>
 
-      <TimeSection when="future" :hint="$t('cars.car.futureHint')">
+      <TimeSection when="future">
         <div v-if="plan" class="full panel" data-testid="device-plan">
           <h3>{{ $t('cars.car.chargingPlan') }}</h3>
           <div class="ctrl-list">
@@ -140,15 +141,16 @@ usePageTitle(() => car.value?.label ?? (loaded.value ? t('cars.car.unknownTitle'
         <p v-else class="section-note">{{ $t('cars.car.noPlan') }}</p>
         <div v-if="(car.next_days ?? []).some(d => d.day_type)"
              class="full panel" data-testid="day-type-targets-card">
-          <h3>{{ $t('cars.car.dayTypeTargets') }}</h3>
+          <h3>{{ $t('cars.car.dayTypeTargets') }} <InfoHint>{{ $t('cars.dayTypes.hint') }}</InfoHint></h3>
           <DayTypeTargets :vehicle-id="car.vehicle_id" @saved="refresh" />
         </div>
       </TimeSection>
 
-      <TimeSection when="past" :hint="$t('cars.car.pastHint')">
+      <TimeSection when="past">
         <DeviceSavings
           :group="savingsGroup ?? undefined"
           :reason="$t('cars.car.savingsReason')"
+          :reason-hint="$t('cars.car.savingsHint')"
         />
         <div v-for="item in learned" id="learned" :key="item.id" class="full panel">
           <h3>{{ $t('cars.car.learned') }}<span class="link-row-sub"> · {{ learnedTitle(item) }}</span></h3>
@@ -160,6 +162,7 @@ usePageTitle(() => car.value?.label ?? (loaded.value ? t('cars.car.unknownTitle'
           <i18n-t keypath="cars.car.learnedNone" scope="global">
             <template #label><b>{{ $t('cars.car.learnedLabel') }}</b></template>
           </i18n-t>
+          <InfoHint>{{ $t('cars.car.learnedHint') }}</InfoHint>
         </p>
       </TimeSection>
     </template>

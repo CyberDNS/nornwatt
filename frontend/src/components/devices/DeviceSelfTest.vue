@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import InfoHint from '../InfoHint.vue'
 import type { SelfTestInfo, SelfTestRun } from '../../lib/selfTest'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { fetchSelfTest, startSelfTest, stopSelfTest } from '../../api'
@@ -62,7 +63,11 @@ const reaction = (s: number | null) => (s == null ? '—' : t('common.duration.s
 <template>
   <div v-if="info?.available" class="full panel" data-testid="self-test">
     <div class="panel-head">
-      <h2>{{ $t('devices.selfTest.title') }}</h2>
+      <h2>{{ $t('devices.selfTest.title') }} <InfoHint>
+        {{ $t('devices.selfTest.about') }}
+        <template v-if="kind">{{ KIND_TEXT[kind] }}</template>
+        {{ $t('devices.selfTest.duration') }}
+      </InfoHint></h2>
       <span v-if="running" class="pill pill-warn" data-testid="self-test-result">{{ $t('devices.badge.running') }}</span>
       <span v-else-if="run?.result" class="pill" :class="RESULT_PILLS[run.result]" data-testid="self-test-result">
         {{ RESULT_TITLES[run.result] ?? run.result }}
@@ -83,11 +88,6 @@ const reaction = (s: number | null) => (s == null ? '—' : t('common.duration.s
       </button>
     </div>
 
-    <p class="panel-hint">
-      {{ $t('devices.selfTest.about') }}
-      <template v-if="kind">{{ KIND_TEXT[kind] }}</template>
-      {{ $t('devices.selfTest.duration') }}
-    </p>
     <label v-if="kind === 'thermal_load' && !running" class="flex items-center gap-2 text-sm switch-ok">
       <input v-model="switchOk" type="checkbox" data-testid="self-test-switch-ok">
       {{ $t('devices.selfTest.switchOk') }}

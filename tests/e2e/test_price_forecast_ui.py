@@ -255,7 +255,9 @@ def test_until_days_are_scored_it_shows_the_training_error_and_the_weekly_mean(s
     page.reload()
     panel = page.get_by_test_id("price-learning")
     expect(panel.locator(".pill").first).to_have_text("Learning, history is being fetched")
-    expect(panel).to_contain_text("Until the model is fitted")
+    # Why: behind the "i" of the chart.
+    panel.get_by_test_id("price-forecast").locator("h3").first.get_by_test_id("info-hint").click()
+    expect(panel.get_by_test_id("price-chart-note")).to_contain_text("Until the model is fitted")
     assert page.errors == []
 
 

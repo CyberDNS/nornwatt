@@ -38,4 +38,5 @@ function pick(value: string) {
 .profile-select select:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
 .compact .profile-select-label { display: none; }
 @media (min-width: 640px) { .compact .profile-select-label { display: inline; } }
+@media (max-width: 639px) { .compact select { max-width: 11rem; } }
 </style>

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import DetailsFold from '../DetailsFold.vue'
+import InfoHint from '../InfoHint.vue'
 import { ChevronRight } from '@lucide/vue'
 import { computed, nextTick, onMounted, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
@@ -34,7 +35,9 @@ const props = withDefaults(defineProps<{
   anchor?: string
   /** Why there is nothing to show, for a device without a savings group. */
   reason?: string | null
-}>(), { group: null, members: null, title: null, anchor: 'saved', reason: null })
+  /** Why there is nothing, behind an "i" next to the reason. */
+  reasonHint?: string | null
+}>(), { group: null, members: null, title: null, anchor: 'saved', reason: null, reasonHint: null })
 
 const route = useRoute()
 const heading = computed(() => props.title ?? t('savings.device.title'))
@@ -74,7 +77,7 @@ watch([loaded, ids], async () => {
 
 <template>
   <div v-if="loaded && shown.length" :id="anchor" class="full panel" data-testid="device-savings">
-    <div class="panel-head"><h3>{{ heading }}</h3></div>
+    <div class="panel-head"><h3>{{ heading }}<InfoHint v-if="group === 'batteries'">{{ $t('savings.device.batteriesTogether') }}</InfoHint></h3></div>
     <SavingsTimeline :groups="ids" />
     <div class="savings-rows">
       <component :is="m.to ? RouterLink : 'div'" v-for="m in rows" :key="m.id" :id="m.anchor" :to="m.to" class="savings-row"
@@ -93,7 +96,6 @@ watch([loaded, ids], async () => {
         <ChevronRight v-if="m.to" class="savings-row-chevron" :size="16" />
       </component>
     </div>
-    <p v-if="group === 'batteries'" class="footnote">{{ $t('savings.device.batteriesTogether') }}</p>
     <DetailsFold v-if="behaviour.length || wear != null" id="savings.device">
       <ul v-if="behaviour.length" class="savings-behaviour" data-testid="device-savings-profile">
         <li v-for="b in behaviour" :key="b.device_id">
@@ -117,13 +119,13 @@ watch([loaded, ids], async () => {
             <template #n>{{ fmt(savingsRange.days) }}</template>
             <template #amount><b :class="wear > 0 ? 'ok' : wear < 0 ? 'bad' : ''">{{ fmtMoney(wear, true) }}</b></template>
           </i18n-t>
-          {{ $t('savings.device.wearExplain') }}
         </span>
+        <InfoHint>{{ $t('savings.device.wearExplain') }}</InfoHint>
       </p>
     </DetailsFold>
   </div>
   <p v-else-if="loaded && reason" :id="anchor" class="section-note" data-testid="device-savings-none">
-    <b>{{ $t('savings.device.noneTitle', { title: heading }) }}</b> {{ reason }}
+    <b>{{ $t('savings.device.noneTitle', { title: heading }) }}</b> {{ reason }}<InfoHint v-if="reasonHint">{{ reasonHint }}</InfoHint>
   </p>
 </template>
 

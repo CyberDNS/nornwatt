@@ -267,6 +267,9 @@ def test_the_plan_page_reads_timeline_coming_next_and_planned_saving(server, pag
     # Coming next: every change in time order, the device's page, the reason.
     items = page.get_by_test_id("coming-item")
     expect(items.first).to_be_visible()
+    # Three rows, the rest behind "more".
+    expect(items).to_have_count(3)
+    page.get_by_test_id("plan-coming-next").get_by_test_id("reasons-more").click()
     texts = items.all_text_contents()
     # Starts and stops of three devices in the next 24 hours (how many fall in depends on the clock).
     assert 4 <= len(texts) <= 10, texts

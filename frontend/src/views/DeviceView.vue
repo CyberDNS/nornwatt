@@ -6,6 +6,7 @@ import { fetchLearned } from '../api'
 import { isDeviceModel } from '../lib/learned/types'
 import AnswerLine from '../components/AnswerLine.vue'
 import DetailsFold from '../components/DetailsFold.vue'
+import InfoHint from '../components/InfoHint.vue'
 import ControllableDeviceCard from '../components/devices/ControllableDeviceCard.vue'
 import DeviceCard from '../components/devices/DeviceCard.vue'
 import DeviceControls from '../components/devices/DeviceControls.vue'
@@ -181,9 +182,8 @@ const noLearned = computed(() => {
                 <i18n-t keypath="devices.page.unbound" scope="global">
                   <template #entity><code>{{ unbound.entity }}</code></template>
                 </i18n-t>
-                <span class="link-row-sub block"><i18n-t keypath="devices.page.bindIt" scope="global">
-                  <template #settings><RouterLink class="section-link" :to="{ path: '/settings/devices', query: { device: unbound.switchId } }">{{ $t('devices.page.switchSettings') }}</RouterLink></template>
-                </i18n-t></span>
+                <InfoHint>{{ $t('devices.page.bindIt') }}</InfoHint>
+                <RouterLink class="section-link block" :to="{ path: '/settings/devices', query: { device: unbound.switchId } }">{{ $t('devices.page.switchSettings') }}</RouterLink>
               </dd>
             </div>
             <div v-if="ledger">
@@ -216,18 +216,17 @@ const noLearned = computed(() => {
               </template>
               <template v-if="ledger">
                 <div>
-                  <dt :title="$t('devices.page.paidHint')">{{ $t('devices.page.paid') }}</dt>
+                  <dt>{{ $t('devices.page.paid') }} <InfoHint>{{ $t('devices.page.paidHint') }}</InfoHint></dt>
                   <dd data-testid="ledger-paid">{{ fmtPricePerKwh(ledger.paid_per_kwh) }}</dd>
                 </div>
                 <div>
-                  <dt :title="$t('devices.page.valueHint')">{{ $t('devices.page.value') }}</dt>
+                  <dt>{{ $t('devices.page.value') }} <InfoHint>{{ $t('devices.page.valueHint') }}</InfoHint></dt>
                   <dd><LedgerBasis :entry="ledger" :label="device.label ?? id" @saved="refresh" /></dd>
                 </div>
                 <div v-if="ledger.wear_per_kwh != null" data-testid="device-wear">
-                  <dt :title="$t('devices.page.wearHint')">{{ $t('devices.page.wear') }}</dt>
+                  <dt>{{ $t('devices.page.wear') }} <InfoHint><p>{{ $t('devices.page.wearHint') }}</p><p>{{ $t('devices.page.wearNote') }}</p></InfoHint></dt>
                   <dd>{{ fmtPricePerKwh(ledger.wear_per_kwh) }}
-                    <span v-if="ledger.trade_margin_per_kwh" class="link-row-sub">· {{ $t('devices.page.tradeMargin', { price: fmtPricePerKwh(ledger.trade_margin_per_kwh) }) }}</span>
-                    <span class="link-row-sub block">{{ $t('devices.page.wearNote') }}</span></dd>
+                    <span v-if="ledger.trade_margin_per_kwh" class="link-row-sub">· {{ $t('devices.page.tradeMargin', { price: fmtPricePerKwh(ledger.trade_margin_per_kwh) }) }}</span></dd>
                 </div>
               </template>
             </dl>
@@ -237,7 +236,7 @@ const noLearned = computed(() => {
       <DeviceControls :device-id="id" @changed="refresh(); loadPlan()" />
     </TimeSection>
 
-    <TimeSection when="future" :hint="$t('devices.page.futureHint')">
+    <TimeSection when="future">
       <div v-if="planned" class="full panel" data-testid="device-plan">
         <h3>{{ $t('devices.page.plan') }}</h3>
         <div class="ctrl-list">
@@ -255,7 +254,7 @@ const noLearned = computed(() => {
       </p>
     </TimeSection>
 
-    <TimeSection when="past" :hint="$t('devices.page.pastHint')">
+    <TimeSection when="past">
       <p v-if="category === 'battery'" id="saved" class="section-note" data-testid="device-savings-link">
         <b>{{ $t('devices.page.savedLead') }}</b> {{ $t('devices.page.savedBatteries') }}
         <RouterLink class="section-link" to="/batteries#saved">{{ $t('devices.page.batterySavingsLink') }}</RouterLink>

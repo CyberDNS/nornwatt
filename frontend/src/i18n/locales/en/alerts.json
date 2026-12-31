@@ -23,7 +23,8 @@
     "channels": {
       "title": "Where alerts are sent",
       "change": "Change",
-      "dryRun": "Dry run is on: alerts are shown here only, so that a test does not write into the Home Assistant of the real installation.",
+      "dryRun": "Dry run: alerts show here only.",
+      "dryRunHint": "So that a test does not write into the Home Assistant of the real installation.",
       "nornwattSub": "this page, a notice on every page, the count in the status bar",
       "homeAssistant": "Home Assistant notifications",
       "homeAssistantOff": "the bell in the sidebar of Home Assistant",

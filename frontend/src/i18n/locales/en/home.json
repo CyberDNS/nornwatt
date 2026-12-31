@@ -28,7 +28,7 @@
       "cars": "Cars",
       "heating": "Heating and cooling",
       "appliances": "Appliances",
-      "nothingRunning": "Nothing is running.",
+      "nothingRunning": "Nothing running",
       "moreIdle": "{n} more, idle or small"
     },
     "house": {
@@ -42,7 +42,7 @@
       "used": "Used in the house",
       "fromGrid": "From the grid",
       "toGrid": "To the grid",
-      "ownSolarHint": "Share of the energy the house took in today that was its own solar production",
+      "ownSolarHint": "Share of the energy the house took in today that was its own solar production.",
       "ownSolar": "From own solar",
       "cost": "Cost",
       "byTariff": "From the grid, by tariff",
@@ -80,7 +80,7 @@
     "flows": {
       "aria": "Where the energy went",
       "title": "Where the energy went",
-      "sub": "what it came from and what it went to",
+      "sub": "What the energy came from and what it went to.",
       "today": "Today",
       "yesterday": "Yesterday",
       "days": "{n} day | {n} days",
@@ -114,7 +114,7 @@
     },
     "powerCharges": {
       "title": "Power charges",
-      "sub": "15-minute average import at the grid connection",
+      "sub": "15-minute average import at the grid connection.",
       "interval": "This interval (until {time})",
       "intervalEnergy": "{used} kWh of {free} kWh without charge",
       "free": "Without charge up to",

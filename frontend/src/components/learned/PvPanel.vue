@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import DetailsFold from '../DetailsFold.vue'
+import InfoHint from '../InfoHint.vue'
 // The PV system learned from its measured production: the forecast for the
 // next days, and the model with how well it fitted.
 import { computed } from 'vue'
@@ -44,11 +45,11 @@ const shadedBins = computed(() => Object.values(model.value?.shading ?? {}).filt
         {{ $t('learning.pv.intraday', {
           measured: fmt(item.intraday.measured_kw, 2), model: fmt(item.intraday.model_kw, 2),
           delta: (item.intraday.delta_kw >= 0 ? '+' : '−') + fmt(Math.abs(item.intraday.delta_kw), 2),
-        }) }}
+        }) }}<InfoHint>{{ $t('learning.pv.intradayHint') }}</InfoHint>
       </div>
     </div>
     <div class="subpanel">
-      <h3>{{ $t('learning.forecast.perDay') }}</h3>
+      <h3>{{ $t('learning.forecast.perDay') }} <InfoHint>{{ $t('learning.forecast.partlyInside') }}</InfoHint></h3>
       <table>
         <thead><tr><th>{{ $t('learning.forecast.day') }}</th><th>{{ $t('learning.forecast.energy') }}</th></tr></thead>
         <tbody>
@@ -58,19 +59,21 @@ const shadedBins = computed(() => Object.values(model.value?.shading ?? {}).filt
           </tr>
         </tbody>
       </table>
-      <div class="footnote">{{ $t('learning.forecast.partlyInside') }}</div>
     </div>
   </div>
 
   <template v-if="showLearned">
   <DailyChartPanel :title="$t('learning.pv.dailyTitle')" :days="item.days ?? []">
-    <div class="footnote">
-      {{ $t('learning.pv.dailyFootnote') }}
-    </div>
+    {{ $t('learning.pv.dailyFootnote') }}
   </DailyChartPanel>
 
   <div v-if="model" class="subpanel">
-    <h3>{{ $t('learning.pv.learnedTitle') }}</h3>
+    <h3>{{ $t('learning.pv.learnedTitle') }} <InfoHint>
+      <i18n-t keypath="learning.pv.howFootnote" scope="global">
+        <template #entity><code>{{ item.history_entity }}</code></template>
+        <template #hours>{{ fmt(item.refit_interval_h, 0) }}</template>
+      </i18n-t>
+    </InfoHint></h3>
     <div class="kpis" style="margin-bottom:0">
       <div class="card">
         <div class="k">{{ $t('learning.pv.orientation') }}</div>
@@ -115,12 +118,6 @@ const shadedBins = computed(() => Object.values(model.value?.shading ?? {}).filt
         <div class="k">{{ $t('learning.daily.suspect') }}</div>
         <div class="v">{{ $t('learning.days', { n: model.suspect_days.length }, model.suspect_days.length) }}</div>
       </div>
-    </div>
-    <div class="footnote">
-      <i18n-t keypath="learning.pv.howFootnote" scope="global">
-        <template #entity><code>{{ item.history_entity }}</code></template>
-        <template #hours>{{ fmt(item.refit_interval_h, 0) }}</template>
-      </i18n-t>
     </div>
   </DetailsFold>
   </template>

@@ -6,6 +6,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import { fetchForecastAccuracy, fetchLearned, readableError } from '../api'
 import ForecastAccuracy from '../components/learned/ForecastAccuracy.vue'
+import InfoHint from '../components/InfoHint.vue'
 import RangeButtons from '../components/RangeButtons.vue'
 import { labelOf } from '../stores/status'
 import { deviceLink, learnedDeviceId } from '../lib/deviceLinks'
@@ -107,7 +108,7 @@ const name = (item: LearnedItem) => item.label ?? labelOf(learnedDeviceId(item))
   <div>
     <div class="learn-toolbar" data-testid="accuracy-toolbar">
       <div v-if="leadOptions.length" class="learn-toolbar-group">
-        <span class="learn-toolbar-label">{{ $t('learning.view.forecastMade') }}</span>
+        <span class="learn-toolbar-label">{{ $t('learning.view.forecastMade') }}<InfoHint data-testid="lead-hint">{{ $t('learning.view.leadFootnote') }}</InfoHint></span>
         <RangeButtons :ranges="leadOptions" :active="activeLead" :aria-label="$t('learning.view.forecastMade')" data-testid="lead-switch"
                       @pick="(o: { lead: number }) => (wanted = o.lead)" />
       </div>
@@ -118,9 +119,6 @@ const name = (item: LearnedItem) => item.label ?? labelOf(learnedDeviceId(item))
     <ForecastAccuracy
       v-for="m in METRICS" :key="m" :metric="m" :data="accuracy" :lead="lead"
     />
-    <p class="panel-hint learn-footnote">
-      {{ $t('learning.view.leadFootnote') }}
-    </p>
 
     <div v-if="loading" class="text-muted-foreground py-4 text-sm">{{ $t('learning.view.loading') }}</div>
     <div v-else-if="error" class="panel ev-error">{{ $t('learning.view.modelsError', { error }) }}</div>
@@ -136,14 +134,13 @@ const name = (item: LearnedItem) => item.label ?? labelOf(learnedDeviceId(item))
       <summary>
         <h2>{{ $t('learning.view.models.title') }}</h2>
         <span class="link-row-sub">{{ $t('learning.view.models.inUse', counts) }}</span>
+        <InfoHint>
+          {{ $t('learning.view.models.hint') }}
+          <template v-if="priceItems.length">{{ $t('learning.view.models.priceHint') }}</template>
+        </InfoHint>
       </summary>
-      <p class="panel-hint" style="margin:0 0 14px">
-        {{ $t('learning.view.models.hint', counts) }}
-        <template v-if="priceItems.length">{{ $t('learning.view.models.priceHint') }}</template>
-      </p>
       <div v-if="priceItems.length" class="learn-group" data-testid="learned-price">
-        <h3>{{ PRICE_KIND.title }}</h3>
-        <p class="panel-hint">{{ PRICE_KIND.about }}</p>
+        <h3>{{ PRICE_KIND.title }} <InfoHint>{{ PRICE_KIND.about }}</InfoHint></h3>
         <div class="link-list">
           <RouterLink v-for="i in priceItems" :key="i.id" :to="'/learning/prices/' + encodeURIComponent(i.id)" class="link-row">
             <span class="link-row-main">{{ i.zone }} <span class="link-row-sub">· {{ learnedTitle(i) }}</span></span>
@@ -154,8 +151,7 @@ const name = (item: LearnedItem) => item.label ?? labelOf(learnedDeviceId(item))
         </div>
       </div>
       <div v-for="g in groups" :key="g.id" class="learn-group" :data-testid="'learned-' + g.id">
-        <h3>{{ g.title }}</h3>
-        <p class="panel-hint">{{ g.about }}</p>
+        <h3>{{ g.title }} <InfoHint v-if="g.about">{{ g.about }}</InfoHint></h3>
         <div class="link-list">
           <RouterLink v-for="i in g.items" :key="i.id" :to="link(i)" class="link-row">
             <span class="link-row-main">{{ name(i) }} <span class="link-row-sub">· {{ learnedTitle(i) }}</span></span>
@@ -174,9 +170,8 @@ const name = (item: LearnedItem) => item.label ?? labelOf(learnedDeviceId(item))
 <style scoped>
 .learn-toolbar { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px 16px; margin-bottom:12px; }
 .learn-toolbar-group { display:flex; flex-wrap:wrap; align-items:center; gap:4px 10px; min-width:0; }
-.learn-toolbar-label { font-size:.82rem; color:var(--muted-foreground); }
+.learn-toolbar-label { display:inline-flex; align-items:center; font-size:.82rem; color:var(--muted-foreground); }
 .learn-toolbar :deep(.range-btns) { margin-bottom:0; }
-.learn-footnote { margin:-4px 0 16px; }
 .learn-models > summary { display:flex; align-items:baseline; gap:10px; flex-wrap:wrap; cursor:pointer; list-style:revert; }
 .learn-models > summary h2 { display:inline; margin:0; }
 .learn-models[open] > summary { margin-bottom:12px; }

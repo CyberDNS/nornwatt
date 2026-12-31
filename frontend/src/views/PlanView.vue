@@ -8,6 +8,7 @@ import { chosenProfile } from '../stores/savingsProfile'
 import AnswerLine from '../components/AnswerLine.vue'
 import ComingNextList from '../components/devices/ComingNextList.vue'
 import DetailsFold from '../components/DetailsFold.vue'
+import InfoHint from '../components/InfoHint.vue'
 import { useAnswer } from '../composables/useAnswer'
 import DeviceTimeline from '../components/devices/DeviceTimeline.vue'
 import { useControllable } from '../composables/useControllable'
@@ -123,7 +124,7 @@ const planned = computed(() => savingDays.value
 
       <section class="panel area-saving" :aria-label="$t('plan.saving.title')" data-testid="plan-saving">
         <div class="panel-head">
-          <h2>{{ $t('plan.saving.title') }}</h2>
+          <h2>{{ $t('plan.saving.title') }} <InfoHint><span data-testid="plan-saving-hint">{{ $t('plan.saving.hint') }}</span></InfoHint></h2>
           <span class="ev-actions-spacer" />
           <RouterLink to="/savings" class="section-link">{{ $t('plan.saving.link') }}</RouterLink>
         </div>
@@ -135,9 +136,6 @@ const planned = computed(() => savingDays.value
         </dl>
         <p v-else-if="loaded" class="panel-hint" style="margin:0">{{ $t('plan.saving.none') }}</p>
         <p class="panel-hint planned-hint">{{ $t('plan.saving.forecast') }}</p>
-        <DetailsFold id="plan.saving">
-          <p class="panel-hint" style="margin:0" data-testid="plan-saving-hint">{{ $t('plan.saving.hint') }}</p>
-        </DetailsFold>
       </section>
     </div>
   </div>

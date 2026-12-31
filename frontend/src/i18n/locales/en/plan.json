@@ -6,8 +6,8 @@
     "title": "The plan",
     "comingNext": {
       "title": "Coming next",
-      "nothing": "Nothing changes in the next hour. | Nothing changes in the next {n} hours.",
-      "noDevice": "Nornwatt runs no device yet, so nothing is planned to change."
+      "nothing": "No change in the next hour. | No change in the next {n} h.",
+      "noDevice": "No device to plan yet."
     },
     "saving": {
       "title": "Planned saving",

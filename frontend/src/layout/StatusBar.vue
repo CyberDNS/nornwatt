@@ -109,17 +109,17 @@ const stale = computed(() => !!statusError.value
     :aria-label="$t('shell.statusBar.label')" data-testid="status-bar"
   >
     <div
-      class="flex h-full items-center gap-1 overflow-x-auto pr-[calc(var(--device-inset-right)+0.5rem)] pl-[calc(var(--device-inset-left)+0.5rem)] md:gap-2 md:px-4"
+      class="flex h-full items-center gap-0.5 overflow-x-auto pr-[calc(var(--device-inset-right)+0.375rem)] pl-[calc(var(--device-inset-left)+0.375rem)] sm:gap-1 md:gap-2 md:px-4"
     >
       <template v-if="items.length">
         <RouterLink
           v-for="item in items" :key="item.id" :to="item.to" :data-testid="'status-' + item.id"
-          class="hover:bg-sidebar-accent shrink-0 items-center gap-2 rounded-lg px-1.5 py-1.5 transition-colors sm:gap-2.5 sm:px-2.5"
+          class="hover:bg-sidebar-accent shrink-0 items-center gap-1.5 rounded-lg px-1 py-1.5 transition-colors sm:gap-2.5 sm:px-2.5"
           :class="item.primary ? 'flex' : 'hidden sm:flex'"
         >
           <component :is="item.icon" class="size-5 shrink-0" :class="TONE[item.tone]" />
           <span class="flex flex-col leading-tight">
-            <span class="text-[0.95rem] font-semibold tabular-nums">{{ item.value }}</span>
+            <span class="text-[0.88rem] font-semibold tabular-nums sm:text-[0.95rem]">{{ item.value }}</span>
             <span class="text-muted-foreground hidden text-[11px] whitespace-nowrap sm:inline">{{ item.label }}</span>
             <span class="text-muted-foreground text-[11px] whitespace-nowrap sm:hidden">{{ item.short }}</span>
           </span>
@@ -131,11 +131,11 @@ const stale = computed(() => !!statusError.value
 
       <RouterLink
         v-if="importPrice != null" to="/plan" data-testid="status-price"
-        class="hover:bg-sidebar-accent flex shrink-0 items-center gap-2 rounded-lg px-1.5 py-1.5 transition-colors sm:gap-2.5 sm:px-2.5"
+        class="hover:bg-sidebar-accent flex shrink-0 items-center gap-2 rounded-lg px-1 py-1.5 transition-colors sm:gap-2.5 sm:px-2.5"
       >
         <ArrowDownToLine class="text-muted-foreground hidden size-5 shrink-0 sm:block" />
         <span class="flex flex-col leading-tight">
-          <span class="text-[0.95rem] font-semibold tabular-nums">{{ fmtPrice(importPrice) }}</span>
+          <span class="text-[0.88rem] font-semibold tabular-nums sm:text-[0.95rem]">{{ fmtPrice(importPrice) }}</span>
           <span class="text-muted-foreground text-[11px] whitespace-nowrap"><i18n-t keypath="shell.statusBar.perKwh" scope="global"><template #price><span class="hidden sm:inline">{{ $t('shell.statusBar.importPrice') }}</span><span class="sm:hidden">{{ $t('shell.statusBar.price') }}</span></template></i18n-t></span>
         </span>
       </RouterLink>
@@ -145,14 +145,14 @@ const stale = computed(() => !!statusError.value
       >
         <ArrowUpFromLine class="text-muted-foreground size-5 shrink-0" />
         <span class="flex flex-col leading-tight">
-          <span class="text-[0.95rem] font-semibold tabular-nums">{{ fmtPrice(exportPrice) }}</span>
+          <span class="text-[0.88rem] font-semibold tabular-nums sm:text-[0.95rem]">{{ fmtPrice(exportPrice) }}</span>
           <span class="text-muted-foreground text-[11px] whitespace-nowrap">{{ $t('shell.statusBar.exportPricePerKwh') }}</span>
         </span>
       </RouterLink>
 
       <RouterLink
         v-if="alerts?.count" to="/alerts" data-testid="status-alerts"
-        class="flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold"
+        class="flex shrink-0 items-center gap-1 rounded-full px-2 py-1 text-xs font-semibold sm:gap-1.5 sm:px-2.5"
         :class="alerts.severity === 'critical' ? 'bg-danger-soft text-danger'
           : alerts.severity === 'warning' ? 'bg-warning-soft text-warning' : 'bg-muted text-muted-foreground'"
         :title="alerts.active.map(a => backendText(a.title)).join('\n')"
