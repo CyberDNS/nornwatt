@@ -165,6 +165,18 @@ def dashboard_entries(
     return out
 
 
+_SENSOR_TYPES = ("homeassistant_sensor", "generic_homeassistant")  # read through Home Assistant sensors
+
+
+def _readable(entity_id: str | None) -> str | None:
+    """A name made from an entity id (``sensor.grid_import_energy`` → "Grid import energy"),
+    for a sensor Home Assistant has no friendly name for: never the raw id."""
+    if not entity_id:
+        return None
+    words = entity_id.split(".", 1)[-1].split(":", 1)[-1].replace("_", " ").strip()
+    return words[:1].upper() + words[1:] if words else None
+
+
 def _entity(value: Any) -> str | None:
     """*value* when it is an entity id (a statistic of another source,
     ``tibber:energy``, cannot be read live)."""
@@ -245,15 +257,18 @@ def dashboard_sources(
                 "key": next(iter(sensors), f"{kind}_{len(out)}"), "kind": kind,
                 "name": source.get("name") or None, "power": binding,
                 # What tells two batteries apart when they have no name.
-                "sensor": next((catalogue[s].get("name") or s for s in (
+                "sensor": next((catalogue[s].get("name") or _readable(s) for s in (
                     *((binding or {}).get(k) for k in ("entity", "import_entity")), *sensors) if s in catalogue),
-                    next(iter(sensors), None)),
+                    _readable(next(iter(sensors), None))),
                 "device_id": next((owners[s] for s in sensors if s in owners), None),
             }
             # Set up before the dashboard had a power sensor for it: offered.
+            # Only for a device read through Home Assistant sensors; one with an
+            # integration of its own or calculated from others has a power already.
             own = specs.get(entry["device_id"] or "")
             entry["power_missing"] = bool(
-                own is not None and binding is not None and Capability.POWER_W not in own.capabilities)
+                own is not None and binding is not None and own.type in _SENSOR_TYPES
+                and Capability.POWER_W not in own.capabilities)
             if kind == "battery":
                 entry["soc"] = _entity(source.get("stat_soc")) or sibling(sensors, ("%",), "battery")
                 entry["capacity_kwh"] = source.get("capacity")

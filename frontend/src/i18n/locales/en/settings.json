@@ -634,7 +634,8 @@
     "setup": {
       "title": "Grid, solar and batteries",
       "intro": "This is what your Energy dashboard knows. Check the live values, fill in what is missing, and add them together. These are not added or changed by themselves: what is new in the dashboard is offered here.",
-      "powerMissing": "The Energy dashboard now has a power sensor for it: {sensor}.",
+      "maybeSetUp": "It may be set up already, with an integration of its own. Tick it only if you have no device for it yet.",
+      "powerMissing":"The Energy dashboard now has a power sensor for it: {sensor}.",
       "addPower": "Add it to {device}",
       "name": {
         "grid": "Grid meter",

@@ -90,6 +90,7 @@ async function save() {
           {{ $t('settings.setup.powerMissing', { sensor: c.source.power?.entity ?? `${c.source.power?.import_entity}, ${c.source.power?.export_entity}` }) }}
           <RouterLink class="section-link" :to="{ path: '/settings/devices', query: { device: c.source.device_id } }">{{ $t('settings.setup.addPower', { device: labelOf(c.source.device_id) }) }}</RouterLink>
         </p>
+        <p v-if="!c.source.device_id && !c.add" class="cfg-hint" data-testid="source-maybe-set-up">{{ $t('settings.setup.maybeSetUp') }}</p>
         <div v-if="c.add && !c.source.device_id" class="cfg-src-body">
           <div class="cfg-grid">
             <div class="cfg-field"><label class="cfg-label"><span class="cfg-name">{{ $t('settings.device.name') }}</span>
