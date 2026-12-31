@@ -3,7 +3,7 @@ import type { PlotElement, PlotEvent } from '../composables/useTimeZoom'
 import { defineComponent, ref, watch, onMounted, onUnmounted, h } from 'vue'
 import Plotly from 'plotly.js-basic-dist-min'
 import { baseLayout, themeAxes } from '../lib/chartTheme'
-import { autoTickStops, plotFormat, plotlyLocale, plotSeparators } from '../lib/plotTime'
+import { autoTickStops, narrowTicks, plotFormat, plotlyLocale, plotSeparators } from '../lib/plotTime'
 import { regional } from '../lib/regional'
 import { isDark } from '../composables/useTheme'
 import { t } from '../i18n'
@@ -14,7 +14,9 @@ import { STATIC_INTERACTION, useTimeZoom } from '../composables/useTimeZoom'
 // The vertical axis is fixed; there is no box zoom, selection or mode bar.
 // `xspan` is emitted with the span of time shown (ms) after each zoom.
 // `compact`: a small overview chart over the hours of a plan, hover only
-// (no zoom, no legend, tight margins).
+// (no zoom, no legend, tight margins).  `narrowTime`: a time axis too narrow
+// for a date at every tick: its ticks are computed for the range shown
+// (lib/plotTime narrowTicks), again after each zoom and resize.
 
 /** A Plotly trace / layout: the shapes are Plotly's own, not ours to type. */
 export type PlotTrace = Record<string, unknown>
@@ -108,6 +110,7 @@ export default defineComponent({
     height:  { type: String, default: '260px' },
     barmode: { type: String, default: undefined },
     compact: { type: Boolean, default: false },
+    narrowTime: { type: Boolean, default: false },
   },
   emits: { xspan: (_ms: number) => true },
   setup(props, { emit }) {
@@ -131,6 +134,11 @@ export default defineComponent({
       // New data must not throw the reader out of the stretch they zoomed into.
       const kept = zoom.keptRange()
       if (kept) { xaxis.range = kept; xaxis.autorange = false }
+      if (props.narrowTime && xaxis.type === 'date' && Array.isArray(xaxis.range)) {
+        const m = (props.layout.margin ?? {}) as { l?: number, r?: number }
+        const ticks = narrowTicks(xaxis.range as [string, string], width - (m.l ?? 50) - (m.r ?? 10))
+        if (ticks) Object.assign(xaxis, { tickmode: 'array', ...ticks })
+      }
       return regionalLayout(mkLayout({ ...props.layout, xaxis, ...(props.barmode ? { barmode: props.barmode } : {}) }), props.traces)
     }
 
@@ -140,6 +148,24 @@ export default defineComponent({
     function xAxisKey(): string {
       const x = xaxisOf()
       return JSON.stringify([x.type, x.dtick, x.tick0, x.tickformat, x.tickmode, plotlyLocale().name, regional().zone])
+    }
+
+    let shownTicks = ''
+    /** A narrow time axis: its ticks for the range and width as drawn. */
+    function fitTicks() {
+      const node = el.value
+      const a = node?._fullLayout?.xaxis
+      const w = node?._fullLayout?._size.w
+      if (!props.narrowTime || !node || !a || a.type !== 'date' || !w) return
+      const ticks = narrowTicks(a.range as [string, string], w)
+      const update = ticks
+        ? { 'xaxis.tickmode': 'array', 'xaxis.tickvals': ticks.tickvals, 'xaxis.ticktext': ticks.ticktext }
+        : { 'xaxis.tickmode': 'auto', 'xaxis.tickvals': null, 'xaxis.ticktext': null }
+      const key = JSON.stringify(update)
+      if (key !== shownTicks) {
+        shownTicks = key
+        Plotly.relayout(node, update)
+      }
     }
 
     function draw() {
@@ -153,12 +179,15 @@ export default defineComponent({
       }
       axisKey = key
       const layout = buildLayout()
+      shownTicks = ''
       if (initialized) {
         Plotly.react(node, props.traces, layout, plotConfig())
+        fitTicks()
       } else {
         Plotly.newPlot(node, props.traces, layout, plotConfig())
         initialized = true
         if (props.compact) return
+        fitTicks()
         // A tap: Plotly shows the point's label and takes it away again with
         // the click that follows.  Show it again once the tap is over, so a
         // finger reads a value as a pointer does.
@@ -173,9 +202,12 @@ export default defineComponent({
           clearTimeout(tapTimer)
           tapTimer = setTimeout(() => { if (el.value) Plotly.Fx.hover(el.value, at, subplot) }, 120)
         })
-        node.on?.('plotly_relayout', () => {
+        node.on?.('plotly_relayout', (ev: PlotEvent) => {
+          // The ticks' own update moves nothing.
+          if (Object.keys(ev ?? {}).every(k => k.startsWith('xaxis.tick'))) return
           const a = el.value?._fullLayout?.xaxis
           if (a?.range) emit('xspan', Math.abs(a.r2l(a.range[1]) - a.r2l(a.range[0])))
+          fitTicks()
         })
       }
       zoom.drawn()
@@ -199,6 +231,7 @@ export default defineComponent({
         const w = entries[0]?.contentRect.width
         if (w && initialized && !xaxisOf().dtick) {
           Plotly.relayout(node, { 'xaxis.nticks': xNticks(w, props.compact) })
+          fitTicks()
         }
       })
       ro.observe(node)

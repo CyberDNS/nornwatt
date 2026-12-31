@@ -99,6 +99,82 @@ export function dayTickStops(): { dtickrange: [number | string | null, number | 
   ]
 }
 
+/** Axis ticks of a narrow chart (a phone): the time alone at each tick and
+ *  the day once, under the first tick and under the first tick of each new
+ *  day; days when ticks are a day or more apart; months with the year once.
+ *  Plotly shows the line after a "\n" of a date format only where it differs
+ *  from the tick before, so this follows a zoom by itself. */
+export function narrowTickStops(): { dtickrange: [number | string | null, number | string | null], value: string }[] {
+  const c = regional().conventions
+  return [
+    { dtickrange: [null, DAY_MS - 1], value: `${d3Time(c)}\n%a ${d3Date(c.dayMonth)}` },
+    { dtickrange: [DAY_MS, 'M1'], value: plotFormat('dayOverDate') },
+    { dtickrange: ['M1', null], value: '%b\n%Y' },
+  ]
+}
+
+/** Ticks given one by one (Plotly's `tickvals` / `ticktext`). */
+export interface AxisTicks { tickvals: string[], ticktext: string[] }
+
+const HOUR_MS = 3_600_000
+/** Room a tick label takes (px, at the axis font), and the gap between two. */
+const TIME_PX = { h24: 28, h12: 48 }
+const DAY_PX = 56 // "Thu 31/12"
+const DAY_DATE_PX = 30 // "Thu" over "31/12"
+const TICK_GAP_PX = 10
+
+/** A chart's wall-clock value ("2026-07-03 14:30:00", Plotly's ms) as ms of the wall clock read as UTC. */
+function wallMs(x: string | number): number {
+  if (typeof x === 'number') return x
+  const [day, time = '00:00:00'] = x.trim().split(/[ T]/)
+  return Date.parse(`${day}T${time}Z`)
+}
+const wallValue = (ms: number) => new Date(ms).toISOString().slice(0, 19).replace('T', ' ')
+
+/** Axis ticks of a narrow time axis over hours to weeks, for the range shown
+ *  and the plot's width (px): the time alone at ticks as close as the labels
+ *  allow, and the day (weekday and date) once, under the first tick and
+ *  under each midnight; the first tick's day is left out where it would run
+ *  into the next one's.  Where even 12 hours are too close: the days.  Null
+ *  where days are too close too (months: Plotly's own ticks). */
+export function narrowTicks(range: [string | number, string | number], plotPx: number): AxisTicks | null {
+  const [a, b] = range.map(wallMs)
+  if (!Number.isFinite(a) || !Number.isFinite(b) || b <= a || !(plotPx > 0)) return null
+  const c = regional().conventions
+  const pxPerMs = plotPx / (b - a)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  const at = (ms: number) => new Date(ms)
+  const date = (d: Date) => c.dayMonth.map(p => (p.k === 'd' ? pad(d.getUTCDate()) : p.k === 'm' ? pad(d.getUTCMonth() + 1) : p.k === 'lit' ? p.v : '')).join('')
+  const day = (d: Date) => `${weekdayName(d.getUTCDay(), false)} ${date(d)}`
+  const time = (d: Date) => {
+    const h = d.getUTCHours()
+    const m = pad(d.getUTCMinutes())
+    return c.hour12 ? `${h % 12 || 12}${c.timeSep}${m} ${h < 12 ? 'AM' : 'PM'}` : `${pad(h)}${c.timeSep}${m}`
+  }
+  const fits = (step: number, px: number) => step * pxPerMs >= px + TICK_GAP_PX
+  const tickvals: string[] = []
+  const ticktext: string[] = []
+
+  const hours = [1, 2, 3, 6, 12].map(h => h * HOUR_MS).find(s => fits(s, c.hour12 ? TIME_PX.h12 : TIME_PX.h24))
+  if (hours) {
+    for (let x = Math.ceil(a / hours) * hours; x <= b; x += hours) {
+      const midnight = x % DAY_MS === 0
+      // The first tick names its day unless the next midnight's name is too close.
+      const named = midnight || (tickvals.length === 0 && fits(Math.ceil(x / DAY_MS) * DAY_MS - x, DAY_PX))
+      tickvals.push(wallValue(x))
+      ticktext.push(named ? `${time(at(x))}<br>${day(at(x))}` : time(at(x)))
+    }
+    return { tickvals, ticktext }
+  }
+  const days = [1, 2, 7].find(d => fits(d * DAY_MS, DAY_DATE_PX))
+  if (!days) return null
+  for (let x = Math.ceil(a / DAY_MS) * DAY_MS; x <= b; x += days * DAY_MS) {
+    tickvals.push(wallValue(x))
+    ticktext.push(`${weekdayName(at(x).getUTCDay(), false)}<br>${date(at(x))}`)
+  }
+  return { tickvals, ticktext }
+}
+
 /** Ticks for a date axis that sets none of its own (Plotly's automatic ones
  *  are US dates and 24 h). */
 export function autoTickStops(): { dtickrange: [number | string | null, number | string | null], value: string }[] {
