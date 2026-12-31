@@ -66,6 +66,10 @@
       "show": "Details",
       "hide": "Hide details"
     },
+    "fold": {
+      "more": "{n} more | {n} more",
+      "less": "less"
+    },
     "answer": {
       "allFine": "All fine",
       "next": "Next: {what}",

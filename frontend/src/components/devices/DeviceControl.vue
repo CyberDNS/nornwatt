@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import InfoHint from '../InfoHint.vue'
 import { computed, onMounted, ref } from 'vue'
 import type { ControlMode } from '../../api'
 import { fetchSelfTest, setDeviceControl } from '../../api'
@@ -71,6 +72,10 @@ async function confirm() {
       <span class="pill" :class="observing ? 'pill-off' : 'pill-ok'" data-testid="control-chip">
         {{ observing ? $t('devices.badge.observing') : $t('devices.controlPanel.controlling') }}
       </span>
+      <InfoHint>
+        <p v-if="via">{{ $t('devices.controlPanel.through', { device: via }) }}</p>
+        <p>{{ observing ? $t('devices.controlPanel.observingHint') : $t('devices.controlPanel.controllingHint') }}</p>
+      </InfoHint>
       <span class="ev-actions-spacer" />
       <label class="flex items-center gap-2 text-sm">
         <Switch
@@ -83,15 +88,12 @@ async function confirm() {
       </label>
     </div>
 
-    <p v-if="via" class="panel-hint">{{ $t('devices.controlPanel.through', { device: via }) }}</p>
-    <p v-if="observing" class="panel-hint">
-      {{ $t('devices.controlPanel.observingHint') }}
-      <i18n-t v-if="projectedSaving != null" keypath="devices.controlPanel.wouldHaveSaved" scope="global">
+    <p v-if="observing && projectedSaving != null" class="panel-hint">
+      <i18n-t keypath="devices.controlPanel.wouldHaveSaved" scope="global">
         <template #amount><b data-testid="projected-saving">{{ money(projectedSaving) }}</b></template>
         <template #since>{{ since }}</template>
       </i18n-t>
     </p>
-    <p v-else class="panel-hint">{{ $t('devices.controlPanel.controllingHint') }}</p>
 
     <div v-if="asking" class="confirm" role="alertdialog" data-testid="control-confirm">
       <p v-if="asking === 'active'">{{ $t('devices.controlPanel.confirmActive') }}</p>

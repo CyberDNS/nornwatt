@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import InfoHint from '../components/InfoHint.vue'
 import AnswerLine from '../components/AnswerLine.vue'
 import { useAnswer } from '../composables/useAnswer'
 import { computed } from 'vue'
@@ -48,7 +49,7 @@ const answer = useAnswer(() => ({
       <section class="panel area-next" :aria-label="$t('devices.coming.title')" data-testid="heating-coming-next">
         <h2>{{ $t('devices.coming.title') }}</h2>
         <p v-if="!run.length" class="section-note" data-testid="purpose-plan-none">
-          {{ $t('devices.heating.nonePlanned') }}
+          {{ $t('devices.heating.nonePlanned') }} <InfoHint>{{ $t('devices.heating.nonePlannedHint') }}</InfoHint>
         </p>
         <ComingNextList v-else :items="coming.items" :more="coming.more" :now="now" :loaded="loaded" whose="device">
           {{ $t('devices.heating.noneComing', { hours: fmt(COMING_HOURS, 0) }) }}

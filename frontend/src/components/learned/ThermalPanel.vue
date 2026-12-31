@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import DetailsFold from '../DetailsFold.vue'
+import InfoHint from '../InfoHint.vue'
 // A device kept between two thresholds (aquarium, fridge, AC): how fast its
 // value drifts while idle and moves while running.
 import { computed } from 'vue'
@@ -60,22 +61,17 @@ const relax = computed(() => {
     at: r.drift_at ?? [],
   }
 })
-// The footnote's sentences after the first: how the drift grows towards the
-// edges of the band, and what a start costs.
-const footnoteMore = computed(() => {
-  const parts: string[] = []
-  if (relax.value) {
-    parts.push(t('learning.thermal.footnote.relax', { value: val(relax.value.equilibrium, 1), unit: tUnit.value }))
-  }
-  if (startLoss.value?.learned) {
-    const named = startLossModes.value.length > 1
-    const modes = startLossModes.value.map(([m, l]) => {
-      const values = { mode: modeName(m).toLowerCase(), dead: fmt(l.dead_time_min, 0), coast: fmt(l.coast_min, 0) }
-      return named ? t('learning.thermal.footnote.startLossModeNamed', values) : t('learning.thermal.footnote.startLossMode', values)
-    })
-    parts.push(t('learning.thermal.footnote.startLoss', { modes: modes.join(' ') }))
-  }
-  return parts.join(' ')
+// What the relaxation and the start-up loss mean, behind the "i" of their figures.
+const relaxHint = computed(() => relax.value
+  ? t('learning.thermal.footnote.relax', { value: val(relax.value.equilibrium, 1), unit: tUnit.value }) : '')
+const startLossHint = computed(() => {
+  if (!startLoss.value?.learned) return ''
+  const named = startLossModes.value.length > 1
+  const modes = startLossModes.value.map(([m, l]) => {
+    const values = { mode: modeName(m).toLowerCase(), dead: fmt(l.dead_time_min, 0), coast: fmt(l.coast_min, 0) }
+    return named ? t('learning.thermal.footnote.startLossModeNamed', values) : t('learning.thermal.footnote.startLossMode', values)
+  })
+  return t('learning.thermal.footnote.startLoss', { modes: modes.join(' ') })
 })
 const traces = computed(() => thermalTraces(props.item.series ?? [], props.item.unit ?? '', fitColours()))
 const layout = computed(() => thermalLayout(props.item, fitColours()))
@@ -83,14 +79,18 @@ const layout = computed(() => thermalLayout(props.item, fitColours()))
 
 <template>
   <div class="subpanel">
-    <h3>{{ $t('learning.thermal.chartTitle') }}</h3>
+    <h3>{{ $t('learning.thermal.chartTitle') }} <InfoHint>
+      <p>{{ $t('learning.thermal.chartFootnote', {
+        low: fmtUpTo(toShownIn(item.unit, item.bottom_threshold), 2), high: fmtUpTo(toShownIn(item.unit, item.top_threshold), 2), unit: tUnit,
+      }) }}</p>
+      <p><i18n-t :keypath="item.entities.ambient ? 'learning.thermal.footnote.mainAmbient' : 'learning.thermal.footnote.main'" scope="global">
+        <template #value><code>{{ item.entities.value }}</code></template>
+        <template #modes><code>{{ Object.values(item.entities.modes).join(', ') }}</code></template>
+        <template #ambient><code>{{ item.entities.ambient }}</code></template>
+      </i18n-t></p>
+    </InfoHint></h3>
     <PlotlyChart v-if="traces.length" :traces="traces" :layout="layout" height="340px" />
     <p v-else class="panel-hint">{{ $t('learning.thermal.noMeasurements') }}</p>
-    <div class="footnote">
-      {{ $t('learning.thermal.chartFootnote', {
-        low: fmtUpTo(toShownIn(item.unit, item.bottom_threshold), 2), high: fmtUpTo(toShownIn(item.unit, item.top_threshold), 2), unit: tUnit,
-      }) }}
-    </div>
   </div>
 
   <div class="kpis">
@@ -107,7 +107,7 @@ const layout = computed(() => thermalLayout(props.item, fitColours()))
           <template v-for="(p, i) in relax.at.filter((_, k) => k !== 1)" :key="p.value">{{ i ? ' · ' : '' }}{{ $t('learning.thermal.driftAt', { rate: rate(p.drift_per_h), value: val(p.value, 2), unit: tUnit }) }}</template></div>
       </div>
       <div class="card" data-testid="thermal-relax-rate">
-        <div class="k">{{ $t('learning.thermal.relaxRate') }}</div>
+        <div class="k">{{ $t('learning.thermal.relaxRate') }}<InfoHint>{{ relaxHint }}</InfoHint></div>
         <div class="v">{{ $t('learning.thermal.pctPerHour', { value: fmt(relax.rate * 100, 1) }) }}</div>
         <div class="savings-sub">{{ relax.hours != null
           ? $t('learning.thermal.gapToTime', { value: val(relax.equilibrium, 1), unit: tUnit, hours: fmt(relax.hours, 0) })
@@ -122,7 +122,7 @@ const layout = computed(() => thermalLayout(props.item, fitColours()))
     </div>
     <template v-if="startLoss">
       <div class="card" v-for="[m, l] in startLossModes" :key="'loss-' + m" data-testid="thermal-start-loss">
-        <div class="k">{{ startLossModes.length > 1 ? $t('learning.thermal.startLossMode', { mode: modeName(m) }) : $t('learning.thermal.startLoss') }}</div>
+        <div class="k">{{ startLossModes.length > 1 ? $t('learning.thermal.startLossMode', { mode: modeName(m) }) : $t('learning.thermal.startLoss') }}<InfoHint v-if="startLossHint">{{ startLossHint }}</InfoHint></div>
         <div class="v">{{ $t('learning.thermal.startLossMinutes', { minutes: fmt(l.minutes, 1) }) }}</div>
         <div class="savings-sub">
           {{ $t('learning.thermal.startLossSub', { wh: fmt(l.kwh * 1000, 0), starts: l.starts }) }}</div>
@@ -160,14 +160,6 @@ const layout = computed(() => thermalLayout(props.item, fitColours()))
             idle: model.off_windows, running: Object.values(model.on_windows ?? {}).reduce((a, b) => a + b, 0), outliers: model.outliers,
           }) }}</div>
       </div>
-    </div>
-    <div class="footnote">
-      <i18n-t :keypath="item.entities.ambient ? 'learning.thermal.footnote.mainAmbient' : 'learning.thermal.footnote.main'" scope="global">
-        <template #value><code>{{ item.entities.value }}</code></template>
-        <template #modes><code>{{ Object.values(item.entities.modes).join(', ') }}</code></template>
-        <template #ambient><code>{{ item.entities.ambient }}</code></template>
-      </i18n-t>
-      {{ footnoteMore }}
     </div>
   </DetailsFold>
 </template>

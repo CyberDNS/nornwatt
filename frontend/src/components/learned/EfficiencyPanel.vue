@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import DetailsFold from '../DetailsFold.vue'
+import InfoHint from '../InfoHint.vue'
 // A battery's efficiency and self-consumption, learned from its energy
 // balance (and measured at the battery where it reports that).
 import { computed } from 'vue'
@@ -105,9 +106,8 @@ const socChartLayout = computed(() => socLayout(props.item.series ?? [], props.i
   </div>
 
   <div class="subpanel">
-    <h3>{{ $t('learning.efficiency.chartTitle') }}</h3>
+    <h3>{{ $t('learning.efficiency.chartTitle') }} <InfoHint>{{ $t('learning.efficiency.chartFootnote') }}</InfoHint></h3>
     <PlotlyChart :traces="socChartTraces" :layout="socChartLayout" height="320px" />
-    <div class="footnote">{{ $t('learning.efficiency.chartFootnote') }}</div>
   </div>
 
   <DetailsFold id="learning.efficiency">
@@ -132,7 +132,12 @@ const socChartLayout = computed(() => socLayout(props.item.series ?? [], props.i
       </div>
     </div>
     <div class="subpanel">
-      <h3>{{ $t('learning.efficiency.windowsTitle', { n: windowsNewestFirst.length }) }}</h3>
+      <h3>{{ $t('learning.efficiency.windowsTitle', { n: windowsNewestFirst.length }) }} <InfoHint>
+        <i18n-t keypath="learning.efficiency.footnote" scope="global">
+          <template #standby>{{ fmt(item.standby_w, 0) }}</template>
+          <template #setting><code>{{ LEARNED_SETTING }}</code></template>
+        </i18n-t>
+      </InfoHint></h3>
       <div class="learn-scroll">
         <table>
           <thead>
@@ -161,12 +166,6 @@ const socChartLayout = computed(() => socLayout(props.item.series ?? [], props.i
       <div class="footnote" v-if="!windowsNewestFirst.length">
         {{ $t('learning.efficiency.noWindow') }}
       </div>
-    </div>
-    <div class="footnote">
-      <i18n-t keypath="learning.efficiency.footnote" scope="global">
-        <template #standby>{{ fmt(item.standby_w, 0) }}</template>
-        <template #setting><code>{{ LEARNED_SETTING }}</code></template>
-      </i18n-t>
     </div>
   </DetailsFold>
 </template>

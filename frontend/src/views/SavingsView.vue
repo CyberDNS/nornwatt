@@ -108,7 +108,7 @@ const money = (v: number | null | undefined) => (v == null ? '—' : words(v).te
           {{ $t('savings.page.openLine', { amount: fmtMoney(week.open, true) }) }}
         </p>
         <p v-else-if="loaded" class="panel-hint" style="margin:0">
-          {{ $t('savings.page.empty') }}
+          {{ $t('savings.page.emptyShort') }} <InfoHint>{{ $t('savings.page.empty') }}</InfoHint>
         </p>
       </section>
 

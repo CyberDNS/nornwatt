@@ -9,6 +9,7 @@ import { startOfToday } from '../lib/plotTime'
 import { t } from '../i18n'
 import { backendText } from '../i18n/backend'
 import EnergyBars from './EnergyBars.vue'
+import InfoHint from './InfoHint.vue'
 import RangeButtons from './RangeButtons.vue'
 import { usePolling } from '../composables/usePolling'
 
@@ -54,16 +55,15 @@ usePolling(() => { if (range.value.untilNow) load() }, 5 * 60_000, { immediate: 
 <template>
   <section class="panel full" :aria-label="$t('home.flows.aria')" data-testid="energy-flows">
     <div class="panel-head flows-head">
-      <h2>{{ $t('home.flows.title') }}</h2>
-      <span class="link-row-sub" style="white-space:normal">{{ $t('home.flows.sub') }}</span>
+      <h2>{{ $t('home.flows.title') }} <InfoHint>
+        <p>{{ $t('home.flows.sub') }}</p>
+        <p v-if="hourly && flows.length" data-testid="flows-hourly">{{ $t('home.flows.hourly') }}</p>
+      </InfoHint></h2>
       <span class="ev-actions-spacer" />
       <RangeButtons :ranges="ranges" :active="shown(pending ?? range)" @pick="load" />
     </div>
     <EnergyBars v-if="flows.length" :nodes="nodes" :flows="flows" />
     <p v-else class="text-muted-foreground py-8 text-center text-sm">{{ loaded ? $t('home.flows.none') : $t('home.flows.loading') }}</p>
-    <p v-if="hourly && flows.length" class="link-row-sub" style="white-space:normal">
-      {{ $t('home.flows.hourly') }}
-    </p>
   </section>
 </template>
 

@@ -2,6 +2,7 @@
 // The learned on/off cycle of a device that runs and pauses (a heat pump, a
 // freezer), and whether the short-term forecast uses it now.
 import { computed } from 'vue'
+import InfoHint from '../InfoHint.vue'
 import { t } from '../../i18n'
 import { cycleTimesText } from '../../lib/cycle'
 import { backendText } from '../../i18n/backend'
@@ -24,7 +25,10 @@ const stateText = computed(() => {
 
 <template>
   <div v-if="cycleModel" class="subpanel">
-    <h3>{{ $t('learning.cycle.title') }}</h3>
+    <h3>{{ $t('learning.cycle.title') }} <InfoHint>
+      {{ $t('learning.cycle.footnote', { minutes: cycleModel.fade_min }) }}
+      <template v-if="!cycle.enabled">{{ $t('learning.cycle.turnedOff') }}</template>
+    </InfoHint></h3>
     <div class="kpis" style="margin-bottom:0">
       <div class="card">
         <div class="k">{{ $t('learning.cycle.powerOn') }}</div>
@@ -48,7 +52,7 @@ const stateText = computed(() => {
         <div v-if="cycleTimes" class="savings-sub" data-testid="cycle-times">{{ cycleTimes }}</div>
       </div>
     </div>
-    <table style="margin-top:12px">
+    <div class="table-scroll" style="margin-top:12px"><table>
       <thead><tr><th>{{ $t('learning.cycle.dailyEnergy') }}</th><th>{{ $t('learning.cycle.typicalRun') }}</th><th>{{ $t('learning.cycle.typicalPause') }}</th></tr></thead>
       <tbody>
         <tr v-for="l in cycleModel.lengths" :key="l.kwh">
@@ -57,10 +61,6 @@ const stateText = computed(() => {
           <td>{{ $t('common.duration.minutes', { n: l.pause_min }) }}</td>
         </tr>
       </tbody>
-    </table>
-    <div class="footnote">
-      {{ $t('learning.cycle.footnote', { minutes: cycleModel.fade_min }) }}
-      <template v-if="!cycle.enabled">{{ $t('learning.cycle.turnedOff') }}</template>
-    </div>
+    </table></div>
   </div>
 </template>

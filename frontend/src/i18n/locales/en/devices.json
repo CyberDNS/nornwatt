@@ -182,34 +182,35 @@
     "why": "Why?",
     "openSettings": "Open device settings",
     "savedTheyLead": "What they saved:",
-    "onlyMeasuredThese": "Nornwatt only measures these devices. It decides nothing here, so there is nothing it could have saved.",
+    "onlyMeasuredThese": "only measured, so nothing to save.",
     "all": {
       "none": "No devices yet."
     },
     "coming": {
       "title": "Coming next",
-      "moreDevice": "{n} more in the next {hours} hours: each device's page has its whole plan. | {n} more in the next {hours} hours: each device's page has its whole plan.",
-      "moreCar": "{n} more in the next {hours} hours: each car's page has its whole plan. | {n} more in the next {hours} hours: each car's page has its whole plan.",
-      "moreBattery": "{n} more in the next {hours} hours: each battery's page has its whole plan. | {n} more in the next {hours} hours: each battery's page has its whole plan.",
-      "moreAppliance": "{n} more in the next {hours} hours: each appliance's page has its whole plan. | {n} more in the next {hours} hours: each appliance's page has its whole plan."
+      "moreDevice": "{n} more in the next {hours} h: see each device's page. | {n} more in the next {hours} h: see each device's page.",
+      "moreCar": "{n} more in the next {hours} h: see each car's page. | {n} more in the next {hours} h: see each car's page.",
+      "moreBattery": "{n} more in the next {hours} h: see each battery's page. | {n} more in the next {hours} h: see each battery's page.",
+      "moreAppliance": "{n} more in the next {hours} h: see each appliance's page. | {n} more in the next {hours} h: see each appliance's page."
     },
     "batteries": {
       "title": "Batteries",
-      "noneComing": "No battery is planned to change in the next {hours} hours.",
+      "noneComing": "No change in the next {hours} h.",
       "emptyTitle": "No batteries yet",
       "emptyText": "Add a home battery to charge it when power is cheap or the sun shines, and use it when power is dear."
     },
     "heating": {
       "title": "Heating and cooling",
-      "nonePlanned": "Nornwatt plans none of these devices. What they are expected to consume is in the timeline as their plan (\"Expected (not controlled)\").",
-      "noneComing": "No heating or cooling device is planned to change in the next {hours} hours.",
+      "nonePlanned": "Nornwatt only measures these devices: nothing planned.",
+      "nonePlannedHint": "What they are expected to consume is in the timeline as their plan (\"Expected (not controlled)\").",
+      "noneComing": "No change in the next {hours} h.",
       "emptyTitle": "No heating or cooling yet",
       "emptyText": "Add a heater, a boiler or an air conditioner, or mark a consumer (a heat pump that is only measured) as heating or cooling in its settings."
     },
     "appliances": {
       "title": "Appliances",
-      "nonePlanned": "Nornwatt only measures these appliances, so there is nothing planned.",
-      "noneComing": "No appliance is planned to change in the next {hours} hours.",
+      "nonePlanned": "Nornwatt only measures these appliances: nothing planned.",
+      "noneComing": "No change in the next {hours} h.",
       "emptyTitle": "No appliances yet",
       "emptyText": "Add the consumers of the house that have their own meter or plug, so their consumption is forecast one by one."
     },
@@ -231,7 +232,7 @@
       "letControlVia": "Let Nornwatt control {device}",
       "through": "This device is controlled through {device}; the switch applies to both.",
       "observingHint": "Nornwatt plans this device and logs what it would send, but sends it nothing: it keeps running on its own logic.",
-      "wouldHaveSaved": "With control it would have saved {amount} since {since} (simulated).",
+      "wouldHaveSaved": "With control: {amount} since {since} (simulated, not saved).",
       "controllingHint": "Nornwatt sends this device its commands according to the plan.",
       "confirmActive": "From the next control step (within a minute) Nornwatt takes over this device and sends it commands according to the plan: it may charge, discharge, stop or switch it against its own logic. You can switch back to observing at any time.",
       "confirmObserve": "Nornwatt stops sending commands and hands the device back to its own logic right away. It keeps planning it and shows what control would have saved.",
@@ -270,48 +271,46 @@
       "switchedThrough": "Switched through",
       "powerSensor": "Power sensor",
       "unbound": "{entity} measures it, but is not bound",
-      "bindIt": "Bind it under Power in the {settings}: the power is then measured, and the power while on is learned instead of configured.",
+      "bindIt": "Bind it under Power in the switch's settings: the power is then measured, and the power while on is learned instead of configured.",
       "switchSettings": "switch's settings ›",
       "stored": "Stored",
       "storedOf": "{stored} of {capacity} kWh",
-      "paid": "Paid for the stored energy, incl. wear",
-      "paidHint": "What the energy in the battery cost to store, including the battery's wear for each stored kWh",
+      "paid": "Paid, incl. wear",
+      "paidHint": "What the energy in the battery cost to store, including the battery's wear for each stored kWh.",
       "value": "Value for planning",
-      "valueHint": "What the planner holds a stored kWh to be worth: it starts from what was paid and follows the cheapest price the battery could be refilled at; the plan only discharges when that pays off",
-      "wear": "Wear per stored kWh",
-      "wearHint": "The share of the purchase price that the capacity lost over the rated cycles stands for, per kWh stored",
+      "valueHint": "What the planner holds a stored kWh to be worth: it starts from what was paid and follows the cheapest price the battery could be refilled at. The plan only discharges when that pays off.",
+      "wear": "Wear / kWh",
+      "wearHint": "The share of the purchase price that the capacity lost over the rated cycles stands for, per kWh stored.",
       "tradeMargin": "trades must gain {price} more",
       "wearNote": "Only the capacity lost counts as wear. The margin keeps thin grid trades out of the plan; it is no cost.",
       "defaultCar": "Default car",
       "state": "State",
-      "futureHint": "what is planned and expected",
-      "pastHint": "what it saved and what was learned from it",
       "plan": "Plan",
       "forecast": "Forecast",
       "planLink": "Plan ›",
       "savedLead": "What it saved:",
-      "savedBatteries": "the batteries are accounted for together, as one storage: which battery took or gave a kilowatt-hour does not change what the house paid.",
+      "savedBatteries": "all batteries together.",
       "batterySavingsLink": "Savings of the batteries ›",
-      "savedCharger": "what charging here saved is shown with the car.",
+      "savedCharger": "shown with the car.",
       "learned": "What was learned",
       "learnedLead": "What was learned:",
       "changeInSettings": "Change this device in Settings ›",
       "expectedNow": "about {power} expected now (not measured)",
       "noFuture": {
-        "pv": "Nothing is planned for a PV system: what it is expected to produce is the solar forecast in the timeline above, from the forecast service set up under Settings.",
-        "meter": "A meter is measured, not planned: what it measured is in the timeline above. What is expected to flow through the grid connection is on the Plan page.",
-        "sensor": "A sensor is an input for other devices; nothing is planned for it.",
-        "charger": "Charging is planned for the car that is plugged in here; the plan is on the car's page.",
-        "other": "Nornwatt does not control this device and has no forecast for it yet."
+        "pv": "Not planned: the solar forecast is in the timeline.",
+        "meter": "Measured, not planned.",
+        "sensor": "An input for other devices, not planned.",
+        "charger": "Planned with the car:",
+        "other": "Not controlled, no forecast yet."
       },
       "noSavings": {
-        "notYet": "nothing is booked for this device yet. The first figures appear a few minutes after the start.",
-        "measured": "Nornwatt only measures this device. It decides nothing here, so there is nothing it could have saved."
+        "notYet": "nothing booked yet.",
+        "measured": "Nornwatt only measures this device, so there is nothing to save."
       },
       "noLearned": {
-        "kind": "nothing is learned about this kind of device.",
-        "pv": "the solar forecast is not a learned one. With the learned solar forecast, what Nornwatt found out about the PV system appears here.",
-        "notYet": "nothing is learned about this device yet."
+        "kind": "nothing for this kind of device.",
+        "pv": "the solar forecast is not a learned one.",
+        "notYet": "still learning."
       }
     },
     "unit": {

@@ -5,6 +5,7 @@ import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
 import PlotlyChart from '../PlotlyChart'
 import BorrowedValue from './BorrowedValue.vue'
+import InfoHint from '../InfoHint.vue'
 import { distanceUnit, fmt, fmtPct, toShown } from '../../lib/format'
 import { fitColours } from '../../lib/learned/colours'
 import {
@@ -59,7 +60,10 @@ const habitTraces = computed(() => buildHabitTraces(props.item.days ?? [], fitCo
   </div>
 
   <div class="subpanel">
-    <h3>{{ $t('learning.habits.panel.byWeekday') }}</h3>
+    <h3>{{ $t('learning.habits.panel.byWeekday') }} <InfoHint>
+      <p>{{ $t('learning.habits.panel.weekdayFootnote') }}</p>
+      <p v-if="weekdayBorrowed">{{ $t('learning.habits.panel.weekdayBorrowed') }}</p>
+    </InfoHint></h3>
     <div class="table-scroll"><table data-testid="habits-weekdays">
       <thead><tr>
         <th>{{ $t('learning.forecast.day') }}</th><th>{{ $t('learning.habits.panel.typical') }}</th><th>{{ $t('learning.habits.panel.busier') }}</th><th>{{ $t('learning.habits.panel.p95') }}</th>
@@ -77,14 +81,13 @@ const habitTraces = computed(() => buildHabitTraces(props.item.days ?? [], fitCo
         </tr>
       </tbody>
     </table></div>
-    <div class="footnote">
-      {{ $t('learning.habits.panel.weekdayFootnote') }}
-      <template v-if="weekdayBorrowed">{{ $t('learning.habits.panel.weekdayBorrowed') }}</template>
-    </div>
   </div>
 
   <div v-if="dayTypeRows.length" class="subpanel">
-    <h3>{{ $t('learning.habits.panel.byDayType') }}</h3>
+    <h3>{{ $t('learning.habits.panel.byDayType') }} <InfoHint>
+      <p>{{ $t('learning.habits.panel.typeFootnote') }}</p>
+      <p v-if="typeBorrowed">{{ $t('learning.habits.panel.typeBorrowed') }}</p>
+    </InfoHint></h3>
     <div class="table-scroll"><table data-testid="habits-day-types">
       <thead><tr>
         <th>{{ $t('learning.habits.panel.dayType') }}</th><th>{{ $t('learning.habits.panel.weekday') }}</th><th>{{ $t('learning.dayTypes.panel.days') }}</th>
@@ -108,10 +111,6 @@ const habitTraces = computed(() => buildHabitTraces(props.item.days ?? [], fitCo
         </tr>
       </tbody>
     </table></div>
-    <div class="footnote">
-      {{ $t('learning.habits.panel.typeFootnote') }}
-      <template v-if="typeBorrowed">{{ $t('learning.habits.panel.typeBorrowed') }}</template>
-    </div>
   </div>
 
   <div class="subpanel">
@@ -121,20 +120,19 @@ const habitTraces = computed(() => buildHabitTraces(props.item.days ?? [], fitCo
   </div>
 
   <p class="section-note" data-testid="habits-plan-note">
-    <i18n-t v-if="item.use_in_plan" :keypath="model?.confident ? 'learning.habits.planNote.inUse' : 'learning.habits.planNote.inUseStarting'" scope="global">
-      <template #inPlan><b>{{ $t('learning.planNote.inPlan') }}</b></template>
-      <template #days>{{ item.settings.lookahead_days }}</template>
-      <template #quantile>{{ quantileText }}</template>
-      <template #reserve>{{ fmt(item.settings.reserve_soc_pct, 0) }}</template>
-      <template #threshold>{{ fmt(item.settings.plug_in_threshold_pct, 0) }}</template>
-      <template #needed>{{ item.min_days }}</template>
-    </i18n-t>
-    <i18n-t v-else keypath="learning.habits.planNote.notUsed" scope="global">
-      <template #notUsed><b>{{ $t('learning.planNote.notUsed') }}</b></template>
-      <template #setting><i>{{ $t('learning.habits.planNote.setting') }}</i></template>
-      <template #link>
-        <RouterLink class="section-link" :to="{ path: '/settings/devices', query: { device: item.device_id } }">{{ $t('learning.planNote.carSettings') }}</RouterLink>
-      </template>
-    </i18n-t>
+    <b>{{ item.use_in_plan ? $t('learning.planNote.inPlan') : $t('learning.planNote.notUsed') }}</b>
+    <template v-if="!item.use_in_plan"> · <RouterLink class="section-link" :to="{ path: '/settings/devices', query: { device: item.device_id } }">{{ $t('learning.planNote.carSettings') }}</RouterLink></template>
+    <InfoHint>
+      <i18n-t v-if="item.use_in_plan" :keypath="model?.confident ? 'learning.habits.planNote.inUse' : 'learning.habits.planNote.inUseStarting'" scope="global">
+        <template #days>{{ item.settings.lookahead_days }}</template>
+        <template #quantile>{{ quantileText }}</template>
+        <template #reserve>{{ fmt(item.settings.reserve_soc_pct, 0) }}</template>
+        <template #threshold>{{ fmt(item.settings.plug_in_threshold_pct, 0) }}</template>
+        <template #needed>{{ item.min_days }}</template>
+      </i18n-t>
+      <i18n-t v-else keypath="learning.habits.planNote.notUsed" scope="global">
+        <template #setting><i>{{ $t('learning.habits.planNote.setting') }}</i></template>
+      </i18n-t>
+    </InfoHint>
   </p>
 </template>

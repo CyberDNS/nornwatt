@@ -4,6 +4,7 @@ import { computed } from 'vue'
 import { fmt, fmtDateTime, fmtTime } from '../lib/format'
 import { fmtPrice, priceScale } from '../lib/money'
 import DetailsFold from './DetailsFold.vue'
+import InfoHint from './InfoHint.vue'
 
 // Power-dependent grid charges (threshold / month peak): the energy drawn in
 // the running 15-minute interval against what it may draw without a charge,
@@ -30,8 +31,7 @@ const minimum = computed(() => Math.max(0, ...props.pc.peaks.map(p => p.minimum_
 <template>
   <section class="panel full" :aria-label="$t('home.powerCharges.title')" data-testid="power-charges">
     <div class="panel-head">
-      <h2>{{ $t('home.powerCharges.title') }}</h2>
-      <span class="link-row-sub" style="white-space:normal">{{ $t('home.powerCharges.sub') }}</span>
+      <h2>{{ $t('home.powerCharges.title') }} <InfoHint>{{ $t('home.powerCharges.sub') }}</InfoHint></h2>
     </div>
     <dl class="pc-figures">
       <div>

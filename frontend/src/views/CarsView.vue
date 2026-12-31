@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import AnswerLine from '../components/AnswerLine.vue'
+import InfoHint from '../components/InfoHint.vue'
 import { useAnswer } from '../composables/useAnswer'
 import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
@@ -68,7 +69,7 @@ const answer = useAnswer(() => ({
       <div class="area-saved">
         <DeviceSavings v-if="saved.length" :members="savedMembers" />
         <p v-else class="section-note">
-          {{ $t('cars.overview.savingsNone') }}
+          {{ $t('cars.overview.savingsNone') }} <InfoHint>{{ $t('cars.overview.savingsHint') }}</InfoHint>
         </p>
       </div>
     </div>

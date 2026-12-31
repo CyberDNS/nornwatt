@@ -5,6 +5,7 @@ import { computed } from 'vue'
 import { t } from '../../i18n'
 import { RouterLink } from 'vue-router'
 import PlotlyChart from '../PlotlyChart'
+import InfoHint from '../InfoHint.vue'
 import { fitColours } from '../../lib/learned/colours'
 import {
   curveHeadline, curveSubline, curveTraces as powerCurveTraces, curveWhere, type PowerCurveDirection,
@@ -46,27 +47,25 @@ const curveSub = (d: PowerCurveDirection) => curveSubline(d, props.item.device_k
 
   <div class="subpanel" v-for="d in curveDirections" :key="'chart-' + d.direction"
     :data-testid="'power-curve-' + d.direction">
-    <h3>{{ d.direction === 'charge' ? $t('learning.powerCurve.panel.chargeTitle') : $t('learning.powerCurve.panel.dischargeTitle') }}</h3>
+    <h3>{{ d.direction === 'charge' ? $t('learning.powerCurve.panel.chargeTitle') : $t('learning.powerCurve.panel.dischargeTitle') }} <InfoHint>
+      <span :data-testid="'power-curve-note-' + d.direction">
+        <i18n-t :keypath="item.device_kind === 'vehicle' ? 'learning.powerCurve.panel.footnoteVehicle' : 'learning.powerCurve.panel.footnoteBattery'" scope="global">
+          <template #where><b>{{ curveWhere(d) }}</b></template>
+          <template #minutes>{{ item.min_limited_minutes }}</template>
+        </i18n-t>
+      </span>
+    </InfoHint></h3>
     <PlotlyChart :traces="curveTraces(d)" :layout="CURVE_LAYOUT" height="280px" />
-    <div class="footnote" :data-testid="'power-curve-note-' + d.direction">
-      <i18n-t :keypath="item.device_kind === 'vehicle' ? 'learning.powerCurve.panel.footnoteVehicle' : 'learning.powerCurve.panel.footnoteBattery'" scope="global">
-        <template #where><b>{{ curveWhere(d) }}</b></template>
-        <template #minutes>{{ item.min_limited_minutes }}</template>
-      </i18n-t>
-    </div>
   </div>
 
   <p class="section-note" data-testid="power-curve-plan-note">
-    <i18n-t v-if="item.in_use" :keypath="planNoteKey" scope="global">
-      <template #inPlan><b>{{ $t('learning.planNote.inPlan') }}</b></template>
-    </i18n-t>
-    <i18n-t v-else :keypath="planNoteKey" scope="global">
-      <template #notUsed><b>{{ $t('learning.planNote.notUsed') }}</b></template>
-      <template #setting><i>{{ car ? $t('learning.powerCurve.planNote.settingVehicle') : $t('learning.powerCurve.planNote.settingBattery') }}</i></template>
-      <template #value><i>{{ $t('learning.powerCurve.planNote.value') }}</i></template>
-      <template #link>
-        <RouterLink class="section-link" :to="{ path: '/settings/devices', query: { device: item.device_id } }">{{ car ? $t('learning.planNote.carSettings') : $t('learning.planNote.batterySettings') }}</RouterLink>
-      </template>
-    </i18n-t>
+    <b>{{ item.in_use ? $t('learning.planNote.inPlan') : $t('learning.planNote.notUsed') }}</b>
+    <template v-if="!item.in_use"> · <RouterLink class="section-link" :to="{ path: '/settings/devices', query: { device: item.device_id } }">{{ car ? $t('learning.planNote.carSettings') : $t('learning.planNote.batterySettings') }}</RouterLink></template>
+    <InfoHint>
+      <i18n-t :keypath="planNoteKey" scope="global">
+        <template #setting><i>{{ car ? $t('learning.powerCurve.planNote.settingVehicle') : $t('learning.powerCurve.planNote.settingBattery') }}</i></template>
+        <template #value><i>{{ $t('learning.powerCurve.planNote.value') }}</i></template>
+      </i18n-t>
+    </InfoHint>
   </p>
 </template>

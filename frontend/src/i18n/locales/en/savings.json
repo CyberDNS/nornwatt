@@ -76,6 +76,7 @@
       "levelsTitle": "What each level brought",
       "saved": "Saved",
       "openLine": "Held for later, not counted yet: {amount}",
+      "emptyShort": "No savings yet.",
       "empty": "Savings are counted every 15 minutes by comparing the real house with the same house without Nornwatt, on the same consumption, solar and prices. The first numbers appear a few minutes after start.",
       "breakdownTitle": "Where it comes from",
       "breakdownHelp": {
@@ -84,17 +85,17 @@
       },
       "heldNow": "Held for later, now",
       "wear": "of which wear {amount}",
-      "recomputed": "Savings from {from} to {to} were recomputed for this profile from the 5-minute measurements.",
+      "recomputed": "Recomputed {from} – {to} from the 5-minute measurements.",
       "heldFor": "Held for later: {what}"
     },
     "device": {
       "title": "What it saved",
       "behaviourProfile": "Compared with “{profile}”: there {device} {text}",
       "behaviourDefault": "Compared with the house without Nornwatt: there {device} {text}",
-      "batteriesTogether": "All batteries together: the saving is accounted for the storage as a whole.",
+      "batteriesTogether": "All batteries together: the saving is accounted for the storage as a whole, so which battery took or gave a kilowatt-hour does not change it.",
       "wearToday": "Of which battery wear today: {amount}",
       "wearOver": "Of which battery wear over the last {n} day: {amount} | Of which battery wear over the last {n} days: {amount}",
-      "wearExplain": "(each kWh stored costs the share of the purchase price that the capacity lost over the rated cycles stands for, in both houses; the plan's minimum gain for a trade is no cost and not in it; − = the real batteries were cycled more than those without Nornwatt).",
+      "wearExplain": "Each kWh stored costs the share of the purchase price that the capacity lost over the rated cycles stands for, in both houses. The plan's minimum gain for a trade is no cost and not in it. − = the real batteries were cycled more than those without Nornwatt.",
       "noneTitle": "{title}:"
     },
     "profiles": {

@@ -23,6 +23,7 @@ import { PURPOSE_ICONS } from '../lib/purposes'
 import { injectStatus } from '../composables/useStatus'
 import AnswerLine from '../components/AnswerLine.vue'
 import DetailsFold from '../components/DetailsFold.vue'
+import InfoHint from '../components/InfoHint.vue'
 import { useAnswer } from '../composables/useAnswer'
 import { comingNext } from '../lib/comingNext'
 
@@ -166,8 +167,8 @@ const tariffRows = computed(() => tariffs.value.map(t => ({ ...t, ...tariffRow(t
           <div><dt>{{ $t('home.today.used') }}</dt><dd>{{ kwh(energy?.used) }}</dd></div>
           <div><dt>{{ $t('home.today.fromGrid') }}</dt><dd>{{ kwh(energy?.imported) }}</dd></div>
           <div><dt>{{ $t('home.today.toGrid') }}</dt><dd>{{ kwh(energy?.exported) }}</dd></div>
-          <div :title="$t('home.today.ownSolarHint')">
-            <dt>{{ $t('home.today.ownSolar') }}</dt>
+          <div>
+            <dt>{{ $t('home.today.ownSolar') }} <InfoHint>{{ $t('home.today.ownSolarHint') }}</InfoHint></dt>
             <dd>{{ selfSufficiency == null ? '—' : fmt(selfSufficiency * 100, 0) + ' %' }}</dd>
           </div>
           <div><dt>{{ $t('home.today.cost') }}</dt><dd>{{ fmtMoney(cost) }}</dd></div>

@@ -71,7 +71,7 @@ def test_an_alert_is_shown_everywhere_and_listed_on_its_page(alerting_app, page)
     expect(page.locator('[data-testid="attention"] [data-alert]')).to_have_count(0)
     expect(page.get_by_test_id("alerts-devices")).to_contain_text("Grid meter")
     # A dry run keeps its alerts out of Home Assistant, and says so.
-    expect(page.get_by_test_id("alerts-channels")).to_contain_text("Dry run is on")
+    expect(page.get_by_test_id("alerts-channels")).to_contain_text("Dry run: alerts show here only")
     expect(page.get_by_test_id("alerts-history")).to_contain_text("No alerts in this time.")
 
     # Dismissed notices stay away on the other pages; the alert stays.

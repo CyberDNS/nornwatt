@@ -2,6 +2,7 @@
 import type { Alert, AlertsPayload } from '../lib/alerts'
 import { ChevronRight, CircleAlert, CircleCheck, Info, TriangleAlert } from '@lucide/vue'
 import { computed, onMounted, ref, watch } from 'vue'
+import InfoHint from '../components/InfoHint.vue'
 import { RouterLink } from 'vue-router'
 import { fetchAlerts, readableError } from '../api'
 import RangeButtons from '../components/RangeButtons.vue'
@@ -101,7 +102,7 @@ const dryRun = computed(() => !!status.value?.dry_run)
         <RouterLink class="section-link" to="/settings/alerts">{{ $t('alerts.channels.change') }}</RouterLink>
       </div>
       <p v-if="dryRun" class="panel-hint">
-        {{ $t('alerts.channels.dryRun') }}
+        {{ $t('alerts.channels.dryRun') }} <InfoHint>{{ $t('alerts.channels.dryRunHint') }}</InfoHint>
       </p>
       <div class="link-list">
         <div class="link-row">
@@ -135,8 +136,7 @@ const dryRun = computed(() => !!status.value?.dry_run)
 
     <!-- Devices -->
     <div v-if="devices.length" class="panel full" data-testid="alerts-devices">
-      <h2>{{ $t('alerts.devices.title') }}</h2>
-      <p class="panel-hint">{{ $t('alerts.devices.hint') }}</p>
+      <h2>{{ $t('alerts.devices.title') }} <InfoHint>{{ $t('alerts.devices.hint') }}</InfoHint></h2>
       <div class="link-list">
         <RouterLink v-for="d in devices" :key="d.device_id" :to="linkOf(d.device_id)" class="link-row">
           <span class="link-row-main">{{ d.label }}</span>

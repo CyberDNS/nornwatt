@@ -7,6 +7,7 @@ import {
 } from '../../api'
 import { useCarAction } from '../../composables/useCarAction'
 import ChargeNow from './ChargeNow.vue'
+import InfoHint from '../InfoHint.vue'
 import ChargerSelect from './ChargerSelect.vue'
 import EvDayEditor from './EvDayEditor.vue'
 import EvDayStrip, { dayLabel } from './EvDayStrip.vue'
@@ -137,6 +138,7 @@ const onEnable  = () => withBusy(() => enableChargepoint(props.ev.vehicle_id))
       <span class="ev-soc-num" :title="socTitle">
         {{ ev.soc_pct != null ? fmt(ev.soc_pct) + '%' : '—' }}<span v-if="ev.soc_estimated" class="ev-soc-est">{{ $t('cars.ev.estimated') }}</span>
       </span>
+      <InfoHint v-if="ev.soc_estimated" class="ev-soc-hint">{{ socTitle }}</InfoHint>
       <div class="ev-soc-bar">
         <div v-if="ev.soc_pct != null" class="ev-soc-fill"
           :style="{ width: Math.min(ev.soc_pct, 100) + '%', background: socColor }">
@@ -175,12 +177,13 @@ const onEnable  = () => withBusy(() => enableChargepoint(props.ev.vehicle_id))
           <template #pct><strong>{{ fmt(ev.goal.target_soc_pct) }}%</strong></template>
           <template #when><strong>{{ fmtDeadline(ev.goal.target_by) }}</strong></template>
         </i18n-t>
-        <span v-if="ev.habits?.ahead" class="ev-where" data-testid="ev-ahead" :title="journeyTitle">
+        <span v-if="ev.habits?.ahead" class="ev-where" data-testid="ev-ahead">
           {{ $t('cars.ev.ahead', { soc: fmt(ev.habits.ahead.soc_pct) }) }}
         </span>
-        <span v-else-if="ev.habits?.journey" class="ev-where" data-testid="ev-journey" :title="journeyTitle">
+        <span v-else-if="ev.habits?.journey" class="ev-where" data-testid="ev-journey">
           {{ $t('cars.ev.journeyPlanned') }}
         </span>
+        <InfoHint v-if="ev.habits?.ahead || ev.habits?.journey">{{ journeyTitle }}</InfoHint>
       </template>
       <template v-else>{{ $t('cars.ev.noGoal') }}</template>
       <span v-if="ev.disabled" class="pill pill-off">{{ $t('cars.ev.disabled') }}</span>

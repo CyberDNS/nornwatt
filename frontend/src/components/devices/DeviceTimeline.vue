@@ -244,6 +244,17 @@ const looks = computed(() => (hasOutlook.value ? t('timeline.hint.looksOutlook')
         {{ $t('timeline.hint.house') }} {{ looks }} {{ stepHint }} {{ $t('timeline.hint.priceTariffs') }}
         {{ $t('timeline.hint.zoom') }}
       </InfoHint>
+      <InfoHint v-else :label="$t('timeline.about')" data-testid="device-timeline-hint">
+        <p v-if="shownView !== 'long' || forecastAhead">
+          <template v-if="shownView !== 'long'">{{ looks }}</template>
+          <template v-if="forecastAhead"> {{ $t('timeline.hint.expectedAsPlan') }}</template>
+        </p>
+        <p v-if="derived" data-testid="history-derived">{{ isGroup ? $t('timeline.derivedGroup') : $t('timeline.derived') }}</p>
+        <p v-if="isGroup && hidden > 0" data-testid="timeline-hidden-lanes">
+          {{ $t('timeline.hiddenLanes', { n: fmt(allLanes.device.length, 0), hidden: fmt(hidden, 0) }, hidden) }}
+        </p>
+        <p>{{ stepHint }} {{ $t('timeline.hint.zoom') }}</p>
+      </InfoHint>
       <span class="ev-actions-spacer" />
       <RangeButtons :ranges="ranges" :active="active" @pick="pick" />
     </div>
@@ -269,22 +280,7 @@ const looks = computed(() => (hasOutlook.value ? t('timeline.hint.looksOutlook')
     <p v-else class="text-muted-foreground py-6 text-sm">
       {{ loaded ? $t('timeline.empty') : $t('timeline.loading') }}
     </p>
-    <p v-if="isGroup && hidden > 0" class="panel-hint" data-testid="timeline-hidden-lanes">
-      {{ $t('timeline.hiddenLanes', { n: fmt(allLanes.device.length, 0), hidden: fmt(hidden, 0) }, hidden) }}
-    </p>
-    <p v-if="derived" class="panel-hint" data-testid="history-derived">
-      {{ isGroup ? $t('timeline.derivedGroup') : $t('timeline.derived') }}
-    </p>
     <p v-if="estimateNote" class="chart-hint" data-testid="timeline-price-note">{{ estimateNote }}</p>
-    <p v-if="!houseMode" class="chart-hint">
-      <template v-if="shownView !== 'long'">
-        {{ looks }}
-      </template>
-      <template v-if="forecastAhead">
-        {{ $t('timeline.hint.expectedAsPlan') }}
-      </template>
-      {{ stepHint }} {{ $t('timeline.hint.zoom') }}
-    </p>
   </div>
 </template>
 

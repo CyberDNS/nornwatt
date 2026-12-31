@@ -108,10 +108,10 @@
       "nothingYet": "nothing measured yet: needs {hours} h on in {runs} runs",
       "notSet": "not set",
       "usedLearned": "the learned value",
-      "usedConfiguredUntil": "the configured value, until {hours} h on in {runs} runs are measured",
+      "usedConfiguredUntil": "configured, until {hours} h on in {runs} runs",
       "usedConfigured": "the configured value",
       "notKnown": "Not known yet",
-      "notPlanned": "not planned until enough on-time is measured; the switch stays as it is released",
+      "notPlanned": "not planned · still learning",
       "hintLearned": "Learned: {learned} ({basis}), used instead of this value.",
       "hintSoFar": "Learned so far: {learned} ({basis}); used once {hours} h on in {runs} runs are measured.",
       "hintNothing": "Nothing learned yet: the power sensor's history is read in the background.",
@@ -124,7 +124,7 @@
       "panel": {
         "learned": "Learned power while on",
         "configured": "Configured",
-        "configuredSub": "a starting value until enough on-time is measured",
+        "configuredSub": "until enough is measured",
         "used": "Used by the plan",
         "chartTitle": "Power while running, per run",
         "note": "Learned from the history Home Assistant keeps of {switch} and its power sensor {sensor}: the typical draw while the switch is on, leaving out the first {settle} minutes after each switch-on, the last minute before each switch-off, gaps and the minutes in which the load idles. It replaces the configured value once {hours} hours in {runs} runs are measured, in the plan, the savings, the control and the self-test. The live power always comes from the sensor."
@@ -163,10 +163,10 @@
         "needed": "{n} needed to plan with",
         "longTrips": "{n} long trip left out | {n} long trips left out",
         "predictable": "Predictable to",
-        "predictableSub": "per day, against the other days of its weekday",
+        "predictableSub": "per day",
         "pluggedIn": "Plugged in at night",
         "comingHome": "on a workday, coming home with",
-        "fewEvenings": "not enough evenings yet to tell by the charge level",
+        "fewEvenings": "not enough evenings yet",
         "energyPer100": "Energy per 100 {unit}",
         "fromSocOdometer": "from the SoC and the odometer",
         "odometerDays": "{n} day from the odometer alone | {n} days from the odometer alone",
@@ -190,9 +190,9 @@
         "p95": "P95"
       },
       "planNote": {
-        "inUse": "{inPlan} the plan follows the car over the next days, as far as it looks (at most {days} days after the next target's day): every target of the week, and on each weekday with a usual departure and arrival a trip that uses the energy of {quantile}. The car charges where that is cheapest over all of them, also ahead of a target or for a day without one, and so that it comes home with {reserve} % left. The targets stay as you set them. While the car is away, the plan counts on it being plugged in at its usual arrival when that is at least {threshold} % likely, from the charge level it is expected to come home with.",
-        "inUseStarting": "{inPlan} the plan follows the car over the next days, as far as it looks (at most {days} days after the next target's day): every target of the week, and on each weekday with a usual departure and arrival a trip that uses the energy of {quantile}. The car charges where that is cheapest over all of them, also ahead of a target or for a day without one, and so that it comes home with {reserve} % left. The targets stay as you set them. While the car is away, the plan counts on it being plugged in at its usual arrival when that is at least {threshold} % likely, from the charge level it is expected to come home with. It starts once {needed} days are learned.",
-        "notUsed": "{notUsed} Turn on {setting} in the {link} to plan every target of the week and the trips in between together.",
+        "inUse": "The plan follows the car over the next days, as far as it looks (at most {days} days after the next target's day): every target of the week, and on each weekday with a usual departure and arrival a trip that uses the energy of {quantile}. The car charges where that is cheapest over all of them, also ahead of a target or for a day without one, and so that it comes home with {reserve} % left. The targets stay as you set them. While the car is away, the plan counts on it being plugged in at its usual arrival when that is at least {threshold} % likely, from the charge level it is expected to come home with.",
+        "inUseStarting": "The plan follows the car over the next days, as far as it looks (at most {days} days after the next target's day): every target of the week, and on each weekday with a usual departure and arrival a trip that uses the energy of {quantile}. The car charges where that is cheapest over all of them, also ahead of a target or for a day without one, and so that it comes home with {reserve} % left. The targets stay as you set them. While the car is away, the plan counts on it being plugged in at its usual arrival when that is at least {threshold} % likely, from the charge level it is expected to come home with. It starts once {needed} days are learned.",
+        "notUsed": "Turn on {setting} to plan every target of the week and the trips in between together.",
         "setting": "Plan with the learned driving habits"
       }
     },
@@ -220,10 +220,10 @@
       "south": "south",
       "eastOfSouth": "{degrees}° east of south",
       "westOfSouth": "{degrees}° west of south",
-      "intraday": "Last hour: measured {measured} kW, model {model} kW. The coming hours are corrected by {delta} kW, fading within about three hours.",
+      "intraday": "Last hour: {measured} kW measured, {model} kW model · correction {delta} kW",
       "dailyTitle": "Measured and model, per day",
       "dailyFootnote": "The model line is what the archived weather forecast of each day gave, without the correction by the last hour. Most of the difference is the weather forecast itself.",
-      "learnedTitle": "What it learned about the PV system",
+      "learnedTitle": "Learned about the PV system",
       "orientation": "Orientation",
       "tilt": "Tilt",
       "powerAt1000": "Power at 1000 W/m²",
@@ -232,7 +232,8 @@
       "shaded": "Shaded sun positions",
       "snow": "With snow on the ground",
       "snowHours": "{n} hour seen | {n} hours seen",
-      "howFootnote": "Hour by hour, the measured production of {entity} is compared with what Open-Meteo's forecast for that hour said (direct and diffuse irradiance). From that the model learns the orientation, tilt and power of the panels, the inverter limit, a shading factor per sun position (what the best clear hours reach there), how far the weather forecast is off per type of sky, and how much the panels deliver while snow lies. Hours with snow and days that were forecast clear but stayed dark on cold days (snow or fog on the panels) are left out of the training. The forecast applies this to Open-Meteo's current forecast and corrects the next hours by the deviation of the last hour. Refitted every {hours} h."
+      "howFootnote": "Hour by hour, the measured production of {entity} is compared with what Open-Meteo's forecast for that hour said (direct and diffuse irradiance). From that the model learns the orientation, tilt and power of the panels, the inverter limit, a shading factor per sun position (what the best clear hours reach there), how far the weather forecast is off per type of sky, and how much the panels deliver while snow lies. Hours with snow and days that were forecast clear but stayed dark on cold days (snow or fog on the panels) are left out of the training. The forecast applies this to Open-Meteo's current forecast and corrects the next hours by the deviation of the last hour. Refitted every {hours} h.",
+      "intradayHint": "The coming hours are corrected by the last hour's difference, fading within about three hours."
     },
     "efficiency": {
       "chart": {
@@ -242,30 +243,30 @@
         "socAxis": "SoC (%)"
       },
       "watts": "{power} W",
-      "notFounded": "{power} W (not yet well founded)",
-      "measuredCharge": "and {loss} W (± {se}) while charging · {hours} h between {min} and {max} W",
-      "measuredChargeUnsure": "and {loss} W (± {se}) while charging · {hours} h between {min} and {max} W · not enough yet",
-      "measuredDischarge": "and {loss} W (± {se}) while discharging · {hours} h between {min} and {max} W",
-      "measuredDischargeUnsure": "and {loss} W (± {se}) while discharging · {hours} h between {min} and {max} W · not enough yet",
-      "chargeMeasured": "Charging, measured at the battery",
+      "notFounded": "{power} W (still learning)",
+      "measuredCharge": "+{loss} W (± {se}) charging · {hours} h · {min}–{max} W",
+      "measuredChargeUnsure": "+{loss} W (± {se}) charging · {hours} h · {min}–{max} W · not enough yet",
+      "measuredDischarge": "+{loss} W (± {se}) discharging · {hours} h · {min}–{max} W",
+      "measuredDischargeUnsure": "+{loss} W (± {se}) discharging · {hours} h · {min}–{max} W · not enough yet",
+      "chargeMeasured": "Charging, measured",
       "noCharging": "no charging seen yet",
-      "dischargeMeasured": "Discharging, measured at the battery",
+      "dischargeMeasured": "Discharging, measured",
       "noDischarging": "no discharging seen yet",
-      "idleMeasured": "Idle, measured at the battery",
-      "idleSub": "leaving the battery while idle · {hours} h seen · from the state of charge: {soc}; the larger one is used",
+      "idleMeasured": "Idle, measured",
+      "idleSub": "{hours} h seen · from SoC: {soc}",
       "efficiencyLearned": "Efficiency, learned",
       "efficiencySub": "per direction · {roundTrip} round trip · configured {configured}",
       "loss": "Conversion loss",
       "lossLearned": "Conversion loss, learned",
-      "lossLearnedSub": "while charging or discharging · configured {configured}",
-      "lossConfigured": "configured value (charging / discharging): the history does not tell it apart from the efficiency",
-      "lossConfiguredSe": "configured value (charging / discharging): the history does not tell it apart from the efficiency (± {se} W)",
+      "lossLearnedSub": "configured {configured}",
+      "lossConfigured": "configured",
+      "lossConfiguredSe": "configured · ± {se} W",
       "selfLearned": "Self-consumption, learned",
       "configuredWatts": "configured {power} W",
-      "socAlone": "From the state of charge alone",
-      "socAloneSub": "per direction, with {loss} while converting and {power} W always: what the energy balance would say without the measurement, for comparison",
+      "socAlone": "From SoC alone",
+      "socAloneSub": "{loss} converting · {power} W always · for comparison",
       "planUses": "Plan uses",
-      "planUsesSub": "{charge} charge · {discharge} discharge · {loss} while converting · {power} W always · {source}",
+      "planUsesSub": "{charge} charge · {discharge} discharge · {loss} converting · {power} W always · {source}",
       "sourceLearned": "learned",
       "sourceConfigured": "configured",
       "chartTitle": "State of charge and power",
@@ -290,7 +291,7 @@
         "converting": "Converting (h)",
         "stored": "Stored Δ"
       },
-      "noWindow": "No window yet: the battery has to rest (idle for 10 minutes) and rest again at least 12 hours later.",
+      "noWindow": "No window yet: the battery must rest, then rest again 12 h later.",
       "footnote": "A window runs from the battery resting to resting again at least 12 hours later. The energy charged and discharged in it (measured) must explain the change of the stored energy (from the two SoC readings): η × in − out ÷ η − self-consumption × hours, with the conversion loss taken off the energy for every hour the battery charged or discharged. Power history without SoC (imported from Home Assistant) counts in windows of a month: the change of the stored energy is unknown there, but it cannot exceed the capacity, small against a month's throughput. A weighted least-squares fit finds the efficiency η (per direction) and the self-consumption. The conversion loss (a fixed loss while charging or discharging) is learned too when the windows differ enough in power for it to be told apart from the efficiency (to ± 10 W), from the windows whose hours of converting are known (5-minute history); otherwise the configured values are used. A battery that reports its power at the battery (next to the power at its AC connection) has efficiency and conversion loss measured directly, per direction, from every reading; the windows then only give the self-consumption the state of charge shows beyond that, and the larger of it and the power leaving the battery while idle is used. A battery whose SoC windows do not fit is learned from its month windows alone. Windows with an unexplained SoC jump (BMS re-calibration) are dropped, except from full to full. Power up to {standby} W while charging is the battery's standby and left out. With {setting} on the battery, the plan and the savings accounting use the learned values once 6 windows have charged 1.5 × the capacity and the model explains them within their uncertainty."
     },
     "thermal": {
@@ -309,13 +310,13 @@
       },
       "form": {
         "title": "Form",
-        "ambient": "Pulled towards ambient at {rate} %/h of the gap",
-        "ambientAt": "Pulled towards ambient at {rate} %/h of the gap (rates at {value} {unit} ambient)",
-        "equilibrium": "Drifts towards {value} {unit} at {rate} %/h of the gap (learned from the device's own history, no ambient input)",
+        "ambient": "Towards ambient at {rate} %/h of the gap",
+        "ambientAt": "Towards ambient at {rate} %/h of the gap · rates at {value} {unit} ambient",
+        "equilibrium": "Towards {value} {unit} at {rate} %/h of the gap · no ambient input",
         "constant": "Constant rates (no ambient input)"
       },
       "chartTitle": "Measured and model",
-      "noMeasurements": "No measurements to compare the model with yet.",
+      "noMeasurements": "No measurements yet.",
       "chartFootnote": "Shaded: share of each 15 minutes the device ran. Dashed lines: thresholds {low}–{high} {unit}.",
       "idle": "Idle (drift)",
       "idleAt": "Idle (drift) at {value} {unit}",
@@ -332,7 +333,7 @@
       "startLossSub": "{wh} Wh per start · from {starts} starts",
       "notLearned": "Not learned yet",
       "predicting": "predicting {hours} h ahead",
-      "rmseSub": "of the rate in one 15-min step (mostly the sensor's resolution)",
+      "rmseSub": "per 15-min step",
       "windowsUsed": "Windows used",
       "windowsSub": "{idle} idle · {running} running · {outliers} outliers",
       "footnote": {
@@ -378,8 +379,9 @@
         "notUsed": "{name}: this forecast does not use it, forecast as a regular day"
       },
       "cycleNote": {
-        "running": "Running since {since} ({minutes} min), {times}. The shaded hours follow the learned run and pause lengths, fading into the daily forecast within {fade} min.",
-        "paused": "Paused since {since} ({minutes} min), {times}. The shaded hours follow the learned run and pause lengths, fading into the daily forecast within {fade} min."
+        "running": "Running since {since} ({minutes} min), {times}.",
+        "paused": "Paused since {since} ({minutes} min), {times}.",
+        "shaded": "The shaded hours follow the learned run and pause lengths, fading into the daily forecast within {fade} min."
       },
       "footnote": {
         "fit": "The forecast line per day is the fitted curve for each day's measured temperature, without the carry-forward correction. Excluded and outlier days are not trained on, nor are days without a temperature reading.",
@@ -392,8 +394,8 @@
       },
       "expectedTemp": "Expected temp.",
       "dailyTitle": "Measured and forecast, per day",
-      "shapeTitle": "A typical day: share of the day's energy per hour",
-      "accuracyTitle": "How accurate it is",
+      "shapeTitle": "A typical day: share per hour",
+      "accuracyTitle": "Accuracy",
       "variance": "Variance explained",
       "excludedOutliers": "Excluded / outliers",
       "carryForward": "Carry-forward",
@@ -440,15 +442,15 @@
         "footnoteBattery": "{where} Learned from the minutes the battery gave clearly less than Nornwatt asked for: the median of them per 5 % of SoC, once a step has {minutes} minutes. Near full, a lower charging power carries on to the steps above it; near empty, a lower discharging power to the steps below."
       },
       "planNote": {
-        "inUseVehicle": "{inPlan} a top-off before a deadline takes as long as this curve says, and each slot charges at most what the car takes at the SoC it has by then. The charge curve's efficiency only applies below its first point.",
-        "inUseBattery": "{inPlan} the plan and the savings' uncontrolled house charge and discharge at most this power at each SoC.",
+        "inUseVehicle": "A top-off before a deadline takes as long as this curve says, and each slot charges at most what the car takes at the SoC it has by then. The charge curve's efficiency only applies below its first point.",
+        "inUseBattery": "The plan and the savings' uncontrolled house charge and discharge at most this power at each SoC.",
         "settingVehicle": "Charge power used for planning",
         "settingBattery": "Power used for planning",
         "value": "Learned power curve",
-        "notUsedVehicle": "{notUsed} Set {setting} to {value} in the {link}",
-        "notUsedVehicleLearning": "{notUsed} Set {setting} to {value} in the {link} once it has learned what the car takes.",
-        "notUsedBattery": "{notUsed} Set {setting} to {value} in the {link}",
-        "notUsedBatteryLearning": "{notUsed} Set {setting} to {value} in the {link} once it has learned how it slows down."
+        "notUsedVehicle": "Set {setting} to {value}.",
+        "notUsedVehicleLearning": "Set {setting} to {value} once it has learned what the car takes.",
+        "notUsedBattery": "Set {setting} to {value}.",
+        "notUsedBatteryLearning": "Set {setting} to {value} once it has learned how it slows down."
       }
     },
     "accuracy": {
@@ -480,7 +482,7 @@
         "title": "Consumption",
         "about": "Everything Nornwatt does not control, added together: the household, the consumers with a learned or a fixed forecast and the loads billed separately, against what they consumed. Batteries, cars and the devices Nornwatt schedules itself are left out."
       },
-      "noForecast": "No forecast recorded for these days yet: the forecast the plan uses is kept from the first night on."
+      "noForecast": "No forecast recorded for these days yet."
     },
     "dayTypes": {
       "notConfigured": "Day types are not configured: this forecast knows weekdays and weekends only.",
@@ -529,13 +531,13 @@
       "modelsError": "Could not load the learned models: {error}",
       "empty": {
         "title": "Nothing is learned yet",
-        "text": "Give a consumer a learned forecast, or add a battery or a load kept between two thresholds (aquarium cooler, AC, …), and what Nornwatt learns about it appears here.",
+        "text": "Give a consumer a learned forecast, or add a battery or a thermal load.",
         "open": "Open device settings"
       },
       "models": {
         "title": "Learned models",
         "inUse": "{ok} of {total} in use by the planner",
-        "hint": "Learned from what was measured: {ok} of {total} models are in use by the planner. Open a device for the charts: what was learned under Past, the forecast it gives under Future.",
+        "hint": "Open a device for its charts: what was learned under Past, the forecast it gives under Future.",
         "priceHint": "The price forecast has a page of its own."
       },
       "dayTypes": {
@@ -579,8 +581,8 @@
     "kwhPerDay": "{value} kWh/day",
     "days": "{n} day | {n} days",
     "planNote": {
-      "inPlan": "In the plan:",
-      "notUsed": "Not used by the plan.",
+      "inPlan": "In the plan",
+      "notUsed": "Not used by the plan",
       "carSettings": "car's settings ›",
       "batterySettings": "battery's settings ›"
     },

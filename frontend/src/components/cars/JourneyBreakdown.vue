@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import InfoHint from '../InfoHint.vue'
 // One planned journey of a car (core/journeys): the numbers behind its
 // charge target, and what the user can set for it — the distance (asked for
 // when the title has none), one way or there and back, and the departure.
@@ -81,14 +82,12 @@ async function forget() {
       <span class="journey-when">{{ when }}</span>
       <span v-if="journey.title" class="journey-title">{{ journey.title }}</span>
       <span v-if="!journey.complete" class="pill pill-warn" data-testid="journey-incomplete">{{ $t('cars.journey.distanceMissing') }}</span>
+      <InfoHint v-if="!journey.complete">{{ $t('cars.journey.ask') }}</InfoHint>
       <span v-else-if="journey.target_soc_pct != null" class="journey-target">
         {{ $t('cars.journey.target', { pct: fmt(journey.target_soc_pct), time: fmtHhmm(journey.departure_hhmm) }) }}
       </span>
     </div>
 
-    <p v-if="!journey.complete" class="journey-ask">
-      {{ $t('cars.journey.ask') }}
-    </p>
 
     <dl class="journey-lines">
       <template v-for="line in lines" :key="line.label">
@@ -139,7 +138,6 @@ async function forget() {
 .journey-when { font-weight: 700; }
 .journey-title { color: var(--muted-foreground); }
 .journey-target { margin-left: auto; font-weight: 700; color: var(--primary); }
-.journey-ask { margin: 0; font-size: .85rem; }
 .journey-lines {
   display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 0; font-size: .85rem;
 }

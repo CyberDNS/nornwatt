@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import DetailsFold from '../DetailsFold.vue'
+import InfoHint from '../InfoHint.vue'
 // A consumption forecast: what it expects for the next days, and the model
 // (daily energy from the temperature and the kind of day, times an hourly
 // shape) with how well it fitted.
@@ -76,7 +77,7 @@ function dayClassTitle(d: ForecastDay): string {
 const cycleNote = computed(() => {
   const c = cycleNow.value
   if (!c) return ''
-  const values = { since: fmtTime(c.since), minutes: c.minutes, times: cycleTimesText(c), fade: c.model?.fade_min ?? '' }
+  const values = { since: fmtTime(c.since), minutes: c.minutes, times: cycleTimesText(c) }
   return c.on ? t('learning.load.cycleNote.running', values) : t('learning.load.cycleNote.paused', values)
 })
 /** What the fit leaves out, and the carry-forward it adds. */
@@ -99,11 +100,11 @@ const excludedDays = computed(() =>
       <h3>{{ $t('learning.forecast.title') }}</h3>
       <PlotlyChart :traces="forecastTraces" :layout="forecastLayout" height="260px" />
       <div v-if="cycleNow" class="footnote" data-testid="cycle-forecast-note">
-        {{ cycleNote }}
+        {{ cycleNote }}<InfoHint>{{ $t('learning.load.cycleNote.shaded', { fade: cycleNow.model?.fade_min ?? '' }) }}</InfoHint>
       </div>
     </div>
     <div class="subpanel">
-      <h3>{{ $t('learning.forecast.perDay') }}</h3>
+      <h3>{{ $t('learning.forecast.perDay') }} <InfoHint>{{ $t('learning.forecast.partlyInside') }}</InfoHint></h3>
       <table>
         <thead>
           <tr>
@@ -122,12 +123,11 @@ const excludedDays = computed(() =>
           </tr>
         </tbody>
       </table>
-      <div class="footnote">{{ $t('learning.forecast.partlyInside') }}</div>
     </div>
   </div>
 
   <template v-if="showLearned">
-  <DailyChartPanel :title="$t('learning.load.dailyTitle')" :days="days" />
+  <DailyChartPanel :title="$t('learning.load.dailyTitle')" :days="days">{{ fitNote }}</DailyChartPanel>
 
   <div class="row2">
     <div class="subpanel">
@@ -160,24 +160,7 @@ const excludedDays = computed(() =>
   <DetailsFold id="learning.loadForecast">
     <div v-if="model" class="kpis">
       <div class="card learn-wide">
-        <div class="k">{{ $t('learning.cycle.dailyEnergy') }}</div>
-        <div class="v learn-formula">{{ formula }}</div>
-      </div>
-      <div class="card">
-        <div class="k">{{ $t('learning.load.excludedOutliers') }}</div>
-        <div class="v">{{ counts.excluded }} / {{ counts.outlier }}</div>
-      </div>
-      <div class="card">
-        <div class="k">{{ $t('learning.load.carryForward') }}</div>
-        <div class="v">{{ fmt(model.rho * 100, 0) }} %</div>
-      </div>
-    </div>
-    <div class="subpanel" v-if="isTemp">
-      <h3>{{ $t('learning.load.scatterTitle') }}</h3>
-      <PlotlyChart :traces="scatterTraces" :layout="SCATTER_LAYOUT()" height="340px" />
-    </div>
-    <div class="footnote">
-      {{ fitNote }}
+        <div class="k">{{ $t('learning.cycle.dailyEnergy') }}<InfoHint>
       <i18n-t keypath="learning.load.footnote.trainedOn" scope="global">
         <template #source>
           <template v-if="item.own_history">{{ $t('learning.load.footnote.ownHistory') }}</template><code v-else>{{ item.history_entity }}</code>
@@ -196,6 +179,21 @@ const excludedDays = computed(() =>
           </i18n-t></template>
         </template>
       </i18n-t>
+        </InfoHint></div>
+        <div class="v learn-formula">{{ formula }}</div>
+      </div>
+      <div class="card">
+        <div class="k">{{ $t('learning.load.excludedOutliers') }}</div>
+        <div class="v">{{ counts.excluded }} / {{ counts.outlier }}</div>
+      </div>
+      <div class="card">
+        <div class="k">{{ $t('learning.load.carryForward') }}</div>
+        <div class="v">{{ fmt(model.rho * 100, 0) }} %</div>
+      </div>
+    </div>
+    <div class="subpanel" v-if="isTemp">
+      <h3>{{ $t('learning.load.scatterTitle') }}</h3>
+      <PlotlyChart :traces="scatterTraces" :layout="SCATTER_LAYOUT()" height="340px" />
     </div>
     <div class="subpanel" v-if="excludedDays.length">
       <h3>{{ $t('learning.load.notTrained', { n: excludedDays.length }) }}</h3>
