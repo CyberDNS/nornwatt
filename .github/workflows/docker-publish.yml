@@ -51,6 +51,15 @@
 #
 # Images are published to:
 #   ghcr.io/cyberdns/nornwatt
+#
+# Base images: every build here (pull request, release branch, tag) takes
+# node and python from the copies in ghcr.io/cyberdns/nornwatt-base, not from
+# the public registry the Dockerfile names by default: anonymous pulls from
+# GitHub's shared runners hit that registry's limit by chance.  The copies are
+# the official images with their digests (base-images.yml refreshes them
+# daily, scripts/base_images.sh).  A step before the build checks that they
+# are there and stops with a message naming a missing one; the build itself
+# is tried a second time when it fails, in case a pull was refused.
 
 name: Publish Docker image
 
@@ -59,6 +68,7 @@ on:
     paths:
       - Dockerfile
       - .dockerignore
+      - scripts/base_images.sh
       - README.md
       - pyproject.toml
       - uv.lock
@@ -137,13 +147,27 @@ jobs:
         with:
           driver-opts: image=mirror.gcr.io/moby/buildkit@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
 
+      # Also on a pull request, to read the base image copies (a fork's token
+      # is read-only, which is enough for a public package)
       - name: Log in to GHCR
-        if: github.event_name != 'pull_request'
         uses: docker/login-action@v3
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+
+      # The build takes node and python from the copies in GHCR: this step
+      # checks that each is there and holds this platform (asking again a few
+      # times with a pause), and otherwise stops with a message that names the
+      # missing copy and the workflow that creates it
+      - name: Check the base image copies
+        id: base
+        run: |
+          {
+            echo 'build_args<<EOF'
+            scripts/base_images.sh check "${{ matrix.platform }}"
+            echo 'EOF'
+          } >> "$GITHUB_OUTPUT"
 
       # Version of a dev build, e.g. 0.9.0-dev.20261129153012 (the version on
       # trial, see the script). Same script as
@@ -171,36 +195,49 @@ jobs:
             org.opencontainers.image.description=Open-source, vendor-neutral energy management for your home. Plans your battery, car and heating around solar, prices and your household, and controls them.
             org.opencontainers.image.vendor=CyberDNS
 
-      # PR validation: build only — do not push to GHCR
-      - name: Build (PR validation)
-        if: github.event_name == 'pull_request'
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          platforms: ${{ matrix.platform }}
-          push: false
-          build-args: |
-            GIT_COMMIT=${{ github.sha }}
-            BUILD_CHANNEL=dev
-          cache-from: type=gha,scope=${{ matrix.platform }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.platform }}
-
-      # dev build / tag push: build and push by digest for multi-arch manifest merge
-      - name: Build and push by digest
-        if: github.event_name != 'pull_request'
+      # A pull request only builds (the result stays in the build cache); a
+      # dev build or tag push builds and pushes by digest for the multi-arch
+      # manifest merge.  A failed build is tried once more after a pause (a
+      # refused pull of a base image); both steps take the same inputs.
+      - name: ${{ github.event_name == 'pull_request' && 'Build (PR validation)' || 'Build and push by digest' }}
         id: build
+        continue-on-error: true
         uses: docker/build-push-action@v6
         with:
           context: .
           platforms: ${{ matrix.platform }}
           labels: ${{ steps.meta.outputs.labels }}
-          # dev build → <version on trial>-dev.<commit time>, the add-on's version;
-          # release tag → plain version
+          # dev build or pull request → <version on trial>-dev.<commit time>,
+          # the add-on's version; release tag → plain version
           build-args: |
+            ${{ steps.base.outputs.build_args }}
             GIT_COMMIT=${{ github.sha }}
             BUILD_CHANNEL=${{ !startsWith(github.ref, 'refs/tags/v') && 'dev' || '' }}
             BUILD_VERSION=${{ !startsWith(github.ref, 'refs/tags/v') && steps.version.outputs.dev_version || '' }}
-          outputs: type=image,name=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }},push-by-digest=true,name-canonical=true,push=true
+          outputs: ${{ github.event_name == 'pull_request' && 'type=cacheonly' || format('type=image,name={0}/{1},push-by-digest=true,name-canonical=true,push=true', env.REGISTRY, env.IMAGE_NAME) }}
+          cache-from: type=gha,scope=${{ matrix.platform }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.platform }}
+
+      - name: Wait before building again
+        if: steps.build.outcome == 'failure'
+        run: |
+          echo "::warning::The build failed; trying it once more in 60 s"
+          sleep 60
+
+      - name: Build again
+        if: steps.build.outcome == 'failure'
+        id: build-again
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            ${{ steps.base.outputs.build_args }}
+            GIT_COMMIT=${{ github.sha }}
+            BUILD_CHANNEL=${{ !startsWith(github.ref, 'refs/tags/v') && 'dev' || '' }}
+            BUILD_VERSION=${{ !startsWith(github.ref, 'refs/tags/v') && steps.version.outputs.dev_version || '' }}
+          outputs: ${{ github.event_name == 'pull_request' && 'type=cacheonly' || format('type=image,name={0}/{1},push-by-digest=true,name-canonical=true,push=true', env.REGISTRY, env.IMAGE_NAME) }}
           cache-from: type=gha,scope=${{ matrix.platform }}
           cache-to: type=gha,mode=max,scope=${{ matrix.platform }}
 
@@ -208,7 +245,7 @@ jobs:
         if: github.event_name != 'pull_request'
         run: |
           mkdir -p /tmp/digests
-          digest="${{ steps.build.outputs.digest }}"
+          digest="${{ steps.build.outputs.digest || steps.build-again.outputs.digest }}"
           touch "/tmp/digests/${digest#sha256:}"
 
       - name: Upload digest

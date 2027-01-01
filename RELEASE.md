@@ -125,6 +125,7 @@ tag v0.9.0 on the release branch ─► tests ──► :edge, :0.9.0 (image bui
 | Create release | `release.yml` | tag push `v*` (creates a draft) |
 | Sync HA add-on repo | `sync-hassio-addons.yml` | `release/v*` push (as the last job of "Publish Docker image", after tests and image), and `release: published` |
 | Sync documentation | `sync-docs.yml` | `main` push, `release/v*` push, and `release: published` |
+| Refresh base images | `base-images.yml` | daily, and a `main` push or same-repository PR that changes the `Dockerfile` or `scripts/base_images.sh` |
 
 All of them can also be run by hand ("Run workflow"); a run by hand does
 what a push of its branch or tag does. "Publish Docker image" run by hand on
@@ -132,6 +133,24 @@ what a push of its branch or tag does. "Publish Docker image" run by hand on
 add-on pull request, in order (on another branch it only runs the tests). For
 a commit whose runs GitHub lost, run "Publish Docker image" on its release
 branch.
+
+### Base images
+
+The image builds on the official node and python images. A build at home
+(`docker build .`) takes them from Amazon ECR Public without signing in, the
+`Dockerfile`'s defaults. CI never does: anonymous pulls from GitHub's shared
+runners hit that registry's limit by chance. "Publish Docker image" builds
+from copies in `ghcr.io/cyberdns/nornwatt-base` (one tag per image, e.g.
+`python-3.14-slim`), which "Refresh base images" makes once a day: the
+official manifest list unchanged, with its digest and both platforms checked
+before a copy replaces the last one (`scripts/base_images.sh`).
+
+- *A build says "Base image copy missing":* run "Refresh base images" by hand
+  on `main`, then "Re-run failed jobs". A new package is private at first:
+  pull requests from forks can only read it once it is public (package
+  settings → Change visibility).
+- *A new node or python version:* only the `Dockerfile` changes; its pull
+  request runs the refresh, which copies the new tag before the build needs it.
 
 ### Required secrets
 
