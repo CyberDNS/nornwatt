@@ -12,7 +12,7 @@ The canonical application version lives in **`pyproject.toml`** under
 version is set by the version commit on the release branch (see below); that
 commit stays on the release branch and does not come back to `main`.
 
-Current version: `0.8.0`
+Current version: `0.13.0`
 
 There is no separate prerelease tag format anymore — every tag is a normal
 release. What used to be "prerelease vs. stable" is now "edge vs. promoted
