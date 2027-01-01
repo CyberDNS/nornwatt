@@ -49,4 +49,20 @@ describe('the ticks of a narrow time axis', () => {
     expect(narrowTicks(['2026-01-01', '2027-01-01'], 300)).toBeNull()
     expect(narrowTicks(['2027-01-01', '2027-01-01'], 300)).toBeNull()
   })
+
+  it('puts small unlabelled marks every 3 hours between labels 6 or 12 hours apart, and leaves them out where they would run together', () => {
+    region('GB')
+    const day = narrowTicks(['2026-12-31 18:00:00', '2027-01-01 18:00:00'], 300)! // labels 6 h apart
+    expect(day.minorvals).toEqual(['2026-12-31 21:00:00', '2027-01-01 03:00:00', '2027-01-01 09:00:00', '2027-01-01 15:00:00'])
+    // 12 h labels on 220 px (US): marks every 3 h are 27 px apart.
+    region('US')
+    expect(narrowTicks(['2026-12-31 18:00:00', '2027-01-01 18:00:00'], 220)!.minorvals.length).toBe(7)
+    region('GB')
+    // Labels closer than 6 h: nothing between them.
+    expect(narrowTicks(['2027-01-01 08:00:00', '2027-01-01 20:00:00'], 300)!.minorvals).toEqual([])
+    // A week on 205 px: days, and 3 h would be 3 px apart.
+    expect(narrowTicks(['2026-12-28 00:00:00', '2027-01-04 00:00:00'], 205)!.minorvals).toEqual([])
+    // Just over 3 h = 9 px: 54 h on 160 px → 3 h = 8.9 px: left out.
+    expect(narrowTicks(['2026-12-31 12:00:00', '2027-01-02 18:00:00'], 160)!.minorvals).toEqual([])
+  })
 })

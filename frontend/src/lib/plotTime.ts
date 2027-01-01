@@ -114,7 +114,10 @@ export function narrowTickStops(): { dtickrange: [number | string | null, number
 }
 
 /** Ticks given one by one (Plotly's `tickvals` / `ticktext`). */
-export interface AxisTicks { tickvals: string[], ticktext: string[] }
+export interface AxisTicks { tickvals: string[], ticktext: string[], minorvals: string[] }
+
+/** Smallest distance (px) between two minor marks. */
+const MINOR_PX = 9
 
 const HOUR_MS = 3_600_000
 /** Room a tick label takes (px, at the axis font), and the gap between two. */
@@ -164,7 +167,15 @@ export function narrowTicks(range: [string | number, string | number], plotPx: n
       tickvals.push(wallValue(x))
       ticktext.push(named ? `${time(at(x))}<br>${day(at(x))}` : time(at(x)))
     }
-    return { tickvals, ticktext }
+    // Small marks without text every 3 hours between labels that are further
+    // apart; left out where they would run together.
+    const minorvals: string[] = []
+    if (hours > 3 * HOUR_MS && 3 * HOUR_MS * pxPerMs >= MINOR_PX) {
+      for (let x = Math.ceil(a / (3 * HOUR_MS)) * 3 * HOUR_MS; x <= b; x += 3 * HOUR_MS) {
+        if (x % hours !== 0) minorvals.push(wallValue(x))
+      }
+    }
+    return { tickvals, ticktext, minorvals }
   }
   const days = [1, 2, 7].find(d => fits(d * DAY_MS, DAY_DATE_PX))
   if (!days) return null
@@ -172,7 +183,7 @@ export function narrowTicks(range: [string | number, string | number], plotPx: n
     tickvals.push(wallValue(x))
     ticktext.push(`${weekdayName(at(x).getUTCDay(), false)}<br>${date(at(x))}`)
   }
-  return { tickvals, ticktext }
+  return { tickvals, ticktext, minorvals: [] }
 }
 
 /** Ticks for a date axis that sets none of its own (Plotly's automatic ones
