@@ -150,8 +150,8 @@ class PowerCurveLearner:
             for d in self.directions
         }
         if self.kind == "battery":
-            # A battery far below its learned curve does not follow: that is
-            # not learned, so a stuck battery cannot lower its curve until
+            # A battery far below what it normally takes at its slowest does
+            # not follow: that is not learned, so a stuck battery cannot lower its curve until
             # the "does not follow" check is silent.
             self._measurement.guard = {d: c for d, c in self._curves.items() if c.shaped}
 
@@ -182,15 +182,16 @@ class PowerCurveLearner:
         curve = self._measurement.fit(CHARGE, rated_kw, any_limit=True)
         return curve if curve.limited else None
 
-    def learned_limit_kw(self, direction: str, soc_pct: float | None) -> float | None:
-        """The most power the learned curve of *direction* allows at
-        *soc_pct* (kW, ``PowerCurve.step_limit_kw``), whether or not the plan
-        uses it; None when that direction has learned nothing or the SoC is
-        unknown.  For the "does not follow" check."""
+    def learned_slowest_kw(self, direction: str, soc_pct: float | None) -> float | None:
+        """The least power the device normally gives in *direction* at
+        *soc_pct* when asked for more (kW, ``PowerCurve.slowest_kw``),
+        whether or not the plan uses the learned curve; None when that
+        direction has learned nothing or the SoC is unknown.  For the "does
+        not follow" check."""
         if soc_pct is None or direction not in self.directions:
             return None
         curve = self.curve(direction)
-        return curve.step_limit_kw(soc_pct) if curve.shaped else None
+        return curve.slowest_kw(soc_pct) if curve.shaped else None
 
     # ── diagnostics ────────────────────────────────────────────────────
 

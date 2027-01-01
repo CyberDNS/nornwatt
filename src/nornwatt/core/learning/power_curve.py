@@ -53,14 +53,20 @@ rated power otherwise (the configured limit: nothing learned there).
 Use
 ---
 ``PowerCurve.limit_kw(soc)`` interpolates between the bin centres.
-``PowerCurve.step_limit_kw(soc)`` never goes above the value of the bin the
-SoC lies in: what the "does not follow" check expects, where a battery that
-reports its SoC in whole percent sits at the top of a bin for a long time.
+``PowerCurve.slowest_kw(soc)`` is the least power the device normally
+gives at *soc* when asked for more: a low quantile of the limited minutes
+of the bin (``_SLOWEST_QUANTILE``), never raised by followed minutes, with
+the same monotone carry as the limits.  The limit of a bin is the mean
+that gives the time to cross it; at the slow end of a bin the device takes
+much less than that (a battery that reports 96 % for most of an hour while
+its power falls), so the "does not follow" check compares with the slowest
+value, not with the mean.
 
-A battery that takes much less than its learned curve (below
-``CLEARLY_BELOW`` of it) does not follow; such minutes are not learned in a
-bin that already has its own limit (``PowerCurveMeasurement.guard``), so a
-battery that is stuck cannot teach its curve that little power is normal.
+A battery that takes much less than that (below ``CLEARLY_BELOW`` of it)
+does not follow; such minutes are not learned in a bin that already has
+its own limit (``PowerCurveMeasurement.guard``), so a battery that is stuck
+cannot teach its curve that little power is normal.  Its normal slow end
+lies above that and is learned, so the guard does not push the curve up.
 
 The planner does not bound the power by the SoC directly: a CC/CV taper is
 convex (fast drop after the knee, long tail), and "power ≤ a convex function
@@ -130,8 +136,18 @@ _SAME_SOC = 1e-6
 same SoC as a limited one (float noise of the per-minute mean)."""
 
 CLEARLY_BELOW = 0.5
-"""A battery that takes less than this share of what its learned curve allows
-does not follow (``core/health``), and such a minute is not learned."""
+"""A battery that takes less than this share of what it normally takes at
+its slowest at that SoC (``PowerCurve.slowest_kw``) does not follow
+(``core/health``), and such a minute is not learned."""
+
+_SLOWEST_QUANTILE = 0.1
+"""The share of a bin's limited minutes that may lie below its slowest
+value: the slow end of the bin, not a single dip."""
+
+_DONE_MARGIN = 1.0
+"""SoC percentage points from full (charge) or empty (discharge) within
+which a device is finishing: its last trickle is left out of the slowest
+value (the "does not follow" check is quiet there anyway)."""
 
 
 def bin_of(soc_pct: float) -> int:
@@ -169,6 +185,9 @@ class PowerCurve:
     rated_kw: float
     limits: tuple[float | None, ...] = (None,) * N_BINS
     any_limit: bool = False
+    slowest: tuple[float | None, ...] = field(default=(None,) * N_BINS, compare=False)
+    """Per bin, the least power the device normally gives there when asked
+    for more (kW, see ``slowest_kw``); ``None`` where the limit applies."""
 
     @property
     def tapers(self) -> bool:
@@ -194,12 +213,12 @@ class PowerCurve:
         """The most power at *soc_pct* (kW), interpolated between bin centres."""
         return _interp(self.values(), soc_pct)
 
-    def step_limit_kw(self, soc_pct: float) -> float:
-        """The most power at *soc_pct* (kW), never above the value of the bin
-        *soc_pct* lies in.  A bin's value is the mean over the bin; toward the
-        neighbour with more power the interpolation would expect more than the
-        device gave there (a battery that reports 96 % until it is full)."""
-        vals = self.values()
+    def slowest_kw(self, soc_pct: float) -> float:
+        """The least power the device normally gives at *soc_pct* when asked
+        for more (kW): the slowest value of its bin, never above the bin's
+        limit, toward a neighbour with less power interpolated down.  What
+        the "does not follow" check compares with."""
+        vals = [v if s is None else min(s, v) for s, v in zip(self.slowest, self.values(), strict=True)]
         return min(_interp(vals, soc_pct), vals[bin_of(soc_pct)])
 
     def step_lines(
@@ -399,8 +418,9 @@ class PowerCurveMeasurement:
         before).  The last closed minute waits for the next one."""
         self.guard: dict[str, PowerCurve] = {}
         """Per direction, the learned curve a limited tick is checked against
-        (a battery): below ``CLEARLY_BELOW`` of it, in a bin with its own
-        limit, the device does not follow and the tick is not learned."""
+        (a battery): below ``CLEARLY_BELOW`` of its slowest value, in a bin
+        with its own limit, the device does not follow and the tick is not
+        learned."""
         self._pending: list[_Minute] = []
         self.bins: dict[str, list[_Bin]] = {d: [_Bin() for _ in range(N_BINS)] for d in DIRECTIONS}
         self._last: datetime | None = None
@@ -482,7 +502,7 @@ class PowerCurveMeasurement:
         curve = self.guard.get(direction)
         if curve is None or len(self.bins[direction][bin_of(soc_pct)].limited) < MIN_LIMITED_MINUTES:
             return False
-        return kw < CLEARLY_BELOW * curve.step_limit_kw(soc_pct)
+        return kw < CLEARLY_BELOW * curve.slowest_kw(soc_pct)
 
     def _close_minute(self, *, flush: bool = False) -> None:
         m, self._minute = self._minute, None
@@ -513,25 +533,23 @@ class PowerCurveMeasurement:
         see ``PowerCurve``)."""
         bins = self.bins[direction]
         raw: list[float | None] = []
+        low: list[float | None] = []
         for i, b in enumerate(bins):
             if len(b.limited) < MIN_LIMITED_MINUTES:
                 raw.append(None)
+                low.append(None)
                 continue
             raw.append(_bin_limit(b, direction, bin_centre(i)))
-        out = list(raw)
-        if direction == CHARGE:
-            order = [i for i in range(N_BINS) if bin_centre(i) > 50.0]
-        else:
-            order = [i for i in reversed(range(N_BINS)) if bin_centre(i) < 50.0]
-        carry: float | None = None
-        for i in order:
-            if out[i] is not None:
-                carry = out[i] if carry is None else min(carry, out[i])  # type: ignore[type-var]
-            out[i] = carry
+            low.append(_bin_slowest(b, direction))
+        out = _carry(raw, direction)
+        slowest = _carry(low, direction)
+        limits = tuple(None if v is None or v >= rated_kw else round(v, 3) for v in out)
         return PowerCurve(
             rated_kw=rated_kw,
-            limits=tuple(None if v is None or v >= rated_kw else round(v, 3) for v in out),
+            limits=limits,
             any_limit=any_limit,
+            slowest=tuple(None if lim is None or s is None else round(s, 3)
+                          for s, lim in zip(slowest, limits, strict=True)),
         )
 
     def minutes(self, direction: str) -> list[dict[str, int]]:
@@ -558,6 +576,38 @@ class PowerCurveMeasurement:
                 )
                 for row in rows
             ]
+
+
+def _carry(raw: list[float | None], direction: str) -> list[float | None]:
+    """*raw* with the taper made monotone: above 50 % a charge value carries
+    on to the bins above it, below 50 % a discharge value to the bins below."""
+    out = list(raw)
+    if direction == CHARGE:
+        order = [i for i in range(N_BINS) if bin_centre(i) > 50.0]
+    else:
+        order = [i for i in reversed(range(N_BINS)) if bin_centre(i) < 50.0]
+    carry: float | None = None
+    for i in order:
+        if out[i] is not None:
+            carry = out[i] if carry is None else min(carry, out[i])  # type: ignore[type-var]
+        out[i] = carry
+    return out
+
+
+def _bin_slowest(b: _Bin, direction: str) -> float | None:
+    """The slowest the device normally gave in the bin when asked for more:
+    the ``_SLOWEST_QUANTILE`` of its limited minutes, not raised by followed
+    ones (those prove more is possible, not that less is unusual), without
+    the minutes in which it was finishing (``_DONE_MARGIN``)."""
+    def finishing(soc: float | None) -> bool:
+        if soc is None:
+            return False
+        return soc >= 100.0 - _DONE_MARGIN if direction == CHARGE else soc <= _DONE_MARGIN
+
+    kws = sorted(kw for _, kw, soc in b.limited if not finishing(soc))
+    if len(kws) < MIN_LIMITED_MINUTES:
+        return None
+    return kws[int(_SLOWEST_QUANTILE * (len(kws) - 1))]
 
 
 def _bin_limit(b: _Bin, direction: str, centre: float) -> float:
