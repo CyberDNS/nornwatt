@@ -34,11 +34,15 @@ Fit
 ---
 Per bin with at least ``MIN_LIMITED_MINUTES`` limited minutes: the mean of
 those (the minutes spent in a bin already weight its slow end, so the mean
-gives the time to cross it).  A limited minute counts never below what the
-device delivered when it followed at the same or a higher SoC (charge; the
-same or a lower SoC when discharging): a higher followed power there proves
-the device can do more.  Following below the knee proves nothing above it,
-and the knee often lies inside a bin.  Samples stored without a SoC (older
+gives the time to cross it).  A limited minute counts never below a power
+the device delivered on request in at least ``MIN_LIMITED_MINUTES`` minutes
+at the same or a higher SoC (charge; the same or a lower SoC when
+discharging): that proves the device can do more there.  It takes as many
+followed minutes to overrule a limit as limited minutes to make one, so a
+handful of minutes (a battery that takes more for a moment after a pause, a
+warm summer day) does not lift a bin that was limited for hours.  Following
+below the knee proves nothing above it, and the knee often lies inside a
+bin.  Samples stored without a SoC (older
 model files) count at the bin centre when limited and are never used to
 overrule a limit.  Taper is monotone:
 above 50 % SoC a charge limit carries on to the bins above it (a battery
@@ -49,6 +53,14 @@ rated power otherwise (the configured limit: nothing learned there).
 Use
 ---
 ``PowerCurve.limit_kw(soc)`` interpolates between the bin centres.
+``PowerCurve.step_limit_kw(soc)`` never goes above the value of the bin the
+SoC lies in: what the "does not follow" check expects, where a battery that
+reports its SoC in whole percent sits at the top of a bin for a long time.
+
+A battery that takes much less than its learned curve (below
+``CLEARLY_BELOW`` of it) does not follow; such minutes are not learned in a
+bin that already has its own limit (``PowerCurveMeasurement.guard``), so a
+battery that is stuck cannot teach its curve that little power is normal.
 
 The planner does not bound the power by the SoC directly: a CC/CV taper is
 convex (fast drop after the knee, long tail), and "power ≤ a convex function
@@ -117,8 +129,9 @@ _SAME_SOC = 1e-6
 """SoC percentage points within which a followed minute counts as at the
 same SoC as a limited one (float noise of the per-minute mean)."""
 
-_FOLLOWED_QUANTILE = 0.9
-"""What the device delivered on request: a high quantile, not one outlier."""
+CLEARLY_BELOW = 0.5
+"""A battery that takes less than this share of what its learned curve allows
+does not follow (``core/health``), and such a minute is not learned."""
 
 
 def bin_of(soc_pct: float) -> int:
@@ -180,6 +193,14 @@ class PowerCurve:
     def limit_kw(self, soc_pct: float) -> float:
         """The most power at *soc_pct* (kW), interpolated between bin centres."""
         return _interp(self.values(), soc_pct)
+
+    def step_limit_kw(self, soc_pct: float) -> float:
+        """The most power at *soc_pct* (kW), never above the value of the bin
+        *soc_pct* lies in.  A bin's value is the mean over the bin; toward the
+        neighbour with more power the interpolation would expect more than the
+        device gave there (a battery that reports 96 % until it is full)."""
+        vals = self.values()
+        return min(_interp(vals, soc_pct), vals[bin_of(soc_pct)])
 
     def step_lines(
         self, hours: float, capacity_kwh: float, efficiency: float = 1.0,
@@ -376,6 +397,10 @@ class PowerCurveMeasurement:
         """Drop the minute a device stopped in and the one before (a car: its
         ramp down to the stop is no taper, and may begin in the minute
         before).  The last closed minute waits for the next one."""
+        self.guard: dict[str, PowerCurve] = {}
+        """Per direction, the learned curve a limited tick is checked against
+        (a battery): below ``CLEARLY_BELOW`` of it, in a bin with its own
+        limit, the device does not follow and the tick is not learned."""
         self._pending: list[_Minute] = []
         self.bins: dict[str, list[_Bin]] = {d: [_Bin() for _ in range(N_BINS)] for d in DIRECTIONS}
         self._last: datetime | None = None
@@ -446,10 +471,18 @@ class PowerCurveMeasurement:
         if meas < self.stop_w:
             return _STOPPED   # stopped by itself, or the other way round
         if is_limited(req, meas, full=full_request and direction == CHARGE):
-            if not confirmed:
+            if not confirmed or self._clearly_below(direction, soc_pct, meas / 1000.0):
                 return None
             return direction, "limited", meas / 1000.0
         return direction, "followed", meas / 1000.0
+
+    def _clearly_below(self, direction: str, soc_pct: float, kw: float) -> bool:
+        """True when *kw* is far below the guard curve at *soc_pct*, in a bin
+        that has its own limit (a bin without one still learns its first)."""
+        curve = self.guard.get(direction)
+        if curve is None or len(self.bins[direction][bin_of(soc_pct)].limited) < MIN_LIMITED_MINUTES:
+            return False
+        return kw < CLEARLY_BELOW * curve.step_limit_kw(soc_pct)
 
     def _close_minute(self, *, flush: bool = False) -> None:
         m, self._minute = self._minute, None
@@ -528,16 +561,17 @@ class PowerCurveMeasurement:
 
 
 def _bin_limit(b: _Bin, direction: str, centre: float) -> float:
-    """The mean of the bin's limited minutes, each raised to what the device
-    delivered when it followed at the same SoC or one further on (higher when
-    charging, lower when discharging)."""
+    """The mean of the bin's limited minutes, each raised to a power the
+    device delivered in at least ``MIN_LIMITED_MINUTES`` followed minutes at
+    the same SoC or one further on (higher when charging, lower when
+    discharging)."""
     sign = 1.0 if direction == CHARGE else -1.0
     followed = [(sign * soc, kw) for _, kw, soc in b.followed if soc is not None]
     values = []
     for _, kw, soc in b.limited:
         at = sign * (centre if soc is None else soc) - _SAME_SOC
         beyond = sorted(f_kw for f_soc, f_kw in followed if f_soc >= at)
-        if beyond:
-            kw = max(kw, beyond[int(_FOLLOWED_QUANTILE * (len(beyond) - 1))])
+        if len(beyond) >= MIN_LIMITED_MINUTES:
+            kw = max(kw, beyond[-MIN_LIMITED_MINUTES])
         values.append(kw)
     return sum(values) / len(values)
