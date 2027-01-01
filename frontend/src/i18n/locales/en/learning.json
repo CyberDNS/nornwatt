@@ -671,7 +671,8 @@
       "reasons": {
         "title": "Why, slot by slot",
         "none": "No coming slots.",
-        "hint": "The plan's coming slots and why. Slots in a row with the same reason are one row; its figures are those of its first slot."
+        "hint": "The plan's coming slots and why. Slots in a row with the same reason are one row; its figures are those of its first slot. Each row names what happens and at what price; its \"i\" shows the whole reason.",
+        "full": "The whole reason"
       },
       "ledger": {
         "title": "Stored energy",

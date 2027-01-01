@@ -109,7 +109,7 @@ a.now-row:hover { background: var(--accent); }
 .now-badges { grid-area: badges; display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
 .now-badge {
   display: inline-flex; align-items: center; gap: 3px; max-width: 100%; padding: 0 7px; border-radius: 999px;
-  font-size: .72rem; font-weight: 550; line-height: 1.5rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0;
+  font-size: .72rem; font-weight: 550; line-height: 1.2; min-height: 1.5rem; padding-block: 3px; overflow-wrap: break-word; min-width: 0;
   border: 1px solid var(--border); color: var(--muted-foreground);
 }
 .now-badge.on { border-color: transparent; background: color-mix(in srgb, var(--tone) 16%, transparent); color: var(--tone); }

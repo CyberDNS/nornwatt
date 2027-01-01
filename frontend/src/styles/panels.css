@@ -16,7 +16,7 @@
 .link-row { display:flex; align-items:center; gap:12px; padding:9px 6px; border-top:1px solid var(--border); border-radius:6px; min-width:0; }
 .link-list > .link-row:first-child { border-top:none; }
 .link-row:hover, .link-row:focus-visible { background:var(--accent); outline:none; }
-.link-row-main { flex:1 1 auto; min-width:0; font-weight:550; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.link-row-main { flex:1 1 auto; min-width:0; font-weight:550; overflow-wrap:break-word; }
 .link-row-sub { color:var(--muted-foreground); font-size:.82rem; white-space:nowrap; }
 .link-row-value { font-variant-numeric:tabular-nums; font-weight:600; white-space:nowrap; }
 .link-row-chevron { width:16px; height:16px; color:var(--muted-foreground); flex:none; }
