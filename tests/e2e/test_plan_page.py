@@ -295,6 +295,32 @@ def test_the_plan_page_reads_timeline_coming_next_and_planned_saving(server, pag
     assert page.errors == []
 
 
+def test_the_plan_timeline_on_a_phone_has_small_marks_between_its_time_labels(server, page) -> None:  # noqa: F811
+    page.set_viewport_size({"width": 375, "height": 800})
+    page.goto(f"{server}/#/plan")
+    timeline = page.get_by_test_id("plan-timeline")
+    timeline.locator(".main-svg").first.wait_for()
+    plot = "document.querySelector('[data-testid=plan-timeline] .js-plotly-plot')"
+
+    def marks(label: str) -> tuple[int, int]:
+        timeline.locator(f'button.range-btn:text-is("{label}")').click()
+        page.wait_for_timeout(800)
+        return page.evaluate(
+            f"(() => {{ const p = {plot}; const x = p && p.layout.xaxis; "
+            "return x && x.tickvals ? [x.tickvals.length, ((x.minor || {}).tickvals || []).length] : [0, 0] })()")
+
+    # Short: labels 6 or 12 hours apart, small marks every 3 hours between them.
+    labels, minor = marks("Short")
+    assert labels >= 2
+    assert minor >= 2
+    assert page.evaluate("document.documentElement.scrollWidth") <= 375
+    # Mid (days) and the longest range: marks left out where they would run together.
+    assert marks("Mid")[1] == 0
+    assert marks("Long")[1] == 0
+    assert page.evaluate("document.documentElement.scrollWidth") <= 375
+    assert page.errors == []
+
+
 def test_nothing_coming_says_so(server, page) -> None:  # noqa: F811
     STATE["devices"] = False
     page.goto(f"{server}/#/plan")
