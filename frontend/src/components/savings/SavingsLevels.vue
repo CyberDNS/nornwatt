@@ -27,15 +27,19 @@ import { usePolling } from '../../composables/usePolling'
 // is chosen.
 
 const data = ref<Levels | null>(null)
+/** The days of the window the data on screen is of: another window ends a zoom. */
+const shownDays = ref<number | null>(null)
 const loaded = ref(false)
 let request = 0
 
 async function load() {
   const mine = ++request
+  const days = savingsRange.value.days
   try {
-    const resp = await fetchSavingsLevels(savingsRange.value.days) as Levels
+    const resp = await fetchSavingsLevels(days) as Levels
     if (mine !== request) return
     data.value = resp
+    shownDays.value = days
   } catch {
     /* keep what is shown */
   }
@@ -110,7 +114,7 @@ const legend = computed(() => {
     <p v-if="note" class="panel-hint" style="margin:6px 0 0" data-testid="savings-levels-note">{{ note }}</p>
     <template v-if="data && filled">
       <div class="savings-levels-chart" data-testid="savings-levels-chart">
-        <PlotlyChart :traces="traces" :layout="layout" height="280px" />
+        <PlotlyChart :traces="traces" :layout="layout" height="280px" :zoom-key="shownDays" />
       </div>
       <table class="levels-table" data-testid="savings-levels-table">
         <thead>

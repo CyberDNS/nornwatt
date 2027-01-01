@@ -526,6 +526,41 @@ def test_charts_zoom_and_pan_in_time_only(server, page) -> None:
     assert page.errors == []
 
 
+_SAVED_FITS = """() => {
+    const g = document.querySelector('[data-testid="savings-timeline"] .js-plotly-plot');
+    const ys = g.data.filter(t => (t.yaxis ?? 'y') === 'y').flatMap(t => t.y).filter(v => v != null);
+    const [lo, hi] = g._fullLayout.yaxis.range;
+    return {lo, hi, min: Math.min(...ys), max: Math.max(...ys)};
+}"""
+
+
+@pytest.mark.parametrize("server", [288], indirect=True, ids=["three_days"])
+def test_another_range_ends_the_zoom_and_scales_to_its_data(server, page) -> None:
+    """A zoom belongs to the range it was made in: picking another range shows
+    the whole new range, and the saved lane's scale fits its data."""
+    page.goto(f"{server}/#/savings")
+    timeline = page.get_by_test_id("savings-timeline")
+    timeline.locator(".main-svg").first.wait_for()
+    timeline.locator('button.range-btn:text-is("Today")').click()
+    page.wait_for_function("document.querySelector('[data-testid=\"savings-timeline\"]').dataset.days === '1'")
+    box = timeline.locator(".js-plotly-plot").bounding_box()
+    page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    page.keyboard.down("Control")
+    for _ in range(4):
+        page.mouse.wheel(0, -100)
+    page.keyboard.up("Control")
+    timeline.locator(".chart-reset").wait_for()
+
+    timeline.locator('button.range-btn:text-is("1 y")').click()
+    page.wait_for_function("document.querySelector('[data-testid=\"savings-timeline\"]').dataset.days === '365'")
+    page.wait_for_timeout(200)
+    assert timeline.locator(".chart-reset").count() == 0
+    fit = page.evaluate(_SAVED_FITS)
+    assert fit["max"] > 5  # the year's data reaches further than today's
+    assert fit["lo"] <= fit["min"] and fit["hi"] >= fit["max"], fit
+    assert page.errors == []
+
+
 # ── On a phone ──────────────────────────────────────────────────────────────
 
 @pytest.fixture
