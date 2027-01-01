@@ -346,10 +346,10 @@ class AlertService:
             sc = limits.get(did)
             soc = state.soc_pct if state is not None else None
             learner = curves.get(did) if sc is not None else None
-            # What its learned power curve allows now, also when the plan
-            # runs on the configured power.
+            # The least it normally takes or gives at its SoC now, from its
+            # learned power curve, also when the plan runs on the configured power.
             learned_w = {
-                d: None if learner is None or (kw := learner.learned_limit_kw(d, soc)) is None
+                d: None if learner is None or (kw := learner.learned_slowest_kw(d, soc)) is None
                 else kw * 1000.0
                 for d in (CHARGE, DISCHARGE)
             }
