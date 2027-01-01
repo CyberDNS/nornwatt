@@ -24,7 +24,7 @@ import pytest
 
 sync_api = pytest.importorskip("playwright.sync_api")
 
-from test_savings_ranges import FRONTEND, page  # noqa: F401
+from test_savings_ranges import FRONTEND  # noqa: F401
 
 NOW = datetime.now().astimezone().replace(second=0, microsecond=0)
 PLAN_START = NOW.replace(minute=NOW.minute - NOW.minute % 15)
@@ -104,7 +104,7 @@ def _answer(path: str, query: dict) -> object:
     return {}
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def server():
     if not (FRONTEND / "index.html").exists():
         pytest.skip("frontend not built (npm run build in frontend/)")

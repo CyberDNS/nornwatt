@@ -28,7 +28,7 @@ import pytest
 
 sync_api = pytest.importorskip("playwright.sync_api")
 
-from test_savings_ranges import FRONTEND, page  # noqa: F401
+from test_savings_ranges import FRONTEND  # noqa: F401
 
 NOW = datetime.now().astimezone().replace(minute=0, second=0, microsecond=0)
 MIDNIGHT = NOW.replace(hour=0)
@@ -135,11 +135,16 @@ def _answer(path: str, query: dict | None = None) -> object:
     return {}
 
 
-@pytest.fixture
+@pytest.fixture(autouse=True)
+def _fresh_state() -> None:
+    """Each test starts from the same answers (the server is the module's)."""
+    STATE.update(learned=learned(), refits=0)
+
+
+@pytest.fixture(scope="module")
 def server():
     if not (FRONTEND / "index.html").exists():
         pytest.skip("frontend not built (npm run build in frontend/)")
-    STATE.update(learned=learned(), refits=0)
 
     class Handler(http.server.SimpleHTTPRequestHandler):
         def log_message(self, *args) -> None:  # quiet

@@ -28,7 +28,7 @@ import pytest
 
 sync_api = pytest.importorskip("playwright.sync_api")
 
-from test_savings_ranges import FRONTEND, page  # noqa: F401
+from test_savings_ranges import FRONTEND  # noqa: F401
 from test_savings_ranges import _timeline as _savings_timeline
 from test_time_sections import STATUS as _STATUS
 from test_time_sections import _group, _timeline
@@ -130,11 +130,16 @@ def _change(path: str, body: dict) -> dict:
     return {"ok": True, "revision": "r2", "applied": True, "problems": [], "restart_required": []}
 
 
-@pytest.fixture
+@pytest.fixture(autouse=True)
+def _fresh_state() -> None:
+    """Each test starts from the same answers (the server is the module's)."""
+    STATE.update(groups={}, colors={})
+
+
+@pytest.fixture(scope="module")
 def server():
     if not (FRONTEND / "index.html").exists():
         pytest.skip("frontend not built (npm run build in frontend/)")
-    STATE.update(groups={}, colors={})
 
     class Handler(http.server.SimpleHTTPRequestHandler):
         def log_message(self, *args) -> None:  # quiet

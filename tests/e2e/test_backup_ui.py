@@ -98,18 +98,9 @@ def _app_in_thread(root: Path, port: int, monkeypatch) -> Iterator[tuple[str, Ap
 
 
 @pytest.fixture
-def page():
-    try:
-        with sync_api.sync_playwright() as p:
-            browser = p.chromium.launch()
-            try:
-                yield browser.new_page(viewport={"width": 1280, "height": 1400}, accept_downloads=True)
-            finally:
-                browser.close()
-    except Exception as exc:
-        if "Executable doesn't exist" in str(exc):
-            pytest.skip("Chromium for Playwright is not installed")
-        raise
+def context_options() -> dict:
+    """The shared ``page``, tall and taking the backup's download."""
+    return {"viewport": {"width": 1280, "height": 1400}, "accept_downloads": True}
 
 
 def test_an_installation_is_moved_in_the_ui(tmp_path: Path, monkeypatch, page) -> None:
