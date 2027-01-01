@@ -70,6 +70,9 @@ async def test_orphaned_stored_data_is_reported(tmp_path, caplog) -> None:
         for asset_id in ("ev1", "ev_old"):
             await db._db.execute(
                 "INSERT INTO ev_weekly_plan VALUES (?, 1, 1, 80, '07:00')", (asset_id,))
+        await db._db.execute(
+            "INSERT INTO history_5m (device_id, timestamp, pos_w, neg_w, soc_pct, samples) "
+            "VALUES ('old_heater', '2026-01-01T00:00:00+00:00', 1.0, 0.0, NULL, 1)")
         await db._db.commit()
 
         app = _app()
@@ -80,9 +83,11 @@ async def test_orphaned_stored_data_is_reported(tmp_path, caplog) -> None:
     finally:
         await db.stop()
     warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    # Every device-keyed table is looked at; an id of any device known counts.
     assert warnings == [
         "Stored data without a matching device: ev_weekly_plan: ev_old",
-        "Stored data without a matching device: ledger_state: aquarium_cooler, wallbox",
+        "Stored data without a matching device: history_5m: old_heater",
+        "Stored data without a matching device: ledger_state: aquarium_cooler",
     ]
 
 

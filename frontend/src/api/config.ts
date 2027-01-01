@@ -50,3 +50,16 @@ const selfTest = (id: string) => `/api/devices/${encodeURIComponent(id)}/self-te
 export const fetchSelfTest = (id: string) => call<SelfTestInfo>(selfTest(id))
 export const startSelfTest = (id: string, switchOk = false) => configCall(selfTest(id), json('POST', { switch_ok: switchOk }))
 export const stopSelfTest = (id: string) => configCall(selfTest(id), { method: 'DELETE' })
+
+// A device's id (core/device_ids): what is stored for it, "Change ID" (its
+// data moves along), and the question when an id changed outside the UI.
+export interface DeviceData { device_id: string, kinds: string[], home_assistant: string }
+export const fetchDeviceData = (id: string) => call<DeviceData>(`/api/config/devices/${encodeURIComponent(id)}/data`)
+export const renameDevice = (id: string, newId: string, revision?: string | null) =>
+  configCall<{ device_id: string, revision: string }>(`/api/config/devices/${encodeURIComponent(id)}/rename`,
+    json('POST', { new_id: newId, revision }))
+export interface IdCandidate { id: string, label: string, type: string | null, clear: boolean }
+export interface IdQuestion { device_id: string, label: string, category: string | null, candidates: IdCandidate[], suggested: string | null }
+export const fetchIdChanges = () => call<{ questions: IdQuestion[] }>('/api/config/id_changes')
+export const answerIdChange = (id: string, answer: 'move' | 'new', oldId?: string | null) =>
+  configCall<{ moved: boolean }>(`/api/config/id_changes/${encodeURIComponent(id)}`, json('POST', { answer, old_id: oldId }))

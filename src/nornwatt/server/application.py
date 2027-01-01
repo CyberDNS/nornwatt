@@ -115,6 +115,7 @@ from .alerting import AlertService
 from .app.control import ControlMixin
 from .app.control_modes import ControlModesMixin
 from .app.dashboard_watch import DashboardWatchMixin
+from .app.device_ids import DeviceIdsMixin
 from .app.ev_plans import EvPlansMixin
 from .app.ev_sessions import EvSessionsMixin
 from .app.history import HistoryMixin
@@ -155,6 +156,7 @@ class Application(
     ControlMixin,
     ControlModesMixin,
     DashboardWatchMixin,
+    DeviceIdsMixin,
     EvPlansMixin,
     EvSessionsMixin,
     HistoryMixin,
@@ -356,6 +358,7 @@ class Application(
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
         self._storage = SqliteStorageBackend(self._db_path)
         await self._storage.start()
+        await self._recover_id_move()
         await self._alerts.restore()
 
         try:
@@ -649,7 +652,8 @@ class Application(
         return await check_config_text(
             self._config_path, text, self._build_ctx.ha_client, self._build_ctx.data_dir)
 
-    async def reload_config(self, *, running: bool = False) -> None:
+    async def reload_config(self, *, running: bool = False,
+                            move: tuple[str, str] | None = None) -> None:
         """Apply the config file without restarting the process.
 
         *running*: apply the running configuration again instead of the file
@@ -663,6 +667,10 @@ class Application(
         restart, in a few seconds, with the API and the database staying up.
         Stored data (plans, sessions, learned models, savings) is keyed by
         device id and is picked up again.
+
+        *move*: ``(old, new)`` — the data of device *old* moves to *new* while
+        nothing runs (``server/app/device_ids``); when the move fails the
+        previous configuration runs again and the error is raised.
 
         Not applied by a reload: ``server.port``, ``server.api_token`` /
         ``trusted_hosts`` — they need a restart.
@@ -688,6 +696,8 @@ class Application(
             try:
                 await self._stop_runtime()
                 try:
+                    if move is not None:
+                        await self._move_device_data(*move)
                     self._config_problems = []
                     await self._build_runtime(cfg, previous_ctx)
                     self._config_text = text

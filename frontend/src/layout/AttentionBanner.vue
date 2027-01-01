@@ -117,7 +117,7 @@ const notices = computed<Notice[]>(() => {
     : bannerAlerts(s?.alerts).filter(a => !dismissed.value.has(alertId(a)))
   for (const a of alerts.slice(0, MAX_ALERTS)) {
     out.push({
-      id: alertId(a), tone: a.severity === 'critical' ? 'danger' : 'warning', text: t('alerts.banner.alertTitle', { title: backendText(a.title) }),
+      id: alertId(a), tone: a.severity === 'critical' ? 'danger' : 'warning', text: /[.?!]$/.test(backendText(a.title)) ? backendText(a.title) : t('alerts.banner.alertTitle', { title: backendText(a.title) }),
       detail: [t('alerts.banner.since', { when: fmtWhen(a.since) }), backendText(a.message)].filter(Boolean).join(' · '),
       action: a.link && a.link !== route.path ? { label: t('alerts.banner.open'), to: a.link } : undefined,
       dismissible: true, alert: a.kind,

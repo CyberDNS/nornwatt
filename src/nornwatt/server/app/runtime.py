@@ -26,10 +26,11 @@ from ...core.control.failsafe import (
     default_plan_stale_after_s,
 )
 from ...core.control.ledger import BatteryCostLedger
+from ...core.device_ids import kept_identities
 from ...core.device_model import DeviceCategory
 from ...core.ev.calendar_source import parse_calendars
 from ...core.ev.day_types import DayTypeResolver, parse_people
-from ...core.ev.vehicles import ChargingSession
+from ...core.ev.vehicles import GUEST, ChargingSession
 from ...core.execution_log import ExecutionLog
 from ...core.plugin_registry import BuildContext, SharedPool
 from ...core.price_curve import PriceCurveHistory
@@ -219,6 +220,7 @@ class RuntimeMixin:
                 _log.info("Dropping stored next vehicle for %s: %s", charger_id, exc)
         self._fleet.sessions.guest_modes.update(await self._storage.load_guest_modes())
         self._fleet.sessions.prune_guest_modes()
+        await self._observe_device_ids()
         await self._report_orphaned_data()
         self._ev_contributors = list(self._fleet.contributors.values())
         for contrib in self._ev_contributors:
@@ -349,6 +351,7 @@ class RuntimeMixin:
                 devices=select_discovery_devices(
                     self._cfg.devices,
                     {d.device_id for d in self._registry.all()},
+                    self._id_state.identities if self._id_state else None,
                 ),
                 # A dry run must not remove the real instance's entities.
                 remove_stale_vehicles=not self._dry_run,
@@ -357,6 +360,10 @@ class RuntimeMixin:
                 on_set_guest_mode=lambda mode: self.set_guest_mode(None, mode),
                 # A binary sensor per alert that can be raised (#67).
                 alerts=self._alerts.catalog(),
+                # Entities stay the same when a device's id changed (core/device_ids).
+                identities=self._id_state.identities if self._id_state else None,
+                kept_identities=kept_identities(self._id_state) if self._id_state else None,
+                retired_identities=self._id_state.retired if self._id_state else None,
             )
             await self._mqtt_publisher.publish_weekly_plans(self._ev_weekly_plans)
             await self._publish_savings_profiles()
@@ -459,17 +466,14 @@ class RuntimeMixin:
         except Exception as exc:  # noqa: BLE001 — a diagnostic only
             _log.debug("orphan check failed: %s", exc)
             return
-        batteries = {sc.device_id for sc in self._storage_constraints}
-        vehicles, chargers = set(self._fleet.vehicles), set(self._fleet.chargers)
-        expected = {
-            "ledger_state": batteries,
-            "ev_weekly_plan": vehicles, "ev_day_overrides": vehicles,
-            "ev_force_charge": vehicles, "ev_disabled": vehicles,
-            "vehicle_sessions": chargers, "charger_next_vehicle": chargers,
-            "charger_guest_mode": chargers,
-        }
+        # Every configured device, and what the runtime holds besides (the
+        # guest car, devices a test or an older start gave it directly).
+        configured = (set(self._cfg.devices) | {sc.device_id for sc in self._storage_constraints}
+                      | set(self._fleet.vehicles) | set(self._fleet.chargers) | {GUEST})
         for table, ids in sorted(stored.items()):
-            orphans = sorted(ids - expected.get(table, ids))
+            if table == "alerts":
+                continue  # also names calendars and tariffs
+            orphans = sorted(ids - configured)
             if orphans:
                 _log.warning("Stored data without a matching device: %s: %s",
                              table, ", ".join(orphans))
