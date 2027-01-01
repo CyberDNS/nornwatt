@@ -68,13 +68,15 @@ async def _legacy_topics(client: aiomqtt.Client, quiet_s: float | None = None) -
 async def _stale_vehicle_topics(
     client: aiomqtt.Client, current: set[str], quiet_s: float | None = None,
     prefixes: tuple[str, ...] = (_VEHICLE_OBJECT_PREFIX,),
+    keep: tuple[str, ...] = (),
 ) -> set[str]:
     """Retained discovery topics of vehicle (and alert) entities that are not
     in *current*: those whose object id starts with one of *prefixes*.
 
     They belong to vehicles that were removed from the configuration (or
     renamed) and to alerts of removed devices; clearing them makes Home
-    Assistant remove the entities.  Reads the broker's retained discovery
+    Assistant remove the entities.  Object ids starting with one of *keep*
+    stay: those of a vanished vehicle whose data may still move to a new id.  Reads the broker's retained discovery
     messages until none arrives for *quiet_s*.
     """
     pattern = f"{_DISC}/+/+/config"
@@ -90,6 +92,7 @@ async def _stale_vehicle_topics(
             topic = str(message.topic)
             parts = topic.split("/")
             if (len(parts) == 4 and parts[2].startswith(prefixes)
+                    and not (keep and parts[2].startswith(keep))
                     and message.retain and message.payload and topic not in current):
                 stale.add(topic)
     finally:

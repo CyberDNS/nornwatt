@@ -12,3 +12,20 @@ export function suggestId(name: string, used: string[]): string {
     if (!used.includes(candidate)) return candidate
   }
 }
+
+/** What is wrong with *next* as the new id of device *current*, or null (the
+ *  server also checks reserved names and stored data of other devices). */
+export function idChangeProblem(next: string, current: string, used: string[]): 'pattern' | 'same' | 'used' | null {
+  if (!/^[a-z][a-z0-9_]*$/.test(next)) return 'pattern'
+  if (next === current) return 'same'
+  if (used.includes(next)) return 'used'
+  return null
+}
+
+// The kinds of stored data (GET /api/config/devices/{id}/data), in the order they are named.
+const KIND_ORDER = ['history', 'learned', 'savings', 'battery_costs', 'execution', 'car_plans', 'sessions', 'self_tests', 'alerts']
+
+/** *kinds* in the order they are named, unknown ones left out. */
+export function movedKinds(kinds: string[]): string[] {
+  return KIND_ORDER.filter(k => kinds.includes(k))
+}

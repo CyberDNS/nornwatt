@@ -200,6 +200,37 @@ class AlertRegistry:
             if alert.active:
                 self._active[alert.key] = alert
 
+    def clear(self, key: str, now: datetime) -> Alert | None:
+        """End the alert *key* at once (its question was answered): no clear
+        delay, no hold.  Returns the cleared alert, or None if it was not active."""
+        self._pending.pop(key, None)
+        alert = self._active.pop(key, None)
+        if alert is None:
+            return None
+        cleared = replace(alert, cleared_at=now)
+        self._history.append(cleared)
+        return cleared
+
+    def rename_device(self, old: str, new: str) -> None:
+        """The device *old* is called *new* now (its data moved): its active
+        and pending alerts go on under the new id.  One the new id already
+        has stays as it is."""
+        for key, alert in list(self._active.items()):
+            if alert.device_id != old:
+                continue
+            del self._active[key]
+            new_key = alert_key(alert.kind, new)
+            if new_key not in self._active:
+                alert.key, alert.device_id = new_key, new
+                if alert.link:
+                    alert.link = alert.link.replace(f"device={old}", f"device={new}")
+                self._active[new_key] = alert
+        for key, since in list(self._pending.items()):
+            kind, _, device_id = key.partition(".")
+            if device_id == old:
+                del self._pending[key]
+                self._pending.setdefault(alert_key(kind, new), since)
+
     def hold(self, now: datetime, seconds: float, *, except_kinds: Iterable[str] = ()) -> None:
         """Keep the active alerts for *seconds* even if their problem is not
         seen: after a (re)start the checks need a moment until they can see

@@ -1,10 +1,13 @@
 <script setup lang="ts">
 import type { ConfigDevice, ParamSpec, Specs } from '../api'
 import type { Binding, Connection, DeviceFormModel } from './deviceFormModel'
-import { computed, provide, reactive, ref, watch } from 'vue'
+import { computed, onMounted, provide, reactive, ref, watch } from 'vue'
+import { fetchIdChanges, type IdQuestion } from '../api'
 import { t, te } from '../i18n'
 import { backendText } from '../i18n/backend'
+import ChangeDeviceId from './ChangeDeviceId.vue'
 import ConnectionCard from './ConnectionCard.vue'
+import IdChangeQuestion from './IdChangeQuestion.vue'
 import DeviceNow from '../components/devices/DeviceNow.vue'
 import DeviceSection from './DeviceSection.vue'
 import { injectStatus } from '../composables/useStatus'
@@ -55,7 +58,10 @@ const props = withDefaults(defineProps<{
   category?: string | null
   /** The card to open first. */
   section?: string | null
-}>(), { device: null, category: null, section: null })
+  /** The open id-change question of this device, when the list already
+   *  asked (null: none); undefined: the form asks itself. */
+  idQuestion?: IdQuestion | null
+}>(), { device: null, category: null, section: null, idQuestion: undefined })
 const emit = defineEmits<{ done: [message: Notice], cancel: [], notice: [message: Notice | null] }>()
 
 interface Capability { cap: string, required: boolean, provided: boolean, bindable: boolean }
@@ -308,6 +314,23 @@ async function save() {
     ? notice(t('settings.notice.deviceAdded', { name }), t('settings.notice.deviceAddedSaved', { name }))
     : notice(t('settings.notice.deviceSaved', { name }), t('settings.notice.deviceSavedSaved', { name })))
 }
+// ── an id changed outside the UI: is this the device that vanished? ──
+// Known before the form shows when it is opened from the list, so the card
+// does not push the page down under the pointer a moment later.
+const idQuestion = ref<IdQuestion | null>(props.idQuestion ?? null)
+onMounted(async () => {
+  if (isNew || props.idQuestion !== undefined) return
+  try { idQuestion.value = (await fetchIdChanges()).questions.find(q => q.device_id === form.id) ?? null } catch { idQuestion.value = null }
+})
+function idAnswered(moved: boolean, oldId: string | null) {
+  const name = form.label || form.id
+  const old = cfg.devices.value.find(d => d.id === oldId)?.label ?? oldId ?? ''
+  emit('done', notice(moved ? t('settings.notice.dataMoved', { name, old }) : t('settings.notice.newDevice', { name })))
+}
+function idChanged(newId: string) {
+  emit('done', notice(t('settings.notice.idChanged', { name: form.label || newId, id: newId })))
+}
+
 async function remove() {
   if (await state.remove()) emit('done', notice(t('settings.notice.deviceRemoved', { name: form.label || form.id })))
 }
@@ -347,6 +370,7 @@ async function remove() {
         <p v-if="isNew" class="cfg-note">
           {{ backendText(categorySchema?.title) }} · <button type="button" class="cfg-entity-all" @click="chooseCategory('')">{{ $t('settings.device.changeKind') }}</button>
         </p>
+        <IdChangeQuestion v-if="idQuestion" :question="idQuestion" @answered="idAnswered" @later="idQuestion = null" />
         <div v-if="nowOf" class="panel cfg-live-row"><DeviceNow :row="nowOf" /></div>
       </template>
 
@@ -506,13 +530,15 @@ async function remove() {
 
       <DeviceSection name="expert" :title="$t('settings.device.section.expert')" :summary="expertCount ? $t('settings.form.countSet', { n: expertCount }) : ''" v-model:open="open.expert">
         <div class="cfg-grid">
-          <div class="cfg-field">
+          <ChangeDeviceId v-if="!isNew" :device-id="form.id" :disabled="dirty" @done="idChanged" />
+          <div v-if="!isNew" class="cfg-hint cfg-wide">{{ dirty ? $t('settings.idChange.saveFirst') : $t('settings.device.idHint') }} · <code class="cfg-key">{{ yamlKey('category', form.category) }}</code> <code class="cfg-key">{{ yamlKey('type', form.type) }}</code></div>
+          <div v-else class="cfg-field">
             <label class="cfg-label"><span class="cfg-name">{{ $t('settings.id.label') }}<span class="cfg-req">*</span></span>
-              <input type="text" v-model.trim="form.id" :disabled="!isNew" :placeholder="$t('settings.device.idPlaceholder')"
+              <input type="text" v-model.trim="form.id" :placeholder="$t('settings.device.idPlaceholder')"
                      autocapitalize="off" spellcheck="false" @input="idTyped = true" />
             </label>
             <div v-if="idProblem" class="ev-error">{{ idProblem }}</div>
-            <div v-else class="cfg-hint">{{ isNew ? $t('settings.device.idHintNew') : $t('settings.device.idHint') }} · <code class="cfg-key">{{ yamlKey('category', form.category) }}</code> <code class="cfg-key">{{ yamlKey('type', form.type) }}</code></div>
+            <div v-else class="cfg-hint">{{ $t('settings.device.idHintNew') }} · <code class="cfg-key">{{ yamlKey('category', form.category) }}</code> <code class="cfg-key">{{ yamlKey('type', form.type) }}</code></div>
           </div>
         </div>
         <h4 v-if="expertIn(paramSpecs)">{{ backendText(categorySchema?.title) }}</h4>

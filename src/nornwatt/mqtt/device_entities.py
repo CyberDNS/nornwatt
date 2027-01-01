@@ -29,6 +29,13 @@ class DiscoveryDevice:
     name: str
     category: DeviceCategory
     model: str
+    published_id: str | None = None
+    """The id its entities have in Home Assistant, when it is not the
+    device id: the one it was first published with (``core/device_ids``)."""
+
+    @property
+    def identity(self) -> str:
+        return self.published_id or self.device_id
 
 
 @dataclass(frozen=True)
@@ -134,6 +141,7 @@ def _reading_messages(
 def select_discovery_devices(
     devices: Mapping[str, DeviceSpec],
     built: Collection[str],
+    identities: Mapping[str, str] | None = None,
 ) -> list[DiscoveryDevice]:
     """Pick the configured devices to expose as HA sub-devices.
 
@@ -157,8 +165,15 @@ def select_discovery_devices(
             name=spec.display_name,
             category=spec.category,
             model=type_name or "device",
+            published_id=(identities or {}).get(device_id),
         ))
     return out
+
+
+def device_config_topics(identity: str) -> list[str]:
+    """Every discovery topic a sub-device published as *identity* can have
+    (to remove its entities)."""
+    return [f"{_DISC}/sensor/nw_dev_{identity}_{field.key}/config" for _source, field in _DEVICE_FIELDS]
 
 
 def _device_value(source: str, field: _Field, state: DeviceState) -> float | None:
@@ -183,13 +198,13 @@ def _device_fields_present(
 
 def _device_sensor_config(device: DiscoveryDevice, field: _Field) -> tuple[str, dict]:
     """Discovery (topic, config) for one sensor of a sub-device."""
-    uid = f"nw_dev_{device.device_id}_{field.key}"
+    uid = f"nw_dev_{device.identity}_{field.key}"
     base = f"{_DEVICE_BASE}/{device.device_id}"
     config: dict[str, Any] = {
         "unique_id": uid,
         "name": field.name,
         "device": {
-            "identifiers": [f"nornwatt_device_{device.device_id}"],
+            "identifiers": [f"nornwatt_device_{device.identity}"],
             "name": device.name,
             "manufacturer": "Nornwatt",
             "model": device.model,

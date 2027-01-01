@@ -158,28 +158,6 @@ class SavingsStore:
             for r in rows
         ]
 
-    async def stored_ids(self) -> dict[str, set[str]]:
-        """Ids that per-device tables hold rows for, by table (time series
-        that are purged anyway are left out).  For the startup orphan check."""
-        assert self._db is not None, "Call start() before stored_ids()"
-        queries = {
-            "ledger_state": "SELECT device_id FROM ledger_state",
-            "ev_weekly_plan": "SELECT DISTINCT asset_id FROM ev_weekly_plan",
-            "ev_day_overrides": "SELECT DISTINCT asset_id FROM ev_day_overrides",
-            "ev_day_type_targets": "SELECT DISTINCT asset_id FROM ev_day_type_targets",
-            "ev_force_charge": "SELECT asset_id FROM ev_force_charge",
-            "ev_disabled": "SELECT asset_id FROM ev_disabled",
-            "vehicle_sessions": "SELECT DISTINCT charger_id FROM vehicle_sessions"
-                                " WHERE ended_at IS NULL",
-            "charger_next_vehicle": "SELECT charger_id FROM charger_next_vehicle",
-            "charger_guest_mode": "SELECT charger_id FROM charger_guest_mode",
-        }
-        out: dict[str, set[str]] = {}
-        for table, sql in queries.items():
-            async with self._db.execute(sql) as cursor:
-                out[table] = {str(r[0]) for r in await cursor.fetchall() if r[0] is not None}
-        return out
-
     async def savings_total(self, profile: int) -> float:
         """All-time settled saving of a profile whose slots all carry their
         wear (every profile but user profile 1, whose oldest slots may not):

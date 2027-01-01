@@ -30,13 +30,14 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from ..core import regional
-from ..core.alerts import AlertDef, AlertRegistry
+from ..core.alerts import AlertDef, AlertRegistry, alert_key
 from ..core.baseline import is_baseline
 from ..core.device_model import DeviceCategory
 from ..core.ev.public_holidays import problem as holiday_problem
 from ..core.forecast import ForecastQuantity
 from ..core.health import (
     CONFIGURATION_NEEDED,
+    DEVICE_ID_CHANGED,
     CalendarHealth,
     CarChargeHealth,
     ConnectionHealth,
@@ -125,12 +126,33 @@ class AlertService:
         self.notifier.configure(NotifierSettings.from_config(cfg), client)
         self._started = time.monotonic()
         # What the new runtime cannot see yet stays until it can.
-        self.registry.hold(datetime.now(UTC), _WARM_UP_S, except_kinds=(CONFIGURATION_NEEDED,))
+        # The question about a changed id is known from the stored state at once.
+        self.registry.hold(datetime.now(UTC), _WARM_UP_S, except_kinds=(CONFIGURATION_NEEDED, DEVICE_ID_CHANGED))
         self._failed_runs = self._time_limit_runs = 0
         self._last_error = ""
         self._dropped_car_goals = self._timed_out_car_goals = ()
         self._prices_missing_for, self._pv_forecast_missing = None, False
         self._price_outlook_missing, self._outlook_missing_since = None, None
+
+    async def id_question_answered(self, *device_ids: str) -> None:
+        """The question whether a device had another id was answered: its
+        alert ends now, not after the next checks and their delays."""
+        now = datetime.now(UTC)
+        cleared = [a for d in device_ids if (a := self.registry.clear(alert_key(DEVICE_ID_CHANGED, d), now))]
+        if not cleared:
+            return
+        for alert in cleared:
+            _log.info("Alert cleared: %s", alert.title)
+        try:
+            await self._app._storage.save_alerts(cleared)
+        except Exception as exc:  # noqa: BLE001 — the history must never stop the answer
+            _log.warning("Could not store alerts: %s", exc)
+        publisher = self._app._mqtt_publisher
+        if publisher is not None:
+            try:
+                await publisher.publish_alerts(self.registry.summary())
+            except Exception as exc:  # noqa: BLE001
+                _log.debug("Could not publish the alerts: %s", exc)
 
     def catalog(self) -> list[AlertDef] | None:
         """The alerts that can be raised, for the MQTT entities (None in a
@@ -258,6 +280,13 @@ class AlertService:
                 (tariff_id, why)
                 for tariff_id, tariff in sorted(getattr(app, "_tariffs", {}).items())
                 if isinstance(why := getattr(tariff, "price_problem", None), str) and why
+            ),
+            id_changes=tuple(
+                (q["device_id"], q["label"], tuple(
+                    # Only the id changed: the name alone would not tell them apart.
+                    c["label"] if c["label"] != q["label"] else f"{c['label']} with the ID {c['id']}"
+                    for c in q["candidates"]))
+                for q in (app.id_questions() if hasattr(app, "id_questions") else ())
             ),
             unbound_power_sensors=tuple(
                 (sid, app._label(sid), entity)
