@@ -62,13 +62,13 @@ def test_home_answer_line_and_details(app, page) -> None:  # noqa: F811
     page.goto(app + "/")
     expect(page.get_by_test_id("answer-line")).to_be_visible(timeout=15_000)
 
-    today = page.get_by_test_id("today-figures")
-    toggle = today.get_by_test_id("details-toggle")
-    expect(toggle).to_have_text("Details")
-    expect(today.get_by_test_id("today-tariffs")).to_have_count(0)
+    # The cost by tariff is under the page's Details, closed at first.
+    toggle = page.get_by_role("button", name="Details", exact=True)
+    expect(toggle).to_be_visible()
+    expect(page.get_by_test_id("today-tariffs")).to_have_count(0)
     toggle.click()
-    expect(today.get_by_test_id("today-tariffs")).to_contain_text("Heat pump")
+    expect(page.get_by_test_id("home-details").get_by_test_id("today-tariffs")).to_contain_text("Heat pump")
 
     # This browser remembers the open fold.
     page.reload()
-    expect(page.get_by_test_id("today-figures").get_by_test_id("today-tariffs")).to_contain_text("Heat pump")
+    expect(page.get_by_test_id("home-details").get_by_test_id("today-tariffs")).to_contain_text("Heat pump")
