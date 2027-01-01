@@ -133,7 +133,7 @@ const titles = computed(() => {
           </span>
         </span>
       </div>
-      <PlotlyChart :traces="traces" :layout="layout" :height="`${shape.height}px`"
+      <PlotlyChart :traces="traces" :layout="layout" :height="`${shape.height}px`" :zoom-key="shownDays"
                    @xspan="(v: number) => (span = v)" />
     </div>
     <p v-else-if="loaded" class="panel-hint">{{ $t('savings.noneYet') }}</p>
