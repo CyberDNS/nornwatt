@@ -29,6 +29,8 @@ from typing import Any
 
 import aiomqtt
 
+from ...core.online_services import OnlineService, record_contact
+
 _log = logging.getLogger(__name__)
 
 _RECONNECT_DELAY_S = 30.0
@@ -75,8 +77,13 @@ class ZendureBridge:
         params_factory: Callable[[], Awaitable[BrokerParams]],
         *,
         poll_interval_s: float = 60.0,
+        service: OnlineService | None = None,
     ) -> None:
+        """*service*: the online service the broker belongs to (the Zendure
+        cloud), whose last contact the connection records; None for a broker
+        in the home network."""
         self._name = name
+        self._service = service
         self._params_factory = params_factory
         self._poll_interval_s = poll_interval_s
         self._devices: dict[Key, DeviceCache] = {}
@@ -185,6 +192,8 @@ class ZendureBridge:
                 raise
             except Exception as exc:  # noqa: BLE001
                 self._client = None
+                if self._service is not None:
+                    record_contact(self._service, ok=False, problem="unreachable")
                 _log.warning(
                     "Zendure MQTT bridge %r disconnected: %s — reconnecting in %.0fs",
                     self._name, exc, _RECONNECT_DELAY_S,
@@ -208,6 +217,8 @@ class ZendureBridge:
                 await client.subscribe(f"/{pk}/{dk}/#")
                 await client.subscribe(f"iot/{pk}/{dk}/#")
             self._client = client
+            if self._service is not None:
+                record_contact(self._service, ok=True)
             _log.info(
                 "Zendure MQTT bridge %r connected to %s:%d (%d device(s))",
                 self._name, p.host, p.port, len(self._devices),

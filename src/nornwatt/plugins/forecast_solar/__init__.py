@@ -31,9 +31,11 @@ from __future__ import annotations
 
 import dataclasses
 import logging
+from collections.abc import Mapping
 from typing import Any
 
 from ...core.device_model import ParamSpec
+from ...core.online_services import FORECAST_SOLAR, Often, OnlineUse, Sent, has_value
 from ...core.param_spec import spec_value
 from ...core.plugin_registry import BuildContext, PluginRegistry, PluginUnavailable
 
@@ -91,6 +93,29 @@ SETTINGS = {
 }
 
 
+def _fmt(value: Any) -> str:
+    """A number as the request carries it."""
+    from .forecast import _fmt as in_request
+    return in_request(_num(value))
+
+
+def _online(cfg: Mapping[str, Any]) -> list[OnlineUse]:
+    sends = [Sent("location", {"latitude": _fmt(cfg["latitude"]),
+                               "longitude": _fmt(cfg["longitude"])})]
+    planes = cfg.get("planes")
+    for p in planes if isinstance(planes, list) and planes else [cfg]:
+        sends.append(Sent("plane", {"tilt": _fmt(p["declination"]), "azimuth": _fmt(p["azimuth"]),
+                                    "kwp": _fmt(p["kwp"])}))
+    morning = _num(spec_value(SETTINGS, cfg, "damping_morning"))
+    evening = _num(spec_value(SETTINGS, cfg, "damping_evening"))
+    if morning or evening:
+        sends.append(Sent("damping", {"morning": _fmt(morning), "evening": _fmt(evening)}))
+    if has_value(cfg, "api_key"):
+        sends.append(Sent("api_key"))
+    minutes = max(_num(spec_value(SETTINGS, cfg, "refresh_minutes")), _MIN_REFRESH_MIN)
+    return [OnlineUse(FORECAST_SOLAR, "pv_forecast", tuple(sends), Often("every_plane", minutes))]
+
+
 def register(registry: PluginRegistry) -> None:
     registry.register_forecast(
         "forecast_solar", _build,
@@ -98,6 +123,7 @@ def register(registry: PluginRegistry) -> None:
         description="PV generation forecast from forecast.solar.",
         scopes=("system",),
         settings=SETTINGS,
+        online=_online,
     )
 
 

@@ -631,6 +631,10 @@ class Application(
         """The config file content the running configuration was built from."""
         return self._config_text
 
+    def running_config(self) -> AppConfig | None:
+        """The configuration that is running (None before the first one)."""
+        return getattr(self, "_cfg", None)
+
     def running_devices(self) -> dict[str, DeviceSpec]:
         """The device specs of the running configuration (incl. imported ones)."""
         return self._cfg.devices

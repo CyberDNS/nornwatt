@@ -9,7 +9,12 @@ from .server import (
     stop_central_systems,
 )
 
+HOME_NETWORK_ONLY = True
+"""The wallboxes connect to Nornwatt from the home network; no online service
+(``core/online_services``)."""
+
 __all__ = [
+    "HOME_NETWORK_ONLY",
     "PLUGGED_STATUSES",
     "ChargePointSession",
     "ConnectorState",

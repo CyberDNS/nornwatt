@@ -35,6 +35,7 @@ account and dumps live reports (read-only).
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 from ...core.category_schemas import BATTERY_PARAMS
@@ -42,6 +43,7 @@ from ...core.config import MqttConfig
 from ...core.device_model import READ_EVERY_LABEL, UNAVAILABLE_AFTER_LABEL, ParamSpec
 from ...core.device_model import Capability as Cap
 from ...core.device_model import DeviceCategory as C
+from ...core.online_services import ZENDURE_CLOUD, Often, OnlineUse, Sent
 from ...core.param_spec import spec_value
 from ...core.plugin_registry import (
     BuildContext,
@@ -104,9 +106,22 @@ SETTINGS = {
 }
 
 
+def _online(cfg: Mapping[str, Any]) -> list[OnlineUse]:
+    """Cloud mode only: the local mode uses the MQTT broker in the home."""
+    if str(spec_value(SETTINGS, cfg, "connection")).lower() != "cloud":
+        return []
+    keys = {"product_key": str(cfg.get("product_key") or cfg.get("hub_id") or ""),
+            "device_key": str(cfg.get("device_key") or cfg.get("device_serial") or "")}
+    minutes = float(spec_value(SETTINGS, cfg, "poll_interval_s")) / 60.0
+    return [OnlineUse(ZENDURE_CLOUD, "battery_control",
+                      (Sent("cloud_key"), Sent("device_keys", keys), Sent("battery_commands")),
+                      Often("live", minutes))]
+
+
 def register(registry: PluginRegistry) -> None:
     registry.register_device(
         "zendure", _build,
+        online=_online,
         source="native",
         title="Zendure battery",
         description="SolarFlow / Hyper battery over the Zendure cloud broker or the local MQTT broker.",
@@ -127,7 +142,8 @@ def cloud_bridge(cloud_key: str, *, poll_interval_s: float = 60.0) -> ZendureBri
 
     return _bridges.get(
         ("cloud", cloud_key),
-        lambda: ZendureBridge("cloud", params, poll_interval_s=poll_interval_s),
+        lambda: ZendureBridge("cloud", params, poll_interval_s=poll_interval_s,
+                              service=ZENDURE_CLOUD),
     )
 
 

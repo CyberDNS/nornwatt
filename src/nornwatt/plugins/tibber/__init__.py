@@ -27,11 +27,13 @@ Example config::
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from typing import Any
 
 from ...core.device_model import Capability as Cap
 from ...core.device_model import DeviceCategory, ParamSpec
 from ...core.device_model import DeviceCategory as C
+from ...core.online_services import TIBBER, Often, OnlineUse, Sent, has_value
 from ...core.param_spec import spec_value
 from ...core.plugin_registry import BuildContext, PluginRegistry, PluginUnavailable
 
@@ -58,12 +60,27 @@ SETTINGS = {**_ACCOUNT, "resolution": ParamSpec(
     description="Whether the prices are fetched per quarter hour or per hour")}
 
 
+def _tariff_online(cfg: Mapping[str, Any]) -> list[OnlineUse]:
+    if not has_value(cfg, "token"):
+        return []
+    return [OnlineUse(TIBBER, "tibber_prices", (Sent("token"),), Often("prices", 60))]
+
+
+def live_online(cfg: Mapping[str, Any], often: Often) -> list[OnlineUse]:
+    """The live power stream of the Tibber cloud (also the fallback of the
+    local bridge)."""
+    if not has_value(cfg, "token"):
+        return []
+    return [OnlineUse(TIBBER, "live_power", (Sent("token"), Sent("tibber_home")), often)]
+
+
 def register(registry: PluginRegistry) -> None:
     registry.register_tariff(
         "tibber", _build_tariff,
         title="Tibber",
         description="Tibber spot prices from the Tibber API.",
         settings=SETTINGS,
+        online=_tariff_online,
     )
     registry.register_device(
         "tibber_cloud", _build_device,
@@ -73,6 +90,7 @@ def register(registry: PluginRegistry) -> None:
         categories={C.METER},
         provides={Cap.POWER_W},
         settings=_ACCOUNT,
+        online=lambda cfg: live_online(cfg, Often("live")),
     )
 
 
