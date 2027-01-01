@@ -522,6 +522,9 @@ class Application(
         api_task = next((t for t in self.tasks if t.get_name() == "api"), None)
         loops = [t for t in self.tasks if t is not api_task]
         started = time.monotonic()
+        # A stop during the start finds parts missing: the tasks of the start
+        # that were created are stopped, whatever was not built is skipped.
+        loops += [t for t in getattr(self, "_service_tasks", []) if t is not api_task and t not in loops]
         await self._stop_step("self-tests", self.self_tests.cancel())
         await self._stop_step("cancel loops", cancel_and_wait(loops))
         self.tasks = []
@@ -603,8 +606,10 @@ class Application(
     async def run_forever(self) -> None:
         """Start and block until a task ends (e.g. cancelled by SIGINT)."""
         self._main_task = asyncio.current_task()
-        await self.start()
         try:
+            # A stop signal while starting ends in ``stop()`` as well: devices
+            # already taken over are released and collected data is stored.
+            await self.start()
             while True:
                 tasks = list(self.tasks)
                 await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
