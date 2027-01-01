@@ -2,7 +2,7 @@ import type { PropType } from 'vue'
 import type { PlotElement, PlotEvent } from '../composables/useTimeZoom'
 import { defineComponent, ref, watch, onMounted, onUnmounted, h } from 'vue'
 import Plotly from 'plotly.js-basic-dist-min'
-import { baseLayout, themeAxes } from '../lib/chartTheme'
+import { baseLayout, plotColors, themeAxes } from '../lib/chartTheme'
 import { autoTickStops, narrowTicks, plotFormat, plotlyLocale, plotSeparators } from '../lib/plotTime'
 import { regional } from '../lib/regional'
 import { isDark } from '../composables/useTheme'
@@ -102,6 +102,18 @@ function compactLayout(layout: PlotLayout, widthPx: number): PlotLayout {
   })
 }
 
+/** The small unlabelled marks of a narrow time axis. */
+function minorUpdate(vals: string[]): Record<string, unknown> {
+  const m = minorAxis(vals)
+  return Object.fromEntries(Object.entries(m).map(([k, v]) => [`xaxis.minor.${k}`, v]))
+}
+
+function minorAxis(vals: string[]) {
+  return vals.length
+    ? { tickmode: 'array', tickvals: vals, ticks: 'outside', ticklen: 4, tickwidth: 1, tickcolor: plotColors().text }
+    : { tickmode: 'array', tickvals: [], ticks: '' }
+}
+
 export default defineComponent({
   name: 'PlotlyChart',
   props: {
@@ -137,7 +149,10 @@ export default defineComponent({
       if (props.narrowTime && xaxis.type === 'date' && Array.isArray(xaxis.range)) {
         const m = (props.layout.margin ?? {}) as { l?: number, r?: number }
         const ticks = narrowTicks(xaxis.range as [string, string], width - (m.l ?? 50) - (m.r ?? 10))
-        if (ticks) Object.assign(xaxis, { tickmode: 'array', ...ticks })
+        if (ticks) {
+          const { minorvals, ...major } = ticks
+          Object.assign(xaxis, { tickmode: 'array', ...major, minor: minorAxis(minorvals) })
+        }
       }
       return regionalLayout(mkLayout({ ...props.layout, xaxis, ...(props.barmode ? { barmode: props.barmode } : {}) }), props.traces)
     }
@@ -159,8 +174,8 @@ export default defineComponent({
       if (!props.narrowTime || !node || !a || a.type !== 'date' || !w) return
       const ticks = narrowTicks(a.range as [string, string], w)
       const update = ticks
-        ? { 'xaxis.tickmode': 'array', 'xaxis.tickvals': ticks.tickvals, 'xaxis.ticktext': ticks.ticktext }
-        : { 'xaxis.tickmode': 'auto', 'xaxis.tickvals': null, 'xaxis.ticktext': null }
+        ? { 'xaxis.tickmode': 'array', 'xaxis.tickvals': ticks.tickvals, 'xaxis.ticktext': ticks.ticktext, ...minorUpdate(ticks.minorvals) }
+        : { 'xaxis.tickmode': 'auto', 'xaxis.tickvals': null, 'xaxis.ticktext': null, ...minorUpdate([]) }
       const key = JSON.stringify(update)
       if (key !== shownTicks) {
         shownTicks = key
