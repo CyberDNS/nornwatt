@@ -140,7 +140,7 @@
       "noLikelyEvening": "Not plugged in, and no evening the plan reaches is likely: nothing planned.",
       "awayUntil": "Away until {at}: nothing planned before it is back.",
       "away": "Away: nothing planned before it is back.",
-      "noTarget": "Not plugged in, and no target, day override or learned need to charge towards: nothing planned.",
+      "noTarget": "Not plugged in: nothing to charge.",
       "chargerTaken": "Not plugged in, and its charger is in use by another car: nothing planned.",
       "anotherCar": "another car",
       "chargerClaimed": "Not plugged in: {car} is expected at its charger first.",
