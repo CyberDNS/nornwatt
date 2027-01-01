@@ -24,7 +24,6 @@ sync_api = pytest.importorskip("playwright.sync_api")
 
 from test_car_targets_ui import timeline as car_timeline
 from test_plan_page import house_timeline
-from test_savings_ranges import page  # noqa: F401
 from test_time_sections import CHARGERS, VEHICLES, server  # noqa: F401
 
 NOW = datetime.now().astimezone().replace(second=0, microsecond=0)

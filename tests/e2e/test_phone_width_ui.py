@@ -84,7 +84,7 @@ def _answer(path: str, query: dict) -> object:
     return sections._answer(path, query)
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def server():
     if not (FRONTEND / "index.html").exists():
         pytest.skip("frontend not built (npm run build in frontend/)")
@@ -118,19 +118,8 @@ def server():
 
 
 @pytest.fixture
-def phone():
-    with sync_api.sync_playwright() as pw:
-        try:
-            browser = pw.chromium.launch()
-        except Exception as exc:  # noqa: BLE001 — no browser installed
-            pytest.skip(f"Chromium not available: {exc}")
-        context = browser.new_context(viewport=PHONE, has_touch=True, is_mobile=True, device_scale_factor=2)
-        pg = context.new_page()
-        errors: list[str] = []
-        pg.on("pageerror", lambda e: errors.append(str(e)))
-        pg.errors = errors
-        yield pg
-        browser.close()
+def phone(open_page):
+    return open_page(viewport=PHONE, has_touch=True, is_mobile=True, device_scale_factor=2)
 
 
 # Elements whose right edge lies beyond the window, or the page's own width,

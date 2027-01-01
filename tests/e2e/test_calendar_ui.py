@@ -19,7 +19,6 @@ import pytest
 
 sync_api = pytest.importorskip("playwright.sync_api")
 
-from test_savings_ranges import page  # noqa: F401
 from test_time_sections import server  # noqa: F401
 
 from nornwatt.core.ev.day_types import (

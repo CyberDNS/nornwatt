@@ -2,7 +2,7 @@
 // /api/savings `figures`, /api/savings/timeline): how a figure reads, what
 // each held-for-later lane means and how its open money reads, and the
 // change bars of the timeline.  Every figure comes from the server.
-import { t } from '../../i18n'
+import { phrase, t } from '../../i18n'
 import { addDays, startOfDay, zoneOffset } from '../regional'
 import { daysFrom, fmt, fmtDateTime, fmtSigned, fmtTime, fmtWeekday, shownUnit, toShownDiff } from '../format'
 import { fmtMoney, minorUnit, roundsToZero } from '../money'
@@ -181,18 +181,36 @@ export function sinceWords(iso: string | null | undefined, now: Date = new Date(
  *  · 6.0 kWh · since 13:15"; a device adds its difference in its own unit.
  *  Nothing open: "Car nothing open".  No forecast in it. */
 export function openWords(s: LaneSeries, k: number, name: string = s.label, now?: Date): string {
-  const open = s.open[k] ?? 0
-  const kwh = s.kwh[k] ?? 0
-  if (roundsToZero(open) && Math.abs(kwh) < OPEN_EMPTY) return t('savings.held.nothingOpen', { name })
-  // Who paid first (> 0: the real house).
-  const amount = fmtMoney(Math.abs(open))
-  const paid = open >= 0 ? t('savings.held.paidAhead', { name, amount }) : t('savings.held.paidAheadWithout', { name, amount })
-  const parts = [paid, `${signed(kwh, 1)} kWh`]
-  const delta = s.delta?.[k]
-  if (delta != null) parts.push(`${signed(toShownDiff(s.unit, delta), 1)} ${shownUnit(s.unit)}`.trim())
-  const since = sinceWords(s.since?.[k], now)
-  if (since) parts.push(since)
-  return parts.join(' · ')
+  return heldWords(s, name, now)(k)
+}
+
+/** openWords of *s* for any step: the texts translated once, each "since"
+ *  worded once, for a chart's label at every point. */
+export function heldWords(s: LaneSeries, name: string = s.label, now?: Date): (k: number) => string {
+  const nothing = t('savings.held.nothingOpen', { name })
+  const ahead = phrase('savings.held.paidAhead', 'amount', { name })
+  const aheadWithout = phrase('savings.held.paidAheadWithout', 'amount', { name })
+  const unit = shownUnit(s.unit)
+  const sinces = new Map<string, string>()
+  const since = (iso: string | null | undefined) => {
+    if (!iso) return ''
+    let out = sinces.get(iso)
+    if (out == null) sinces.set(iso, out = sinceWords(iso, now))
+    return out
+  }
+  return (k) => {
+    const open = s.open[k] ?? 0
+    const kwh = s.kwh[k] ?? 0
+    if (roundsToZero(open) && Math.abs(kwh) < OPEN_EMPTY) return nothing
+    // Who paid first (> 0: the real house).
+    const amount = fmtMoney(Math.abs(open))
+    const parts = [open >= 0 ? ahead(amount) : aheadWithout(amount), `${signed(kwh, 1)} kWh`]
+    const delta = s.delta?.[k]
+    if (delta != null) parts.push(`${signed(toShownDiff(s.unit, delta), 1)} ${unit}`.trim())
+    const words = since(s.since?.[k])
+    if (words) parts.push(words)
+    return parts.join(' · ')
+  }
 }
 
 // ── The change bars ─────────────────────────────────────────────────────────

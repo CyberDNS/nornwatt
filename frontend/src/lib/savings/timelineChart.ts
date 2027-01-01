@@ -7,12 +7,12 @@
 import type { SavingsTimelineResponse } from '../../api'
 import type { GroupKey } from '../colors'
 import type { Bar, Lane, LaneKind } from './index'
-import { t } from '../../i18n'
+import { phrase, t } from '../../i18n'
 import { withAlpha } from '../chartTheme'
 import { currencySymbol, fmtMoney, fmtPricePerKwh, minorUnit, moneyTickFormat, priceScale, priceValue, roundsToZero } from '../money'
 import { dayTickStops, plotTime } from '../plotTime'
 import { laneLayout } from '../timeline/build'
-import { LANES, laneTitle, measuredWords, nowLabel, openWords, splitAtZero } from './index'
+import { LANES, laneTitle, measuredWords, nowLabel, heldWords, splitAtZero } from './index'
 
 type Trace = Record<string, unknown>
 type Layout = Record<string, unknown>
@@ -114,21 +114,20 @@ export function timelineTraces(
   // money to its minor unit, kWh to one decimal, prices as everywhere.
   const hover = (texts: (string | null)[]) =>
     ({ hovertext: texts.map(x => x ?? ''), hovertemplate: '%{hovertext}<extra></extra>' })
-  const savedHover = (ys: (number | null)[]) =>
-    ys.map(v => (v == null ? null : t('savings.timeline.savedHover', { amount: fmtMoney(v, true) })))
+  const savedWords = phrase('savings.timeline.savedHover', 'amount')
+  const savedHover = (ys: (number | null)[]) => ys.map(v => (v == null ? null : savedWords(fmtMoney(v, true))))
   // Change bars: per day, per hour when the span shown is short, in their own lane.
   if (bars.length) {
     const mine = bars
     const colour = (v: number) => (v >= 0 ? c.saving : c.import)
+    const changeWords = phrase(hourly ? 'savings.timeline.changeThisHour' : 'savings.timeline.changeThisDay', 'amount')
     out.push({
       type: 'bar', name: t('savings.timeline.change'), yaxis: yRef(1),
       x: mine.map(b => plotTime(new Date((b.start.getTime() + b.end.getTime()) / 2).toISOString())),
       width: mine.map(b => (b.end.getTime() - b.start.getTime()) * 0.86),
       y: mine.map(b => b.change),
       marker: { color: mine.map(b => withAlpha(colour(b.change), 0.28)) },
-      ...hover(mine.map(b => (hourly
-        ? t('savings.timeline.changeThisHour', { amount: fmtMoney(b.change, true) })
-        : t('savings.timeline.changeThisDay', { amount: fmtMoney(b.change, true) })))),
+      ...hover(mine.map(b => changeWords(fmtMoney(b.change, true)))),
     })
   }
   // Nothing measured yet: no saved line (the lane says so, timelineLayout).
@@ -173,22 +172,24 @@ export function timelineTraces(
       showlegend: false, hoverinfo: 'skip',
     })
     for (const { s, colour, label } of drawnSeries(lane, colourOf)) {
+      const words = heldWords(s, label)
       out.push({
         type: 'scatter', mode: 'lines', name: label, yaxis, x, y: known(s.open), connectgaps: false,
         line: { color: colour, width: 1.8, shape: 'hv' }, showlegend: false,
-        ...hover(s.open.map((_, k) => (first != null && ms(d.t[k]) < first ? null : openWords(s, k, label)))),
+        ...hover(s.open.map((_, k) => (first != null && ms(d.t[k]) < first ? null : words(k)))),
       })
     }
   })
   // The price, quiet, in its unit per kWh (ct/kWh).
   const raw = [...d.price, ...d.plan.price]
   const prices = raw.map(v => (v == null ? null : priceValue(v)))
+  const priceWords = phrase('savings.timeline.priceHover', 'price')
   out.push({
     type: 'scatter', mode: 'lines', name: priceTitle(), yaxis: yRef(rows.length),
     x: [...d.t, ...d.plan.t].map(plotTime),
     y: prices,
     line: { color: withAlpha(c.neutral, 0.9), width: 1.2, shape: 'hv' }, showlegend: false,
-    ...hover(raw.map(v => (v == null ? null : t('savings.timeline.priceHover', { price: fmtPricePerKwh(v) })))),
+    ...hover(raw.map(v => (v == null ? null : priceWords(fmtPricePerKwh(v))))),
   })
   return out
 }

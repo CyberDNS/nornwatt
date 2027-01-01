@@ -23,7 +23,8 @@ export interface PlotAxis {
 
 /** The element Plotly draws into. */
 export type PlotElement = HTMLElement & {
-  _fullLayout?: { xaxis?: PlotAxis, _size: { l: number, w: number } }
+  _fullLayout?: { xaxis?: PlotAxis, _size: { l: number, w: number }, [axis: string]: unknown }
+  data?: { yaxis?: string, y?: ArrayLike<unknown> }[]
   on?: (event: string, handler: (ev: PlotEvent) => void) => void
 }
 
@@ -44,6 +45,10 @@ export function useTimeZoom() {
   const pointers = new Map<number, number>() // pointer id → clientX
   let pinch: { span: number, range: Range } | null = null
   let lastTap = 0
+  /** The vertical axes Plotly ranged itself, held at what they showed before
+   *  the zoom: a zoom in time must not move them (Plotly's autorange would
+   *  follow the pixel size of the labels it keeps in view). */
+  let heldY: Record<string, unknown> | null = null
 
   const axis = () => el?._fullLayout?.xaxis
   const isTime = () => axis()?.type === 'date'
@@ -58,6 +63,41 @@ export function useTimeZoom() {
     return a ? [a.r2l(a.range[0]), a.r2l(a.range[1])] : null
   }
 
+  /** What the traces of each y axis draw, in short (axis → text): the same
+   *  text, the same values. */
+  function ySigns(): Record<string, string> {
+    const sums: Record<string, number[]> = {}
+    for (const trace of el?.data ?? []) {
+      const key = `yaxis${(trace.yaxis ?? 'y').slice(1)}`
+      const acc = (sums[key] ??= [0, 0, 0])
+      for (const v of Array.from(trace.y ?? [])) {
+        if (typeof v !== 'number') continue
+        acc[0] += 1
+        acc[1] += v
+        acc[2] += v * v
+      }
+    }
+    return Object.fromEntries(Object.entries(sums).map(([k, v]) => [k, v.join(',')]))
+  }
+
+  /** Every autoranged y axis at its range now (relayout keys), the keys
+   *  that give them back to Plotly, and what each one shows. */
+  function yNow(): { hold: Record<string, unknown>, free: Record<string, unknown>, signs: Record<string, string> } {
+    const hold: Record<string, unknown> = {}
+    const free: Record<string, unknown> = {}
+    const layout: Record<string, unknown> = el?._fullLayout ?? {}
+    for (const key of Object.keys(layout)) {
+      if (!/^yaxis\d*$/.test(key)) continue
+      const y = layout[key] as { autorange?: unknown, range?: unknown[] } | undefined
+      if (!y?.autorange || !y.range) continue
+      hold[`${key}.range`] = [...y.range]
+      free[`${key}.autorange`] = true
+    }
+    return { hold, free, signs: ySigns() }
+  }
+  let signsY: Record<string, string> = {}
+  let freeY: Record<string, unknown> = {}
+
   function apply(next: Range): void {
     const all = full()
     const a = axis()
@@ -70,11 +110,12 @@ export function useTimeZoom() {
     if (lo < all[0]) { hi += all[0] - lo; lo = all[0] }
     if (hi > all[1]) { lo -= hi - all[1]; hi = all[1] }
     if (span >= all[1] - all[0] - 1) return reset()
+    if (!range) ({ hold: heldY, free: freeY, signs: signsY } = yNow())
     range = [lo, hi]
     zoomed.value = true
     cancelAnimationFrame(frame)
     frame = requestAnimationFrame(() => {
-      if (el && range) Plotly.relayout(el, { 'xaxis.range': [a.l2r(range[0]), a.l2r(range[1])] })
+      if (el && range) Plotly.relayout(el, { ...heldY, 'xaxis.range': [a.l2r(range[0]), a.l2r(range[1])] })
     })
   }
 
@@ -83,7 +124,10 @@ export function useTimeZoom() {
     zoomed.value = false
     cancelAnimationFrame(frame)
     const a = axis()
-    if (a && whole) Plotly.relayout(el, { 'xaxis.range': [a.l2r(whole[0]), a.l2r(whole[1])] })
+    const free = freeY
+    heldY = null
+    freeY = {}
+    if (a && whole) Plotly.relayout(el, { ...free, 'xaxis.range': [a.l2r(whole[0]), a.l2r(whole[1])] })
   }
 
   /** Where in the plot area a pointer is, 0 (left) … 1 (right). */
@@ -179,13 +223,36 @@ export function useTimeZoom() {
     if (!range) whole = current()
   }
 
+  /** While zoomed: what to relayout to after the chart was redrawn with new
+   *  data over its whole range.  That draw defines "everything" again, and
+   *  the vertical scale of every axis whose values changed (Plotly's, for
+   *  the new data); an axis that shows the same values as before keeps its
+   *  scale (a redraw the zoom itself caused, e.g. hourly bars beside it).
+   *  The zoom keeps its stretch of time.  Null when not zoomed. */
+  function rezoom(): Record<string, unknown> | null {
+    const a = axis()
+    if (!range || !a) return null
+    whole = current()
+    const before = heldY ?? {}
+    const fresh = yNow()
+    for (const k of Object.keys(fresh.hold)) {
+      const key = k.replace(/\.range$/, '')
+      if (k in before && fresh.signs[key] === signsY[key]) fresh.hold[k] = before[k]
+    }
+    ;({ hold: heldY, free: freeY, signs: signsY } = fresh)
+    return { ...heldY, 'xaxis.range': [a.l2r(range[0]), a.l2r(range[1])] }
+  }
+
   /** Forget the zoom without redrawing (the chart is rebuilt from scratch). */
   function clear(): void {
     range = null
+    heldY = null
+    freeY = {}
+    signsY = {}
     zoomed.value = false
   }
 
-  return { zoomed, attach, detach, reset, keptRange, clear, drawn }
+  return { zoomed, attach, detach, reset, keptRange, rezoom, clear, drawn }
 }
 
 /** Layout and config that leave all interaction to useTimeZoom(). */

@@ -74,6 +74,19 @@ export const i18n = createI18n({
 /** Translates *key* (see vue-i18n's t): t('home.title'), t('x', { name }),
  *  t('x', { n: fmt(count) }, count) for a plural. */
 export const t = i18n.global.t
+/** Stands for the open value while a phrase is translated: a character of
+ *  Unicode's private use area, in no text of the catalogue. */
+const HOLE = '\uE000'
+
+/** A text with one value left open (*hole*), translated once and then filled
+ *  in per use: a chart's label for each of its points
+ *  (phrase('savings.timeline.savedHover', 'amount')(fmtMoney(v))).  A
+ *  translation per point costs a switch of the chart's range seconds.  For a
+ *  text that does not change with the value's number (no plural of it). */
+export function phrase(key: string, hole: string, params: Record<string, unknown> = {}): (value: string) => string {
+  const parts = t(key, { ...params, [hole]: HOLE }).split(HOLE)
+  return parts.length === 1 ? () => parts[0] : value => parts.join(value)
+}
 /** Whether the catalogue has a text for *key*. */
 export const te = (key: string): boolean => i18n.global.te(key, SOURCE_LANGUAGE)
 

@@ -6,7 +6,7 @@ import pytest
 
 sync_api = pytest.importorskip("playwright.sync_api")
 
-from test_first_start import _app_in_thread, _free_port, page  # noqa: F401
+from test_first_start import _app_in_thread, _free_port, context_options  # noqa: F401
 
 CONFIG = """\
 devices:
@@ -26,10 +26,13 @@ controller:
 """
 
 
-@pytest.fixture
-def server(tmp_path, monkeypatch):
+@pytest.fixture(scope="module")
+def server(tmp_path_factory):
+    """One app for the tests that only read its settings; a test that
+    changes something starts its own."""
+    tmp_path = tmp_path_factory.mktemp("settings")
     (tmp_path / "config.yaml").write_text(CONFIG)
-    with _app_in_thread(tmp_path, monkeypatch) as base:
+    with pytest.MonkeyPatch.context() as monkeypatch, _app_in_thread(tmp_path, monkeypatch) as base:
         yield base
 
 

@@ -7,7 +7,6 @@ tests/conftest.py (one error when asked for, one skip under --slow).  See ``test
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -17,7 +16,7 @@ import pytest
 sync_api = pytest.importorskip("playwright.sync_api")
 
 # The app-in-a-thread and browser fixtures of the first-start test.
-from test_first_start import _app_in_thread, page  # noqa: F401
+from test_first_start import _app_in_thread, context_options, run_async  # noqa: F401
 
 from nornwatt.core.self_test import SelfTest, StepContext, battery_steps
 from nornwatt.storage.sqlite import SqliteStorageBackend
@@ -78,7 +77,7 @@ async def _store(db: Path, test: SelfTest) -> None:
 def tested_app(tmp_path: Path, monkeypatch) -> Iterator[str]:
     (tmp_path / "config.yaml").write_text(CONFIG)
     (tmp_path / "data").mkdir()
-    asyncio.run(_store(tmp_path / "data" / "history.db", _failed_test()))
+    run_async(_store(tmp_path / "data" / "history.db", _failed_test()))
     with _app_in_thread(tmp_path, monkeypatch) as base:
         yield base
 

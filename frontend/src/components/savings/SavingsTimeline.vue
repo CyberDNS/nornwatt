@@ -36,7 +36,7 @@ import RangeButtons from '../RangeButtons.vue'
 // lib/savings/timelineChart.
 const props = withDefaults(defineProps<{ groups?: string[] | null }>(), { groups: null })
 
-/** The days of the window the data on screen is of. */
+/** The days of the window the data on screen is of (data-days: the browser tests wait for it). */
 const shownDays = ref<number | null>(null)
 const data = ref<SavingsTimelineResponse | null>(null)
 const loaded = ref(false)
@@ -119,7 +119,7 @@ const titles = computed(() => {
 </script>
 
 <template>
-  <div class="savings-timeline" data-testid="savings-timeline">
+  <div class="savings-timeline" data-testid="savings-timeline" :data-days="shownDays ?? undefined">
     <RangeButtons :ranges="SAVINGS_RANGES" :active="savingsRange" @pick="(r: Range) => chooseRange(r)" />
     <p v-if="noDataBefore" class="panel-hint" style="margin:6px 0 0" data-testid="savings-no-data-before">{{ noDataBefore }}</p>
     <div v-if="data" class="savings-timeline-chart">
@@ -133,7 +133,7 @@ const titles = computed(() => {
           </span>
         </span>
       </div>
-      <PlotlyChart :traces="traces" :layout="layout" :height="`${shape.height}px`"
+      <PlotlyChart :traces="traces" :layout="layout" :height="`${shape.height}px`" :zoom-key="shownDays"
                    @xspan="(v: number) => (span = v)" />
     </div>
     <p v-else-if="loaded" class="panel-hint">{{ $t('savings.noneYet') }}</p>
