@@ -40,6 +40,7 @@ import httpx
 
 from ...core import regional
 from ...core.models import TariffPoint
+from ...core.online_services import TIBBER, ServiceClient, record_contact
 from ...core.plugin_registry import SharedPool
 
 _log = logging.getLogger(__name__)
@@ -189,7 +190,8 @@ class TibberApi:
         self._token = token
         self._api_url = api_url or API_URL
         self._resolution = resolution
-        self._http = http or httpx.AsyncClient(
+        self._http = http or ServiceClient(
+            TIBBER,
             timeout=20.0,
             headers={"Authorization": f"Bearer {token}", "User-Agent": _user_agent()},
         )
@@ -373,10 +375,12 @@ class LiveStream:
             except asyncio.CancelledError:
                 raise
             except TimeoutError:
+                record_contact(TIBBER, ok=False, problem="unreachable")
                 _log.warning(
                     "Tibber live stream silent for %.0f s — reconnecting", _LIVE_STALL_S
                 )
             except Exception as exc:  # noqa: BLE001
+                record_contact(TIBBER, ok=False, problem="unreachable")
                 _log.warning("Tibber live stream disconnected: %r", exc)
             got_data = self._session_got_data
             backoff = _LIVE_BACKOFF_MIN_S if got_data else min(backoff * 2, _LIVE_BACKOFF_MAX_S)
@@ -408,6 +412,7 @@ class LiveStream:
             ack = json.loads(await asyncio.wait_for(ws.recv(), 20))
             if ack.get("type") != "connection_ack":
                 raise TibberApiError(f"Tibber websocket not acknowledged: {ack}")
+            record_contact(TIBBER, ok=True)
             await ws.send(json.dumps({
                 "id": "1",
                 "type": "subscribe",

@@ -21,6 +21,8 @@ from typing import Any
 
 import httpx
 
+from ...core.online_services import ZENDURE_CLOUD, ServiceClient
+
 # Public client signing secret of the Zendure HA API (clientid "zenHa"), as
 # shipped in the open-source Zendure HA integration / ioBroker adapter.  Not a
 # per-user secret — the user secret is the app key.
@@ -131,7 +133,7 @@ async def cloud_login(
     )
     url = f"{api_url}/api/ha/deviceList"
     if http is None:
-        async with httpx.AsyncClient(timeout=_TIMEOUT_S) as client:
+        async with ServiceClient(ZENDURE_CLOUD, timeout=_TIMEOUT_S) as client:
             resp = await client.post(url, json=body, headers=headers)
     else:
         resp = await http.post(url, json=body, headers=headers)

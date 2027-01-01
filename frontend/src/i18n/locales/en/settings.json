@@ -635,7 +635,7 @@
       "title": "Grid, solar and batteries",
       "intro": "This is what your Energy dashboard knows. Check the live values, fill in what is missing, and add them together. These are not added or changed by themselves: what is new in the dashboard is offered here.",
       "maybeSetUp": "It may be set up already, with an integration of its own. Tick it only if you have no device for it yet.",
-      "powerMissing":"The Energy dashboard now has a power sensor for it: {sensor}.",
+      "powerMissing": "The Energy dashboard now has a power sensor for it: {sensor}.",
       "addPower": "Add it to {device}",
       "name": {
         "grid": "Grid meter",
@@ -673,6 +673,67 @@
     "search": {
       "placeholder": "Search all settings",
       "none": "Nothing found. Try another word, e.g. “price” or the name of a device."
+    },
+    "online": {
+      "answer": {
+        "some": "Nornwatt contacts {n} online service | Nornwatt contacts {n} online services",
+        "none": "Nornwatt contacts no online service: your data stays in your home network"
+      },
+      "intro": "Only the services your settings use. Home Assistant, the MQTT broker and your devices are in your home network and are not listed. To stop using a service, change or remove the setting that uses it.",
+      "website": "Website of {name}",
+      "usedFor": "For",
+      "receives": "Receives",
+      "howOften": "How often",
+      "often": {
+        "every": "Every {every}",
+        "every_plane": "Every {every} for each roof plane",
+        "prices": "Every {every}, more often while the next day's prices are awaited",
+        "live": "A lasting connection, with a status request every {every}",
+        "liveOnly": "A lasting connection while Nornwatt runs",
+        "while_bridge_down": "Only while the bridge in your home does not answer"
+      },
+      "settingLink": "Change {name}",
+      "loadFailed": "The list could not be loaded: {error}",
+      "purpose": {
+        "spot_prices": "The day-ahead spot prices of your bidding zone, for your electricity price",
+        "solar_value": "The spot prices and solar output of your bidding zone, for the solar market value you are paid for feed-in",
+        "price_history": "Past prices and the load, wind and solar forecasts of your bidding zone, to estimate the prices of the coming days",
+        "tibber_prices": "Your electricity prices from your Tibber contract",
+        "live_power": "The live power at your meter (Tibber Pulse)",
+        "pv_forecast": "The forecast of your solar production",
+        "pv_weather": "Weather forecasts for your home, from which your solar production is forecast",
+        "zone_weather": "Weather forecasts for places across your bidding zone, to estimate the prices of the coming days",
+        "battery_control": "Reading your battery and telling it how much to charge and discharge"
+      },
+      "sends": {
+        "zone": "Bidding zone {zone} (sent as its code {code})",
+        "token": "Your access token (not shown here)",
+        "api_key": "Your API key (not shown here)",
+        "cloud_key": "Your cloud key (not shown here)",
+        "location": "Location {latitude}, {longitude}",
+        "plane": "Roof plane: tilt {tilt}°, direction {azimuth}°, {kwp} kWp",
+        "damping": "Morning damping {morning}, evening damping {evening}",
+        "tibber_home": "The ID of your Tibber home",
+        "zone_points": "{count} fixed weather points across {zone}, not your home's location",
+        "device_keys": "Product key {product_key} and device key {device_key} of the battery",
+        "battery_commands": "The charge and discharge power Nornwatt sets"
+      },
+      "setting": {
+        "tariff": "Tariff {name}",
+        "forecast": "Forecast {name}",
+        "device": "{name}",
+        "via": {
+          "fallback": "{name}, as its fallback forecast",
+          "other": "{name}, its forecast"
+        }
+      },
+      "contact": {
+        "never": "Not contacted since Nornwatt started",
+        "ok": "Last contact {when}: worked",
+        "unreachable": "Last contact {when} failed: no answer. Check the internet connection of Nornwatt",
+        "denied": "Last contact {when} failed: access refused (error {status}). Check the token or key in the setting",
+        "refused": "Last contact {when} failed: the service answered with error {status}"
+      }
     }
   }
 }

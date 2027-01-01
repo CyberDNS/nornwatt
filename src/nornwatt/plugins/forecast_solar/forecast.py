@@ -40,6 +40,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import httpx
 
 from ...core.models import ForecastPoint, ForecastQuantity
+from ...core.online_services import FORECAST_SOLAR, ServiceClient
 
 _log = logging.getLogger(__name__)
 
@@ -162,7 +163,8 @@ class ForecastSolarForecast:
         self._api_key = api_key
         self._api_url = (api_url or API_URL).rstrip("/")
         self._refresh_s = refresh_s
-        self._http = http or httpx.AsyncClient(
+        self._http = http or ServiceClient(
+            FORECAST_SOLAR,
             timeout=20.0, headers={"User-Agent": _user_agent(), "Accept": "application/json"}
         )
         self._lock = asyncio.Lock()

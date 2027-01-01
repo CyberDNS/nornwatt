@@ -73,6 +73,7 @@ const shadedBins = computed(() => Object.values(model.value?.shading ?? {}).filt
         <template #entity><code>{{ item.history_entity }}</code></template>
         <template #hours>{{ fmt(item.refit_interval_h, 0) }}</template>
       </i18n-t>
+      <RouterLink to="/settings/online-services" class="info-hint-link" data-testid="online-services-link">{{ $t('learning.pv.onlineServices') }}</RouterLink>
     </InfoHint></h3>
     <div class="kpis" style="margin-bottom:0">
       <div class="card">

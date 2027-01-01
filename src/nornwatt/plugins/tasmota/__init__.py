@@ -131,6 +131,7 @@ def register(registry: PluginRegistry) -> None:
     registry.register_device(
         "tasmota", _build_device,
         source="native",
+        home_network=True,
         title="Tasmota (meter reader or plug)",
         description="A Tasmota device on the LAN: IR reading head on a meter, or a metering plug.",
         categories={C.METER, C.PV, C.CONSUMER},

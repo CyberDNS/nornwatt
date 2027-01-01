@@ -37,12 +37,22 @@ is not built (prices are never converted).
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from typing import Any
 
 from ...core import regional
 from ...core.device_model import ParamSpec
+from ...core.online_services import (
+    ENTSOE,
+    OPEN_METEO,
+    Often,
+    OnlineUse,
+    Sent,
+    has_value,
+)
 from ...core.param_spec import spec_value
 from ...core.plugin_registry import BuildContext, PluginRegistry, PluginUnavailable
+from ..entsoe import sent_zone
 from ..entsoe.api import CURRENCY, ZONES, zone_eic
 
 _log = logging.getLogger(__name__)
@@ -89,6 +99,22 @@ def currency_problem(currency: str) -> str | None:
             "tariff's own prices of the last week.")
 
 
+def _online(cfg: Mapping[str, Any]) -> list[OnlineUse]:
+    from .zones import ZONE_SPECS
+
+    if not has_value(cfg, "token"):
+        return []   # not built without a token
+    zone = sent_zone(cfg)
+    uses = [OnlineUse(ENTSOE, "price_history", (zone, Sent("token")), Often("every", 30))]
+    spec = ZONE_SPECS.get(zone.values["zone"])
+    if spec is not None:
+        # Fixed weather points of the zone, not the home's location.
+        uses.append(OnlineUse(OPEN_METEO, "zone_weather", (Sent(
+            "zone_points", {"zone": zone.values["zone"], "count": str(len(spec.points))}),),
+            Often("every", 30)))
+    return uses
+
+
 def register(registry: PluginRegistry) -> None:
     registry.register_forecast(
         "learned_price", _build,
@@ -98,6 +124,7 @@ def register(registry: PluginRegistry) -> None:
         scopes=("system",),
         settings=SETTINGS,
         currency_problem=currency_problem,
+        online=_online,
     )
 
 

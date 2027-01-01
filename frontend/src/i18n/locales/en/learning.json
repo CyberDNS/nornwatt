@@ -233,6 +233,7 @@
       "snow": "With snow on the ground",
       "snowHours": "{n} hour seen | {n} hours seen",
       "howFootnote": "Hour by hour, the measured production of {entity} is compared with what Open-Meteo's forecast for that hour said (direct and diffuse irradiance). From that the model learns the orientation, tilt and power of the panels, the inverter limit, a shading factor per sun position (what the best clear hours reach there), how far the weather forecast is off per type of sky, and how much the panels deliver while snow lies. Hours with snow and days that were forecast clear but stayed dark on cold days (snow or fog on the panels) are left out of the training. The forecast applies this to Open-Meteo's current forecast and corrects the next hours by the deviation of the last hour. Refitted every {hours} h.",
+      "onlineServices": "What Open-Meteo receives ›",
       "intradayHint": "The coming hours are corrected by the last hour's difference, fading within about three hours."
     },
     "efficiency": {
