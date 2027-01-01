@@ -203,8 +203,10 @@ def test_the_device_page_says_when_the_heat_pump_likely_stops(server, page, heat
     assert any(a.startswith("likely stops ~") for a in chart["annotations"])
     assert any("on/off cycle:" in str(h) for h in chart["hovers"])
     _shot(page, "device-timeline", page.get_by_test_id("device-timeline"))
-    # What was learned (the on/off cycle) is behind Details of its panel.
-    page.locator("#learned").get_by_test_id("details-toggle").first.click()
+    # What was learned (the on/off cycle) and the forecast model are on the
+    # details page under Learning; the forecast model is folded.
+    page.goto(_url(server, "/learning/devices/hp"))
+    page.get_by_test_id("details-forecast").locator("summary").click()
     times = page.get_by_test_id("cycle-times")
     expect(times).to_contain_text("likely stops around")
     expect(page.get_by_test_id("cycle-forecast-note")).to_contain_text("Running since")

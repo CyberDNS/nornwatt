@@ -34,6 +34,7 @@ from pathlib import Path
 import httpx
 import numpy as np
 
+from ...core.online_services import ENTSOE, ServiceClient
 from ...core.plugin_registry import SharedPool
 from .api import (
     API_URL,
@@ -209,7 +210,7 @@ class ZoneMarketHistory:
         self._eic = eic
         self._zone = zone
         self._api_url = api_url or API_URL
-        self._http = http or httpx.AsyncClient(timeout=120.0)
+        self._http = http or ServiceClient(ENTSOE, timeout=120.0)
         digest = hashlib.sha256(f"{token}\n{self._api_url}".encode()).hexdigest()[:8]
         self._path = data_dir / "entsoe" / f"{zone}_{digest}.npz" if data_dir else None
         self._needs: dict[str, _Need] = {}

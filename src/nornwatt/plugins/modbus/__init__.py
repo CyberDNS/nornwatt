@@ -90,6 +90,7 @@ def register(registry: PluginRegistry) -> None:
     registry.register_device(
         "modbus", _build,
         source="native",
+        home_network=True,
         title="Modbus TCP device",
         description="Inverter, battery or meter read over Modbus TCP with a device profile.",
         param_defaults=_battery_defaults,

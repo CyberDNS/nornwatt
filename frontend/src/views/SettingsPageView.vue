@@ -13,6 +13,7 @@ import ConnectionsPanel from '../config/ConnectionsPanel.vue'
 import EnergyDashboardPanel from '../config/EnergyDashboardPanel.vue'
 import DevicesPanel from '../config/DevicesPanel.vue'
 import InterfacePanel from '../config/InterfacePanel.vue'
+import OnlineServicesPanel from '../config/OnlineServicesPanel.vue'
 import SecretsPanel from '../config/SecretsPanel.vue'
 import SectionForm from '../config/SectionForm.vue'
 import SettingsTabs from '../config/SettingsTabs.vue'
@@ -76,6 +77,7 @@ const noticeText = computed(() => {
     <InterfacePanel v-else-if="page.panel === 'interface'" />
     <TextPanel v-else-if="page.panel === 'text'" @notice="onNotice" />
     <BackupPanel v-else-if="page.panel === 'backup'" />
+    <OnlineServicesPanel v-else-if="page.panel === 'online'" />
     <ProfileEditor v-else-if="page.panel === 'profiles'" />
     <CalendarsPanel v-else-if="page.panel === 'calendars'" @notice="onNotice" />
     <template v-else>

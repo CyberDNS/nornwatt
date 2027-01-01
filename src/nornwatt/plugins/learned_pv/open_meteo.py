@@ -21,6 +21,7 @@ from typing import Any
 import httpx
 
 from ...core.learning.pv_model import WeatherSeries
+from ...core.online_services import OPEN_METEO, ServiceClient
 
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 ARCHIVE_URL = "https://historical-forecast-api.open-meteo.com/v1/forecast"
@@ -72,7 +73,7 @@ class OpenMeteoClient:
         self._lon = longitude
         self._forecast_url = forecast_url or FORECAST_URL
         self._archive_url = archive_url or ARCHIVE_URL
-        self._http = http or httpx.AsyncClient(timeout=60.0)
+        self._http = http or ServiceClient(OPEN_METEO, timeout=60.0)
 
     async def forecast(self, days: int = 7, past_days: int = 1) -> tuple[WeatherSeries, list[float | None]]:
         """The current forecast: *past_days* back, *days* ahead (incl. today)."""

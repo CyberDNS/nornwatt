@@ -50,9 +50,8 @@ def _curve(device_id: str, device_kind: str) -> dict:
 def _open(page, base: str, route: str, device_id: str, device_kind: str) -> None:  # noqa: F811
     item = _curve(device_id, device_kind)
     page.route("**/api/learned*", lambda r: r.fulfill(json=[item]))
-    page.goto(f"{base}/#/{route}")
-    # What was learned is behind Details of its panel.
-    page.locator("#learned").get_by_test_id("details-toggle").first.click(timeout=20_000)
+    # What was learned is on the device's details page under Learning.
+    page.goto(f"{base}/#/learning/devices/{device_id}")
     for direction in ("charge", "discharge"):
         card = page.get_by_test_id(f"power-curve-{direction}")
         card.locator(".main-svg").first.wait_for(timeout=20_000)

@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import type { ConfigEntry } from '../api'
 import type { Direction } from './useConfig'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { t } from '../i18n'
 import { backendText } from '../i18n/backend'
 import EntryForm from './EntryForm.vue'
@@ -83,6 +84,17 @@ function addLabel(d: Direction | null) {
   return d === 'export' ? t('settings.tariffs.addFeedIn') : t('settings.tariffs.addPurchase')
 }
 function done(message: Notice) { editing.value = null; emit('notice', message) }
+
+// A link from elsewhere (…/settings/tariffs?entry=<id>, e.g. from Online
+// services) opens that entry's form once the configuration is loaded.
+const route = useRoute()
+const router = useRouter()
+watch(() => [route.query.entry, entries.value.length] as const, ([id]) => {
+  const entry = typeof id === 'string' ? entries.value.find(e => e.id === id) : undefined
+  if (!entry) return
+  open(entry)
+  router.replace({ query: {} })
+}, { immediate: true })
 </script>
 
 <template>
