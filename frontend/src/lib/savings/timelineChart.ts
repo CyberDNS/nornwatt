@@ -9,7 +9,7 @@ import type { GroupKey } from '../colors'
 import type { Bar, Lane, LaneKind } from './index'
 import { t } from '../../i18n'
 import { withAlpha } from '../chartTheme'
-import { currencySymbol, fmtMoney, fmtPricePerKwh, minorUnit, moneyTickFormat, priceScale, priceValue } from '../money'
+import { currencySymbol, fmtMoney, fmtPricePerKwh, minorUnit, moneyTickFormat, priceScale, priceValue, roundsToZero } from '../money'
 import { dayTickStops, plotTime } from '../plotTime'
 import { laneLayout } from '../timeline/build'
 import { LANES, laneTitle, measuredWords, nowLabel, openWords, splitAtZero } from './index'
@@ -59,7 +59,9 @@ export function timelineRows(d: SavingsTimelineResponse, changeLane: boolean, ho
     ...(changeLane
       ? [{ key: 'change', title: hourly ? t('savings.timeline.changePerHour') : t('savings.timeline.changePerDay'), info: null, px: BARS_PX }]
       : []),
-    ...d.lanes.map((lane) => {
+    // Nothing measured yet: the saved lane's words stand for the whole chart,
+    // no lane of held money at zero beneath them.
+    ...(d.state === 'not_measured' ? [] : d.lanes).map((lane) => {
       const head = lane.kind === 'car' && narrow ? LEGEND_PX : 0
       return { key: lane.kind, title: laneTitle(lane.kind), info: LANES[lane.kind].info, px: LANE_PX + head, lane, head }
     }),
@@ -158,20 +160,23 @@ export function timelineTraces(
   // The kind's total as a quiet area behind, a step line per battery
   // group, car or device in front.
   const x = d.t.map(plotTime)
+  // Before the profile's first recorded slot nothing is known: a gap, not a zero.
+  const first = d.since ? ms(d.since) : null
+  const known = (ys: number[]) => ys.map((v, k) => (first != null && ms(d.t[k]) < first ? null : v))
   rows.forEach((row, i) => {
     if (!row.lane) return
     const lane = row.lane
     const yaxis = yRef(i)
     out.push({
-      type: 'scatter', mode: 'lines', name: t('savings.timeline.laneTotal', { lane: laneTitle(lane.kind) }), yaxis, x, y: lane.open,
+      type: 'scatter', mode: 'lines', name: t('savings.timeline.laneTotal', { lane: laneTitle(lane.kind) }), yaxis, x, y: known(lane.open),
       line: { width: 0, shape: 'hv' }, fill: 'tozeroy', fillcolor: withAlpha(c.neutral, 0.16),
       showlegend: false, hoverinfo: 'skip',
     })
     for (const { s, colour, label } of drawnSeries(lane, colourOf)) {
       out.push({
-        type: 'scatter', mode: 'lines', name: label, yaxis, x, y: s.open,
+        type: 'scatter', mode: 'lines', name: label, yaxis, x, y: known(s.open), connectgaps: false,
         line: { color: colour, width: 1.8, shape: 'hv' }, showlegend: false,
-        ...hover(s.open.map((_, k) => openWords(s, k, label))),
+        ...hover(s.open.map((_, k) => (first != null && ms(d.t[k]) < first ? null : openWords(s, k, label)))),
       })
     }
   })
@@ -212,7 +217,11 @@ export function savedRange(values: number[]): [number, number] | undefined {
 export function padded(values: number[]): [number, number] {
   const lo = Math.min(0, ...values)
   const hi = Math.max(0, ...values)
-  if (hi - lo < 0.01) return [-1, 1]
+  if (hi - lo === 0) return [-1, 1]
+  // Small amounts: a few minor units around them, so the ticks stay distinct
+  // ("0.00" twice) and agree with the figure at now.
+  const half = 10 * minorUnit()
+  if (hi - lo < 2 * half) return [(lo + hi) / 2 - half, (lo + hi) / 2 + half]
   const pad = (hi - lo) * 0.15
   return [lo - pad, hi + pad]
 }
@@ -252,8 +261,12 @@ export function timelineLayout(
     // the next lane's title row); one with nothing open a scale around zero.
     const flat = row.key === 'saved' ? savedRange(money) : undefined
     out[yKey(i)] = axis(s.lanes[i], {
-      title: { text: currencySymbol(), standoff: 4 }, tickformat: moneyTickFormat(money),
-      ...(row.key === 'saved' ? (flat ? { range: flat } : {}) : { nticks: 2, range: padded(money) }),
+      // The unit stands once, upright, in the tick labels (an axis title is turned).
+      ticksuffix: ` ${currencySymbol()}`, tickformat: moneyTickFormat(money),
+      // The saved lane's scale is fixed from its data, so a zoom or pan in time never moves it.
+      ...(row.key === 'saved' ? { range: flat ?? padded(money) } : { nticks: 2, range: padded(money) }),
+      // A lane that stays at zero has no scale: its "now" label says the amount.
+      ...(row.lane && money.every(v => roundsToZero(v)) ? { showticklabels: false } : {}),
     })
   })
   // Nothing measured yet: the saved lane carries the words, no scale.
@@ -262,7 +275,7 @@ export function timelineLayout(
   if (wait && savedAt >= 0) {
     out[yKey(savedAt)] = axis(s.lanes[savedAt], { range: [-1, 1], showticklabels: false, zeroline: false, showgrid: false })
   }
-  out[yKey(rows.length)] = axis(s.price!, { title: { text: priceScale().unit, standoff: 4 }, zeroline: false, nticks: 2 })
+  out[yKey(rows.length)] = axis(s.price!, { ticksuffix: ` ${priceScale().unit}`, zeroline: false, nticks: 2 })
   // Now: a line through every lane, and each lane's value there, inside the
   // plot on the side of the line that has room.
   const annotations: Record<string, unknown>[] = []
