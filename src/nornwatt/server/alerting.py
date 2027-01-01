@@ -51,6 +51,7 @@ from ..core.health import (
     prices_missing_for,
     time_limit_counts,
 )
+from ..core.learning.power_curve import CHARGE, DISCHARGE
 from ..plugins import registry as plugin_registry
 from .alert_channels import AlertNotifier, NotifierSettings
 
@@ -334,6 +335,7 @@ class AlertService:
         loop = app._control_loop
         limits = {sc.device_id: sc for sc in app._storage_constraints}
         grid = app._registry.latest_state(app._grid_meter_id) if app._grid_meter_id else None
+        curves = getattr(app, "_power_curve_learners", None) or {}
         out = []
         for did, setpoint_w in loop.last_setpoints.items():
             device = app._registry.get(did)
@@ -342,6 +344,15 @@ class AlertService:
             state = app._registry.latest_state(did)
             behaviour = loop.last_behaviours.get(did)
             sc = limits.get(did)
+            soc = state.soc_pct if state is not None else None
+            learner = curves.get(did) if sc is not None else None
+            # What its learned power curve allows now, also when the plan
+            # runs on the configured power.
+            learned_w = {
+                d: None if learner is None or (kw := learner.learned_limit_kw(d, soc)) is None
+                else kw * 1000.0
+                for d in (CHARGE, DISCHARGE)
+            }
             out.append(ControlHealth(
                 device_id=did,
                 label=app._label(did),
@@ -355,6 +366,8 @@ class AlertService:
                 controls_charge=bool(getattr(device, "controls_charge", True)),
                 forced_charge=state is not None and state.forced_charge_w is not None,
                 grid_power_w=grid.power_w if grid is not None and grid.available else None,
+                curve_charge_w=learned_w[CHARGE],
+                curve_discharge_w=learned_w[DISCHARGE],
             ))
         return out
 

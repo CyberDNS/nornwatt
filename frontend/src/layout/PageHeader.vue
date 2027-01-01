@@ -33,7 +33,7 @@ const withProfile = computed(() => Boolean(route.meta.profile))
           <span v-else class="text-muted-foreground hidden shrink-0 text-sm sm:inline">{{ crumb.title }}</span>
           <ChevronRight class="text-muted-foreground/60 hidden size-3.5 shrink-0 sm:inline" />
         </template>
-        <h1 class="truncate text-base font-semibold tracking-tight" data-testid="page-title">{{ title }}</h1>
+        <h1 class="min-w-0 text-base leading-snug font-semibold tracking-tight break-words" data-testid="page-title">{{ title }}</h1>
       </nav>
     </div>
     <div class="ml-auto flex max-w-full min-w-0 items-center gap-2">

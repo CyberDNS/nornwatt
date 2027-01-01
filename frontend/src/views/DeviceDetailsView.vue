@@ -14,7 +14,7 @@ import { usePageTitle } from '../composables/usePageTitle'
 import { injectRefresh, injectStatus } from '../composables/useStatus'
 import { backendText } from '../i18n/backend'
 import { t } from '../i18n'
-import { FOLLOW_W, followed, followStats, followSummary, reasonSpans } from '../lib/deviceDetails'
+import { FOLLOW_W, followed, followStats, followSummary, reasonLead, reasonSpans } from '../lib/deviceDetails'
 import { modeName } from '../lib/deviceNow'
 import { deviceLink, learnedDeviceId } from '../lib/deviceLinks'
 import { dayKey, fmt, fmtDayTime, fmtTime } from '../lib/format'
@@ -172,7 +172,12 @@ const nothing = computed(() => learnedLoaded.value && executionLoaded.value
         <ol class="details-reasons">
           <li v-for="r in shown" :key="r.from.toISOString()" data-testid="reason-row">
             <span class="details-when">{{ when(r.from) }}–{{ fmtTime(r.to) }} <span class="pill pill-off">{{ modeName(r.mode) }}</span></span>
-            <span class="details-why">{{ r.reason ? backendText(r.reason) : '—' }}</span>
+            <span class="details-why">
+              <template v-if="r.reason">
+                {{ reasonLead(backendText(r.reason)).text }}<InfoHint v-if="reasonLead(backendText(r.reason)).cut" :label="$t('learning.details.reasons.full')">{{ backendText(r.reason) }}</InfoHint>
+              </template>
+              <template v-else>—</template>
+            </span>
           </li>
         </ol>
       </ReasonFold>
@@ -243,7 +248,7 @@ const nothing = computed(() => learnedLoaded.value && executionLoaded.value
 .details-reasons li { display: flex; flex-direction: column; gap: 3px; padding: 8px 0; border-top: 1px solid var(--border); min-width: 0; }
 .details-reasons li:first-child { border-top: 0; }
 .details-when { font-variant-numeric: tabular-nums; font-size: .86rem; font-weight: 600; }
-.details-why { font-size: .82rem; color: var(--muted-foreground); overflow-wrap: anywhere; }
+.details-why { font-size: .86rem; overflow-wrap: anywhere; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 /* On a phone the model's figures wrap into two columns instead of the
    sideways strip of the other pages: nothing is cut off at the side. */

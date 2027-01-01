@@ -105,3 +105,36 @@ export function learningLine(items: LearnedEntry[]): string | null {
   if (shown.includes('pill-warn')) return t('learning.details.line.learning')
   return t('learning.details.line.notEnough')
 }
+
+// ── the short form of a reason ──
+
+export interface ReasonLead {
+  /** What the row shows: what happens and at what price. */
+  text: string
+  /** True when part of the reason was left out: the row offers the whole. */
+  cut: boolean
+}
+
+/** The end of a reason's first part: ": " or "; " (a time as "17:00" has no space after its colon). */
+const SEPARATOR = /[:;]\s/
+
+/**
+ * The first part of a plan's reason ("Charging from grid at €0.21/kWh: …" →
+ * "Charging from grid at €0.21/kWh"), the reason whole when it has none.
+ * When the first part is one word that only names the state ("Idle: battery
+ * full (95%), …"), the words after it up to the next comma or full stop.
+ */
+export function reasonLead(reason: string | null | undefined): ReasonLead {
+  const full = (reason ?? '').trim()
+  const at = full.search(SEPARATOR)
+  if (at <= 0) return { text: full, cut: false }
+  let lead = full.slice(0, at).trim()
+  if (!/\s/.test(lead)) {
+    const rest = full.slice(at + 1).trim()
+    const end = rest.search(/[,;:.]\s|\.$/)
+    lead = (end < 0 ? rest : rest.slice(0, end)).trim()
+    lead = lead.charAt(0).toUpperCase() + lead.slice(1)
+  }
+  const bare = (s: string) => s.replace(/\.$/, '')
+  return bare(lead) === bare(full) ? { text: full, cut: false } : { text: lead, cut: true }
+}
