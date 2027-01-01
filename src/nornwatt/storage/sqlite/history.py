@@ -192,7 +192,7 @@ class HistoryStore:
             bucket.soc = soc
         return bucket
 
-    async def _store_bucket(self, device_id: str, bucket: _Bucket) -> None:
+    async def _store_bucket(self, device_id: str, bucket: _Bucket, *, commit: bool = True) -> None:
         assert self._db is not None
         bucket.stored_at = time.monotonic()
         if not bucket.dirty:
@@ -208,13 +208,18 @@ class HistoryStore:
                 bucket.soc, n,
             ),
         )
-        await self._db.commit()
+        if commit:
+            await self._db.commit()
 
     async def flush(self, device_id: str | None = None) -> None:
         """Store the open bucket of *device_id* (default: of every device)."""
+        # One commit for all buckets: every commit waits for the disk, which
+        # is what made the last step of a stop slow with many devices.
         for did, bucket in list(self._buckets.items()):
             if device_id is None or did == device_id:
-                await self._store_bucket(did, bucket)
+                await self._store_bucket(did, bucket, commit=False)
+        assert self._db is not None
+        await self._db.commit()
 
     async def query_history(
         self,
