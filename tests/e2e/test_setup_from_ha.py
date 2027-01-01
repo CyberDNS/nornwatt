@@ -10,7 +10,7 @@ import pytest
 
 sync_api = pytest.importorskip("playwright.sync_api")
 
-from test_first_start import _app_in_thread, fake_ha, page  # noqa: F401
+from test_first_start import _app_in_thread, context_options, fake_ha  # noqa: F401
 
 SOURCES = [
     {"key": "sensor.grid_kwh", "kind": "grid", "name": None, "sensor": "Grid power", "power": {"entity": "sensor.grid_power"},
@@ -41,7 +41,7 @@ def test_a_fresh_house_is_set_up_from_the_energy_dashboard(tmp_path, monkeypatch
         setup.get_by_label("Max charge power").fill("3")
         setup.get_by_label("Max discharge power").fill("2.5")
         add.click()
-        expect(page.get_by_role("status")).to_contain_text("2 devices added and applied", timeout=20_000)
+        expect(page.get_by_role("status").filter(has_text="2 devices added and applied")).to_be_visible(timeout=20_000)
         text = config.read_text()
     for line in ("id: grid_meter", "import_tariff: electricity", "export_tariff: feed_in", "id: cellar",
                  "metered_by: grid_meter", "control: observe", "capacity_kwh: 7.5", "price_per_kwh: 0.3"):

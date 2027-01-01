@@ -15,7 +15,7 @@ import pytest
 sync_api = pytest.importorskip("playwright.sync_api")
 
 # The app-in-a-thread and browser fixtures of the first-start test.
-from test_first_start import _app_in_thread, page  # noqa: F401
+from test_first_start import _app_in_thread, context_options  # noqa: F401
 
 CONFIG = """\
 tariffs:
@@ -89,5 +89,5 @@ def test_a_solar_sensor_is_one_entity_without_a_choice(split_app, page) -> None:
     expect(page.get_by_role("textbox", name="ID")).to_have_count(0)
     power.get_by_role("combobox").fill("sensor.roof")
     page.get_by_role("button", name="Add device", exact=True).click()
-    expect(page.get_by_role("status")).to_contain_text("Süddach added", timeout=20_000)
+    expect(page.get_by_role("status").filter(has_text="Süddach added")).to_be_visible(timeout=20_000)
     assert "id: sueddach" in config.read_text()

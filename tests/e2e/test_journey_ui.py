@@ -22,7 +22,6 @@ import pytest
 sync_api = pytest.importorskip("playwright.sync_api")
 
 from test_car_targets_ui import timeline
-from test_savings_ranges import page  # noqa: F401
 from test_time_sections import VEHICLES, server  # noqa: F401
 
 TODAY = date.today()

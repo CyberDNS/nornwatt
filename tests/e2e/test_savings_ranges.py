@@ -252,11 +252,31 @@ STATUS_BATTERY = {"device_id": "bat", "label": "Home battery", "category": "batt
                   "power_w": 0.0, "soc_pct": 50.0, "available": True, "controls": []}
 
 
+@pytest.fixture(scope="module")
+def _servers():
+    """The module's servers, one per number of slots, started when first asked for."""
+    started: dict[int, tuple[http.server.ThreadingHTTPServer, list[str]]] = {}
+
+    def get(n_slots: int) -> tuple[http.server.ThreadingHTTPServer, list[str]]:
+        if n_slots not in started:
+            started[n_slots] = _serve(n_slots)
+        return started[n_slots]
+
+    yield get
+    for srv, _ in started.values():
+        srv.shutdown()
+
+
 @pytest.fixture
-def server(request):
+def server(request, _servers):
     if not (FRONTEND / "index.html").exists():
         pytest.skip("frontend not built (npm run build in frontend/)")
-    n_slots = request.param
+    srv, asked = _servers(request.param)
+    asked.clear()   # what this test's pages asked for
+    return _Url(f"http://127.0.0.1:{srv.server_address[1]}", asked)
+
+
+def _serve(n_slots: int) -> tuple[http.server.ThreadingHTTPServer, list[str]]:
     asked: list[str] = []
 
     class Handler(http.server.SimpleHTTPRequestHandler):
@@ -305,8 +325,7 @@ def server(request):
         ("127.0.0.1", 0), functools.partial(Handler, directory=str(FRONTEND))
     )
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    yield _Url(f"http://127.0.0.1:{srv.server_address[1]}", asked)
-    srv.shutdown()
+    return srv, asked
 
 
 class _Url(str):
@@ -316,21 +335,6 @@ class _Url(str):
         out = super().__new__(cls, url)
         out.profiles_asked = asked
         return out
-
-
-@pytest.fixture
-def page():
-    with sync_api.sync_playwright() as pw:
-        try:
-            browser = pw.chromium.launch()
-        except Exception as exc:  # noqa: BLE001 — no browser installed
-            pytest.skip(f"Chromium not available: {exc}")
-        pg = browser.new_page(viewport={"width": 1300, "height": 950})
-        errors: list[str] = []
-        pg.on("pageerror", lambda e: errors.append(str(e)))
-        pg.errors = errors
-        yield pg
-        browser.close()
 
 
 # 3 slots: right after a (re)start — the case that was slowest live.
@@ -544,20 +548,8 @@ def test_charts_zoom_and_pan_in_time_only(server, page) -> None:
 # ── On a phone ──────────────────────────────────────────────────────────────
 
 @pytest.fixture
-def phone():
-    with sync_api.sync_playwright() as pw:
-        try:
-            browser = pw.chromium.launch()
-        except Exception as exc:  # noqa: BLE001 — no browser installed
-            pytest.skip(f"Chromium not available: {exc}")
-        context = browser.new_context(viewport={"width": 400, "height": 800}, has_touch=True, is_mobile=True,
-                                      device_scale_factor=2)
-        pg = context.new_page()
-        errors: list[str] = []
-        pg.on("pageerror", lambda e: errors.append(str(e)))
-        pg.errors = errors
-        yield pg
-        browser.close()
+def phone(open_page):
+    return open_page(viewport={"width": 400, "height": 800}, has_touch=True, is_mobile=True, device_scale_factor=2)
 
 
 def _overlap(a: dict, b: dict) -> bool:

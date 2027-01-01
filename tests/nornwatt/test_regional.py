@@ -245,12 +245,16 @@ def _free_port() -> int:
         return sock.getsockname()[1]
 
 
-async def _start(tmp_path: Path, monkeypatch, ha_url: str,
-                 regional_section: str = "") -> tuple[Application, httpx.AsyncClient]:
+async def _start(tmp_path: Path, monkeypatch, ha_url: str, regional_section: str = "",
+                 *, reachable: bool = True) -> tuple[Application, httpx.AsyncClient]:
+    """The app on *ha_url*.  Reads wait for the websocket's first sync (it comes
+    at once, the long limit is for a busy machine); with nobody listening
+    (``reachable=False``) they give up after a moment, as Home Assistant's
+    absence is what the test is about."""
     monkeypatch.setenv("NORNWATT_PORT", str(_free_port()))
     monkeypatch.setenv("NORNWATT_DRY_RUN", "1")
     monkeypatch.delenv("SUPERVISOR_TOKEN", raising=False)
-    monkeypatch.setattr(client_mod, "_STARTUP_WAIT_S", 0.3)
+    monkeypatch.setattr(client_mod, "_STARTUP_WAIT_S", 30.0 if reachable else 0.3)
     config = tmp_path / "config.yaml"
     config.write_text(dedent(f"""\
         backends:
@@ -288,7 +292,7 @@ async def test_home_assistants_values_apply_and_are_kept(tmp_path, monkeypatch) 
 
     # Home Assistant is gone: the kept values apply, not the fallbacks.
     regional.use(regional.resolve(None))
-    app, client = await _start(tmp_path, monkeypatch, f"http://127.0.0.1:{_free_port()}")
+    app, client = await _start(tmp_path, monkeypatch, f"http://127.0.0.1:{_free_port()}", reachable=False)
     try:
         values = await _regional(client)
         assert values["time_zone"] == ("Europe/London", "homeassistant")

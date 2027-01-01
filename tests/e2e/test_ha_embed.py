@@ -81,7 +81,7 @@ HOST = """<!doctype html><meta charset="utf-8"><title>fake Home Assistant</title
 """
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def server():
     if not (FRONTEND / "index.html").exists():
         pytest.skip("frontend not built (npm run build in frontend/)")
@@ -125,18 +125,8 @@ def server():
 
 
 @pytest.fixture
-def page():
-    with sync_api.sync_playwright() as pw:
-        try:
-            browser = pw.chromium.launch()
-        except Exception as exc:  # noqa: BLE001 — no browser installed
-            pytest.skip(f"Chromium not available: {exc}")
-        pg = browser.new_page(viewport={"width": 1300, "height": 900})
-        errors: list[str] = []
-        pg.on("pageerror", lambda e: errors.append(str(e)))
-        pg.errors = errors
-        yield pg
-        browser.close()
+def context_options() -> dict:
+    return {"viewport": {"width": 1300, "height": 900}}
 
 
 def _ha(page, expression: str):

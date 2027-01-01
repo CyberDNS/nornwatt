@@ -28,9 +28,16 @@ def _client(url: str, token: str = "token", rest=_no_rest) -> HAClient:
     return client
 
 
+# A read waits this long for the first sync: it comes at once, so this only
+# keeps a busy machine from turning a slow sync into a REST read.
+_UNTIL_READY_S = 30.0
+# The wait of a test whose websocket never syncs: it reads over REST after it.
+_SHORT_WAIT_S = 0.3
+
+
 @pytest.fixture(autouse=True)
 def _fast(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(client_mod, "_STARTUP_WAIT_S", 0.3)
+    monkeypatch.setattr(client_mod, "_STARTUP_WAIT_S", _UNTIL_READY_S)
     monkeypatch.setattr(ws_mod, "_BACKOFF_S", (0.05,))
     monkeypatch.setattr(ws_mod, "_AUTH_FAILED_BACKOFF_S", 0.05)
 
@@ -171,7 +178,9 @@ async def test_home_settings_over_rest_before_the_websocket() -> None:
         await unreachable.close()
 
 
-async def test_falls_back_to_rest_while_the_websocket_is_unavailable() -> None:
+async def test_falls_back_to_rest_while_the_websocket_is_unavailable(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(client_mod, "_STARTUP_WAIT_S", _SHORT_WAIT_S)
     seen: list[str] = []
 
     def rest(request: httpx.Request) -> httpx.Response:

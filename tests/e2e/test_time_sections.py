@@ -30,7 +30,7 @@ import pytest
 
 sync_api = pytest.importorskip("playwright.sync_api")
 
-from test_savings_ranges import FIGURES, FRONTEND, _savings, page  # noqa: F401
+from test_savings_ranges import FIGURES, FRONTEND, _savings  # noqa: F401
 from test_savings_ranges import _timeline as _savings_timeline
 
 # The `groups` of every /api/savings/timeline request the fake server got.
@@ -208,7 +208,7 @@ def _timeline_first(pg, expected: list[str] = EXPECTED_ORDER) -> None:
     sync_api.expect(pg.get_by_test_id("section-future").locator(".js-plotly-plot")).to_have_count(0)
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def server():
     if not (FRONTEND / "index.html").exists():
         pytest.skip("frontend not built (npm run build in frontend/)")
