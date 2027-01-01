@@ -12,7 +12,7 @@ import { chooseRange, savingsRange } from '../../stores/savingsRange'
 import type { Range } from '../../lib/savingsRange'
 import { hoverText, levelsShown, splitSigns, startNote, STEP_COLOUR, spanWords } from '../../lib/savings/levels'
 import InfoHint from '../InfoHint.vue'
-import { t } from '../../i18n'
+import { phrase, t } from '../../i18n'
 import { backendText } from '../../i18n/backend'
 import PlotlyChart from '../PlotlyChart'
 import RangeButtons from '../RangeButtons.vue'
@@ -27,7 +27,7 @@ import { usePolling } from '../../composables/usePolling'
 // is chosen.
 
 const data = ref<Levels | null>(null)
-/** The days of the window the data on screen is of: another window ends a zoom. */
+/** The days of the window the data on screen is of: another window ends a zoom (data-days: the browser tests wait for it). */
 const shownDays = ref<number | null>(null)
 const loaded = ref(false)
 let request = 0
@@ -70,9 +70,10 @@ const traces = computed(() => {
                  hoverinfo: 'skip' })
     }
   }
+  const totalWords = phrase('savings.levels.totalHover', 'amount')
   out.push({ type: 'scatter', mode: 'lines', name: t('savings.levels.total'), x, y: total,
              line: { color: isDark.value ? '#e8eaf0' : '#1a1f2b', width: 2 },
-             hovertext: total.map((_, k) => hoverText(d.steps, total, k)), hovertemplate: '%{hovertext}<extra></extra>' })
+             hovertext: total.map((_, k) => hoverText(d.steps, total, k, totalWords)), hovertemplate: '%{hovertext}<extra></extra>' })
   return out
 })
 
@@ -109,7 +110,7 @@ const legend = computed(() => {
 </script>
 
 <template>
-  <div class="savings-levels" data-testid="savings-levels">
+  <div class="savings-levels" data-testid="savings-levels" :data-days="shownDays ?? undefined">
     <RangeButtons :ranges="SAVINGS_RANGES" :active="savingsRange" @pick="(r: Range) => chooseRange(r)" />
     <p v-if="note" class="panel-hint" style="margin:6px 0 0" data-testid="savings-levels-note">{{ note }}</p>
     <template v-if="data && filled">

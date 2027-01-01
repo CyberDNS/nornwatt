@@ -36,7 +36,7 @@ import RangeButtons from '../RangeButtons.vue'
 // lib/savings/timelineChart.
 const props = withDefaults(defineProps<{ groups?: string[] | null }>(), { groups: null })
 
-/** The days of the window the data on screen is of. */
+/** The days of the window the data on screen is of (data-days: the browser tests wait for it). */
 const shownDays = ref<number | null>(null)
 const data = ref<SavingsTimelineResponse | null>(null)
 const loaded = ref(false)

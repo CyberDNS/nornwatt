@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { changeBars, figureWords, hourlyFor, LANES, measuredWords, nowLabel, openWords, savedWords, sinceWords, splitAtZero, waitWords, windowName, windowTitle } from './index'
+import { changeBars, figureWords, heldWords, hourlyFor, LANES, measuredWords, nowLabel, openWords, savedWords, sinceWords, splitAtZero, waitWords, windowName, windowTitle } from './index'
 import { fmtDateTime } from '../format'
 import { moneyTickFormat } from '../money'
 
@@ -41,6 +41,15 @@ describe('the held-for-later lanes', () => {
     // Just above and below "nothing open" (half a cent).
     expect(openWords({ ...car, open: [0.005], kwh: [0] }, 0, 'Car', now)).toMatch(/paid ahead/)
     expect(openWords({ ...car, open: [0.004], kwh: [0.004] }, 0, 'Car', now)).toBe('Car nothing open')
+  })
+
+  it('are the same words for every step when made once for a whole series', () => {
+    const now = new Date(2026, 11, 16, 15, 0)
+    const since = new Date(2026, 11, 14, 22, 5).toISOString()
+    const car = { id: 'ev1', label: 'Car', open: [0, 1.2, -0.4, 1.2], kwh: [0, 6, -2, 6], since: [null, since, since, null] }
+    const words = heldWords(car, 'Car', now)
+    expect([0, 1, 2, 3].map(words)).toEqual([0, 1, 2, 3].map(k => openWords(car, k, 'Car', now)))
+    expect(words(2)).toBe('Car 0.40 € paid ahead without Nornwatt · −2.0 kWh · since Mon 22:05')
   })
 
   it('name the day when the money has been open since before today', () => {
