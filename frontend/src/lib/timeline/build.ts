@@ -113,6 +113,31 @@ const ticks = (narrow: boolean): Record<TimelineData['view'], Record<string, unk
  *  cut, its whole text on hover. */
 const NARROW_LABEL = 48
 
+// The width of a phone chart's plot area (px) without and with a second axis
+// (the chart's margins: 50 left, 12 or 50 right), kept a little below what a
+// small phone really has; the average width of a title character at 11 px, of
+// the word "now" at 10 px, and the gap kept between them.  Plotly cannot
+// measure text before it is drawn; the estimate errs towards leaving the word out.
+const NARROW_PLOT_PX = 240
+const NARROW_PLOT_SECOND_PX = 200
+const TITLE_CHAR_PX = 6.2
+const NOW_WORD_PX = 22
+const NOW_GAP_PX = 6
+
+/** On a narrow chart: whether the word "now" (centred on the line for now)
+ *  would lie over the first lane's title, which starts at the left edge in
+ *  the same row.  Then the word is left out: the line, "measured" and "plan"
+ *  say where now is. */
+function nowHitsTitle(first: Lane, data: TimelineData, secondAxis: boolean): boolean {
+  if (!first.title) return false
+  const from = Date.parse(data.start)
+  const span = Date.parse(data.end) - from
+  if (!(span > 0)) return false
+  const nowPx = ((Date.parse(data.now) - from) / span) * (secondAxis ? NARROW_PLOT_SECOND_PX : NARROW_PLOT_PX)
+  const titlePx = (first.title.length + (first.to ? 2 : 0)) * TITLE_CHAR_PX
+  return nowPx - NOW_WORD_PX / 2 - NOW_GAP_PX < titlePx
+}
+
 /** The energy of a lane in the range shown (kWh), to pick the lanes that
  *  matter most when there are many. */
 export function laneEnergy(d: TimelineData): number {
@@ -253,8 +278,11 @@ export function buildLanes(
     if (outlookFrom && outlook && plotTime(outlook.end) > outlookFrom) shade(outlookFrom, plotTime(outlook.end), 0.14)
     shapes.push({ type: 'line', xref: 'x', yref: 'paper', x0: now, x1: now, y0: 0, y1: 1,
       line: { color: colors.neutral, width: 1.5 } })
-    annotations.push({ x: now, xref: 'x', y: 1, yref: 'paper', yanchor: 'bottom', text: t('timeline.part.now'), showarrow: false,
-      font: { size: 10, color: colors.neutral } })
+    const secondAxis = Object.keys(layout).some(k => (layout[k] as { overlaying?: string }).overlaying)
+    if (!(opts.narrow && nowHitsTitle(lanes[0], data, secondAxis))) {
+      annotations.push({ x: now, xref: 'x', y: 1, yref: 'paper', yanchor: 'bottom', text: t('timeline.part.now'), showarrow: false,
+        font: { size: 10, color: colors.neutral } })
+    }
     if (plotTime(data.start) < now) label(now, t('timeline.part.measured'), 'right')
     // A device with neither a plan nor a forecast (only measured) has the time ahead, not a plan.
     const planned = expectedAsPlan(data)

@@ -119,6 +119,37 @@ describe('segment styles', () => {
     expect(label(true, 'Spot').a.hovertext).toBeUndefined()
   })
 
+  it('leaves "now" out on a narrow chart where it would lie over the first lane\'s title, and keeps it elsewhere', () => {
+    const texts = (narrow: boolean, title: string | null, nowAt: string) => {
+      const [lanes, price] = laneOf(data({ start: '2026-12-08T00:00:00+00:00', end: '2026-12-08T10:00:00+00:00', now: nowAt }))
+      lanes[0].title = title
+      const { layout } = buildLanes(lanes, price, {}, COLORS, { narrow })
+      return (layout.annotations as { text: string }[]).map(a => a.text)
+    }
+    const title = 'Consumption and solar'
+    // Near the left edge, inside the title: the word goes, the line and "measured" stay.
+    expect(texts(true, title, '2026-12-08T03:00:00+00:00')).not.toContain('now')
+    expect(texts(true, title, '2026-12-08T03:00:00+00:00')).toContain('measured')
+    // Well to the right of the title's end: it stays.
+    expect(texts(true, title, '2026-12-08T09:00:00+00:00')).toContain('now')
+    // No title, or a wide chart: it stays wherever now is.
+    expect(texts(true, null, '2026-12-08T03:00:00+00:00')).toContain('now')
+    expect(texts(false, title, '2026-12-08T03:00:00+00:00')).toContain('now')
+  })
+
+  it('judges the overlap on the real plot width: "Combined" with a second axis, now at about 26 % of the range', () => {
+    const texts = (nowAt: string) => {
+      const [lanes, price] = laneOf(data({ start: '2026-12-08T00:00:00+00:00', end: '2026-12-08T10:00:00+00:00', now: nowAt }))
+      lanes[0].title = 'Combined'
+      const { layout } = buildLanes(lanes, price, {}, COLORS, { narrow: true })
+      return (layout.annotations as { text: string }[]).map(a => a.text)
+    }
+    expect(texts('2026-12-08T02:36:00+00:00')).not.toContain('now')
+    // Just left of the limit (about 33 %) it goes, just right of it it stays.
+    expect(texts('2026-12-08T03:10:00+00:00')).not.toContain('now')
+    expect(texts('2026-12-08T03:30:00+00:00')).toContain('now')
+  })
+
   it('keeps the date at every tick on a wide chart and leaves it to the narrow axis on a narrow one', () => {
     const x = (narrow: boolean) => buildLanes(...laneOf(data()), {}, COLORS, { narrow }).layout.xaxis as Record<string, unknown>
     expect(x(false).tickformat).toBe(plotFormat('timeOverDay'))
