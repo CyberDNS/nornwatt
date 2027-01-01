@@ -27,6 +27,7 @@
 .info-hint-text p { margin:0 0 6px; }
 .info-hint-text p:last-child, .info-hint-text ul:last-child { margin-bottom:0; }
 .info-hint-text ul { margin:0 0 6px; padding-left:18px; list-style:disc; }
+.info-hint-text .info-hint-link { display:block; margin-top:8px; font-weight:600; color:var(--primary); }
 @media (max-width: 600px) { .info-hint-text { position:fixed; top:auto; bottom:84px; left:12px; right:12px; width:auto; max-width:none; } }
 .section-link { margin-left:auto; color:var(--primary); font-size:.82rem; font-weight:600; }
 .section-link:hover { text-decoration:underline; }

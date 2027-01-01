@@ -29,6 +29,7 @@ import httpx
 import numpy as np
 
 from ...core.learning.price_model import wind_power_share
+from ...core.online_services import OPEN_METEO, ServiceClient
 from .zones import ZoneSpec
 
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
@@ -73,7 +74,7 @@ class ZoneWeather:
         self._spec = spec
         self._forecast_url = forecast_url or FORECAST_URL
         self._previous_runs_url = previous_runs_url or PREVIOUS_RUNS_URL
-        self._http = http or httpx.AsyncClient(timeout=120.0)
+        self._http = http or ServiceClient(OPEN_METEO, timeout=120.0)
 
     async def forecast(self, days: int, past_days: int) -> tuple[datetime, np.ndarray]:
         """The current forecast: ``(first hour, features per hour)``."""

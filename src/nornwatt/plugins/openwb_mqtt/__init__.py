@@ -77,6 +77,7 @@ def register(registry: PluginRegistry) -> None:
     registry.register_device(
         "openwb_mqtt", _build,
         source="native",
+        home_network=True,
         title="openWB (MQTT)",
         description="openWB chargepoint over its MQTT API. Needs the MQTT broker under "
                     "Settings → Connections.",

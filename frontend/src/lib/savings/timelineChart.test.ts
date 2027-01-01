@@ -131,3 +131,58 @@ describe('the savings timeline before anything is measured', () => {
     expect(layout.yaxis.range).toEqual([-0.1, 0.1])
   })
 })
+
+describe('the held lanes and the amount axes', () => {
+  const build = (d: SavingsTimelineResponse) => {
+    const rows = timelineRows(d, false, false, false)
+    const layout = timelineLayout(d, rows, timelineShape(rows), [], COLOURS, false) as Record<string, any>
+    return { rows, layout, traces: timelineTraces(d, rows, [], false, COLOURS, colourOf) }
+  }
+  it('draws no held lane, line or label while nothing is measured', () => {
+    const { rows, layout, traces } = build(timeline({ state: 'not_measured', since: null, saved: [0, 0, 0, 0] }))
+    expect(rows.map(r => r.key)).toEqual(['saved'])
+    expect(traces.filter(x => x.yaxis === 'y2').length).toBe(1)   // the price strip only
+    expect(layout.annotations.some((a: { text: string }) => a.text.includes('0.00'))).toBe(false)
+  })
+  it('keeps the held lanes while measuring and once measured', () => {
+    expect(timelineRows(timeline({ state: 'measuring', since: at(1, 12) }), false, false, false).map(r => r.key))
+      .toEqual(['saved', 'batteries', 'car'])
+    expect(timelineRows(timeline({ state: 'measured' }), false, false, false).map(r => r.key))
+      .toEqual(['saved', 'batteries', 'car'])
+  })
+  it('puts the unit in the tick labels, not in a turned axis title', () => {
+    const { layout } = build(timeline({ state: 'measured' }))
+    for (const k of ['yaxis', 'yaxis2', 'yaxis3', 'yaxis4']) {
+      expect(layout[k].title).toBeUndefined()
+      expect(layout[k].ticksuffix).toMatch(/\S$/)
+    }
+  })
+  it('gives a lane that stays at zero no scale, a moving one its ticks', () => {
+    const flat = build(timeline({ state: 'measured', lanes: [
+      { kind: 'batteries', open: [0, 0, 0, 0], series: [{ id: 'batteries', label: 'Storage', open: [0, 0, 0, 0], kwh: [0, 0, 0, 0] }] },
+    ] }))
+    expect(flat.layout.yaxis2.showticklabels).toBe(false)
+    const moving = build(timeline({ state: 'measured' }))
+    expect(moving.layout.yaxis2.showticklabels).toBeUndefined()
+  })
+  it('draws no lane value before the profile\'s first slot', () => {
+    const d = timeline({ state: 'measuring', since: at(1, 12), saved: [0, 0, 0, 0] })
+    const { traces } = build(d)
+    const lanes = traces.filter(x => x.yaxis === 'y2' || x.yaxis === 'y3')
+    expect(lanes.length).toBeGreaterThan(0)
+    for (const tr of lanes.filter(x => x.hoverinfo !== 'skip' || x.fill)) {
+      const ys = tr.y as (number | null)[]
+      expect(ys[0]).toBeNull()        // the window-start anchor
+      expect(ys[1]).not.toBeNull()    // the first slot itself
+    }
+  })
+  it('gives a lane of small amounts distinct ticks that agree with its figure', () => {
+    expect(padded([0, -0.006])).toEqual([expect.closeTo(-0.103), expect.closeTo(0.097)])
+    expect(padded([0, 0])).toEqual([-1, 1])
+    const d = timeline({ state: 'measured', lanes: [
+      { kind: 'batteries', open: [0, 0, -0.006, -0.006], series: [{ id: 'batteries', label: 'Storage', open: [0, 0, -0.006, -0.006], kwh: [0, 0, 0, 0] }] },
+    ] })
+    const { layout } = build(d)
+    expect(layout.yaxis2.range[1] - layout.yaxis2.range[0]).toBeLessThan(0.5)
+  })
+})

@@ -96,7 +96,7 @@ const layout = computed(() => {
       spikethickness: 1, spikedash: 'solid', spikecolor: c.neutral,
       tickformatstops: dayTickStops(),
     },
-    yaxis: { title: { text: currencySymbol(), standoff: 4 }, tickformat: moneyTickFormat(all), zeroline: true, nticks: 5 },
+    yaxis: { ticksuffix: ` ${currencySymbol()}`, tickformat: moneyTickFormat(all), zeroline: true, nticks: 5 },
   }
 })
 

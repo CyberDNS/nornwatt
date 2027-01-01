@@ -65,7 +65,9 @@ from ...core.device_model import (
 )
 from ...core.device_model import Capability as Cap
 from ...core.device_model import DeviceCategory as C
+from ...core.online_services import Often
 from ...core.plugin_registry import BuildContext, PluginRegistry, PluginUnavailable
+from ..tibber import live_online
 
 _log = logging.getLogger(__name__)
 
@@ -107,6 +109,8 @@ def register(registry: PluginRegistry) -> None:
         categories={C.METER},
         provides={Cap.POWER_W, Cap.ENERGY_IN_KWH, Cap.PHASE_POWER_W},
         settings=SETTINGS,
+        # The bridge is in the home; the Tibber cloud only with a token.
+        online=lambda cfg: live_online(cfg, Often("while_bridge_down")),
     )
 
 

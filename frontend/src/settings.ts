@@ -3,7 +3,7 @@
 // together are tabs of one entry of the settings list.  Title and description
 // are read from the catalogue each time they are shown.
 import type { Component } from 'vue'
-import { ArchiveRestore, BellRing, Cable, CloudSun, FileCode, Globe, KeyRound, MonitorCog, PiggyBank, PlugZap, Receipt, Server, SlidersHorizontal, SwatchBook, Users } from '@lucide/vue'
+import { ArchiveRestore, BellRing, Cable, CloudSun, Earth, FileCode, Globe, KeyRound, MonitorCog, PiggyBank, PlugZap, Receipt, Server, SlidersHorizontal, SwatchBook, Users } from '@lucide/vue'
 import { t } from './i18n'
 
 export type SettingsGroupId = 'home' | 'notifications' | 'display' | 'connections' | 'expert'
@@ -16,7 +16,7 @@ export interface SettingsPage {
   icon: Component
   /** Tailwind classes of the icon tile. */
   tone: string
-  panel: 'devices' | 'collection' | 'sections' | 'connections' | 'secrets' | 'interface' | 'text' | 'backup' | 'profiles' | 'calendars' | 'dashboard'
+  panel: 'devices' | 'collection' | 'sections' | 'connections' | 'secrets' | 'interface' | 'text' | 'backup' | 'online' | 'profiles' | 'calendars' | 'dashboard'
   sections?: string[]
   /** The page whose entry in the settings list this page is a tab of. */
   tabOf?: string
@@ -54,6 +54,7 @@ export const SETTINGS_PAGES: SettingsPage[] = [
 
   page({ id: 'connections', group: 'connections', icon: Cable, tone: 'bg-violet-600', panel: 'connections' }),
   page({ id: 'backup', group: 'connections', icon: ArchiveRestore, tone: 'bg-teal-600', panel: 'backup' }),
+  page({ id: 'online-services', key: 'onlineServices', group: 'connections', icon: Earth, tone: 'bg-sky-700', panel: 'online' }),
 
   page({ id: 'planning', group: 'expert', icon: SlidersHorizontal, tone: 'bg-slate-600', panel: 'sections', sections: ['optimizer'], hasTab: true }),
   page({ id: 'control', group: 'expert', icon: SlidersHorizontal, tone: 'bg-slate-600', panel: 'sections', sections: ['controller'], tabOf: 'planning' }),
