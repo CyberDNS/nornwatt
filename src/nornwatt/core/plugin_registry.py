@@ -42,6 +42,13 @@ Tariff and forecast plugins declare their ``settings`` the same way
 the ``tariffs:`` / ``forecasts:`` sections and the devices' ``forecast:``
 against them.
 
+``online``      the online services a configured instance contacts, and what
+                it sends them (``core/online_services``); ``home_network``:
+                the plugin contacts only devices in the home network.  A
+                plugin that makes outbound requests declares one of them
+                (``tests/nornwatt/test_online_services.py``).  Tariffs and forecasts
+                the same.
+
 ``source``      where the plugin's values come from: ``homeassistant``
                 (entities of Home Assistant), ``native`` (the device itself:
                 Modbus, MQTT, HTTP, OCPP, a vendor API), ``virtual`` (no
@@ -89,6 +96,7 @@ from .device_model import Capability, DeviceCategory, ParamSpec, humanize, specs
 if TYPE_CHECKING:
     from ..plugins._homeassistant.client import HAClient
     from ..plugins._modbus.client import ModbusConnectionPool
+    from .online_services import OnlineDeclaration
     from .registry import DeviceRegistry
 
 _log = logging.getLogger(__name__)
@@ -138,6 +146,10 @@ class DevicePluginInfo:
     """Old name of another type: still accepted, not offered for new devices."""
     source: PluginSource = "native"
     """Where the values come from (see the module docstring)."""
+    online: OnlineDeclaration | None = None
+    """The online services a configured instance contacts (module docstring)."""
+    home_network: bool = False
+    """It contacts only devices in the home network."""
 
     def binding_for(self, capability: Capability) -> Mapping[str, ParamSpec]:
         """The keys a binding of *capability* accepts."""
@@ -184,6 +196,10 @@ class ServicePluginInfo:
     """For a plugin whose prices come in one currency only: why it cannot be
     used in an installation with the given currency (None: it can).  Prices
     are never converted; the loader reports it as a config problem."""
+    online: OnlineDeclaration | None = None
+    """The online services a configured instance contacts (module docstring)."""
+    home_network: bool = False
+    """It contacts only devices in the home network."""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -305,6 +321,8 @@ class PluginRegistry:
         source: PluginSource = "native",
         param_defaults: Callable[[Mapping[str, Any]], Mapping[str, Any]] | None = None,
         check: Callable[[str, dict[str, Any]], list[str]] | None = None,
+        online: OnlineDeclaration | None = None,
+        home_network: bool = False,
     ) -> None:
         """Register *factory* for devices with ``type: <type_name>``.
 
@@ -351,6 +369,8 @@ class PluginRegistry:
             description=description,
             legacy=legacy,
             source=source,
+            online=online,
+            home_network=home_network,
         )
 
     def device_infos(self) -> list[DevicePluginInfo]:
@@ -401,6 +421,8 @@ class PluginRegistry:
         validator: Callable[[Mapping[str, Any]], list[str]] | None = None,
         directions: tuple[str, ...] = ("import",),
         currency_problem: Callable[[str], str | None] | None = None,
+        online: OnlineDeclaration | None = None,
+        home_network: bool = False,
     ) -> None:
         """Register *factory* for tariffs with ``type: <type_name>``.
 
@@ -413,6 +435,7 @@ class PluginRegistry:
         self._tariff_info[type_name] = ServicePluginInfo(
             type_name, settings, description, title=title, validator=validator,
             directions=tuple(directions), currency_problem=currency_problem,
+            online=online, home_network=home_network,
         )
 
     def register_forecast(
@@ -425,6 +448,8 @@ class PluginRegistry:
         scopes: tuple[str, ...] = ("system", "device"),
         title: str = "",
         currency_problem: Callable[[str], str | None] | None = None,
+        online: OnlineDeclaration | None = None,
+        home_network: bool = False,
     ) -> None:
         """Register *factory* for forecast providers with ``type: <type_name>``.
 
@@ -436,7 +461,7 @@ class PluginRegistry:
         self._forecast[type_name] = factory
         self._forecast_info[type_name] = ServicePluginInfo(
             type_name, settings, description, tuple(scopes), title,
-            currency_problem=currency_problem,
+            currency_problem=currency_problem, online=online, home_network=home_network,
         )
 
     def tariff_infos(self) -> list[ServicePluginInfo]:

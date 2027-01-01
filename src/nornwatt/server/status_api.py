@@ -19,6 +19,7 @@ from ..core import regional
 from ..core.appearance import palette_payload
 from ..core.control import LiveSituation
 from ..core.field_names import neutral
+from ..core.online_services import online_services
 from ..plugins import registry as plugin_registry
 from ..version import version_info
 from .plan_inputs import _virtual_forecast_power_w
@@ -41,6 +42,14 @@ def mount_status_api(api: FastAPI, app: Application) -> None:
     async def get_version() -> dict:
         """Version of the running build (shown in the UI, asked for in problem reports)."""
         return version_info()
+
+    @api.get("/api/online-services")
+    async def get_online_services() -> dict:
+        """The online services the running configuration contacts: per
+        service the settings that use it, what each sends (secrets only
+        named), how often, and the last contact since the start."""
+        cfg = app.running_config()
+        return {"services": online_services(cfg, plugin_registry) if cfg is not None else []}
 
     @api.get("/api/appearance")
     async def get_appearance() -> dict:

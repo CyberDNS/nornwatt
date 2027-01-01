@@ -44,10 +44,12 @@ is the learned price forecast built on the same prices.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from ...core import regional
 from ...core.device_model import DeviceConfigError, ParamSpec
+from ...core.online_services import ENTSOE, Often, OnlineUse, Sent, has_value
 from ...core.plugin_registry import BuildContext, PluginRegistry, PluginUnavailable
 from .api import CURRENCY, ZONES, zone_eic
 
@@ -144,6 +146,20 @@ def _check_currency(tariff_id: str, problem: str | None) -> None:
         raise DeviceConfigError([f"tariffs: {tariff_id}: {problem}"])
 
 
+def sent_zone(cfg: Mapping[str, Any]) -> Sent:
+    """The bidding zone as ENTSO-E receives it: its area code."""
+    zone = str(cfg.get("zone") or "").strip().upper()
+    return Sent("zone", {"zone": zone, "code": zone_eic(zone) or ""})
+
+
+def _online(purpose: str, often: Often) -> Callable[[Mapping[str, Any]], list[OnlineUse]]:
+    def online(cfg: Mapping[str, Any]) -> list[OnlineUse]:
+        if not has_value(cfg, "token"):
+            return []   # not built without a token
+        return [OnlineUse(ENTSOE, purpose, (sent_zone(cfg), Sent("token")), often)]
+    return online
+
+
 def register(registry: PluginRegistry) -> None:
     registry.register_tariff(
         "entsoe", _build_tariff,
@@ -154,6 +170,7 @@ def register(registry: PluginRegistry) -> None:
         directions=("import", "export"),
         settings=ENTSOE_TARIFF_SETTINGS,
         currency_problem=tariff_currency_problem,
+        online=_online("spot_prices", Often("prices", 60)),
     )
     registry.register_tariff(
         "solar_market_value", _build_solar_value_tariff,
@@ -165,6 +182,7 @@ def register(registry: PluginRegistry) -> None:
         directions=("export",),
         settings=SOLAR_MARKET_VALUE_TARIFF_SETTINGS,
         currency_problem=solar_value_currency_problem,
+        online=_online("solar_value", Often("every", 30)),
     )
 
 
