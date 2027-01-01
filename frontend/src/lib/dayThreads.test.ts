@@ -56,6 +56,13 @@ describe('the price', () => {
     expect(pts.map(p => p.price)).toEqual([0.4, 0.3])
     expect(priceLine(pts, early).now?.price).toBe(0.4)
   })
+
+  it('never takes a step that starts after now as the price now', () => {
+    const late = windowFrom(T0 - 0.2 * H)
+    const line = priceLine(pricePoints([{ t: iso(T0), price: 0.47 }, { t: iso(T0 + H), price: 0.3 }], late), late)
+    expect(line.now).toBeNull()
+    expect(line.bars).toHaveLength(2)
+  })
 })
 
 describe('the hours', () => {
