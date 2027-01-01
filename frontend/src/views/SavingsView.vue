@@ -13,7 +13,7 @@ import { savingsLink } from '../lib/deviceLinks'
 import type { Figure, Open } from '../lib/savings'
 import { fmt, fmtDateTime, fmtKwh } from '../lib/format'
 import { fmtMoney, roundsToZero } from '../lib/money'
-import { figureWords, measuredWords, sinceWords, toneClass, waitWords, windowTitle } from '../lib/savings'
+import { figureWords, heldAmountWords, isMeasured, measuredWords, sinceWords, toneClass, waitWords, windowTitle } from '../lib/savings'
 import { backendText } from '../i18n/backend'
 import { rangeWords, savedHeader } from '../lib/savingsRange'
 import { savingsRange } from '../stores/savingsRange'
@@ -42,9 +42,15 @@ const byGroup = computed(() => groups.value.map(g => ({
     shownWindow.value ? (shownWindow.value.group_states?.[g.id] ?? shownWindow.value.state) : 'not_measured',
     shownWindow.value?.since, true),
   held: shownWindow.value?.held_by_group?.[g.id] ?? null,
+  // "Held for later" is the amount now, whatever the range: it waits for the
+  // group's own state up to now (the 7-day figure), not the range's.
+  heldWords: heldAmountWords(shownWindow.value?.held_by_group?.[g.id]?.open ?? 0,
+    week.value ? (week.value.group_states?.[g.id] ?? week.value.state) : 'not_measured', week.value?.since),
   // The batteries' saving is net of their wear; this is that part of it
   // (+ = the real batteries were cycled less than those without Nornwatt).
-  wear: g.kind === 'batteries' && g.wear && totals.value
+  // It belongs to Saved: left out while that is not measured.
+  wear: g.kind === 'batteries' && g.wear && totals.value && shownWindow.value
+    && isMeasured(shownWindow.value.group_states?.[g.id] ?? shownWindow.value.state)
     ? (totals.value.uncontrolled_wear ?? 0) - (totals.value.real_wear ?? 0) : null,
 })))
 /** What the open money waits for: kWh, for heating & cooling also the
@@ -69,15 +75,14 @@ const answer = computed<Answer | null>(() => {
   return { tone: w.tone === 'gain' ? 'ok' : 'neutral', parts: [head, windowTitle(7)] }
 })
 // The expert lines of the table per group: the batteries' wear, and the kWh
-// and since when of what is held for later.
+// and since when of what is held for later (both only once measured).
 const groupDetails = computed(() => byGroup.value
-  .map(g => ({ id: g.id, label: backendText(g.label), wear: g.wear, held: heldText(g.held, g.unit) }))
+  .map(g => ({ id: g.id, label: backendText(g.label), wear: g.wear, held: g.heldWords.hint ? '' : heldText(g.held, g.unit) }))
   .filter(g => g.wear != null || g.held))
 
 // Within ten minor units (10 cents) of zero the amount is shown plainly in the neutral colour
 // ("0.04 €"), not as words: a phrase does not fit the narrow table columns.
 const words = figureWords
-const money = (v: number | null | undefined) => (v == null ? '—' : words(v).text)
 /** A key figure: its amount (as in the table), or that nothing is measured yet. */
 const shown = (f: Figure) => (f.state === 'not_measured' || f.state === 'measuring'
   ? measuredWords(f.saved, f.state, f.since) : words(f.saved))
@@ -114,10 +119,10 @@ const figuresWait = computed(() => waitWords(figures.value))
             <dd :class="[toneClass(shown(f).tone), { 'figure-words': shown(f).tone == null }]">{{ shown(f).text }}</dd>
           </div>
         </dl>
-        <p v-if="week" class="panel-hint open-line" data-testid="savings-open">
+        <p v-if="week && isMeasured(week.state)" class="panel-hint open-line" data-testid="savings-open">
           {{ $t('savings.page.openLine', { amount: fmtMoney(week.open, true) }) }}
         </p>
-        <p v-else-if="loaded" class="panel-hint" style="margin:0">
+        <p v-else-if="loaded && !week" class="panel-hint" style="margin:0">
           {{ $t('savings.page.emptyShort') }} <InfoHint>{{ $t('savings.page.empty') }}</InfoHint>
         </p>
       </section>
@@ -137,7 +142,7 @@ const figuresWait = computed(() => waitWords(figures.value))
         <RouterLink v-for="g in byGroup" :key="g.id" :to="savingsLink(g)" class="link-row" :data-testid="`savings-group-${g.id}`">
           <span class="link-row-main">{{ backendText(g.label) }}</span>
           <span class="link-row-value" :class="toneClass(g.saved.tone)">{{ g.saved.text }}<InfoHint v-if="g.saved.hint" :label="g.saved.hint">{{ g.saved.hint }}</InfoHint></span>
-          <span class="link-row-value">{{ money(g.held?.open ?? 0) }}</span>
+          <span class="link-row-value">{{ g.heldWords.text }}<InfoHint v-if="g.heldWords.hint" :label="g.heldWords.hint">{{ g.heldWords.hint }}</InfoHint></span>
           <ChevronRight class="link-row-chevron" />
         </RouterLink>
       </div>

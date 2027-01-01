@@ -34,7 +34,7 @@ import { comingNext } from '../lib/comingNext'
 // figures and where the energy went.  Every device has its own page.
 const status = injectStatus()
 const { tiles, batterySocPct } = usePowerFlow(status)
-const { energy, tariffs, cost, savings, open, selfSufficiency } = useToday()
+const { energy, tariffs, cost, savings, open, openMeasured, selfSufficiency } = useToday()
 /** A saved figure, or that nothing is measured behind it yet. */
 const savingText = (w: SavingWindow) => measuredWords(w.saving, w.state, w.since)
 /** While no window has a measured result (a fresh installation, the profile's
@@ -191,7 +191,7 @@ const tariffRows = computed(() => tariffs.value.map(t => ({ ...t, ...tariffRow(t
               </span>
               <span v-if="!savings.length" class="text-muted-foreground text-sm">—</span>
             </dd>
-            <dd v-if="open != null && Math.abs(open) >= 0.005" class="link-row-sub saving-open" data-testid="saving-open">
+            <dd v-if="open != null && openMeasured && Math.abs(open) >= 0.005" class="link-row-sub saving-open" data-testid="saving-open">
               {{ $t('home.today.open', { amount: fmtMoney(open, true) }) }}
             </dd>
           </div>
