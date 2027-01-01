@@ -26,6 +26,8 @@ from __future__ import annotations
 
 import copy
 import os
+import struct
+import zlib
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -213,6 +215,65 @@ def test_home_is_two_screens_with_a_line_per_planned_device(server, phone) -> No
     bat2.click()
     expect(phone).to_have_url(f"{server}/#/devices/bat2")
     assert phone.errors == []
+
+
+def _pixel_rows(png: bytes) -> list[list[tuple[int, int, int]]]:
+    """Decode an 8-bit RGB(A) PNG (what Playwright writes) into rows of RGB pixels."""
+    pos, data, width, height, channels = 8, b"", 0, 0, 3
+    while pos < len(png):
+        size, kind = struct.unpack(">I4s", png[pos:pos + 8])
+        body = png[pos + 8:pos + 8 + size]
+        if kind == b"IHDR":
+            width, height, depth, color = struct.unpack(">IIBB", body[:10])
+            assert depth == 8 and color in (2, 6)
+            channels = 3 if color == 2 else 4
+        elif kind == b"IDAT":
+            data += body
+        pos += 12 + size
+    raw, stride, rows, prev = zlib.decompress(data), width * channels, [], bytearray(width * channels)
+    for y in range(height):
+        f, line = raw[y * (stride + 1)], bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
+        for i in range(stride):
+            a = line[i - channels] if i >= channels else 0
+            b = prev[i]
+            c = prev[i - channels] if i >= channels else 0
+            if f == 1:
+                line[i] = (line[i] + a) & 255
+            elif f == 2:
+                line[i] = (line[i] + b) & 255
+            elif f == 3:
+                line[i] = (line[i] + (a + b) // 2) & 255
+            elif f == 4:
+                pa, pb, pc = abs(b - c), abs(a - c), abs(a + b - 2 * c)
+                line[i] = (line[i] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
+        rows.append([tuple(line[x * channels:x * channels + 3]) for x in range(width)])
+        prev = line
+    return rows
+
+
+@pytest.mark.parametrize("scheme", ["light", "dark"])
+def test_unplugged_car_line_shows_dashes(server, phone, scheme) -> None:  # noqa: F811
+    """The line of a car that is away has visible gaps on the rendered pixels, not only a dashed style."""
+    phone.emulate_media(color_scheme=scheme)
+    _open(phone, server)
+    track = phone.locator('[data-testid=thread][data-device="car2"] .track')
+    phone.wait_for_timeout(300)
+    box = phone.locator('[data-testid=thread][data-device="car2"] .string').bounding_box()
+    shot = track.screenshot()
+    rows = _pixel_rows(shot)
+    track_box = track.bounding_box()
+    y = round((box["y"] + box["height"] / 2 - track_box["y"]) * 2)
+    # After the unplugged icon (20 px), up to where the expected block starts to overlap nothing: the left part.
+    row = rows[y][2 * 24:2 * 24 + 2 * 60]
+    bg = rows[2][2 * 24]
+    far = lambda p: sum(abs(p[i] - bg[i]) for i in range(3)) > 60  # noqa: E731
+    marks = [far(p) for p in row]
+    switches = sum(1 for a, b in zip(marks, marks[1:]) if a != b)
+    assert any(marks) and not all(marks), "the line is solid or missing"
+    assert switches >= 4, f"expected several dashes, found {switches} changes"
+    if SHOTS:
+        Path(SHOTS).mkdir(parents=True, exist_ok=True)
+        Path(SHOTS, f"home-away-line-{scheme}.png").write_bytes(shot)
 
 
 def test_details_hold_the_rest(server, phone) -> None:  # noqa: F811

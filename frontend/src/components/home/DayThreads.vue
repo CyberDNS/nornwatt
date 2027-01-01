@@ -182,7 +182,8 @@ const firstExpected = (l: ThreadLine) => l.runs.find(r => r.expected)
 .thread:hover .name { text-decoration: underline; }
 .thread:focus-visible, .fold:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 .string { position: absolute; left: 0; right: 0; top: 50%; height: 2px; margin-top: -1px; border-radius: 1px; background: color-mix(in srgb, var(--tone) 38%, transparent); }
-.away .string { left: 20px; height: 0; background: none; border-top: 2px dashed var(--border); }
+/* Dashes drawn as a repeating gradient: a dashed border on a flat, rounded element is drawn solid by the browser. */
+.away .string { left: 20px; border-radius: 0; background: repeating-linear-gradient(to right, color-mix(in srgb, var(--muted-foreground) 75%, transparent) 0 6px, transparent 6px 11px); }
 .away-icon { position: absolute; left: 0; top: calc(50% - 7px); color: var(--muted-foreground); }
 .run { position: absolute; background: var(--tone); }
 .run.up { bottom: 50%; }
