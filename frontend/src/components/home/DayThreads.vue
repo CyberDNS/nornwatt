@@ -7,6 +7,7 @@ import { computed, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import { fetchHouseTimeline } from '../../api'
 import { usePolling } from '../../composables/usePolling'
+import { injectStatus } from '../../composables/useStatus'
 import { t } from '../../i18n'
 import { foldLines, hourTicks, priceLine, pricePoints, windowFrom, xOf } from '../../lib/dayThreads'
 import { fmtClock, fmtPower, fmtTime } from '../../lib/format'
@@ -50,8 +51,17 @@ const win = computed(() => windowFrom(props.now.getTime()))
 
 // ── the price ──
 const house = ref<TimelineData | null>(null)
+// One request at a time: a call while one is out is run after it, so the
+// answers come in the order asked and the newest one is what stays.
+let loading = false
+let again = false
 async function loadPrice() {
-  try { house.value = await fetchHouseTimeline('short') } catch { /* keep the last one */ }
+  if (loading) { again = true; return }
+  loading = true
+  try { house.value = await fetchHouseTimeline('short') } catch { /* keep the last one */ } finally {
+    loading = false
+    if (again) { again = false; loadPrice() }
+  }
 }
 usePolling(loadPrice, 5 * 60_000)
 watch(planVersion, loadPrice)
@@ -59,14 +69,21 @@ const price = computed(() => {
   const rows = (house.value?.segments ?? []).filter(s => s.kind !== 'past').flatMap(s => s.rows)
   return priceLine(pricePoints(rows, win.value), win.value, house.value?.tariff?.variable ?? true)
 })
+// The price now is the live status's, the one the status bar shows, in the same
+// form.  The plan's series only draws the bars and finds the cheapest time.
+const status = injectStatus()
+const nowPrice = computed(() => status.value?.current_price_per_kwh ?? null)
+const nowText = computed(() => (nowPrice.value == null ? null : fmtPrice(nowPrice.value)))
+// A price has arrived but the series has none yet (a new installation): fetch it again.
+watch(nowPrice, (p) => { if (p != null && !loading && !price.value.bars.length && !price.value.fixed) loadPrice() })
 const short = (v: number) => fmtPrice(v, priceScale().factor > 1 ? 0 : priceScale().short)
 const edge = (left: number, room = 14) => (left < room ? 'start' : left > 100 - room ? 'end' : 'mid')
 const priceAria = computed(() => {
   const p = price.value
-  if (!p.now) return t('home.next.price')
+  if (nowText.value == null) return t('home.next.price')
   return p.cheapest
-    ? t('home.next.priceAria', { now: short(p.now.price), cheapest: short(p.cheapest.price), at: fmtTime(p.cheapest.at) })
-    : t('home.next.priceFixedAria', { now: short(p.now.price) })
+    ? t('home.next.priceAria', { now: nowText.value, cheapest: short(p.cheapest.price), at: fmtTime(p.cheapest.at) })
+    : t('home.next.priceFixedAria', { now: nowText.value })
 })
 
 // ── the hours ──
@@ -84,8 +101,8 @@ const firstExpected = (l: ThreadLine) => l.runs.find(r => r.expected)
   <div class="threads" data-testid="day-threads">
     <div class="line price-line" role="img" :aria-label="priceAria" data-testid="price-line">
       <span class="who price-now">
-        <strong v-if="price.now" data-testid="price-now">{{ short(price.now.price) }}</strong>
-        <span class="sub">{{ price.now ? $t('home.next.perKwhNow') : $t('home.next.noPrice') }}</span>
+        <strong v-if="nowText" data-testid="price-now">{{ nowText }}</strong>
+        <span class="sub">{{ nowText ? $t('home.next.perKwhNow') : $t('home.next.noPrice') }}</span>
       </span>
       <span v-if="price.bars.length" class="track price" aria-hidden="true">
         <span v-if="price.zero > 0" class="zero" :style="{ bottom: price.zero + '%' }" />
@@ -182,7 +199,8 @@ const firstExpected = (l: ThreadLine) => l.runs.find(r => r.expected)
 .thread:hover .name { text-decoration: underline; }
 .thread:focus-visible, .fold:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 .string { position: absolute; left: 0; right: 0; top: 50%; height: 2px; margin-top: -1px; border-radius: 1px; background: color-mix(in srgb, var(--tone) 38%, transparent); }
-.away .string { left: 20px; height: 0; background: none; border-top: 2px dashed var(--border); }
+/* Dashes drawn as a repeating gradient: a dashed border on a flat, rounded element is drawn solid by the browser. */
+.away .string { left: 20px; border-radius: 0; background: repeating-linear-gradient(to right, color-mix(in srgb, var(--muted-foreground) 75%, transparent) 0 6px, transparent 6px 11px); }
 .away-icon { position: absolute; left: 0; top: calc(50% - 7px); color: var(--muted-foreground); }
 .run { position: absolute; background: var(--tone); }
 .run.up { bottom: 50%; }

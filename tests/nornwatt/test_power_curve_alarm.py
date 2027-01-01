@@ -17,6 +17,7 @@ from nornwatt.core.health import ControlHealth, HealthChecks, HealthSnapshot
 from nornwatt.core.learning.power_curve import (
     CHARGE,
     DISCHARGE,
+    PowerCurve,
     PowerCurveMeasurement,
     bin_of,
 )
@@ -169,8 +170,8 @@ def _alerts(learner: PowerCurveLearner, ticks, *, observe: bool = False) -> tupl
         c = ControlHealth(
             "bat", "Battery", "battery", sp, "charge" if sp > 0 else "hold", w, soc_pct=soc,
             min_soc_pct=10.0, max_soc_pct=100.0,
-            curve_charge_w=_w(learner.learned_limit_kw(CHARGE, soc)),
-            curve_discharge_w=_w(learner.learned_limit_kw(DISCHARGE, soc)),
+            curve_charge_w=_w(learner.learned_slowest_kw(CHARGE, soc)),
+            curve_discharge_w=_w(learner.learned_slowest_kw(DISCHARGE, soc)),
         )
         changes = registry.evaluate(checks.run(HealthSnapshot(now=ts, uptime_s=3600.0, controls=(c,))), ts)
         raised = raised or bool(changes.raised)
@@ -184,13 +185,13 @@ def _w(kw: float | None) -> float | None:
 def test_the_top_of_the_curve_is_what_the_battery_took(learned: PowerCurveLearner) -> None:
     top = learned.curve(CHARGE).limits[bin_of(97.0)]
     assert 0.2 <= top <= 0.35
-    assert learned.learned_limit_kw(CHARGE, 96.0) <= 0.35
+    assert learned.learned_slowest_kw(CHARGE, 96.0) <= 0.35
 
 
 def test_the_curve_counts_while_the_plan_uses_the_configured_power(learned: PowerCurveLearner) -> None:
     assert not learned.in_use and learned.learned
-    assert learned.learned_limit_kw(CHARGE, 96.0) is not None
-    assert learned.learned_limit_kw(DISCHARGE, 50.0) is None   # nothing learned
+    assert learned.learned_slowest_kw(CHARGE, 96.0) is not None
+    assert learned.learned_slowest_kw(DISCHARGE, 50.0) is None   # nothing learned
 
 
 @pytest.mark.parametrize("record", [_RECORDED_A, _RECORDED_B], ids=["a", "b"])
@@ -273,7 +274,299 @@ def test_the_server_gives_the_check_the_learned_curve(learned: PowerCurveLearner
         )
 
     [with_curve] = AlertService(app({"bat": learned}))._controls()
-    assert with_curve.curve_charge_w == pytest.approx(learned.learned_limit_kw(CHARGE, 96.0) * 1000.0)
+    assert with_curve.curve_charge_w == pytest.approx(learned.learned_slowest_kw(CHARGE, 96.0) * 1000.0)
     assert with_curve.curve_discharge_w is None
     [without] = AlertService(app({}))._controls()
     assert (without.curve_charge_w, without.curve_discharge_w) == (None, None)
+
+
+# ── what it normally takes at its slowest ────────────────────────────────────
+
+
+def _followed_near_full(learner: PowerCurveLearner, start: datetime) -> datetime:
+    """A day on which it followed small requests near full: 620 W for 5
+    minutes each at 95, 96 and 97 %."""
+    ts = start
+    for soc in (95.0, 96.0, 97.0):
+        for _ in range(5 * 6):
+            learner.observe(ts, 650.0, 620.0, soc)
+            ts += TICK
+    learner.observe(ts + timedelta(hours=1), None, None, None)
+    return ts + timedelta(hours=2)
+
+
+def test_top_up_charges_after_a_day_followed_near_full_raise_no_alarm() -> None:
+    """Followed minutes near full prove it can take more there, but its
+    normal slow end stays normal: the next top-up charges raise no alarm."""
+    learner = _learned()
+    ts = _followed_near_full(learner, T0 + timedelta(days=3))
+    learner.refit()
+    for record in (_RECORDED_A, _RECORDED_B):
+        raised, _active = _alerts(learner, list(_ticks(record, ts)), observe=True)
+        assert not raised
+        learner.refit()
+        ts += timedelta(days=1)
+
+
+def test_followed_minutes_do_not_raise_the_slowest_value(learned: PowerCurveLearner) -> None:
+    learner = _learned()
+    before = learner.learned_slowest_kw(CHARGE, 96.0)
+    _followed_near_full(learner, T0 + timedelta(days=3))
+    learner.refit()
+    assert learner.learned_slowest_kw(CHARGE, 96.0) == pytest.approx(before)
+
+
+def test_the_slowest_value_is_the_slow_end_of_the_charge(learned: PowerCurveLearner) -> None:
+    # The recorded charges take 176 to 267 W at 96 %, with one dip to 116 W.
+    slowest = learned.learned_slowest_kw(CHARGE, 96.0)
+    assert 0.12 <= slowest <= 0.2
+    assert slowest <= learned.curve(CHARGE).limits[bin_of(97.0)]
+
+
+def test_the_slowest_value_is_never_above_the_limit() -> None:
+    curve = PowerCurve(rated_kw=3.0, limits=(None,) * 19 + (0.3,), slowest=(None,) * 19 + (0.5,))
+    assert curve.slowest_kw(97.0) == pytest.approx(0.3)
+
+
+def test_a_curve_without_slowest_values_compares_with_its_limit() -> None:
+    """A curve built from stored limits alone (no samples) is judged by its
+    limit in the bin, as before."""
+    curve = PowerCurve(rated_kw=3.0, limits=(None,) * 18 + (0.8, 0.3))
+    assert curve.slowest_kw(97.0) == pytest.approx(0.3)
+    assert curve.slowest_kw(50.0) == pytest.approx(3.0)
+
+
+def _limited_minutes(m: PowerCurveMeasurement, socs_kw: list[tuple[float, float]]) -> None:
+    """One limited minute (a 3 kW request) per (SoC %, kW), each after a pause
+    (the first minute of a run settles)."""
+    ts = T0
+    for soc, kw in socs_kw:
+        for _ in range(2 * 6):
+            m.observe(ts, 3000.0, kw * 1000.0, soc)
+            ts += TICK
+        m.observe(ts + timedelta(minutes=5), None, None, None)
+        ts += timedelta(minutes=10)
+
+
+@pytest.mark.parametrize(("minutes", "slowest"), [(9, None), (10, 0.200), (11, 0.210)])
+def test_the_slowest_value_needs_as_many_minutes_as_a_limit(minutes: int, slowest: float | None) -> None:
+    m = PowerCurveMeasurement(stop_w=10.0)
+    _limited_minutes(m, [(96.0, 0.2 + 0.01 * k) for k in range(minutes)])
+    assert m.minutes(CHARGE)[bin_of(96.0)]["limited"] == minutes
+    curve = m.fit(CHARGE, 3.0)
+    assert curve.slowest[bin_of(96.0)] == (None if slowest is None else pytest.approx(slowest))
+
+
+@pytest.mark.parametrize(("soc", "counts"), [(98.9, True), (99.0, False), (100.0, False)])
+def test_the_last_trickle_before_full_is_not_the_slowest_value(soc: float, counts: bool) -> None:
+    m = PowerCurveMeasurement(stop_w=10.0)
+    _limited_minutes(m, [(96.0, 0.25)] * 10 + [(soc, 0.05)] * 10)
+    slowest = m.fit(CHARGE, 3.0).slowest[bin_of(96.0)]
+    assert slowest == pytest.approx(0.05 if counts else 0.25)
+
+
+def test_the_slowest_value_near_empty_for_discharge() -> None:
+    m = PowerCurveMeasurement(stop_w=10.0)
+    ts = T0
+    for soc, kw in [(12.0, 0.6)] * 10 + [(1.0, 0.05)] * 10:
+        for _ in range(2 * 6):
+            m.observe(ts, -3000.0, -kw * 1000.0, soc)
+            ts += TICK
+        m.observe(ts + timedelta(minutes=5), None, None, None)
+        ts += timedelta(minutes=10)
+    curve = m.fit(DISCHARGE, 3.0)
+    assert curve.slowest_kw(12.0) == pytest.approx(0.6)
+
+
+def test_repeated_top_up_charges_do_not_push_the_slowest_value_up() -> None:
+    """Its normal slow end is learned (it lies above what a stuck battery
+    takes), so the alarm's value follows the battery instead of climbing."""
+    learner = _learned()
+    before = learner.learned_slowest_kw(CHARGE, 96.0)
+    ts = T0 + timedelta(days=3)
+    for _ in range(3):
+        ts = _learn(learner, _RECORDED_B, ts)
+        learner.refit()
+    assert learner.learned_slowest_kw(CHARGE, 96.0) <= before * 1.1
+
+
+# ── a short stretch of followed minutes near full ─────────────────────────────
+
+
+def _followed(learner, start: datetime, minutes: int, soc: float = 96.0, kw: float = 0.62,
+              request_w: float = 650.0) -> datetime:
+    """*minutes* followed minutes at *soc*: *kw* on a small request."""
+    ts = start
+    for _ in range(minutes * 6):
+        learner.observe(ts, request_w, kw * 1000.0, soc)
+        ts += TICK
+    learner.observe(ts + timedelta(hours=1), None, None, None)
+    return ts + timedelta(hours=2)
+
+
+def _learned_with_a_burst() -> PowerCurveLearner:
+    """The recorded charges with ten followed minutes at 96 % (about 0.62 kW)
+    between them."""
+    learner = _battery()
+    ts = _normal_use(learner, T0)
+    ts = _learn(learner, _RECORDED_A, ts)
+    ts = _followed(learner, ts + timedelta(hours=10), 10)
+    _learn(learner, _RECORDED_B, ts + timedelta(hours=10))
+    learner.refit()
+    return learner
+
+
+def test_ten_followed_minutes_beside_the_recorded_charges_do_not_lift_the_top() -> None:
+    learner = _learned_with_a_burst()
+    assert learner._measurement.minutes(CHARGE)[bin_of(96.0)]["followed"] == 10
+    top = learner.curve(CHARGE).limits[bin_of(97.0)]
+    assert 0.2 <= top <= 0.35
+    for record in (_RECORDED_A, _RECORDED_B):
+        raised, _active = _alerts(learner, list(_ticks(record, T0)))
+        assert not raised
+
+
+@pytest.mark.parametrize("minutes", [9, 10, 11])
+def test_followed_minutes_around_the_old_minimum_do_not_lift_the_top(minutes: int) -> None:
+    learner = _learned()
+    before = learner.curve(CHARGE).limits[bin_of(97.0)]
+    _followed(learner, T0 + timedelta(days=3), minutes)
+    learner.refit()
+    assert learner._measurement.minutes(CHARGE)[bin_of(96.0)]["followed"] == minutes
+    assert learner.curve(CHARGE).limits[bin_of(97.0)] == pytest.approx(before)
+
+
+def test_a_battery_that_keeps_taking_more_raises_its_top() -> None:
+    """Following 0.9 kW at 96 % on several charges, in more minutes than the
+    bin has limited ones there, proves it can do more."""
+    learner = _learned()
+    limited = sum(1 for _, _, soc in learner._measurement.bins[CHARGE][bin_of(96.0)].limited
+                  if soc is not None and soc >= 96.0)
+    ts = T0 + timedelta(days=3)
+    for _ in range(3):
+        ts = _followed(learner, ts, limited // 3 + 1, kw=0.9, request_w=1000.0)
+    learner.refit()
+    assert learner.curve(CHARGE).limits[bin_of(97.0)] > 0.6
+
+
+# ── a wrong state of charge ───────────────────────────────────────────────────
+
+
+def _burst_then(soc_after: float, *, after: timedelta = timedelta(0),
+                measured_after_w: float = 0.0, soc_corrections: bool = True) -> PowerCurveMeasurement:
+    """Ten followed minutes at 96 %, then (after *after*) the battery at rest
+    reports *soc_after* for a few minutes."""
+    m = PowerCurveMeasurement(stop_w=10.0, soc_corrections=soc_corrections)
+    ts = T0
+    for _ in range(10 * 6):
+        m.observe(ts, 650.0, 620.0, 96.0)
+        ts += TICK
+    rest_from = ts + after
+    ts = ts if after == timedelta(0) else rest_from
+    for _ in range(3 * 6):
+        m.observe(ts, None, measured_after_w, 96.0 if ts < rest_from else soc_after)
+        ts += TICK
+    return m
+
+
+@pytest.mark.parametrize(("soc_after", "unlearned"), [(94.0, False), (93.0, True), (89.0, True)])
+def test_a_charge_level_that_drops_at_rest_unlearns_the_minutes_before(
+    soc_after: float, unlearned: bool,
+) -> None:
+    m = _burst_then(soc_after)
+    assert m.minutes(CHARGE)[bin_of(96.0)]["followed"] == (0 if unlearned else 10)
+
+
+def test_a_correction_while_discharging_is_no_correction_of_a_charge_level_drop() -> None:
+    # Down while it discharges is with the power.
+    m = _burst_then(89.0, measured_after_w=-500.0)
+    assert m.minutes(CHARGE)[bin_of(96.0)]["followed"] == 10
+
+
+def test_a_charge_level_that_rises_at_rest_unlearns_the_minutes_before() -> None:
+    m = PowerCurveMeasurement(stop_w=10.0, soc_corrections=True)
+    ts = T0
+    for _ in range(12 * 6):
+        m.observe(ts, -3000.0, -1500.0, 12.0)
+        ts += TICK
+    assert m.minutes(DISCHARGE)[bin_of(12.0)]["limited"] > 0
+    for _ in range(3 * 6):
+        m.observe(ts, None, 0.0, 16.0)
+        ts += TICK
+    assert m.minutes(DISCHARGE)[bin_of(12.0)]["limited"] == 0
+
+
+def test_a_correction_long_after_keeps_the_minutes() -> None:
+    m = _burst_then(89.0, after=timedelta(minutes=20))
+    assert m.minutes(CHARGE)[bin_of(96.0)]["followed"] == 10
+
+
+def _rest(m, start: datetime, soc: float, minutes: int = 10) -> datetime:
+    """The battery at rest (0 W, nothing asked) at *soc*."""
+    ts = start
+    for _ in range(minutes * 6):
+        m.observe(ts, None, 0.0, soc)
+        ts += TICK
+    return ts
+
+
+def test_the_jump_to_full_and_rest_after_a_charge_is_no_correction() -> None:
+    """The recorded charges jump from 96 to 100 % while charging, then rest at
+    100 %: they keep every minute."""
+    plain = PowerCurveMeasurement(stop_w=10.0)
+    watched = PowerCurveMeasurement(stop_w=10.0, soc_corrections=True)
+    for m in (plain, watched):
+        ts = T0
+        for record in (_RECORDED_A, _RECORDED_B):
+            for ts, sp, w, soc in _ticks(record, ts):
+                m.observe(ts, sp, w, soc)
+            ts = _rest(m, ts + TICK, 100.0) + timedelta(hours=3)
+    assert watched.minutes(CHARGE) == plain.minutes(CHARGE)
+    assert watched.minutes(CHARGE)[bin_of(96.0)]["limited"] > 100
+
+
+def _one_percent_steps(m, start: datetime, socs, request_w: float, kw: float) -> datetime:
+    """Two limited minutes at each SoC of *socs*, then rest at the last one."""
+    ts = start
+    for soc in socs:
+        for _ in range(2 * 6):
+            m.observe(ts, request_w, kw * 1000.0, float(soc))
+            ts += TICK
+    return _rest(m, ts, float(socs[-1]))
+
+
+def test_a_charge_that_stops_keeps_its_last_minutes() -> None:
+    m = PowerCurveMeasurement(stop_w=10.0, soc_corrections=True)
+    _one_percent_steps(m, T0, range(80, 88), 3000.0, 2.0)
+    assert sum(b["limited"] for b in m.minutes(CHARGE)) == 15   # 16 minutes, the first settles
+
+
+def test_a_discharge_that_stops_near_empty_keeps_its_last_minutes() -> None:
+    m = PowerCurveMeasurement(stop_w=10.0, soc_corrections=True)
+    _one_percent_steps(m, T0, range(14, 6, -1), -3000.0, -1.0)
+    assert sum(b["limited"] for b in m.minutes(DISCHARGE)) == 15
+
+
+def test_a_wrong_charge_level_after_a_burst_is_unlearned() -> None:
+    """Ten followed minutes at 96 %, then 100 % while it still charges a
+    little, then 96 and 89 % at rest: the burst is unlearned."""
+    m = PowerCurveMeasurement(stop_w=10.0, soc_corrections=True)
+    ts = T0
+    for _ in range(10 * 6):
+        m.observe(ts, 650.0, 620.0, 96.0)
+        ts += TICK
+    for _ in range(2 * 6):
+        m.observe(ts, 650.0, 80.0, 100.0)
+        ts += TICK
+    assert m.minutes(CHARGE)[bin_of(96.0)]["followed"] == 10
+    ts = _rest(m, ts, 96.0, minutes=3)
+    _rest(m, ts, 89.0, minutes=3)
+    assert m.minutes(CHARGE)[bin_of(96.0)]["followed"] == 0
+    assert m.minutes(CHARGE)[bin_of(99.0)]["limited"] == 0
+
+
+def test_only_a_battery_unlearns_a_corrected_charge_level() -> None:
+    assert _learned()._measurement.soc_corrections
+    car = PowerCurveLearner("car", kind="vehicle", rated_charge_kw=11.0, stop_w=300.0)
+    assert not car._measurement.soc_corrections
+    assert _burst_then(89.0, soc_corrections=False).minutes(CHARGE)[bin_of(96.0)]["followed"] == 10

@@ -184,8 +184,9 @@ class ControlHealth:
     """Power at the grid connection (+ = import), when known."""
     curve_charge_w: float | None = None
     curve_discharge_w: float | None = None
-    """What the battery's learned power curve allows at its SoC now (W,
-    magnitude); ``None``: nothing learned in that direction."""
+    """The least power the battery normally takes or gives at its SoC now
+    when asked for more, from its learned power curve (W, magnitude,
+    ``PowerCurve.slowest_kw``); ``None``: nothing learned in that direction."""
 
 
 @dataclass(frozen=True)
@@ -626,8 +627,8 @@ class HealthChecks:
                 return None
             curve = c.curve_charge_w
             if curve is not None and curve < sp:
-                # It slows down as learned: clearly less than the curve allows
-                # does not follow, also when nearly full.
+                # It slows down as learned: clearly less than it normally
+                # takes at its slowest here does not follow, also when nearly full.
                 if measured < CLEARLY_BELOW * curve and not full:
                     return ("It charges much less than it has learned to take at this charge "
                             f"level. {curve_text('take', curve)}")

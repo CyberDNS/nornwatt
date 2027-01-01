@@ -26,6 +26,8 @@ from __future__ import annotations
 
 import copy
 import os
+import struct
+import zlib
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -215,6 +217,65 @@ def test_home_is_two_screens_with_a_line_per_planned_device(server, phone) -> No
     assert phone.errors == []
 
 
+def _pixel_rows(png: bytes) -> list[list[tuple[int, int, int]]]:
+    """Decode an 8-bit RGB(A) PNG (what Playwright writes) into rows of RGB pixels."""
+    pos, data, width, height, channels = 8, b"", 0, 0, 3
+    while pos < len(png):
+        size, kind = struct.unpack(">I4s", png[pos:pos + 8])
+        body = png[pos + 8:pos + 8 + size]
+        if kind == b"IHDR":
+            width, height, depth, color = struct.unpack(">IIBB", body[:10])
+            assert depth == 8 and color in (2, 6)
+            channels = 3 if color == 2 else 4
+        elif kind == b"IDAT":
+            data += body
+        pos += 12 + size
+    raw, stride, rows, prev = zlib.decompress(data), width * channels, [], bytearray(width * channels)
+    for y in range(height):
+        f, line = raw[y * (stride + 1)], bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
+        for i in range(stride):
+            a = line[i - channels] if i >= channels else 0
+            b = prev[i]
+            c = prev[i - channels] if i >= channels else 0
+            if f == 1:
+                line[i] = (line[i] + a) & 255
+            elif f == 2:
+                line[i] = (line[i] + b) & 255
+            elif f == 3:
+                line[i] = (line[i] + (a + b) // 2) & 255
+            elif f == 4:
+                pa, pb, pc = abs(b - c), abs(a - c), abs(a + b - 2 * c)
+                line[i] = (line[i] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
+        rows.append([tuple(line[x * channels:x * channels + 3]) for x in range(width)])
+        prev = line
+    return rows
+
+
+@pytest.mark.parametrize("scheme", ["light", "dark"])
+def test_unplugged_car_line_shows_dashes(server, phone, scheme) -> None:  # noqa: F811
+    """The line of a car that is away has visible gaps on the rendered pixels, not only a dashed style."""
+    phone.emulate_media(color_scheme=scheme)
+    _open(phone, server)
+    track = phone.locator('[data-testid=thread][data-device="car2"] .track')
+    phone.wait_for_timeout(300)
+    box = phone.locator('[data-testid=thread][data-device="car2"] .string').bounding_box()
+    shot = track.screenshot()
+    rows = _pixel_rows(shot)
+    track_box = track.bounding_box()
+    y = round((box["y"] + box["height"] / 2 - track_box["y"]) * 2)
+    # After the unplugged icon (20 px), up to where the expected block starts to overlap nothing: the left part.
+    row = rows[y][2 * 24:2 * 24 + 2 * 60]
+    bg = rows[2][2 * 24]
+    far = lambda p: sum(abs(p[i] - bg[i]) for i in range(3)) > 60  # noqa: E731
+    marks = [far(p) for p in row]
+    switches = sum(1 for a, b in zip(marks, marks[1:]) if a != b)
+    assert any(marks) and not all(marks), "the line is solid or missing"
+    assert switches >= 4, f"expected several dashes, found {switches} changes"
+    if SHOTS:
+        Path(SHOTS).mkdir(parents=True, exist_ok=True)
+        Path(SHOTS, f"home-away-line-{scheme}.png").write_bytes(shot)
+
+
 def test_details_hold_the_rest(server, phone) -> None:  # noqa: F811
     expect = sync_api.expect
     _open(phone, server)
@@ -305,4 +366,93 @@ def test_many_resting_devices_fold_together(server, phone) -> None:  # noqa: F81
     expect(phone.get_by_test_id("thread")).to_have_count(len(CONTROLLABLE))
     fold.click()
     expect(phone.get_by_test_id("thread")).to_have_count(len(CONTROLLABLE) + 4)
+    assert phone.errors == []
+
+
+def _stream(page, holder: dict, delay_ms: int = 0) -> None:
+    """Serve the status stream: one status per (re)connection, the current one of *holder* (after *delay_ms*)."""
+    import json
+
+    def serve(route):
+        if delay_ms and not holder.get("served"):
+            holder["served"] = True
+            page.wait_for_timeout(delay_ms)
+        route.fulfill(status=200, content_type="text/event-stream", headers={"Cache-Control": "no-cache"},
+                      body=f"retry: 300\nevent: status\ndata: {json.dumps(holder['status'])}\n\n")
+    page.route("**/api/stream*", serve)
+
+
+def test_the_price_now_is_the_status_bars_price_even_when_the_plan_starts_later(server, phone) -> None:  # noqa: F811
+    expect = sync_api.expect
+    status = _status()
+    status["current_price_per_kwh"] = 0.4888
+    house = _house()
+    for seg in house["segments"]:      # the plan's first step starts 10 minutes from now, at another price
+        seg["rows"] = [{"t": (NOW + timedelta(minutes=10 + 15 * q)).isoformat(), "price": 0.47} for q in range(96)]
+    _open(phone, server, status=status, house=house)
+    expect(phone.get_by_test_id("status-price")).to_contain_text("48.88")
+    expect(phone.get_by_test_id("price-now")).to_have_text("48.88 ct")
+    assert phone.errors == []
+
+
+def test_the_price_now_appears_without_a_reload(server, phone) -> None:  # noqa: F811
+    expect = sync_api.expect
+    holder = {"status": {**_status(), "current_price_per_kwh": None}}
+    _stream(phone, holder)
+    _open(phone, server, status=holder["status"])
+    expect(phone.get_by_test_id("price-line")).to_contain_text("No price yet")
+    holder["status"] = {**_status(), "current_price_per_kwh": 0.31}
+    expect(phone.get_by_test_id("price-now")).to_have_text("31.00 ct", timeout=10_000)
+    assert phone.errors == []
+
+
+def test_the_bars_appear_when_the_plan_gets_its_prices(server, phone) -> None:  # noqa: F811
+    expect = sync_api.expect
+    empty = {**_house(), "segments": []}
+    holder = {"status": {**_status(), "current_price_per_kwh": None}}
+    current = {"house": empty}
+    _stream(phone, holder)
+    _open(phone, server, status=holder["status"], house=empty)
+    phone.unroute("**/api/timeline/house*")
+    phone.route("**/api/timeline/house*", lambda route: route.fulfill(json=current["house"]))
+    expect(phone.get_by_test_id("price-bar")).to_have_count(0)
+    current["house"] = _house()
+    holder["status"] = {**_status(), "current_price_per_kwh": 0.31}
+    expect(phone.get_by_test_id("price-bar").first).to_be_visible(timeout=10_000)
+    assert phone.errors == []
+
+
+def test_overlapping_timeline_requests_do_not_leave_the_price_row_empty(server, phone) -> None:  # noqa: F811
+    """A status that keeps arriving with a price, a timeline shaped like a real one (a past segment
+    without prices, the plan's first step after now): the bars and the cheapest time stay."""
+    expect = sync_api.expect
+    status = {**_status(), "current_price_per_kwh": 0.4599}
+    _stream(phone, {"status": status}, delay_ms=1000)
+    house = _house()
+    plan = house["segments"][0]
+    plan["rows"] = [{"t": (NOW + timedelta(minutes=5 + 15 * q)).isoformat(), "price": 0.41 + 0.001 * (q % 40)} for q in range(191)]
+    house["segments"] = [
+        {"kind": "past", "start": _at(-100), "end": NOW.isoformat(), "step_minutes": 5,
+         "rows": [{"t": (NOW - timedelta(minutes=5 * q)).isoformat(), "price": None} for q in range(12, 0, -1)]},
+        plan]
+    empty = {**house, "segments": []}
+    pending: list = []     # the requests for the timeline, held until the test answers them
+
+    phone.route("**/api/controllable", lambda route: route.fulfill(json={"devices": CONTROLLABLE, "step_minutes": 15}))
+    # The first status has no price yet; the stream brings it while the first timeline request is out.
+    phone.route("**/api/status", lambda route: route.fulfill(json={**status, "current_price_per_kwh": None}))
+    phone.route("**/api/timeline/house*", lambda route: pending.append(route))
+    phone.route("**/api/vehicles", lambda route: route.fulfill(json=VEHICLES))
+    phone.route("**/api/chargers", lambda route: route.fulfill(json=CHARGERS))
+    phone.route("**/api/energy?*", lambda route: route.fulfill(json=ENERGY))
+    phone.goto(f"{server}/#/")
+    expect(phone.get_by_test_id("price-now")).to_have_text("45.99 ct", timeout=10_000)
+    phone.wait_for_timeout(800)          # the status has come in while the first request is out
+    # The server answers the first with the timeline and any other one after it with nothing.
+    for i, route in enumerate(list(pending)):
+        route.fulfill(json=house if i == 0 else empty)
+    expect(phone.get_by_test_id("price-bar").first).to_be_visible(timeout=10_000)
+    expect(phone.get_by_test_id("price-cheapest")).to_be_visible()
+    phone.wait_for_timeout(1500)   # the stream keeps sending the same status
+    expect(phone.get_by_test_id("price-bar").first).to_be_visible()
     assert phone.errors == []
