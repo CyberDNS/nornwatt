@@ -1,12 +1,11 @@
 <script setup lang="ts">
 import type { LearnedItem } from '../api'
-import { computed, inject, nextTick, ref, watch } from 'vue'
+import { computed, inject, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { fetchLearned } from '../api'
 import { isDeviceModel } from '../lib/learned/types'
 import AnswerLine from '../components/AnswerLine.vue'
 import InfoHint from '../components/InfoHint.vue'
-import DetailsFold from '../components/DetailsFold.vue'
 import ControllableDeviceCard from '../components/devices/ControllableDeviceCard.vue'
 import DeviceControls from '../components/devices/DeviceControls.vue'
 import DeviceSavings from '../components/savings/DeviceSavings.vue'
@@ -14,7 +13,6 @@ import DeviceTimeline from '../components/devices/DeviceTimeline.vue'
 import DayTypeTargets from '../components/cars/DayTypeTargets.vue'
 import EvCard from '../components/cars/EvCard.vue'
 import JourneyBreakdown from '../components/cars/JourneyBreakdown.vue'
-import LearnedModel from '../components/learned/LearnedModel.vue'
 import TimeSection from '../components/TimeSection.vue'
 import { useCars } from '../composables/useCars'
 import { useAnswer } from '../composables/useAnswer'
@@ -23,7 +21,7 @@ import { comingNext } from '../lib/comingNext'
 import { usePageTitle } from '../composables/usePageTitle'
 import { planning } from '../stores/status'
 import { chargerOf } from '../stores/inventory'
-import { learnedTitle } from '../lib/learned'
+import { detailsLink, learningLine } from '../lib/deviceDetails'
 import { injectRefresh } from '../composables/useStatus'
 import { t } from '../i18n'
 
@@ -69,12 +67,9 @@ async function loadLearned(id: string | undefined) {
     learned.value = (await fetchLearned({ deviceId: id })).filter(isDeviceModel).filter(i => i.device_id === id)
   } catch { /* the section says that nothing is learned */ }
   learnedLoaded.value = true
-  // A link from the Learning overview points at this section.
-  if (route.hash === '#learned' && learned.value.length) {
-    await nextTick()
-    document.getElementById('learned')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-  }
 }
+// The details are one step away, on the car's page under Learning.
+const learnedText = computed(() => learningLine(learned.value))
 watch(() => (embed.value ? undefined : car.value?.vehicle_id), loadLearned, { immediate: true })
 
 // The car's coming journeys, in a card above the day strip.
@@ -152,17 +147,16 @@ usePageTitle(() => car.value?.label ?? (loaded.value ? t('cars.car.unknownTitle'
           :reason="$t('cars.car.savingsReason')"
           :reason-hint="$t('cars.car.savingsHint')"
         />
-        <div v-for="item in learned" id="learned" :key="item.id" class="full panel">
-          <h3>{{ $t('cars.car.learned') }}<span class="link-row-sub"> · {{ learnedTitle(item) }}</span></h3>
-          <DetailsFold id="device.learned" :reveal="route.hash === '#learned'">
-            <LearnedModel :item="item" part="learned" @refresh="loadLearned(car.vehicle_id)" />
-          </DetailsFold>
-        </div>
-        <p v-if="learnedLoaded && !learned.length" class="section-note" data-testid="device-learned-none">
+        <p v-if="learnedLoaded && learnedText" id="learned" class="section-note" data-testid="device-learned-line">
+          <b>{{ $t('cars.car.learnedLabel') }}</b> {{ learnedText }}
+          <RouterLink class="section-link" :to="detailsLink(car.vehicle_id)" data-testid="details-link">{{ $t('learning.details.link') }}</RouterLink>
+        </p>
+        <p v-else-if="learnedLoaded" class="section-note" data-testid="device-learned-none">
           <i18n-t keypath="cars.car.learnedNone" scope="global">
             <template #label><b>{{ $t('cars.car.learnedLabel') }}</b></template>
           </i18n-t>
           <InfoHint>{{ $t('cars.car.learnedHint') }}</InfoHint>
+          <RouterLink class="section-link" :to="detailsLink(car.vehicle_id)" data-testid="details-link">{{ $t('learning.details.link') }}</RouterLink>
         </p>
       </TimeSection>
     </template>

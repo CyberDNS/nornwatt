@@ -2,6 +2,7 @@ import type { RouteRecordRaw } from 'vue-router'
 import { createRouter, createWebHashHistory } from 'vue-router'
 import { embedFromSearch, isOn, rememberPage } from '../deeplink'
 import { t } from '../i18n'
+import { learnedRedirect } from '../lib/deviceDetails'
 
 declare module 'vue-router' {
   interface RouteMeta {
@@ -29,6 +30,8 @@ const routes: RouteRecordRaw[] = [
   { path: '/calendar', component: () => import('../views/CalendarView.vue'), meta: { title: () => t('nav.items.calendar'), nav: 'calendar' } },
   { path: '/learning', component: () => import('../views/LearningView.vue'), meta: { title: () => t('nav.items.learning'), nav: 'learning' } },
   { path: '/learning/prices/:id', component: () => import('../views/PriceLearningView.vue'), meta: { title: () => t('nav.pages.priceLearning'), nav: 'learning' } },
+  // A device's or car's details: its title is the device's name (usePageTitle).
+  { path: '/learning/devices/:id', component: () => import('../views/DeviceDetailsView.vue'), meta: { nav: 'learning' } },
   { path: '/alerts', component: () => import('../views/AlertsView.vue'), meta: { title: () => t('nav.items.alerts'), nav: 'alerts' } },
   { path: '/support', component: () => import('../views/SupportView.vue'), meta: { title: () => t('nav.items.support'), nav: 'support' } },
   {
@@ -74,6 +77,9 @@ export function createAppRouter() {
       const { vehicle, ...query } = to.query
       return { path: `/cars/${encodeURIComponent(String(vehicle))}`, query }
     }
+    // The learned section of a device page moved to the device's details page.
+    const details = learnedRedirect(to.path, to.hash)
+    if (details) return { path: details, query: to.query }
     return true
   })
 

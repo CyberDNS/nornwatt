@@ -728,11 +728,13 @@ def test_the_value_for_planning_is_set_on_the_batterys_page(server, page) -> Non
 
     page.route("**/api/status", status)
     page.route("**/api/ledger/set_basis*", set_basis)
+    # The device page has no ledger facts, only the way to its details page.
     page.goto(f"{server}/#/devices/bat")
-    # In short on top; what the stored energy cost is behind Details.
     expect(page.get_by_test_id("answer-line")).to_be_visible()
+    expect(page.get_by_test_id("details-link")).to_be_visible()
     expect(page.get_by_test_id("ledger-paid")).to_have_count(0)
-    page.get_by_test_id("details-toggle").first.click()
+    page.get_by_test_id("details-link").click()
+    page.wait_for_url("**/#/learning/devices/bat")
     expect(page.get_by_test_id("ledger-paid")).to_have_text("10.0 ct/kWh")
     basis = page.get_by_test_id("ledger-basis")
     expect(basis).to_contain_text("12.0 ct/kWh")
@@ -759,8 +761,7 @@ def test_a_rejected_value_for_planning_says_why(server, page) -> None:  # noqa: 
     page.route("**/api/status", lambda route: route.fulfill(json={**STATUS, "ledger": [ledger]}))
     page.route("**/api/ledger/set_basis*", lambda route: route.fulfill(
         status=400, json={"detail": "cost_basis_per_kwh must be >= 0"}))
-    page.goto(f"{server}/#/devices/bat")
-    page.get_by_test_id("details-toggle").first.click()
+    page.goto(f"{server}/#/learning/devices/bat")
     basis = page.get_by_test_id("ledger-basis")
     basis.get_by_role("button", name="Edit the value for planning of Battery").click()
     basis.get_by_label("Value for planning of Battery").fill("5")
@@ -795,4 +796,74 @@ def test_a_group_of_many_devices_opens_the_six_largest_lanes(server, page) -> No
     timeline.get_by_test_id("timeline-show-all").click()
     expect(timeline).to_have_attribute("data-lanes", "combined," + ",".join(f"p{i}" for i in range(8)))
     expect(timeline.get_by_test_id("timeline-hidden-lanes")).to_have_count(0)
+    assert page.errors == []
+
+
+def _battery_details(pg) -> None:
+    """A battery with a plan, a recorded slot, a learned model and a ledger."""
+    start = datetime.now().astimezone().replace(second=0, microsecond=0)
+    start = start.replace(minute=start.minute - start.minute % 15)
+    steps = [{"ts": (start + timedelta(minutes=15 * i)).isoformat(), "mode": mode, "planned_kw": kw,
+              "reason": reason} for i, (mode, kw, reason) in enumerate(
+        [("idle", 0, "Holding the charge: worth 0.30"), ("idle", 0, "Holding the charge: worth 0.31"),
+         ("charge_from_grid", 3, "Cheapest hour"), ("idle", 0, "Full"), ("discharge", -2, "Evening peak")])]
+    battery = {"device_id": "bat", "label": "Battery", "category": "battery", "capacity_kwh": 10.0,
+               "soc_pct": 50.0, "power_w": 0.0, "plan": {"current_mode": "idle", "steps": steps}}
+    slot = {"slot_start": (start - timedelta(minutes=15)).isoformat(), "device_id": "bat", "seconds": 900,
+            "mode": "charge_from_grid", "planned_w": 3000.0, "setpoint_w": 3000.0, "measured_w": 2950.0,
+            "plan_created_at": None, "observed": False}
+    model = {"id": "power_curve:bat", "kind": "power_curve", "category": "power", "device_id": "bat",
+             "device_kind": "battery", "label": "Battery", "status": "collecting", "mode": "configured",
+             "in_use": False, "fitted_at": None, "min_limited_minutes": 10, "bin_count": 20, "directions": []}
+    ledger = {"device_id": "bat", "stored_energy_kwh": 5.5, "capacity_kwh": 10.0, "paid_per_kwh": 0.1,
+              "cost_basis_per_kwh": 0.12, "wear_per_kwh": 0.02, "trade_margin_per_kwh": 0.05}
+    pg.route("**/api/status", lambda r: r.fulfill(json={**STATUS, "ledger": [ledger]}))
+    pg.route("**/api/controllable", lambda r: r.fulfill(json={"devices": [battery]}))
+    pg.route("**/api/execution*", lambda r: r.fulfill(json={"start": "", "end": "", "slots": [slot]}))
+    pg.route("**/api/learned*", lambda r: r.fulfill(json=[model]))
+
+
+def test_a_device_page_has_one_learning_line_instead_of_the_learned_panels(server, page) -> None:  # noqa: F811
+    expect = sync_api.expect
+    _battery_details(page)
+    page.goto(f"{server}/#/devices/bat")
+    expect(page.get_by_test_id("device-learned-line")).to_contain_text("Still learning")
+    expect(page.get_by_test_id("details-link")).to_have_text("Details ›")
+    expect(page.get_by_test_id("learned-model")).to_have_count(0)
+    expect(page.get_by_test_id("ledger-paid")).to_have_count(0)
+    # An old link to the learned section opens the details page.
+    page.goto(f"{server}/#/devices/bat#learned")
+    page.wait_for_url("**/#/learning/devices/bat")
+    page.goto(f"{server}/#/cars/car#learned")
+    page.wait_for_url("**/#/learning/devices/car")
+    assert page.errors == []
+
+
+def test_a_batterys_details_page_shows_every_section(server, page) -> None:  # noqa: F811
+    expect = sync_api.expect
+    _battery_details(page)
+    page.set_viewport_size({"width": 375, "height": 900})
+    page.goto(f"{server}/#/learning/devices/bat")
+    for section in ("details-learned", "details-execution", "details-reasons", "details-ledger"):
+        expect(page.get_by_test_id(section)).to_be_visible()
+    expect(page.get_by_test_id("execution-summary")).to_have_text("All 1")
+    # Two slots whose reasons differ only in a figure are one row; three rows, the rest folded.
+    expect(page.get_by_test_id("reason-row")).to_have_count(3)
+    page.get_by_test_id("reasons-more").click()
+    expect(page.get_by_test_id("reason-row")).to_have_count(4)
+    expect(page.get_by_test_id("ledger-paid")).to_have_text("10.0 ct/kWh")
+    # Nothing is wider than a phone.
+    assert page.evaluate("document.documentElement.scrollWidth") <= 375
+    expect(page.get_by_test_id("details-forecast")).to_have_count(0)
+    assert page.errors == []
+
+
+def test_a_meters_details_page_shows_only_what_applies(server, page) -> None:  # noqa: F811
+    expect = sync_api.expect
+    page.goto(f"{server}/#/learning/devices/grid")
+    expect(page.get_by_test_id("details-nothing")).to_be_visible()
+    for section in ("details-learned", "details-forecast", "details-execution", "details-reasons", "details-ledger"):
+        expect(page.get_by_test_id(section)).to_have_count(0)
+    page.goto(f"{server}/#/learning/devices/nope")
+    expect(page.locator(".empty-state").get_by_role("link", name="Learning")).to_be_visible()
     assert page.errors == []

@@ -9,13 +9,13 @@ import ForecastAccuracy from '../components/learned/ForecastAccuracy.vue'
 import InfoHint from '../components/InfoHint.vue'
 import RangeButtons from '../components/RangeButtons.vue'
 import { labelOf } from '../stores/status'
-import { deviceLink, learnedDeviceId } from '../lib/deviceLinks'
+import { learnedDeviceId } from '../lib/deviceLinks'
+import { detailsLink } from '../lib/deviceDetails'
 import { leadLabel, METRICS, pickLead } from '../lib/forecastAccuracy'
 import { LEARNED_KINDS, learnedHeadline, learnedStatus, learnedTitle } from '../lib/learned'
 import { isDeviceModel } from '../lib/learned/types'
 import { usedClassLabels, usesDayTypes } from '../lib/dayClasses'
 import { PURPOSE_ORDER, PURPOSE_TITLES, purposeOf } from '../lib/purposes'
-import { vehicles } from '../stores/inventory'
 import { injectStatus } from '../composables/useStatus'
 import { t } from '../i18n'
 
@@ -24,7 +24,7 @@ import { t } from '../i18n'
 // control, each against what happened, for a forecast made some days ahead.
 // Below, collapsed, every model Nornwatt has learned from what it measured,
 // by what the devices are for: whether planning uses it and how accurate it
-// is; the charts of a model are on its device's page.
+// is; a model opens its device's details page.
 const items = ref<LearnedEntry[]>([])
 const loading = ref(true)
 const error = ref('')
@@ -94,11 +94,8 @@ const counts = computed(() => {
   return { ok, total: items.value.length }
 })
 
-function link(item: LearnedItem): string {
-  const id = learnedDeviceId(item)
-  const isCar = vehicles.value.some(v => v.vehicle_id === id)
-  return deviceLink({ device_id: id, category: isCar ? 'vehicle' : null }) + '#learned'
-}
+/** A model's row opens its device's details page. */
+const link = (item: LearnedItem): string => detailsLink(learnedDeviceId(item))
 /** The day types of a model that has them (a consumption forecast). */
 const dayTypes = (item: LearnedItem) => ('day_types' in item ? item.day_types : null)
 const name = (item: LearnedItem) => item.label ?? labelOf(learnedDeviceId(item))
