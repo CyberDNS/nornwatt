@@ -4,7 +4,7 @@ and the days, and switching the timeline's ranges.
 Serves the real frontend with a mocked ``/api/savings`` and
 ``/api/savings/timeline`` in Chromium.  Guards also against a slow range
 switch (Plotly.react with changed date-axis tick settings took 4–15 s even
-for a few points).
+for a few points; a translated label per point of the chart, 1–3 s).
 
 Needs the built frontend and Playwright 1.65.3 (pinned in pyproject.toml) with
 its Chromium build 1255; ``pytest tests/e2e`` stops with one clear error
@@ -22,6 +22,7 @@ from __future__ import annotations
 import functools
 import http.server
 import json
+import statistics
 import threading
 import time
 from datetime import datetime, timedelta
@@ -45,7 +46,11 @@ sync_api = pytest.importorskip("playwright.sync_api")
 # Where `npm run build` puts the UI (frontend/vite.config.ts).
 FRONTEND = Path(__file__).resolve().parents[2] / "src" / "nornwatt" / "frontend"
 RANGES = ["Today", "3 d", "7 d", "30 d", "90 d", "1 y"]
-MAX_SWITCH_S = 2.0
+DAYS = {"Today": 1, "3 d": 3, "7 d": 7, "30 d": 30, "90 d": 90, "1 y": 365}
+# A switch takes 0.1–0.3 s.  The typical switch (the median) must stay below
+# MAX_MEDIAN_S; a single one may meet a busy machine, but not exceed MAX_SWITCH_S.
+MAX_MEDIAN_S = 2.0
+MAX_SWITCH_S = 5.0
 
 
 GROUPS = [
@@ -340,20 +345,30 @@ def test_switching_ranges_is_fast_and_draws_the_timeline(server, page) -> None:
     timeline = page.get_by_test_id("savings-timeline")
     timeline.locator(".main-svg").first.wait_for()
 
+    took: list[tuple[str, float]] = []
     for label in RANGES + ["Today", "3 d"]:
         start = time.monotonic()
         timeline.locator(f'button.range-btn:text-is("{label}")').click()
+        # Done when both charts show the range's data, not when the button is lit
+        # and the chart before is still there.
         page.wait_for_function(
-            """label => {
+            """([label, days]) => {
                 const t = document.querySelector('[data-testid="savings-timeline"]');
+                const l = document.querySelector('[data-testid="savings-levels"]');
                 return t.querySelector('button.range-btn.active')?.textContent.trim() === label
+                    && t.dataset.days === days && l?.dataset.days === days
                     && t.querySelector('.js-plotly-plot .main-svg');
             }""",
-            arg=label,
+            arg=[label, str(DAYS[label])],
             timeout=30_000,
         )
-        elapsed = time.monotonic() - start
-        assert elapsed < MAX_SWITCH_S, f"switching to {label} took {elapsed:.1f} s"
+        took.append((label, time.monotonic() - start))
+
+    times = ", ".join(f"{label} {s:.2f} s" for label, s in took)
+    median = statistics.median(s for _, s in took)
+    assert median < MAX_MEDIAN_S, f"a switch takes {median:.1f} s (median): {times}"
+    slowest = max(took, key=lambda x: x[1])
+    assert slowest[1] < MAX_SWITCH_S, f"switching to {slowest[0]} took {slowest[1]:.1f} s: {times}"
 
     # Two charts on the page: the timeline and what each level brought; the
     # groups' charts are on their pages.

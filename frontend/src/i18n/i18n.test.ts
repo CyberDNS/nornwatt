@@ -3,7 +3,7 @@ import { join, relative } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { createI18n } from 'vue-i18n'
 import { backendText } from './backend'
-import { i18n, missingText, pseudoRequested, t } from './index'
+import { i18n, missingText, phrase, pseudoRequested, t } from './index'
 import en from './locales/en'
 import { categoriesOf, pluralRule } from './plural'
 import { PSEUDO_CLOSE, PSEUDO_OPEN, pseudoMessage, pseudoMessages } from './pseudo'
@@ -111,5 +111,17 @@ describe('the English catalogue', () => {
       }
     }
     expect(missing).toEqual([])
+  })
+})
+
+describe('a phrase', () => {
+  it('is the translated text with its value filled in, as often as asked', () => {
+    const saved = phrase('savings.timeline.savedHover', 'amount')
+    expect(saved('+1.20 €')).toBe(t('savings.timeline.savedHover', { amount: '+1.20 €' }))
+    expect(saved('−0.05 €')).toBe('Saved −0.05 €')
+    expect(saved('')).toBe('Saved ')
+    // The other values are given once; a text without the hole stays as it is.
+    expect(phrase('savings.held.paidAhead', 'amount', { name: 'Car' })('1.00 €')).toBe('Car 1.00 € paid ahead')
+    expect(phrase('savings.held.nothingOpen', 'amount', { name: 'Car' })('1.00 €')).toBe('Car nothing open')
   })
 })

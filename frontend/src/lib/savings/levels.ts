@@ -2,7 +2,7 @@
 // levels as the server gives them (/api/savings/levels).  Every figure comes
 // from there; this only splits them for drawing and words them.
 import { fmtMoney } from '../money'
-import { t } from '../../i18n'
+import { phrase, t } from '../../i18n'
 import { backendText } from '../../i18n/backend'
 import { fmtDateTime } from '../format'
 import { measuredWords, type FigureState } from './index'
@@ -54,10 +54,12 @@ export function splitSigns(values: number[]): { up: number[], down: number[] } {
   return { up: values.map(v => Math.max(0, v)), down: values.map(v => Math.min(0, v)) }
 }
 
-/** The crosshair of point *k*: each step's cumulative money, then the total. */
-export function hoverText(steps: LevelStep[], total: number[], k: number): string {
+/** The crosshair of point *k*: each step's cumulative money, then the total
+ *  (*totalWords*: its words, translated once for all the points). */
+export function hoverText(steps: LevelStep[], total: number[], k: number,
+  totalWords: (amount: string) => string = phrase('savings.levels.totalHover', 'amount')): string {
   const lines = steps.map(s => `${backendText(s.label)} ${fmtMoney(s.saved[k] ?? 0, true)}`)
-  lines.push(`<b>${t('savings.levels.totalHover', { amount: fmtMoney(total[k] ?? 0, true) })}</b>`)
+  lines.push(`<b>${totalWords(fmtMoney(total[k] ?? 0, true))}</b>`)
   return lines.reverse().join('<br>')
 }
 
