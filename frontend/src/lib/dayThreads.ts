@@ -50,7 +50,8 @@ export function pricePoints(rows: { t: string, price?: number | null, hours?: nu
 /** The price over the window.  *variable*: the tariff says its price changes
  *  (false: fixed, whatever the series says). */
 export function priceLine(points: PricePoint[], w: Window, variable = true): PriceLine {
-  const now = points.find(p => p.at <= w.from && p.end > w.from) ?? points[0] ?? null
+  // Only a step that covers the present moment: never one that starts later.
+  const now = points.find(p => p.at <= w.from && p.end > w.from) ?? null
   if (!points.length) return { now: null, cheapest: null, fixed: !variable, bars: [], zero: 0 }
   const prices = points.map(p => p.price)
   const lo = Math.min(...prices)

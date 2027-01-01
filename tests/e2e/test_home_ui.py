@@ -367,3 +367,92 @@ def test_many_resting_devices_fold_together(server, phone) -> None:  # noqa: F81
     fold.click()
     expect(phone.get_by_test_id("thread")).to_have_count(len(CONTROLLABLE) + 4)
     assert phone.errors == []
+
+
+def _stream(page, holder: dict, delay_ms: int = 0) -> None:
+    """Serve the status stream: one status per (re)connection, the current one of *holder* (after *delay_ms*)."""
+    import json
+
+    def serve(route):
+        if delay_ms and not holder.get("served"):
+            holder["served"] = True
+            page.wait_for_timeout(delay_ms)
+        route.fulfill(status=200, content_type="text/event-stream", headers={"Cache-Control": "no-cache"},
+                      body=f"retry: 300\nevent: status\ndata: {json.dumps(holder['status'])}\n\n")
+    page.route("**/api/stream*", serve)
+
+
+def test_the_price_now_is_the_status_bars_price_even_when_the_plan_starts_later(server, phone) -> None:  # noqa: F811
+    expect = sync_api.expect
+    status = _status()
+    status["current_price_per_kwh"] = 0.4888
+    house = _house()
+    for seg in house["segments"]:      # the plan's first step starts 10 minutes from now, at another price
+        seg["rows"] = [{"t": (NOW + timedelta(minutes=10 + 15 * q)).isoformat(), "price": 0.47} for q in range(96)]
+    _open(phone, server, status=status, house=house)
+    expect(phone.get_by_test_id("status-price")).to_contain_text("48.88")
+    expect(phone.get_by_test_id("price-now")).to_have_text("48.88 ct")
+    assert phone.errors == []
+
+
+def test_the_price_now_appears_without_a_reload(server, phone) -> None:  # noqa: F811
+    expect = sync_api.expect
+    holder = {"status": {**_status(), "current_price_per_kwh": None}}
+    _stream(phone, holder)
+    _open(phone, server, status=holder["status"])
+    expect(phone.get_by_test_id("price-line")).to_contain_text("No price yet")
+    holder["status"] = {**_status(), "current_price_per_kwh": 0.31}
+    expect(phone.get_by_test_id("price-now")).to_have_text("31.00 ct", timeout=10_000)
+    assert phone.errors == []
+
+
+def test_the_bars_appear_when_the_plan_gets_its_prices(server, phone) -> None:  # noqa: F811
+    expect = sync_api.expect
+    empty = {**_house(), "segments": []}
+    holder = {"status": {**_status(), "current_price_per_kwh": None}}
+    current = {"house": empty}
+    _stream(phone, holder)
+    _open(phone, server, status=holder["status"], house=empty)
+    phone.unroute("**/api/timeline/house*")
+    phone.route("**/api/timeline/house*", lambda route: route.fulfill(json=current["house"]))
+    expect(phone.get_by_test_id("price-bar")).to_have_count(0)
+    current["house"] = _house()
+    holder["status"] = {**_status(), "current_price_per_kwh": 0.31}
+    expect(phone.get_by_test_id("price-bar").first).to_be_visible(timeout=10_000)
+    assert phone.errors == []
+
+
+def test_overlapping_timeline_requests_do_not_leave_the_price_row_empty(server, phone) -> None:  # noqa: F811
+    """A status that keeps arriving with a price, a timeline shaped like a real one (a past segment
+    without prices, the plan's first step after now): the bars and the cheapest time stay."""
+    expect = sync_api.expect
+    status = {**_status(), "current_price_per_kwh": 0.4599}
+    _stream(phone, {"status": status}, delay_ms=1000)
+    house = _house()
+    plan = house["segments"][0]
+    plan["rows"] = [{"t": (NOW + timedelta(minutes=5 + 15 * q)).isoformat(), "price": 0.41 + 0.001 * (q % 40)} for q in range(191)]
+    house["segments"] = [
+        {"kind": "past", "start": _at(-100), "end": NOW.isoformat(), "step_minutes": 5,
+         "rows": [{"t": (NOW - timedelta(minutes=5 * q)).isoformat(), "price": None} for q in range(12, 0, -1)]},
+        plan]
+    empty = {**house, "segments": []}
+    pending: list = []     # the requests for the timeline, held until the test answers them
+
+    phone.route("**/api/controllable", lambda route: route.fulfill(json={"devices": CONTROLLABLE, "step_minutes": 15}))
+    # The first status has no price yet; the stream brings it while the first timeline request is out.
+    phone.route("**/api/status", lambda route: route.fulfill(json={**status, "current_price_per_kwh": None}))
+    phone.route("**/api/timeline/house*", lambda route: pending.append(route))
+    phone.route("**/api/vehicles", lambda route: route.fulfill(json=VEHICLES))
+    phone.route("**/api/chargers", lambda route: route.fulfill(json=CHARGERS))
+    phone.route("**/api/energy?*", lambda route: route.fulfill(json=ENERGY))
+    phone.goto(f"{server}/#/")
+    expect(phone.get_by_test_id("price-now")).to_have_text("45.99 ct", timeout=10_000)
+    phone.wait_for_timeout(800)          # the status has come in while the first request is out
+    # The server answers the first with the timeline and any other one after it with nothing.
+    for i, route in enumerate(list(pending)):
+        route.fulfill(json=house if i == 0 else empty)
+    expect(phone.get_by_test_id("price-bar").first).to_be_visible(timeout=10_000)
+    expect(phone.get_by_test_id("price-cheapest")).to_be_visible()
+    phone.wait_for_timeout(1500)   # the stream keeps sending the same status
+    expect(phone.get_by_test_id("price-bar").first).to_be_visible()
+    assert phone.errors == []
