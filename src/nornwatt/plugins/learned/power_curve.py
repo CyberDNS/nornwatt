@@ -89,7 +89,9 @@ class PowerCurveLearner:
         self.label = label or device_id.replace("_", " ").title()
         self.reference_source = reference_source   # "configured" (battery) | "car" | "charger"
         self._store = ModelStore(model_path, f"power_curve:{device_id}", log=_log)
-        self._measurement = PowerCurveMeasurement(stop_w=stop_w, drop_stop_minute=kind == "vehicle")
+        self._measurement = PowerCurveMeasurement(
+            stop_w=stop_w, drop_stop_minute=kind == "vehicle", soc_corrections=kind == "battery",
+        )
         self._curves: dict[str, PowerCurve] = {}
         self._last_save: datetime | None = None
         self._updated_at: datetime | None = None
