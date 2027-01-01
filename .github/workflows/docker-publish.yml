@@ -54,11 +54,12 @@
 #
 # Base images: every build here (pull request, release branch, tag) takes
 # node and python from the copies in ghcr.io/cyberdns/nornwatt-base, not from
-# the public registry the Dockerfile names by default: anonymous pulls from
-# GitHub's shared runners hit that registry's limit by chance.  The copies are
+# Docker Hub, the Dockerfile's default: anonymous pulls from GitHub's shared
+# runners hit the public registries' limits by chance.  The copies are
 # the official images with their digests (base-images.yml refreshes them
 # daily, scripts/base_images.sh).  A step before the build checks that they
-# are there and stops with a message naming a missing one; the build itself
+# are there and stops with a message naming a missing one (on a pull request
+# that runs the refresh itself, after waiting for that run); the build itself
 # is tried a second time when it fails, in case a pull was refused.
 
 name: Publish Docker image
@@ -118,6 +119,7 @@ jobs:
     permissions:
       contents: read
       packages: write
+      actions: read  # to find this pull request's run of "Refresh base images"
 
     outputs:
       dev_version: ${{ steps.version.outputs.dev_version }}
@@ -160,12 +162,28 @@ jobs:
       # checks that each is there and holds this platform (asking again a few
       # times with a pause), and otherwise stops with a message that names the
       # missing copy and the workflow that creates it
+      # A pull request that changes the Dockerfile or the copying also runs
+      # "Refresh base images", which creates the copies of a new version:
+      # wait until that run has finished, so the check below does not race it
+      - name: Wait for this pull request's base image refresh
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: >-
+          scripts/base_images.sh wait
+          "${{ github.event.pull_request.base.sha }}"
+          "${{ github.event.pull_request.head.sha }}"
+
+      # The output is written only once the check passed, so a failed check
+      # leaves no half-written output behind
       - name: Check the base image copies
         id: base
         run: |
+          build_args=$(scripts/base_images.sh check "${{ matrix.platform }}")
           {
             echo 'build_args<<EOF'
-            scripts/base_images.sh check "${{ matrix.platform }}"
+            echo "$build_args"
             echo 'EOF'
           } >> "$GITHUB_OUTPUT"
 

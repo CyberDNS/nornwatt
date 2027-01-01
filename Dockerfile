@@ -7,15 +7,15 @@
 # Versions of the base images (global: declared before the first FROM)
 ARG PYTHON_VERSION=3.14
 ARG NODE_VERSION=24
-# The base images: by default the official Docker library images, taken from
-# Amazon ECR Public without signing in (a build at home needs nothing else).
-# CI does not pull from there: anonymous pulls from GitHub's shared runners hit
-# the registries' limits by chance.  It builds from copies of exactly these
+# The base images: by default the official Docker library images from Docker
+# Hub, without signing in (a build at home needs nothing else).  CI does not
+# pull from there: anonymous pulls from GitHub's shared runners hit the public
+# registries' limits by chance.  It builds from copies of exactly these
 # images (same digest, both platforms) in the project's GitHub registry, set
 # here by docker-publish.yml and kept fresh by base-images.yml; see
 # scripts/base_images.sh, which reads the names below.
-ARG NODE_IMAGE=public.ecr.aws/docker/library/node:${NODE_VERSION}-slim
-ARG PYTHON_IMAGE=public.ecr.aws/docker/library/python:${PYTHON_VERSION}-slim
+ARG NODE_IMAGE=docker.io/library/node:${NODE_VERSION}-slim
+ARG PYTHON_IMAGE=docker.io/library/python:${PYTHON_VERSION}-slim
 
 # --------------------------------------------------------------------------
 # Stage 1 — frontend: build the web UI (Vite) into the Python package

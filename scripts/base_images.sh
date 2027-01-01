@@ -3,8 +3,9 @@
 # the project's GitHub registry, which CI builds from.
 #
 # The Dockerfile names each base image in a build argument (NODE_IMAGE,
-# PYTHON_IMAGE) whose default is the official Docker library image, taken
-# from Amazon ECR Public: what a build at home uses, without signing in.  In
+# PYTHON_IMAGE) whose default is the official Docker library image on Docker
+# Hub: what a build at home uses, without signing in.  The refresh copies from
+# there too, so a copy is compared with exactly the image it was copied from.  In
 # CI those anonymous pulls share their limit with everybody else on GitHub's
 # runners and fail by chance, so CI builds from a copy of exactly these images
 # in ghcr.io/cyberdns/nornwatt-base, one tag per image (node-24-slim,
@@ -24,6 +25,11 @@
 #       prints the build arguments that make the build use the copies
 #       (<build argument>=<copy>, one per line); fails with a message naming
 #       the missing copy otherwise
+#   scripts/base_images.sh wait <base commit> <head commit>
+#       for a pull request: when it changes what the refresh workflow's
+#       pull_request trigger watches, waits until the pull request's run of
+#       that workflow has finished (needs gh with GH_TOKEN and GH_REPO), so
+#       its build does not check the copies while they are being made
 #
 # Every registry request is tried again a few times with a growing pause
 # (ATTEMPTS, PAUSE in seconds): a registry that refuses a request because of a
@@ -36,6 +42,13 @@ ATTEMPTS="${ATTEMPTS:-5}"
 PAUSE="${PAUSE:-15}"
 PLATFORMS=(linux/amd64 linux/arm64)
 REFRESH_WORKFLOW='"Refresh base images" (.github/workflows/base-images.yml)'
+# What a pull request changes for the refresh workflow to run on it (its
+# pull_request paths)
+REFRESH_PATHS=(Dockerfile scripts/base_images.sh .github/workflows/base-images.yml)
+# wait: at most this long for the run to finish, and for it to appear at all
+WAIT_LIMIT="${WAIT_LIMIT:-1800}"
+WAIT_FOR_RUN="${WAIT_FOR_RUN:-300}"
+POLL="${POLL:-20}"
 
 # The value of `ARG <name>=<value>` in the Dockerfile, with the ${VAR} of
 # earlier ARGs filled in.
@@ -51,7 +64,7 @@ arg_default() {
 }
 
 # <build argument> <official image> <copy>, e.g.
-# PYTHON_IMAGE public.ecr.aws/docker/library/python:3.14-slim ghcr.io/cyberdns/nornwatt-base:python-3.14-slim
+# PYTHON_IMAGE docker.io/library/python:3.14-slim ghcr.io/cyberdns/nornwatt-base:python-3.14-slim
 list() {
   local name upstream repo tag
   for name in $(sed -n 's/^ARG \([A-Z_]*_IMAGE\)=.*/\1/p' "$DOCKERFILE"); do
@@ -152,9 +165,54 @@ check() {
   done < <(list)
 }
 
+wait_refresh() {
+  local base="$1" head="$2" changed path start run status conclusion url
+  if changed=$(git diff --name-only "$base...$head"); then
+    for path in "${REFRESH_PATHS[@]}"; do
+      if grep -qx "$path" <<< "$changed"; then changed=yes; break; fi
+    done
+    if [[ "$changed" != yes ]]; then
+      echo "This pull request does not change the base images or their copying: no refresh to wait for"
+      return 0
+    fi
+  fi
+  echo "::notice::This pull request changes the base images or their copying, so it also runs $REFRESH_WORKFLOW: waiting for that run before checking the copies"
+  start=$SECONDS
+  while :; do
+    run=$(gh run list --workflow base-images.yml --commit "$head" --event pull_request \
+      --limit 1 --json status,conclusion,url --jq '.[0] // empty' 2>/dev/null || true)
+    if [[ -n "$run" ]]; then
+      status=$(jq -r .status <<< "$run")
+      url=$(jq -r .url <<< "$run")
+      if [[ "$status" == completed ]]; then
+        conclusion=$(jq -r .conclusion <<< "$run")
+        echo "The refresh run $url has finished: $conclusion"
+        case "$conclusion" in
+          success|skipped) ;;
+          *) echo "::warning::The refresh run $url ended with \"$conclusion\"; the check of the copies follows" ;;
+        esac
+        return 0
+      fi
+      echo "  the refresh run $url is $status; waiting ${POLL} s ($(( SECONDS - start )) s so far)"
+    else
+      if (( SECONDS - start >= WAIT_FOR_RUN )); then
+        echo "::warning::No run of $REFRESH_WORKFLOW for $head after ${WAIT_FOR_RUN} s; checking the copies anyway"
+        return 0
+      fi
+      echo "  no refresh run for $head yet; waiting ${POLL} s"
+    fi
+    if (( SECONDS - start >= WAIT_LIMIT )); then
+      echo "::warning::The refresh run has not finished after ${WAIT_LIMIT} s; checking the copies anyway"
+      return 0
+    fi
+    sleep "$POLL"
+  done
+}
+
 case "${1:-}" in
   list) list ;;
   refresh) refresh ;;
+  wait) [[ -n "${3:-}" ]] || { echo "Usage: $0 wait <base commit> <head commit>" >&2; exit 2; }; wait_refresh "$2" "$3" ;;
   check) [[ -n "${2:-}" ]] || { echo "Usage: $0 check <platform>" >&2; exit 2; }; check "$2" ;;
-  *) echo "Usage: $0 list | refresh | check <platform>" >&2; exit 2 ;;
+  *) echo "Usage: $0 list | refresh | check <platform> | wait <base> <head>" >&2; exit 2 ;;
 esac

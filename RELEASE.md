@@ -137,20 +137,25 @@ branch.
 ### Base images
 
 The image builds on the official node and python images. A build at home
-(`docker build .`) takes them from Amazon ECR Public without signing in, the
-`Dockerfile`'s defaults. CI never does: anonymous pulls from GitHub's shared
-runners hit that registry's limit by chance. "Publish Docker image" builds
+(`docker build .`) takes them from Docker Hub (`docker.io/library`) without
+signing in, the `Dockerfile`'s defaults. CI builds never do: anonymous pulls
+from GitHub's shared runners hit the public registries' limits by chance. "Publish Docker image" builds
 from copies in `ghcr.io/cyberdns/nornwatt-base` (one tag per image, e.g.
 `python-3.14-slim`), which "Refresh base images" makes once a day: the
-official manifest list unchanged, with its digest and both platforms checked
-before a copy replaces the last one (`scripts/base_images.sh`).
+official manifest list from Docker Hub unchanged, with its digest and both
+platforms checked before a copy replaces the last one
+(`scripts/base_images.sh`). The refresh signs in to Docker Hub when the
+secrets `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` exist (optional; without
+them it reads a handful of manifests a day anonymously) and tries a refused
+request again for up to about 7 minutes.
 
 - *A build says "Base image copy missing":* run "Refresh base images" by hand
   on `main`, then "Re-run failed jobs". A new package is private at first:
   pull requests from forks can only read it once it is public (package
   settings → Change visibility).
 - *A new node or python version:* only the `Dockerfile` changes; its pull
-  request runs the refresh, which copies the new tag before the build needs it.
+  request runs the refresh, which copies the new tag, and the pull request's
+  build waits for that run before it checks the copies.
 
 ### Required secrets
 
@@ -159,6 +164,7 @@ before a copy replaces the last one (`scripts/base_images.sh`).
 | `GITHUB_TOKEN` | all workflows in this repo | default; provided automatically |
 | `HASSIO_ADDONS_PAT` | `sync-hassio-addons.yml` (passed on by `docker-publish.yml` for the dev sync) | push a branch and open a PR in `CyberDNS/hassio-addons-repository` |
 | `DOCS_PAT` | `sync-docs.yml` | push branches and tags and open PRs in `CyberDNS/nornwatt.com` |
+| `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN` | `base-images.yml` (optional) | read the official base images from Docker Hub signed in (a read-only access token) |
 
 `HASSIO_ADDONS_PAT` must be a fine-grained PAT (or classic PAT) with:
 - **Contents: Read & Write** on `CyberDNS/hassio-addons-repository`

@@ -6,8 +6,9 @@
 # not from a public registry: those limit anonymous pulls per address, and
 # GitHub's runners share their addresses with many others, so builds failed
 # by chance.  This workflow copies the images the Dockerfile names (same tags,
-# same versions) from Amazon ECR Public's copy of the Docker library,
-# manifest list and all, so a copy has the official digest and both platforms.
+# same versions) from the official Docker library on Docker Hub (signed in
+# when the secrets DOCKERHUB_USERNAME and DOCKERHUB_TOKEN exist, else
+# anonymously: a handful of manifests a day), manifest list and all, so a copy has the official digest and both platforms.
 # Each run checks exactly that before a copy replaces the last good one; a
 # failed check turns the run red and leaves the old copy in place.  See
 # scripts/base_images.sh.
@@ -58,9 +59,15 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
 
+    # packages: write also covers the first push, which creates the package
+    # (a 403 there is tried again like any refused request)
     permissions:
       contents: read
       packages: write
+
+    # Optional: read Docker Hub signed in (job conditions cannot read secrets)
+    env:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
 
     steps:
       - name: Checkout repository
@@ -80,5 +87,16 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Log in to Docker Hub
+        if: env.DOCKERHUB_USERNAME != ''
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      # A refused request is tried 8 times, with pauses of 15 s growing to
+      # 105 s (7 minutes in all)
       - name: Copy and check the base images
+        env:
+          ATTEMPTS: 8
         run: scripts/base_images.sh refresh
