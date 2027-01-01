@@ -262,11 +262,15 @@ def test_fresh_install_is_set_up_in_the_ui(fresh_app, fake_ha, page) -> None:
     page.get_by_test_id("plan-coming-next").get_by_test_id("details-toggle").click(timeout=20_000)
     expect(page.get_by_text("Plan made")).to_be_visible(timeout=20_000)
 
-    # Home: the device cards, the house on its timeline (with the price below
-    # it) and the saving of today and the last 3 and 7 days; no separate today or price chart,
-    # no table of what happens next.
+    # Home: right now, the next 24 hours, what else runs, today in four
+    # figures; the house on its timeline and the saving of the last 3 and 7
+    # days under Details.  No separate today or price chart, no table of what
+    # happens next.
     page.goto(base + "/#/")
-    expect(page.get_by_test_id("group-tiles").get_by_role("region", name="Appliances")).to_be_visible()
+    expect(page.get_by_test_id("day-threads")).to_be_visible()
+    expect(page.get_by_test_id("home-also")).to_be_visible()
+    expect(page.get_by_test_id("today-figures")).to_contain_text("saved")
+    page.get_by_role("button", name="Details", exact=True).click()
     expect(page.get_by_test_id("house-timeline")).to_be_visible()
     expect(page.get_by_test_id("saving-windows")).to_contain_text("Saved by planning")
     # A fresh house has measured nothing yet: one line says so, never "about even".

@@ -21,15 +21,9 @@
       "aria": "Power flow",
       "title": "Right now",
       "allDevices": "All devices ›",
-      "waiting": "Waiting for the first readings…"
-    },
-    "groups": {
-      "batteries": "Batteries",
-      "cars": "Cars",
-      "heating": "Heating and cooling",
-      "appliances": "Appliances",
-      "nothingRunning": "Nothing running",
-      "moreIdle": "{n} more, idle or small"
+      "waiting": "Waiting for the first readings…",
+      "from": "From",
+      "to": "To"
     },
     "house": {
       "title": "The house",
@@ -37,26 +31,23 @@
     },
     "today": {
       "aria": "Today in figures",
-      "title": "Today so far",
-      "solar": "Solar produced",
+      "title": "Today",
+      "solar": "solar",
       "used": "Used in the house",
       "fromGrid": "From the grid",
       "toGrid": "To the grid",
       "ownSolarHint": "Share of the energy the house took in today that was its own solar production.",
-      "ownSolar": "From own solar",
-      "cost": "Cost",
+      "ownSolar": "own solar",
+      "cost": "cost",
       "byTariff": "From the grid, by tariff",
       "tariffTitle": "{label} tariff",
       "tariffFor": "for {devices}",
-      "saved": "Saved by planning",
+      "saved": "saved",
       "savingsLink": "Savings ›",
-      "open": "Held for later, not counted yet: {amount}"
+      "open": "Held for later, not counted yet: {amount}",
+      "savedEarlier": "Saved by planning"
     },
     "flow": {
-      "aria": "Power flow of the house",
-      "node": "{label}: {value}, {state}",
-      "batteryCharging": "charging {power}",
-      "batteryDischarging": "discharging {power}",
       "tile": {
         "solar": "Solar",
         "grid": "Grid",
@@ -124,6 +115,29 @@
       "peak": "Peak this month",
       "curtailed": "Held back to stay below it: {devices}",
       "minimum": "Billed at least"
+    },
+    "next": {
+      "title": "The next 24 hours",
+      "plan": "Plan ›",
+      "price": "Price",
+      "priceAria": "Price now {now} per kWh; cheapest {cheapest} at {at}",
+      "priceFixedAria": "Fixed price: {now} per kWh",
+      "perKwhNow": "per kWh now",
+      "noPrice": "No price yet",
+      "cheapestAt": "{price} at {at}",
+      "expected": "expected",
+      "foldMore": "{n} more, resting | {n} more, resting",
+      "foldLess": "Show less",
+      "takes": "takes",
+      "gives": "gives",
+      "back": "back {at}",
+      "notPluggedIn": "not plugged in",
+      "nothingPlanned": "nothing planned"
+    },
+    "also": {
+      "title": "Also running",
+      "none": "Nothing else is drawing power.",
+      "more": "and {n} more | and {n} more"
     }
   }
 }

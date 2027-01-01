@@ -331,6 +331,7 @@ def test_nothing_coming_says_so(server, page) -> None:  # noqa: F811
 def test_the_home_timeline_shades_the_price_range(server, page) -> None:  # noqa: F811
     expect = sync_api.expect
     page.goto(f"{server}/#/")
+    page.get_by_role("button", name="Details", exact=True).click()
     timeline = page.get_by_test_id("house-timeline")
     timeline.locator(".main-svg").first.wait_for()
     # The short view ends with the plan, before the estimated prices: the outlook has them.
