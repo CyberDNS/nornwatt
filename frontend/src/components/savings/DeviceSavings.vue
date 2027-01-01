@@ -8,7 +8,7 @@ import SavingsTimeline from './SavingsTimeline.vue'
 import { useSavings } from '../../composables/useSavings'
 import { fmt } from '../../lib/format'
 import { fmtMoney } from '../../lib/money'
-import { measuredWords, toneClass, windowTitle } from '../../lib/savings'
+import { heldAmountWords, measuredWords, toneClass, windowTitle } from '../../lib/savings'
 import { t } from '../../i18n'
 import { backendText } from '../../i18n/backend'
 import { useSavingsProfiles } from '../../stores/savingsProfile'
@@ -60,7 +60,12 @@ const rows = computed(() => shown.value.map(m => ({
     return { days, name: windowTitle(days),
       words: measuredWords(f?.by_group?.[m.id], f ? (f.group_states?.[m.id] ?? f.state) : 'not_measured', f?.since, true) }
   }),
-  open: fmtMoney(figures.value.find(x => x.days === 1)?.held_by_group?.[m.id]?.open ?? 0, true),
+  // The amount held now waits for the group's state up to now (the 7-day figure).
+  open: (() => {
+    const w = figures.value.find(x => x.days === 7)
+    return heldAmountWords(figures.value.find(x => x.days === 1)?.held_by_group?.[m.id]?.open ?? 0,
+      w ? (w.group_states?.[m.id] ?? w.state) : 'not_measured', w?.since)
+  })(),
 })))
 // The batteries' saving is net of their wear; this is that part of it over the
 // range shown, as on the Savings page (+ = cycled less than without Nornwatt).
@@ -92,7 +97,7 @@ watch([loaded, ids], async () => {
           </div>
           <div class="savings-row-open" data-testid="device-savings-open">
             <dt>{{ $t('savings.held.title') }}</dt>
-            <dd>{{ m.open }}</dd>
+            <dd>{{ m.open.text }}<InfoHint v-if="m.open.hint" :label="m.open.hint">{{ m.open.hint }}</InfoHint></dd>
           </div>
         </dl>
         <ChevronRight v-if="m.to" class="savings-row-chevron" :size="16" />

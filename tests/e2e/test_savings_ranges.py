@@ -136,6 +136,9 @@ def _window(days: int) -> dict:
                    {k: round(v * days / 7, 4) for k, v in week["by_group"].items()})
 
 
+GROUP_IDS = ("batteries", "cp", "aq")
+
+
 def _savings(hours: float = 168, n_slots: int = 0) -> dict:
     """A /api/savings response: the figures, the groups and the days, and
     *n_slots* recent 15-minute slots for a window of up to 3 days (*hours*)."""
@@ -161,13 +164,24 @@ def _savings(hours: float = 168, n_slots: int = 0) -> dict:
                                    "unc_value": 19.2 + 0.01 * (i % 40)}},
             },
         })
+    # No slot: nothing measured yet; one slot: still measuring.  Every figure then
+    # says so (the server sends no saved amount).
+    figures = FIGURES
+    window = _window(round(hours / 24))
+    if n_slots <= 1:
+        state = "not_measured" if n_slots == 0 else "measuring"
+        first = now.isoformat() if n_slots else None
+        states = {g: state for g in GROUP_IDS}
+        figures = [{**f, "saved": None, "state": state, "since": first, "group_states": states}
+                   for f in FIGURES]
+        window = {**window, "saved": None, "state": state, "since": first, "group_states": states}
     totals = {"real": 3.2, "uncontrolled_cost": 10.0, "real_cost": 6.8, "real_wear": 0.05,
               "uncontrolled_wear": 0.03, "hours": 168, "components": FIGURES[2]["by_group"]}
     day = lambda d: (now + timedelta(days=d)).date().isoformat()
     return {
         "bucket": "day", "totals": totals, "buckets": [], "all_time": totals,
-        "figures": FIGURES,
-        "window": _window(round(hours / 24)),
+        "figures": figures,
+        "window": window,
         # Yesterday is over, today is half realized and half planned, tomorrow is planned.
         "days": [
             {"date": day(-1), "realized": 0.31, "planned": None, "day_ahead": 0.40,
@@ -415,6 +429,35 @@ def test_the_figures_and_the_lanes(server, page) -> None:
     assert "pending" not in body.lower()
     assert "still stored" not in body.lower()
     assert page.locator('[data-testid="savings-stored-at-end"]').count() == 0
+    assert page.errors == []
+
+
+@pytest.mark.parametrize("server", [0, 1], indirect=True, ids=["not_measured", "measuring"])
+def test_held_for_later_shows_no_amount_until_measured(server, page) -> None:
+    """While nothing is measured (or only for a first moment) no Held for later
+    cell and no Saved-card line shows an amount: a dash with its reason instead."""
+    expect = sync_api.expect
+    for size in ({"width": 1280, "height": 900}, {"width": 375, "height": 800}):
+        page.set_viewport_size(size)
+        page.goto(f"{server}/#/savings")
+        expect(page.get_by_test_id("savings-breakdown")).to_be_visible()
+        expect(page.get_by_test_id("savings-open")).to_have_count(0)
+        for group in GROUP_IDS:
+            values = page.get_by_test_id(f"savings-group-{group}").locator(".link-row-value")
+            for i in range(2):
+                expect(values.nth(i)).to_contain_text("—")
+                expect(values.nth(i).get_by_test_id("info-hint")).to_have_count(1)
+        # The table and the Saved card (not the charts' axes) show no amount at all.
+        # The expert fold under the table holds no wear or held-energy line either.
+        table = page.get_by_test_id("savings-breakdown")
+        if table.get_by_test_id("details-toggle").count():
+            table.get_by_test_id("details-toggle").first.click()
+        for gone in ("savings-breakdown-wear", "savings-breakdown-held"):
+            expect(table.get_by_test_id(gone)).to_have_count(0)
+        cards = (table.inner_text()
+                 + page.get_by_test_id("savings-summary").inner_text())
+        assert "0.00 €" not in cards and "0,00 €" not in cards
+        assert "Held for later, not counted yet" not in cards
     assert page.errors == []
 
 

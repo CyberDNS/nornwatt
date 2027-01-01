@@ -52,6 +52,8 @@ export function useToday() {
   /** The money held for later  now (in the currency): paid by one house before the other,
    *  not in the saved figures; null before the first figures. */
   const open = ref<number | null>(null)
+  /** Whether today's figure is measured: while not, its open money is no amount to show. */
+  const openMeasured = ref(false)
   const loaded = ref(false)
 
   async function loadMeasured() {
@@ -70,9 +72,9 @@ export function useToday() {
     savings.value = week.status === 'fulfilled' && week.value?.figures?.length
       ? savingWindows(week.value.figures)
       : []
-    open.value = week.status === 'fulfilled'
-      ? week.value?.figures?.find(f => f.days === 1)?.open ?? null
-      : null
+    const day = week.status === 'fulfilled' ? week.value?.figures?.find(f => f.days === 1) : undefined
+    open.value = day?.open ?? null
+    openMeasured.value = day != null && day.state !== 'not_measured' && day.state !== 'measuring'
   }
 
   async function refresh() {
@@ -94,5 +96,5 @@ export function useToday() {
     return own + e.imported > 0.05 ? own / (own + e.imported) : null
   })
 
-  return { energy, tariffs, cost, savings, open, selfSufficiency, loaded, refresh }
+  return { energy, tariffs, cost, savings, open, openMeasured, selfSufficiency, loaded, refresh }
 }

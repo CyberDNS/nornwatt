@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { changeBars, figureWords, heldWords, hourlyFor, LANES, measuredWords, nowLabel, openWords, savedWords, sinceWords, splitAtZero, waitWords, windowName, windowTitle } from './index'
+import { changeBars, figureWords, heldAmountWords, heldWords, isMeasured, hourlyFor, LANES, measuredWords, nowLabel, openWords, savedWords, sinceWords, splitAtZero, waitWords, windowName, windowTitle } from './index'
 import { fmtDateTime } from '../format'
 import { moneyTickFormat } from '../money'
 
@@ -126,5 +126,23 @@ describe('a saved figure with its measurement state', () => {
     expect(waitWords([{ saved: null, state: 'not_measured' }, wait])).toBeNull()
     expect(waitWords([wait, { saved: 0, state: 'measured' }])).toBeNull()
     expect(waitWords([])).toBeNull()
+  })
+})
+
+describe('heldAmountWords', () => {
+  const since = '2026-12-31T14:45:00Z'
+  it('is a dash with the reason until measured', () => {
+    expect(heldAmountWords(0, 'not_measured')).toEqual({ text: '—', hint: 'Not measured yet' })
+    expect(heldAmountWords(1.2, 'measuring', since).text).toBe('—')
+    expect(heldAmountWords(1.2, 'measuring', since).hint).toContain('Measuring since')
+  })
+  it('is the amount once measured, a real zero included', () => {
+    expect(heldAmountWords(0, 'measured').hint).toBeNull()
+    expect(heldAmountWords(0, 'measured').text).toMatch(/0[.,]00/)
+    expect(heldAmountWords(0.77, 'measured').text).toMatch(/0[.,]77/)
+    expect(heldAmountWords(null, 'measured').text).toBe('—')
+  })
+  it('knows what is measured', () => {
+    expect([isMeasured('not_measured'), isMeasured('measuring'), isMeasured('measured')]).toEqual([false, false, true])
   })
 })

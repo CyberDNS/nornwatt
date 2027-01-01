@@ -48,6 +48,21 @@ export function measuredWords(
   return { ...(compact ? figureWords(v) : savedWords(v)), hint: null }
 }
 
+/** A "Held for later" amount as words: a dash with the reason behind an "i" while
+ *  its group is not measured yet or still measuring (the amount would be a
+ *  guess), else the amount as money. */
+export function heldAmountWords(
+  v: number | null | undefined, state: FigureState | null | undefined, since?: string | null,
+): { text: string, hint: string | null } {
+  const w = measuredWords(v, state, since, true)
+  if (w.hint) return { text: w.text, hint: w.hint }
+  return { text: v == null ? '—' : fmtMoney(v, true), hint: null }
+}
+
+/** Whether a figure has a measured result (not waiting, not still measuring). */
+export const isMeasured = (state: FigureState | null | undefined): boolean =>
+  state !== 'not_measured' && state !== 'measuring'
+
 /** One line for several figures (today, 3, 7 days) while none of them has a
  *  measured result and all say the same: "Measuring since 31/12 14:45" or
  *  "Not measured yet"; null as soon as one has a result. */
