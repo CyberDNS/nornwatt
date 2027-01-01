@@ -37,12 +37,53 @@
       "deviceSaved": "{name} saved and applied.",
       "deviceSavedSaved": "{name} saved.",
       "deviceRemoved": "{name} removed.",
+      "idChanged": "{name} now has the id {id}. Its data moved with it.",
+      "dataMoved": "The data of {old} moved to {name}.",
+      "newDevice": "{name} is kept as a new device. The data of the old one stays unassigned.",
       "section": "{title} saved and applied.",
       "sectionSaved": "{title} saved.",
       "sectionRestart": "{title} saved and applied. Restart the add-on for {names} to take effect.",
       "sectionRestartSaved": "{title} saved. Restart the add-on for {names} to take effect.",
       "text": "config.yaml saved and applied.",
       "textSaved": "config.yaml saved."
+    },
+    "idChange": {
+      "open": "Change ID",
+      "newId": "New ID",
+      "looking": "Looking up what is stored…",
+      "moves": "Moves along: {list}.",
+      "nothing": "Nothing is stored for it yet.",
+      "references": "Every mention of it in config.yaml changes too.",
+      "entities": "Its Home Assistant entities stay the same.",
+      "confirm": "Change to {id}",
+      "busy": "Moving the data…",
+      "saveFirst": "Save or cancel your changes first, then change the ID.",
+      "problem": {
+        "pattern": "Lower-case letters, digits and \"_\", starting with a letter.",
+        "same": "This is the current ID.",
+        "used": "Another device has this ID."
+      },
+      "kind": {
+        "history": "measured history",
+        "learned": "learned models",
+        "savings": "savings",
+        "battery_costs": "battery costs",
+        "execution": "control log",
+        "car_plans": "charging plans",
+        "sessions": "charging sessions",
+        "self_tests": "self-tests",
+        "alerts": "alerts"
+      }
+    },
+    "idQuestion": {
+      "title": "Is {name} the same device as {old}?",
+      "titlePick": "Was {name} one of these devices before?",
+      "withId": "{name} with the ID {id}",
+      "why": "A device with stored data left the configuration when this one came. If it is the same device, its history, learned models and savings move here.",
+      "pickLegend": "The device it was",
+      "move": "Yes, move the data",
+      "new": "No, it is a new device",
+      "later": "Decide later"
     },
     "id": {
       "label": "ID",
@@ -89,8 +130,8 @@
       },
       "category": "Kind of device",
       "idPlaceholder": "e.g. garage_charger",
-      "idHintNew": "Made from the name. Used in config.yaml and for stored data; cannot be changed later.",
-      "idHint": "Cannot be changed: stored data is keyed by it.",
+      "idHintNew": "Made from the name. Used in config.yaml and for stored data; \"Change ID\" changes it later.",
+      "idHint": "Config.yaml and the stored data use it.",
       "type": "Connected through",
       "typeMisfit": "{type} (not for this kind of device)",
       "typeHint": "How Nornwatt talks to the device.",
@@ -635,7 +676,7 @@
       "title": "Grid, solar and batteries",
       "intro": "This is what your Energy dashboard knows. Check the live values, fill in what is missing, and add them together. These are not added or changed by themselves: what is new in the dashboard is offered here.",
       "maybeSetUp": "It may be set up already, with an integration of its own. Tick it only if you have no device for it yet.",
-      "powerMissing":"The Energy dashboard now has a power sensor for it: {sensor}.",
+      "powerMissing": "The Energy dashboard now has a power sensor for it: {sensor}.",
       "addPower": "Add it to {device}",
       "name": {
         "grid": "Grid meter",
@@ -673,6 +714,67 @@
     "search": {
       "placeholder": "Search all settings",
       "none": "Nothing found. Try another word, e.g. “price” or the name of a device."
+    },
+    "online": {
+      "answer": {
+        "some": "Nornwatt contacts {n} online service | Nornwatt contacts {n} online services",
+        "none": "Nornwatt contacts no online service: your data stays in your home network"
+      },
+      "intro": "Only the services your settings use. Home Assistant, the MQTT broker and your devices are in your home network and are not listed. To stop using a service, change or remove the setting that uses it.",
+      "website": "Website of {name}",
+      "usedFor": "For",
+      "receives": "Receives",
+      "howOften": "How often",
+      "often": {
+        "every": "Every {every}",
+        "every_plane": "Every {every} for each roof plane",
+        "prices": "Every {every}, more often while the next day's prices are awaited",
+        "live": "A lasting connection, with a status request every {every}",
+        "liveOnly": "A lasting connection while Nornwatt runs",
+        "while_bridge_down": "Only while the bridge in your home does not answer"
+      },
+      "settingLink": "Change {name}",
+      "loadFailed": "The list could not be loaded: {error}",
+      "purpose": {
+        "spot_prices": "The day-ahead spot prices of your bidding zone, for your electricity price",
+        "solar_value": "The spot prices and solar output of your bidding zone, for the solar market value you are paid for feed-in",
+        "price_history": "Past prices and the load, wind and solar forecasts of your bidding zone, to estimate the prices of the coming days",
+        "tibber_prices": "Your electricity prices from your Tibber contract",
+        "live_power": "The live power at your meter (Tibber Pulse)",
+        "pv_forecast": "The forecast of your solar production",
+        "pv_weather": "Weather forecasts for your home, from which your solar production is forecast",
+        "zone_weather": "Weather forecasts for places across your bidding zone, to estimate the prices of the coming days",
+        "battery_control": "Reading your battery and telling it how much to charge and discharge"
+      },
+      "sends": {
+        "zone": "Bidding zone {zone} (sent as its code {code})",
+        "token": "Your access token (not shown here)",
+        "api_key": "Your API key (not shown here)",
+        "cloud_key": "Your cloud key (not shown here)",
+        "location": "Location {latitude}, {longitude}",
+        "plane": "Roof plane: tilt {tilt}°, direction {azimuth}°, {kwp} kWp",
+        "damping": "Morning damping {morning}, evening damping {evening}",
+        "tibber_home": "The ID of your Tibber home",
+        "zone_points": "{count} fixed weather points across {zone}, not your home's location",
+        "device_keys": "Product key {product_key} and device key {device_key} of the battery",
+        "battery_commands": "The charge and discharge power Nornwatt sets"
+      },
+      "setting": {
+        "tariff": "Tariff {name}",
+        "forecast": "Forecast {name}",
+        "device": "{name}",
+        "via": {
+          "fallback": "{name}, as its fallback forecast",
+          "other": "{name}, its forecast"
+        }
+      },
+      "contact": {
+        "never": "Not contacted since Nornwatt started",
+        "ok": "Last contact {when}: worked",
+        "unreachable": "Last contact {when} failed: no answer. Check the internet connection of Nornwatt",
+        "denied": "Last contact {when} failed: access refused (error {status}). Check the token or key in the setting",
+        "refused": "Last contact {when} failed: the service answered with error {status}"
+      }
     }
   }
 }

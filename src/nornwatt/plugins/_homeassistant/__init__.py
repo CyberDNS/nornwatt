@@ -16,6 +16,10 @@ if TYPE_CHECKING:
 GONE_STATES = frozenset({"unavailable", "unknown", "none", ""})
 """States (lower case) of an entity that has no value right now."""
 
+#: Connects only to hosts in the home network, never to an online service
+#: (``core/online_services``; checked by ``tests/nornwatt/test_online_services.py``).
+HOME_NETWORK_ONLY = True
+
 
 def require_ha(ctx: Any, device_id: str, type_name: str) -> HAClient:
     """The Home Assistant client of the build context *ctx*;

@@ -123,6 +123,7 @@ from .device_entities import (
     _device_reading_messages,
     _device_sensor_config,
     _reading_messages,
+    device_config_topics,
 )
 from .ev_entities import (
     _GUEST_BASE,
@@ -185,7 +186,17 @@ class EvMqttPublisher:
         on_select_charger: Callable[[str | None, str | None], Awaitable[None]] | None = None,
         on_set_guest_mode: Callable[[str], Awaitable[None]] | None = None,
         alerts: list[AlertDef] | None = None,
+        identities: dict[str, str] | None = None,
+        kept_identities: set[str] | None = None,
+        retired_identities: list[str] | None = None,
     ) -> None:
+        # The id each device's entities have in Home Assistant where it is not
+        # the device id (core/device_ids): kept when an id changed.
+        self._identities = dict(identities or {})
+        # Identities of vanished devices whose entities stay, and those whose
+        # entities are removed (a device's own before its data moved to it).
+        self._kept_identities = set(kept_identities or ())
+        self._retired_identities = list(retired_identities or ())
         # The alerts that can be raised (None: alerts are not published).
         self._alert_defs = alerts
         self.connected = False
@@ -668,13 +679,14 @@ class EvMqttPublisher:
     async def _publish_discovery(self, client: aiomqtt.Client) -> None:
         vehicle_configs: list[tuple[str, dict]] = []
         for asset in self._assets:
+            identity = self._identities.get(asset.asset_id, asset.asset_id)
             device = {
-                "identifiers": [f"nornwatt_ev_{asset.asset_id}"],
+                "identifiers": [f"nornwatt_ev_{identity}"],
                 "name": asset.label,
                 "manufacturer": "Nornwatt",
                 "model": "Vehicle",
             }
-            vehicle_configs.extend(_discovery_configs(asset, device, chargers=self._chargers))
+            vehicle_configs.extend(_discovery_configs(asset, device, uid=identity, chargers=self._chargers))
         if self._remove_stale_vehicles:
             # First remove what is no longer configured, so that a vehicle that
             # comes back under another id finds its entity ids free.
@@ -683,7 +695,13 @@ class EvMqttPublisher:
             if self._alert_defs is not None:
                 current |= {topic for topic, _ in _alert_discovery_configs(self._alert_defs)}
                 prefixes.append(_ALERT_OBJECT_PREFIX)
-            stale = await _stale_vehicle_topics(client, current, prefixes=tuple(prefixes))
+            keep = tuple(f"{_VEHICLE_OBJECT_PREFIX}{k}_" for k in sorted(self._kept_identities))
+            stale = await _stale_vehicle_topics(client, current, prefixes=tuple(prefixes), keep=keep)
+            current_ids = {d.identity for d in self._devices}
+            for identity in self._retired_identities:
+                if identity not in current_ids:
+                    for topic in device_config_topics(identity):
+                        stale.add(topic)
             for topic in sorted(stale):
                 await client.publish(topic, "", retain=True)
             if stale:

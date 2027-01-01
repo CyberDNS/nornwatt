@@ -112,9 +112,9 @@ def test_the_device_page_shows_the_day_types_and_the_class_of_each_forecast_day(
         server, page, learned) -> None:  # noqa: F811
     expect = sync_api.expect
     _route(page, learned)
-    page.goto(f"{server}/#/devices/hp")
-    # What was learned is behind Details of its panel (and stays open below).
-    page.locator("#learned").get_by_test_id("details-toggle").first.click(timeout=20_000)
+    # What was learned and the forecast model are on the details page under Learning.
+    page.goto(f"{server}/#/learning/devices/hp")
+    page.get_by_test_id("details-forecast").locator("summary").click(timeout=20_000)
     section = page.get_by_test_id("day-types")
     section.scroll_into_view_if_needed()
     # The data adds 2 kWh on home days; the fit finds about that (1.9x or 2.xx by the date).
@@ -133,7 +133,7 @@ def test_the_device_page_shows_the_day_types_and_the_class_of_each_forecast_day(
                              (learned[2], "not configured", "device-not-configured")):
         page.unroute("**/api/learned*")
         _route(page, [{**item, "device_id": "hp"}])
-        page.goto(f"{server}/#/devices/hp")
+        page.goto(f"{server}/#/learning/devices/hp")
         page.reload()
         section = page.get_by_test_id("day-types")
         expect(section).to_contain_text(text)

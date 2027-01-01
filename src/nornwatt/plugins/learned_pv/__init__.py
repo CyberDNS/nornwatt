@@ -31,9 +31,11 @@ Assistant backend for the history.
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from typing import Any
 
 from ...core.device_model import ParamSpec
+from ...core.online_services import OPEN_METEO, Often, OnlineUse, Sent
 from ...core.param_spec import spec_value
 from ...core.plugin_registry import BuildContext, PluginRegistry
 
@@ -88,6 +90,13 @@ SETTINGS = {
 }
 
 
+def _online(cfg: Mapping[str, Any]) -> list[OnlineUse]:
+    # The request carries the numbers as Python writes them (``open_meteo``).
+    location = {"latitude": str(_num(cfg["latitude"])), "longitude": str(_num(cfg["longitude"]))}
+    return [OnlineUse(OPEN_METEO, "pv_weather", (Sent("location", location),),
+                      Often("every", 30))]
+
+
 def register(registry: PluginRegistry) -> None:
     registry.register_forecast(
         "learned_pv", _build,
@@ -95,6 +104,7 @@ def register(registry: PluginRegistry) -> None:
         description="PV forecast learned from the measured production and Open-Meteo weather forecasts.",
         scopes=("system",),
         settings=SETTINGS,
+        online=_online,
     )
 
 

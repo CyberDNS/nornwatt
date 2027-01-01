@@ -80,6 +80,10 @@
         "title": "Backup & move",
         "description": "Export this installation, or import one from another add-on channel or machine"
       },
+      "onlineServices": {
+        "title": "Online services",
+        "description": "Which online services Nornwatt contacts, and what it sends them"
+      },
       "planning": {
         "title": "Planning & control",
         "tab": "Planning",

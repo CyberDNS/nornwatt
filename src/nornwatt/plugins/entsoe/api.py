@@ -64,6 +64,7 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from ...core.models import TariffPoint
+from ...core.online_services import ENTSOE, ServiceClient
 from ...core.plugin_registry import SharedPool
 
 _log = logging.getLogger(__name__)
@@ -438,7 +439,7 @@ class EntsoeApi:
         self._token = token
         self._eic = eic
         self._api_url = api_url or API_URL
-        self._http = http or httpx.AsyncClient(timeout=30.0)
+        self._http = http or ServiceClient(ENTSOE, timeout=30.0)
         self._lock = asyncio.Lock()
         self._prices: SpotPrices | None = None
         self._next_refresh = 0.0

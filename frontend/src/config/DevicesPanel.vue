@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import type { ConfigDevice } from '../api'
-import { computed, provide, ref, watch } from 'vue'
+import { fetchIdChanges, type ConfigDevice, type IdQuestion } from '../api'
+import { computed, onMounted, provide, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { t } from '../i18n'
 import { backendText } from '../i18n/backend'
@@ -56,7 +56,17 @@ function open(device: ConfigDevice | null, category: string | null = null, secti
 function done(message: Notice) {
   editing.value = null
   emit('notice', message)
+  loadQuestions()
 }
+// The open "is it the same device?" questions, asked once for the list so a
+// form opens with its question already in place.
+const idQuestions = ref<IdQuestion[] | null>(null)
+async function loadQuestions() {
+  try { idQuestions.value = (await fetchIdChanges()).questions } catch { idQuestions.value = null }
+}
+onMounted(loadQuestions)
+const questionOf = (d: ConfigDevice | null) =>
+  !d || !idQuestions.value ? undefined : idQuestions.value.find(q => q.device_id === d.id) ?? null
 // A link from elsewhere (…/settings/devices?device=<id>, e.g. from the
 // Savings page) opens that device's form once the configuration is loaded.
 const route = useRoute()
@@ -78,6 +88,7 @@ watch(() => [route.query.device, route.query.add, all.value.length] as const, ([
 
 <template>
   <DeviceForm v-if="editing" :key="editing.device?.id ?? 'new'" :device="editing.device" :category="editing.category" :section="editing.section"
+              :id-question="questionOf(editing.device)"
               @done="done" @cancel="editing = null" @notice="emit('notice', $event)" />
   <template v-else>
     <div class="cfg-toolbar">

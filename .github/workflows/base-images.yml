@@ -1,0 +1,102 @@
+# Keep the copies of the container image's base images fresh.
+#
+# CI builds the image (docker-publish.yml) from copies of the official node and
+# python images in this project's GitHub registry,
+# ghcr.io/cyberdns/nornwatt-base (one tag per image, e.g. python-3.14-slim),
+# not from a public registry: those limit anonymous pulls per address, and
+# GitHub's runners share their addresses with many others, so builds failed
+# by chance.  This workflow copies the images the Dockerfile names (same tags,
+# same versions) from the official Docker library on Docker Hub (signed in
+# when the secrets DOCKERHUB_USERNAME and DOCKERHUB_TOKEN exist, else
+# anonymously: a handful of manifests a day), manifest list and all, so a copy has the official digest and both platforms.
+# Each run checks exactly that before a copy replaces the last good one; a
+# failed check turns the run red and leaves the old copy in place.  See
+# scripts/base_images.sh.
+#
+# Trigger behaviour:
+#   schedule            → daily, so security updates of the base images reach
+#                         the next build within about a day
+#   run by hand         → the same; the fix for a build that says a base image
+#                         copy is missing
+#   push to main        → when the Dockerfile (a new version) or this copying
+#                         changed
+#   pull_request        → the same, for a pull request from a branch of this
+#                         repository, so its build finds the copies of a new
+#                         version; a fork's token cannot write to the registry
+#
+# The package has to be public for builds of pull requests from forks, whose
+# token cannot read a private package (a one-time step in its package
+# settings after the first run).
+
+name: Refresh base images
+
+on:
+  schedule:
+    - cron: "23 4 * * *"
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - Dockerfile
+      - scripts/base_images.sh
+      - .github/workflows/base-images.yml
+  pull_request:
+    paths:
+      - Dockerfile
+      - scripts/base_images.sh
+      - .github/workflows/base-images.yml
+
+concurrency:
+  group: base-images-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  refresh:
+    name: Refresh base images
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+
+    # packages: write also covers the first push, which creates the package
+    # (a 403 there is tried again like any refused request)
+    permissions:
+      contents: read
+      packages: write
+
+    # Optional: read Docker Hub signed in (job conditions cannot read secrets)
+    env:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # imagetools only talks to the registries: the plain docker driver needs
+      # no BuildKit container, so nothing is pulled
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+        with:
+          driver: docker
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Log in to Docker Hub
+        if: env.DOCKERHUB_USERNAME != ''
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      # A refused request is tried 8 times, with pauses of 15 s growing to
+      # 105 s (7 minutes in all)
+      - name: Copy and check the base images
+        env:
+          ATTEMPTS: 8
+        run: scripts/base_images.sh refresh

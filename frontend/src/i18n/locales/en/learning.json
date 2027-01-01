@@ -233,6 +233,7 @@
       "snow": "With snow on the ground",
       "snowHours": "{n} hour seen | {n} hours seen",
       "howFootnote": "Hour by hour, the measured production of {entity} is compared with what Open-Meteo's forecast for that hour said (direct and diffuse irradiance). From that the model learns the orientation, tilt and power of the panels, the inverter limit, a shading factor per sun position (what the best clear hours reach there), how far the weather forecast is off per type of sky, and how much the panels deliver while snow lies. Hours with snow and days that were forecast clear but stayed dark on cold days (snow or fog on the panels) are left out of the training. The forecast applies this to Open-Meteo's current forecast and corrects the next hours by the deviation of the last hour. Refitted every {hours} h.",
+      "onlineServices": "What Open-Meteo receives ›",
       "intradayHint": "The coming hours are corrected by the last hour's difference, fading within about three hours."
     },
     "efficiency": {
@@ -537,7 +538,7 @@
       "models": {
         "title": "Learned models",
         "inUse": "{ok} of {total} in use by the planner",
-        "hint": "Open a device for its charts: what was learned under Past, the forecast it gives under Future.",
+        "hint": "Open a model for its device's details.",
         "priceHint": "The price forecast has a page of its own."
       },
       "dayTypes": {
@@ -631,6 +632,65 @@
       "error": "± {error}",
       "accuracyFootnote": "Mean error per quarter hour in {unit}. Measured: the first estimate made for a day against the prices published for it later, over the last 90 days. Repeating the last day: what the estimate without this forecast would have been off by on the same days.",
       "recentTitle": "The last days: published and what was estimated before"
+    },
+    "details": {
+      "unknown": "Unknown device",
+      "back": "← {name}",
+      "nothing": "Nothing learned or planned for this device.",
+      "learned": {
+        "title": "What was learned"
+      },
+      "forecast": {
+        "title": "Forecast model"
+      },
+      "execution": {
+        "title": "Plan vs. measured",
+        "range": {
+          "day": "Last day"
+        },
+        "summary": {
+          "none": "No data yet",
+          "observed": "Only watched",
+          "all": "All {total} | All {total}",
+          "some": "{n} / {total}"
+        },
+        "slots": "{n} slot | {n} slots",
+        "col": {
+          "time": "Slot",
+          "planned": "Plan",
+          "sent": "Sent",
+          "measured": "Measured",
+          "state": "State"
+        },
+        "observed": "Only watched: nothing was sent",
+        "off": "Off plan",
+        "hint": "Per slot, in kW (+ charging or drawing, − discharging or feeding in): what the plan wanted, the setpoint sent and what was measured. A slot is on plan within {within} kW or 10 %. Only watched: Nornwatt sent nothing, so the slot is not counted.",
+        "onPlan": "On plan",
+        "watched": "Only watched"
+      },
+      "reasons": {
+        "title": "Why, slot by slot",
+        "none": "No coming slots.",
+        "hint": "The plan's coming slots and why. Slots in a row with the same reason are one row; its figures are those of its first slot."
+      },
+      "ledger": {
+        "title": "Stored energy",
+        "paid": "Paid",
+        "paidHint": "What the energy in the battery cost to store, including the battery's wear for each stored kWh.",
+        "value": "Value",
+        "valueHint": "What the planner holds a stored kWh to be worth: it starts from what was paid and follows the cheapest price the battery could be refilled at. The plan only discharges when that pays off.",
+        "wear": "Wear",
+        "wearHint": "The share of the purchase price that the capacity lost over the rated cycles stands for, per kWh stored. Only the capacity lost counts as wear.",
+        "margin": "Margin",
+        "marginHint": "What a grid trade must gain per stored kWh before it is planned. It keeps thin trades out of the plan; it is no cost."
+      },
+      "line": {
+        "inUse": "Learned, in use",
+        "learning": "Still learning",
+        "notEnough": "Not enough data yet"
+      },
+      "link": "Details ›",
+      "lead": "What was learned:"
     }
   }
 }

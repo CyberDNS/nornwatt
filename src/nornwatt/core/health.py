@@ -74,6 +74,7 @@ NEGATIVE_LOAD = "negative_load"
 CAR_NOT_CHARGING = "car_not_charging"
 VEHICLE_MAX_POWER_MISSING = "vehicle_max_power"
 POWER_SENSOR_UNBOUND = "power_sensor_unbound"
+DEVICE_ID_CHANGED = "device_id_changed"
 
 #: Behaviours with a power the device itself must reach (``core.models.Behaviour``);
 #: with the others the device follows surplus and load on its own.
@@ -279,6 +280,10 @@ class HealthSnapshot:
     tariff_problems: tuple[tuple[str, str], ...] = ()
     """``(tariff id, problem)``: a tariff whose prices are not used, e.g. in
     another currency than the installation's (its ``price_problem``)."""
+    id_changes: tuple[tuple[str, str, tuple[str, ...]], ...] = ()
+    """``(new id, its label, labels of the vanished devices it may be)``: a
+    device that appeared while one of its category vanished with data stored
+    (``core/device_ids``); the user says whether it is the same device."""
     under_test: frozenset[str] = frozenset()
     """Devices under a self-test (``core/self_test.py``): the test judges
     them, not the "does not follow" check."""
@@ -331,6 +336,8 @@ def catalog(snapshot: HealthSnapshot, settings: HealthSettings) -> list[AlertDef
     defs += [one(POWER_SENSOR_UNBOUND, f"{label} has a power sensor that is not used", sid)
              for sid, label, _entity in snapshot.unbound_power_sensors
              if sid not in settings.ignore_devices]
+    defs += [one(DEVICE_ID_CHANGED, f"{label}: is it a device that had another ID?", new_id)
+             for new_id, label, _olds in snapshot.id_changes]
     return defs
 
 
@@ -362,6 +369,7 @@ class HealthChecks:
         findings += self._car_not_charging(snapshot)
         findings += self._vehicle_max_power(snapshot)
         findings += self._unbound_power_sensors(snapshot)
+        findings += self._id_changes(snapshot)
         findings += self._devices(snapshot)
         findings += self._planning(snapshot)
         findings += self._plausibility(snapshot)
@@ -369,7 +377,10 @@ class HealthChecks:
         findings += self._public_holidays(snapshot)
         findings += self._tariff_problems(snapshot)
         ignore = self.settings.ignore_devices
-        return [f for f in findings if f.device_id is None or f.device_id not in ignore]
+        # The question about a changed id is about the device's data, not a
+        # problem of the device: it is asked for every device.
+        return [f for f in findings
+                if f.device_id is None or f.device_id not in ignore or f.kind == DEVICE_ID_CHANGED]
 
     # ------------------------------------------------------------------
 
@@ -554,6 +565,26 @@ class HealthChecks:
             )
             for sid, label, entity in snapshot.unbound_power_sensors
         ]
+
+    @staticmethod
+    def _id_changes(snapshot: HealthSnapshot) -> list[Finding]:
+        """A new device while a device of its category vanished with data
+        stored: maybe its id changed (config.yaml edited by hand).  Nothing
+        moves until the user says it is the same device."""
+        out = []
+        for new_id, label, olds in snapshot.id_changes:
+            old_text = olds[0] if len(olds) == 1 else ", ".join(olds[:-1]) + " or " + olds[-1]
+            out.append(Finding(
+                DEVICE_ID_CHANGED, Severity.WARNING,
+                f"Is {label} the same device as {old_text}?",
+                f"{label} is new, and {old_text} is gone, with its history, costs and learned "
+                "values still stored. If it is the same device with another ID, its data can move "
+                "to it, and its entities in Home Assistant stay the same. Nothing moves until you "
+                "answer on its settings page.",
+                device_id=new_id,
+                link=f"/settings/devices?device={new_id}",
+            ))
+        return out
 
     def _power_deviation(self, c: ControlHealth) -> str | None:
         """Why *c* counts as not following its setpoint (None: it follows)."""

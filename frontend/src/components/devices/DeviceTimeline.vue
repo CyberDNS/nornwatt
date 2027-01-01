@@ -205,7 +205,8 @@ const derived = computed(() => data.value?.devices.some(t => t.derived) ?? false
  *  the chart) or why it has no plan, one note each above the chart. */
 const expectedNotes = computed(() => {
   const d = data.value
-  if (!d) return []
+  // The Plan page is about the whole home: a car's note belongs on its page.
+  if (!d || planMode.value) return []
   const cars = houseMode.value
     ? (d.devices[0]?.expected_cars ?? []).map(c => ({ label: c.label, expected: c.expected, not: c.not_expected }))
     : d.devices.map((t, i) => ({ label: props.devices[i]?.label ?? t.device_id, expected: t.expected, not: t.not_expected }))

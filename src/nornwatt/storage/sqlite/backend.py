@@ -63,6 +63,7 @@ from ...core.savings.profiles import FIRST_PROFILE
 from ._common import _profile_table, _utc_ts
 from .alerts import AlertStore
 from .day_types import DayTypeStore
+from .device_ids import DeviceIdStore
 from .ev_plans import EvPlanStore
 from .history import HistoryStore, _Bucket
 from .ledger import LedgerStore
@@ -108,6 +109,7 @@ def online_backup(source: Path, dest: Path) -> None:
 class SqliteStorageBackend(
     AlertStore,
     DayTypeStore,
+    DeviceIdStore,
     EvPlanStore,
     HistoryStore,
     LedgerStore,

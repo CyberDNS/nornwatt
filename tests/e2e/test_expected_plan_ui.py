@@ -96,7 +96,7 @@ def test_with_nothing_to_plan_the_chart_shows_with_the_note(server, page) -> Non
     expect = sync_api.expect
     page.set_viewport_size({"width": 520, "height": 720})
     _open(page, server, "/#/cars/car?embed=1", _car(None, {"reason": "no_target", "charger_id": "cp"}))
-    expect(page.get_by_test_id("expected-session")).to_contain_text("no target, day override or learned need")
+    expect(page.get_by_test_id("expected-session")).to_contain_text("Not plugged in: nothing to charge.")
     page.get_by_test_id("plan-chart").locator(".main-svg").first.wait_for()
     expect(page.get_by_test_id("nothing-planned")).to_have_count(0)
     _shot(page, "embedded-card-nothing-to-plan")
@@ -148,4 +148,15 @@ def test_the_cars_page_and_home_name_the_expected_car(server, page) -> None:  # 
     sync_api.expect(page.get_by_test_id("timeline-expected")).to_contain_text("Family car: Not plugged in, expected")
     assert "Family car expected" in _dashed(page, "house-timeline")
     _shot(page, "home-expected")
+    assert page.errors == []
+
+
+def test_the_plan_page_shows_no_note_about_a_single_car(server, page) -> None:  # noqa: F811
+    house = {**house_timeline("short"), "expected_cars": [
+        {"vehicle_id": "car", "label": "Family car", "expected": None,
+         "not_expected": {"reason": "no_target", "charger_id": "cp"}}]}
+    page.route("**/api/timeline/house*", lambda route: route.fulfill(json=house))
+    page.goto(f"{server}/#/plan")
+    page.get_by_test_id("plan-timeline").locator(".main-svg").first.wait_for()
+    sync_api.expect(page.get_by_test_id("timeline-expected")).to_have_count(0)
     assert page.errors == []

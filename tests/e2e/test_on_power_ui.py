@@ -111,15 +111,14 @@ def test_learned_power_while_on_and_unbound_sensor(tmp_path: Path, monkeypatch, 
     (tmp_path / "config.yaml").write_text(CONFIG)
     with _app_in_thread(tmp_path, monkeypatch) as base:
         _mock(page)
-        page.goto(base + "/#/devices/cooler")
-        # What was learned is behind Details of its panel.
-        page.locator("#learned").get_by_test_id("details-toggle").click(timeout=20_000)
+        # What was learned is on the device's details page under Learning.
+        page.goto(base + "/#/learning/devices/cooler")
         learned = page.get_by_test_id("on-power")
         expect(learned.get_by_test_id("on-power-learned")).to_have_text("182 W", timeout=20_000)
         expect(learned).to_contain_text("from 6.4 h on in 15 runs")
         expect(learned.get_by_test_id("on-power-used")).to_have_text("182 W")
-        expect(page.locator("#learned")).to_contain_text("Learned value in plan")
-        _shot(page.locator("#learned"), "device-learned.png")
+        expect(page.get_by_test_id("details-learned")).to_contain_text("Learned value in plan")
+        _shot(page.get_by_test_id("details-learned"), "device-learned.png")
 
         page.goto(base + "/#/devices/lamp_plug")
         hint = page.get_by_test_id("unbound-power-sensor")

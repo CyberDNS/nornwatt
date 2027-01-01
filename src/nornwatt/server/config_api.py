@@ -18,6 +18,10 @@ Endpoints (all under ``/api/config``)::
     PUT    /sections/{name}         replace a settings section       ┘
     PUT    /secrets/{name}          set a secret in secrets.yaml (the value is write-only)
     DELETE /secrets/{name}          remove a secret that nothing uses
+    GET    /devices/{id}/data       what is stored for a device (kinds of data)
+    POST   /devices/{id}/rename     change a device's id; its data moves along
+    GET    /id_changes              devices that may have had another id
+    POST   /id_changes/{id}         the answer: move the data, or a new device
     POST   /reload                  apply config.yaml as it is on disk
     GET    /validate                the problems of config.yaml as it is on disk
     GET    /text                    config.yaml as text (the editor of last resort)
@@ -136,6 +140,17 @@ class SetupBody(BaseModel):
 class ControlBody(BaseModel):
     control: str
     """``observe`` or ``active``."""
+
+
+class RenameBody(BaseModel):
+    new_id: str
+    revision: str | None = None
+
+
+class IdAnswerBody(BaseModel):
+    answer: str
+    """``move`` (the data of ``old_id`` moves to the device) or ``new``."""
+    old_id: str | None = None
 
 
 class SecretBody(BaseModel):
@@ -265,7 +280,7 @@ def mount_config_api(api: FastAPI, app: Application) -> None:
         existing = doc.entry(kind, item_id)
         if kind == "devices":
             if value.get("id") not in (None, item_id):
-                raise ConfigStoreError("a device id cannot be changed (stored data is keyed by it)")
+                raise ConfigStoreError("a device id is changed with 'Change ID' (its data moves along)")
             if create and value.get("control") is None and value.get("category") in _CONTROLLED:
                 # New devices start in observe mode (issue #134).
                 value = {**value, "control": OBSERVE}
@@ -631,6 +646,51 @@ def mount_config_api(api: FastAPI, app: Application) -> None:
     async def put_config_device(device_id: str, body: ChangeBody) -> dict:
         """Create or change one device in config.yaml and apply it."""
         return await _change("devices", device_id, body)
+
+    @api.get("/api/config/devices/{device_id}/data")
+    async def get_device_data(device_id: str) -> dict:
+        """What is stored for a device: the kinds of data (history, battery
+        costs, savings, learned values, car plans, …) and the id its
+        entities have in Home Assistant."""
+        return await app.device_data(device_id)
+
+    @api.post("/api/config/devices/{device_id}/rename")
+    async def rename_config_device(device_id: str, body: RenameBody) -> dict:
+        """Change a device's id: in config.yaml with every reference to it,
+        and everything stored under it, all or nothing."""
+        from .app.device_ids import DeviceIdError  # noqa: PLC0415
+        async with edit_lock:
+            try:
+                return await app.change_device_id(device_id, body.new_id.strip(), body.revision)
+            except DeviceIdError as exc:
+                raise HTTPException(422, {"errors": [str(exc)]}) from exc
+            except DeviceConfigError as exc:
+                raise HTTPException(422, {"errors": _errors_of(exc)}) from exc
+            except Exception as exc:
+                _log.exception("Changing the id of %r failed", device_id)
+                raise HTTPException(500, {"errors": [
+                    "the id could not be changed; nothing was changed", *_errors_of(exc)]}) from exc
+
+    @api.get("/api/config/id_changes")
+    async def get_id_changes() -> dict:
+        """Devices that appeared while a device of their category vanished
+        with data stored: maybe one device with another id."""
+        return {"questions": app.id_questions()}
+
+    @api.post("/api/config/id_changes/{device_id}")
+    async def answer_id_change(device_id: str, body: IdAnswerBody) -> dict:
+        """``move``: the data of ``old_id`` moves to *device_id*; ``new``: it
+        is a new device, nothing moves and it is not asked again."""
+        from .app.device_ids import DeviceIdError  # noqa: PLC0415
+        async with edit_lock:
+            try:
+                return await app.answer_id_change(device_id, body.answer, body.old_id)
+            except DeviceIdError as exc:
+                raise HTTPException(422, {"errors": [str(exc)]}) from exc
+            except Exception as exc:
+                _log.exception("Moving the data to %r failed", device_id)
+                raise HTTPException(500, {"errors": [
+                    "the data could not be moved; nothing was changed", *_errors_of(exc)]}) from exc
 
     @api.put("/api/config/devices/{device_id}/control")
     async def put_device_control(device_id: str, body: ControlBody) -> dict:

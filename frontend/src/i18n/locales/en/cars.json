@@ -22,7 +22,6 @@
       "dayTypeTargets": "Charge target by day type",
       "savingsReason": "counted for the charger's default car.",
       "savingsHint": "Savings are kept per charger, under its default car. This car is no charger's default car, so its charging counts for the car that is.",
-      "learned": "What was learned",
       "learnedLabel": "What was learned:",
       "learnedNone": "{label} still learning.",
       "learnedHint": "Nornwatt learns the car's driving habits from its charge level once it knows the car's battery size and has a history of its charge level.",

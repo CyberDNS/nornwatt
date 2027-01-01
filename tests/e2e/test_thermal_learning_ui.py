@@ -97,9 +97,8 @@ def test_the_drift_towards_an_equilibrium_is_shown(tmp_path: Path, monkeypatch, 
     with _app_in_thread(tmp_path, monkeypatch) as base:
         _mock(page)
         page.set_viewport_size({"width": 1280, "height": 1400})
-        page.goto(base + "/#/devices/cooler")
-        panel = page.locator("#learned")
-        panel.get_by_test_id("details-toggle").click(timeout=20_000)   # what was learned is behind Details
+        page.goto(base + "/#/learning/devices/cooler")   # what was learned is on the details page
+        panel = page.get_by_test_id("details-learned")
         expect(panel).to_contain_text("Idle (drift) at 19.25 °C", timeout=20_000)
         equilibrium = panel.get_by_test_id("thermal-equilibrium")
         expect(equilibrium).to_contain_text("23.4 °C")

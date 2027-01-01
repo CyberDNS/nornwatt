@@ -55,7 +55,7 @@ describe('ControllableDeviceCard, a car that is not plugged in', () => {
   it('still draws the chart (prices, horizon) when nothing is planned, with the note why', async () => {
     const el = await mount({ ...CAR, expected: null, not_expected: { reason: 'no_target' },
       plan: { ...CAR.plan, steps: [step(17, 0), step(18, 0)] } })
-    expect(q(el, 'expected-session')!.textContent).toContain('no target, day override or learned need')
+    expect(q(el, 'expected-session')!.textContent).toContain('Not plugged in: nothing to charge.')
     expect(q(el, 'plan-chart')).not.toBeNull()
     expect(q(el, 'nothing-planned')).toBeNull()
     const [, traces] = newPlot.mock.calls[0] as [unknown, any[]]
