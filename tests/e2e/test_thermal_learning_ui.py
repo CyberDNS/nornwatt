@@ -17,7 +17,7 @@ import pytest
 
 sync_api = pytest.importorskip("playwright.sync_api")
 
-from test_first_start import _app_in_thread, page  # noqa: F401
+from test_first_start import _app_in_thread, context_options  # noqa: F401
 from test_on_power_ui import CONFIG, _dev
 
 T0 = datetime(2026, 12, 17, 12, 0, tzinfo=UTC)

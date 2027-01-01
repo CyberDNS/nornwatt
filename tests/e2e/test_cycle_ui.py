@@ -13,7 +13,6 @@ Needs the built frontend and Playwright with Chromium (see test_savings_ranges).
 
 from __future__ import annotations
 
-import asyncio
 import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -23,8 +22,8 @@ import pytest
 sync_api = pytest.importorskip("playwright.sync_api")
 
 from helpers.fake_ha_client import FakeHAClient
+from test_first_start import run_async
 from test_plan_page import house_timeline
-from test_savings_ranges import page  # noqa: F401
 from test_time_sections import server  # noqa: F401
 
 from nornwatt.plugins.learned.forecast import LearnedConsumptionForecast
@@ -90,7 +89,7 @@ def heat_pump() -> dict:
         points = await provider.get_forecast(timedelta(hours=12))
         return points, await provider.diagnostics(detail=True)
 
-    points, learned = asyncio.run(build())
+    points, learned = run_async(build())
     cycle = provider.cycle_now()
     assert cycle is not None, learned["cycle"]
     return {"points": points, "learned": {**learned, "kind": "consumption", "device_id": "hp",

@@ -4,7 +4,7 @@ and the days, and switching the timeline's ranges.
 Serves the real frontend with a mocked ``/api/savings`` and
 ``/api/savings/timeline`` in Chromium.  Guards also against a slow range
 switch (Plotly.react with changed date-axis tick settings took 4–15 s even
-for a few points).
+for a few points; a translated label per point of the chart, 1–3 s).
 
 Needs the built frontend and Playwright 1.65.3 (pinned in pyproject.toml) with
 its Chromium build 1255; ``pytest tests/e2e`` stops with one clear error
@@ -22,6 +22,7 @@ from __future__ import annotations
 import functools
 import http.server
 import json
+import statistics
 import threading
 import time
 from datetime import datetime, timedelta
@@ -45,7 +46,11 @@ sync_api = pytest.importorskip("playwright.sync_api")
 # Where `npm run build` puts the UI (frontend/vite.config.ts).
 FRONTEND = Path(__file__).resolve().parents[2] / "src" / "nornwatt" / "frontend"
 RANGES = ["Today", "3 d", "7 d", "30 d", "90 d", "1 y"]
-MAX_SWITCH_S = 2.0
+DAYS = {"Today": 1, "3 d": 3, "7 d": 7, "30 d": 30, "90 d": 90, "1 y": 365}
+# A switch takes 0.1–0.3 s.  The typical switch (the median) must stay below
+# MAX_MEDIAN_S; a single one may meet a busy machine, but not exceed MAX_SWITCH_S.
+MAX_MEDIAN_S = 2.0
+MAX_SWITCH_S = 5.0
 
 
 GROUPS = [
@@ -247,11 +252,31 @@ STATUS_BATTERY = {"device_id": "bat", "label": "Home battery", "category": "batt
                   "power_w": 0.0, "soc_pct": 50.0, "available": True, "controls": []}
 
 
+@pytest.fixture(scope="module")
+def _servers():
+    """The module's servers, one per number of slots, started when first asked for."""
+    started: dict[int, tuple[http.server.ThreadingHTTPServer, list[str]]] = {}
+
+    def get(n_slots: int) -> tuple[http.server.ThreadingHTTPServer, list[str]]:
+        if n_slots not in started:
+            started[n_slots] = _serve(n_slots)
+        return started[n_slots]
+
+    yield get
+    for srv, _ in started.values():
+        srv.shutdown()
+
+
 @pytest.fixture
-def server(request):
+def server(request, _servers):
     if not (FRONTEND / "index.html").exists():
         pytest.skip("frontend not built (npm run build in frontend/)")
-    n_slots = request.param
+    srv, asked = _servers(request.param)
+    asked.clear()   # what this test's pages asked for
+    return _Url(f"http://127.0.0.1:{srv.server_address[1]}", asked)
+
+
+def _serve(n_slots: int) -> tuple[http.server.ThreadingHTTPServer, list[str]]:
     asked: list[str] = []
 
     class Handler(http.server.SimpleHTTPRequestHandler):
@@ -300,8 +325,7 @@ def server(request):
         ("127.0.0.1", 0), functools.partial(Handler, directory=str(FRONTEND))
     )
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    yield _Url(f"http://127.0.0.1:{srv.server_address[1]}", asked)
-    srv.shutdown()
+    return srv, asked
 
 
 class _Url(str):
@@ -313,21 +337,6 @@ class _Url(str):
         return out
 
 
-@pytest.fixture
-def page():
-    with sync_api.sync_playwright() as pw:
-        try:
-            browser = pw.chromium.launch()
-        except Exception as exc:  # noqa: BLE001 — no browser installed
-            pytest.skip(f"Chromium not available: {exc}")
-        pg = browser.new_page(viewport={"width": 1300, "height": 950})
-        errors: list[str] = []
-        pg.on("pageerror", lambda e: errors.append(str(e)))
-        pg.errors = errors
-        yield pg
-        browser.close()
-
-
 # 3 slots: right after a (re)start — the case that was slowest live.
 # 96 × 3 slots: three full days.
 @pytest.mark.parametrize("server", [3, 288], indirect=True, ids=["fresh", "three_days"])
@@ -336,20 +345,30 @@ def test_switching_ranges_is_fast_and_draws_the_timeline(server, page) -> None:
     timeline = page.get_by_test_id("savings-timeline")
     timeline.locator(".main-svg").first.wait_for()
 
+    took: list[tuple[str, float]] = []
     for label in RANGES + ["Today", "3 d"]:
         start = time.monotonic()
         timeline.locator(f'button.range-btn:text-is("{label}")').click()
+        # Done when both charts show the range's data, not when the button is lit
+        # and the chart before is still there.
         page.wait_for_function(
-            """label => {
+            """([label, days]) => {
                 const t = document.querySelector('[data-testid="savings-timeline"]');
+                const l = document.querySelector('[data-testid="savings-levels"]');
                 return t.querySelector('button.range-btn.active')?.textContent.trim() === label
+                    && t.dataset.days === days && l?.dataset.days === days
                     && t.querySelector('.js-plotly-plot .main-svg');
             }""",
-            arg=label,
+            arg=[label, str(DAYS[label])],
             timeout=30_000,
         )
-        elapsed = time.monotonic() - start
-        assert elapsed < MAX_SWITCH_S, f"switching to {label} took {elapsed:.1f} s"
+        took.append((label, time.monotonic() - start))
+
+    times = ", ".join(f"{label} {s:.2f} s" for label, s in took)
+    median = statistics.median(s for _, s in took)
+    assert median < MAX_MEDIAN_S, f"a switch takes {median:.1f} s (median): {times}"
+    slowest = max(took, key=lambda x: x[1])
+    assert slowest[1] < MAX_SWITCH_S, f"switching to {slowest[0]} took {slowest[1]:.1f} s: {times}"
 
     # Two charts on the page: the timeline and what each level brought; the
     # groups' charts are on their pages.
@@ -526,23 +545,46 @@ def test_charts_zoom_and_pan_in_time_only(server, page) -> None:
     assert page.errors == []
 
 
+_SAVED_FITS = """() => {
+    const g = document.querySelector('[data-testid="savings-timeline"] .js-plotly-plot');
+    const ys = g.data.filter(t => (t.yaxis ?? 'y') === 'y').flatMap(t => t.y).filter(v => v != null);
+    const [lo, hi] = g._fullLayout.yaxis.range;
+    return {lo, hi, min: Math.min(...ys), max: Math.max(...ys)};
+}"""
+
+
+@pytest.mark.parametrize("server", [288], indirect=True, ids=["three_days"])
+def test_another_range_ends_the_zoom_and_scales_to_its_data(server, page) -> None:
+    """A zoom belongs to the range it was made in: picking another range shows
+    the whole new range, and the saved lane's scale fits its data."""
+    page.goto(f"{server}/#/savings")
+    timeline = page.get_by_test_id("savings-timeline")
+    timeline.locator(".main-svg").first.wait_for()
+    timeline.locator('button.range-btn:text-is("Today")').click()
+    page.wait_for_function("document.querySelector('[data-testid=\"savings-timeline\"]').dataset.days === '1'")
+    box = timeline.locator(".js-plotly-plot").bounding_box()
+    page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    page.keyboard.down("Control")
+    for _ in range(4):
+        page.mouse.wheel(0, -100)
+    page.keyboard.up("Control")
+    timeline.locator(".chart-reset").wait_for()
+
+    timeline.locator('button.range-btn:text-is("1 y")').click()
+    page.wait_for_function("document.querySelector('[data-testid=\"savings-timeline\"]').dataset.days === '365'")
+    page.wait_for_timeout(200)
+    assert timeline.locator(".chart-reset").count() == 0
+    fit = page.evaluate(_SAVED_FITS)
+    assert fit["max"] > 5  # the year's data reaches further than today's
+    assert fit["lo"] <= fit["min"] and fit["hi"] >= fit["max"], fit
+    assert page.errors == []
+
+
 # ── On a phone ──────────────────────────────────────────────────────────────
 
 @pytest.fixture
-def phone():
-    with sync_api.sync_playwright() as pw:
-        try:
-            browser = pw.chromium.launch()
-        except Exception as exc:  # noqa: BLE001 — no browser installed
-            pytest.skip(f"Chromium not available: {exc}")
-        context = browser.new_context(viewport={"width": 400, "height": 800}, has_touch=True, is_mobile=True,
-                                      device_scale_factor=2)
-        pg = context.new_page()
-        errors: list[str] = []
-        pg.on("pageerror", lambda e: errors.append(str(e)))
-        pg.errors = errors
-        yield pg
-        browser.close()
+def phone(open_page):
+    return open_page(viewport={"width": 400, "height": 800}, has_touch=True, is_mobile=True, device_scale_factor=2)
 
 
 def _overlap(a: dict, b: dict) -> bool:

@@ -32,6 +32,13 @@ The suite stays fast by two rules, both enforced in `tests/conftest.py`:
   `--slow` alone (CI, no browser) skips them with one reason. Moving to a newer
   Playwright is a deliberate change of the pin plus one browser install, done
   outside a review run.
+  The browser tests share one Chromium (`tests/e2e/conftest.py`): a test takes
+  `page` (a fresh browser context of its own; a module sets `context_options`
+  for another window) or `open_page` for a phone, and does not launch a browser
+  itself. A mocked API server or an app whose tests only read is started once per
+  module; a test that changes the app's config or data starts its own. While
+  the browser is open, a coroutine in a test runs with `run_async`
+  (`test_first_start.py`), not `asyncio.run`.
   CI runs with `--slow`; while working on a change the plain run is enough.
 * **A time budget.** Any other test fails when its setup or its call takes
   longer than 3 s (`NORNWATT_TEST_BUDGET_S`; CI allows more, `0` turns it

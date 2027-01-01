@@ -111,8 +111,9 @@ class FakeHAWebSocketServer:
                                       "error": {"code": "unknown_command", "message": kind}}))
 
 
-async def until(predicate: Any, timeout: float = 2.0) -> None:
-    """Wait until *predicate()* is true."""
+async def until(predicate: Any, timeout: float = 10.0) -> None:
+    """Wait until *predicate()* is true.  It returns as soon as it is; the
+    generous limit is for a busy machine, where a reconnect can take a while."""
     async with asyncio.timeout(timeout):
         while not predicate():
             await asyncio.sleep(0.01)

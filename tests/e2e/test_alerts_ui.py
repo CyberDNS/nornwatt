@@ -9,14 +9,13 @@ tests/conftest.py (one error when asked for, one skip under --slow).  See ``test
 from __future__ import annotations
 
 from collections.abc import Iterator
-from pathlib import Path
 
 import pytest
 
 sync_api = pytest.importorskip("playwright.sync_api")
 
 # The app-in-a-thread and browser fixtures of the first-start test.
-from test_first_start import _app_in_thread, page  # noqa: F401
+from test_first_start import _app_in_thread, context_options  # noqa: F401
 
 from nornwatt.server import alerting
 
@@ -40,12 +39,16 @@ alerts:
 """
 
 
-@pytest.fixture
-def alerting_app(tmp_path: Path, monkeypatch) -> Iterator[str]:
+@pytest.fixture(scope="module")
+def alerting_app(tmp_path_factory) -> Iterator[str]:
+    """One app for the module: its tests only read (a dismissed notice is the
+    browser session's, and every test has a session of its own)."""
+    tmp_path = tmp_path_factory.mktemp("alerts")
     (tmp_path / "config.yaml").write_text(CONFIG)
-    monkeypatch.setattr(alerting, "_INTERVAL_S", 0.3)
-    with _app_in_thread(tmp_path, monkeypatch) as base:
-        yield base
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        monkeypatch.setattr(alerting, "_INTERVAL_S", 0.3)
+        with _app_in_thread(tmp_path, monkeypatch) as base:
+            yield base
 
 
 def test_an_alert_is_shown_everywhere_and_listed_on_its_page(alerting_app, page) -> None:  # noqa: F811

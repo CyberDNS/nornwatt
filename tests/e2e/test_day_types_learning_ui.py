@@ -12,7 +12,6 @@ Needs the built frontend and Playwright with Chromium (see test_savings_ranges).
 
 from __future__ import annotations
 
-import asyncio
 import os
 import re
 from datetime import UTC, date, datetime, timedelta
@@ -22,7 +21,7 @@ import pytest
 
 sync_api = pytest.importorskip("playwright.sync_api")
 
-from test_savings_ranges import page  # noqa: F401
+from test_first_start import run_async
 from test_time_sections import server  # noqa: F401
 
 from nornwatt.core.ev.day_types import CLASS_HOME, CLASS_REGULAR
@@ -67,7 +66,7 @@ def _learned(device_id: str, label: str, effect_kwh: float, typed: bool) -> dict
         await provider.get_forecast(timedelta(hours=1))
         return await provider.diagnostics(timedelta(hours=48))
 
-    item = asyncio.run(build())
+    item = run_async(build())
     return {**item, "kind": "consumption", "device_id": device_id, "label": label}
 
 

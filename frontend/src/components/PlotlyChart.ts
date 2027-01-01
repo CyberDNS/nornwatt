@@ -111,6 +111,8 @@ export default defineComponent({
     barmode: { type: String, default: undefined },
     compact: { type: Boolean, default: false },
     narrowTime: { type: Boolean, default: false },
+    /** What the data is of (e.g. a window of days): a change resets the zoom. */
+    zoomKey: { type: [String, Number] as PropType<string | number | null>, default: null },
   },
   emits: { xspan: (_ms: number) => true },
   setup(props, { emit }) {
@@ -118,6 +120,7 @@ export default defineComponent({
     let initialized = false
     let ro: ResizeObserver | null = null
     let axisKey: string | null = null
+    let shownZoomKey: string | number | null = props.zoomKey
     let touching = false   // the last pointer down was a finger
     let tapTimer: ReturnType<typeof setTimeout> | undefined
     const onPointer = (e: PointerEvent) => { touching = e.pointerType === 'touch' }
@@ -131,9 +134,6 @@ export default defineComponent({
       const xaxis: Axis = xaxisOf().dtick
         ? { ...xaxisOf() }
         : { ...xaxisOf(), nticks: xNticks(width) }
-      // New data must not throw the reader out of the stretch they zoomed into.
-      const kept = zoom.keptRange()
-      if (kept) { xaxis.range = kept; xaxis.autorange = false }
       if (props.narrowTime && xaxis.type === 'date' && Array.isArray(xaxis.range)) {
         const m = (props.layout.margin ?? {}) as { l?: number, r?: number }
         const ticks = narrowTicks(xaxis.range as [string, string], width - (m.l ?? 50) - (m.r ?? 10))
@@ -172,6 +172,11 @@ export default defineComponent({
       const node = el.value
       if (!node || !props.traces.length) return
       const key = xAxisKey()
+      // Another window of time (zoomKey): the zoom of the one before is gone.
+      if (props.zoomKey !== shownZoomKey) {
+        shownZoomKey = props.zoomKey
+        if (zoom.keptRange()) zoom.clear()
+      }
       if (initialized && key !== axisKey) {
         Plotly.purge(node)
         initialized = false
@@ -182,6 +187,12 @@ export default defineComponent({
       shownTicks = ''
       if (initialized) {
         Plotly.react(node, props.traces, layout, plotConfig())
+        // New data must not throw the reader out of the stretch they zoomed
+        // into: drawn over the whole range first, so that the vertical scales
+        // are Plotly's for the new data (a zoom in time never moves them),
+        // then back to that stretch.
+        const back = zoom.rezoom()
+        if (back) Plotly.relayout(node, back)
         fitTicks()
       } else {
         Plotly.newPlot(node, props.traces, layout, plotConfig())

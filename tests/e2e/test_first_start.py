@@ -25,9 +25,10 @@ import re
 import socket
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Coroutine, Iterator
 from datetime import datetime
 from pathlib import Path
+from typing import Any, TypeVar
 
 import httpx
 import pytest
@@ -35,6 +36,8 @@ import pytest
 sync_api = pytest.importorskip("playwright.sync_api")
 
 from nornwatt.server import Application
+
+T = TypeVar("T")
 
 FRONTEND = Path(__file__).resolve().parents[2] / "src" / "nornwatt" / "frontend"
 
@@ -98,6 +101,27 @@ def fake_ha() -> Iterator[str]:
         server.shutdown()
 
 
+def run_async(coro: Coroutine[Any, Any, T]) -> T:
+    """``asyncio.run`` for a browser test: Playwright's sync API keeps an event
+    loop running in the test's thread while the shared browser is open, so a
+    coroutine (seeding a database, fitting a model) runs in a thread of its own."""
+    out: list = []
+
+    def run() -> None:
+        try:
+            out.append((True, asyncio.run(coro)))
+        except BaseException as exc:  # noqa: BLE001 — raised again in the test's thread
+            out.append((False, exc))
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    thread.join()
+    ok, value = out[0]
+    if not ok:
+        raise value
+    return value
+
+
 @contextlib.contextmanager
 def _app_in_thread(tmp_path: Path, monkeypatch) -> Iterator[str]:
     """The real app on a free port, on tmp_path/config.yaml (if any)."""
@@ -151,18 +175,9 @@ def fresh_app(tmp_path: Path, monkeypatch) -> Iterator[tuple[str, Path]]:
 
 
 @pytest.fixture
-def page():
-    try:
-        with sync_api.sync_playwright() as p:
-            browser = p.chromium.launch()
-            try:
-                yield browser.new_page(viewport={"width": 1280, "height": 1400})
-            finally:
-                browser.close()
-    except Exception as exc:
-        if "Executable doesn't exist" in str(exc):
-            pytest.skip("Chromium for Playwright is not installed")
-        raise
+def context_options() -> dict:
+    """A tall window for the pages of the real app (the shared ``page``)."""
+    return {"viewport": {"width": 1280, "height": 1400}}
 
 
 def _plan_created(base: str) -> datetime | None:
@@ -197,7 +212,7 @@ def test_fresh_install_is_set_up_in_the_ui(fresh_app, fake_ha, page) -> None:
     # Creating the secret keeps what was typed in the form.
     expect(ha.get_by_role("textbox", name="URL")).to_have_value(fake_ha)
     page.get_by_role("button", name="Save and apply").click()
-    expect(page.get_by_role("status")).to_contain_text("Home Assistant saved and applied")
+    expect(page.get_by_role("status").filter(has_text="Home Assistant saved and applied")).to_be_visible()
     # The form is closed again, the state shows.
     expect(ha.get_by_role("textbox", name="URL")).to_have_count(0)
     expect(ha.get_by_role("button", name="Edit")).to_be_visible()
@@ -219,7 +234,7 @@ def test_fresh_install_is_set_up_in_the_ui(fresh_app, fake_ha, page) -> None:
     page.get_by_role("option", name="sensor.grid_power").first.click()
     expect(page.get_by_test_id("power-check")).to_contain_text("Now 420 W, drawing from the grid")
     page.get_by_role("button", name="Add device", exact=True).click()
-    expect(page.get_by_role("status")).to_contain_text("Grid added and applied", timeout=20_000)
+    expect(page.get_by_role("status").filter(has_text="Grid added and applied")).to_be_visible(timeout=20_000)
     assert "entity: sensor.grid_power" in config.read_text()
     assert "id: grid\n" in config.read_text()   # made from the name
 
@@ -281,7 +296,7 @@ def test_broken_config_shows_its_problems_and_is_fixed_as_text(tmp_path, monkeyp
             "devices:\n  - id: house\n    category: consumer\n    type: generic_consumer\n"
         )
         editor.get_by_role("button", name="Save and apply").click()
-        expect(page.get_by_role("status")).to_contain_text("config.yaml saved and applied")
+        expect(page.get_by_role("status").filter(has_text="config.yaml saved and applied")).to_be_visible()
         expect(banner).to_have_count(0)
         status = httpx.get(f"{base}/api/status").json()
         assert status["configuration"]["state"] == "running"
