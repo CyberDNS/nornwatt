@@ -71,10 +71,9 @@ def item() -> dict:
 def test_borrowed_times_and_a_few_days_type_are_marked(server, page, item) -> None:  # noqa: F811
     expect = sync_api.expect
     page.route("**/api/learned*", lambda route: route.fulfill(json=[item]))
-    page.goto(f"{server}/#/cars/car")
-    expect(page.get_by_test_id("answer-line")).to_be_visible()
-    # What was learned about the car is behind Details.
-    page.locator("#learned").get_by_test_id("details-toggle").click()
+    # What was learned about the car is on its details page under Learning.
+    page.goto(f"{server}/#/learning/devices/car")
+    expect(page.get_by_test_id("details-learned")).to_be_visible()
     types = page.get_by_test_id("habits-day-types")
     types.scroll_into_view_if_needed()
     # The working Tuesday's departure and the working Monday's arrival come
