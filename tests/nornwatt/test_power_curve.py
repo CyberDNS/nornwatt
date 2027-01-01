@@ -171,12 +171,12 @@ class TestKneeInsideABin:
         assert hours * 60.0 == pytest.approx(15.0, abs=3.0)
 
     def test_following_at_a_higher_soc_overrules(self) -> None:
-        """Delivering more at a higher SoC than the limited minutes still
-        proves the device can do more there."""
+        """Delivering more at a higher SoC than the limited minutes, in as
+        many minutes, still proves the device can do more there."""
         m = PowerCurveMeasurement()
         ts = _minutes(m, T0, [(86, 1.5, 15)], requested_w=3000.0)
         m.observe(ts + timedelta(minutes=5), None, None, None)
-        _minutes(m, ts + timedelta(minutes=10), [(88, 2.5, 10)], requested_w=2500.0)
+        _minutes(m, ts + timedelta(minutes=10), [(88, 2.5, 15)], requested_w=2500.0)
         m.observe(ts + timedelta(hours=1), None, None, None)
         assert m.fit(CHARGE, 3.0).limits[bin_of(86.0)] == pytest.approx(2.5)
 
@@ -186,7 +186,7 @@ class TestDischargeOverrule:
         m = PowerCurveMeasurement()
         ts = _minutes(m, T0, [(12, 1.5, 15)], requested_w=-4000.0)
         m.observe(ts + timedelta(minutes=5), None, None, None)
-        ts = _minutes(m, ts + timedelta(minutes=10), [(followed_soc, 3.0, 10)], requested_w=-3000.0)
+        ts = _minutes(m, ts + timedelta(minutes=10), [(followed_soc, 3.0, 15)], requested_w=-3000.0)
         m.observe(ts + timedelta(hours=1), None, None, None)
         return m.fit(DISCHARGE, 4.0).limits[bin_of(12.0)]
 
@@ -246,7 +246,7 @@ class TestOldModelFile:
     def test_new_followed_samples_overrule_old_limited_ones_at_the_bin_centre(self) -> None:
         m = PowerCurveMeasurement()
         m.load(self._old_file())
-        ts = _minutes(m, T0 + timedelta(days=1), [(88, 2.9, 10)], requested_w=3000.0)
+        ts = _minutes(m, T0 + timedelta(days=1), [(88, 2.9, 14)], requested_w=3000.0)
         m.observe(ts + timedelta(hours=1), None, None, None)
         assert m.fit(CHARGE, 3.0).limits[bin_of(87.0)] == pytest.approx(2.9)
 

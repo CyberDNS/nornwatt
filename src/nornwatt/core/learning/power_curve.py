@@ -27,7 +27,12 @@ stop is no taper.
 
 The minutes go into 5 % SoC bins per direction: limited samples (what the
 device gave when asked for more) and followed samples (what it delivered on
-request), each with the minute's mean SoC.  Each bin keeps its ``_KEEP`` most recent samples, none older than
+request), each with the minute's mean SoC.  A battery whose SoC steps from
+one reading to the next by ``_SOC_JUMP_PCT`` or more against its power at
+that moment (down while it charges or rests, up while it discharges or
+rests) corrects a wrong SoC: the minutes of the ``_SOC_JUMP_WINDOW`` before
+it are unlearned, they were counted at the wrong charge level.  A jump with the power (96 to 100 % at
+the end of a charge) is no correction.  Each bin keeps its ``_KEEP`` most recent samples, none older than
 ``_MAX_AGE``, so the curve follows ageing and seasons.
 
 Fit
@@ -35,12 +40,14 @@ Fit
 Per bin with at least ``MIN_LIMITED_MINUTES`` limited minutes: the mean of
 those (the minutes spent in a bin already weight its slow end, so the mean
 gives the time to cross it).  A limited minute counts never below a power
-the device delivered on request in at least ``MIN_LIMITED_MINUTES`` minutes
-at the same or a higher SoC (charge; the same or a lower SoC when
-discharging): that proves the device can do more there.  It takes as many
-followed minutes to overrule a limit as limited minutes to make one, so a
-handful of minutes (a battery that takes more for a moment after a pause, a
-warm summer day) does not lift a bin that was limited for hours.  Following
+the device delivered on request at the same or a higher SoC (charge; the
+same or a lower SoC when discharging) in as many minutes as the bin has
+limited ones there, and in at least ``MIN_LIMITED_MINUTES``: that proves
+the device can do more there.  Followed minutes overrule a limit only when
+they outweigh the limited minutes, so a short stretch (a battery that takes
+more for a moment after a pause, or while its SoC is wrong) does not lift a
+bin that was limited for hours over several charges, while a device that
+keeps taking more does lift it as its new minutes replace the old ones.  Following
 below the knee proves nothing above it, and the knee often lies inside a
 bin.  Samples stored without a SoC (older
 model files) count at the bin centre when limited and are never used to
@@ -81,6 +88,7 @@ power for the whole step.
 
 from __future__ import annotations
 
+import bisect
 import itertools
 import math
 from dataclasses import dataclass, field
@@ -134,6 +142,16 @@ _TAPER_FROM = 1.0 - 0.05
 _SAME_SOC = 1e-6
 """SoC percentage points within which a followed minute counts as at the
 same SoC as a limited one (float noise of the per-minute mean)."""
+
+_SOC_JUMP_PCT = 3.0
+"""SoC percentage points a battery's SoC must step from one reading to the
+next against its power at that moment (down while it charges or rests, up
+while it discharges or rests) to count as a correction of a wrong SoC:
+clearly more than whole-percent rounding."""
+
+_SOC_JUMP_WINDOW = timedelta(minutes=15)
+"""A correction unlearns the minutes of this long before it: their SoC was
+wrong, so they were counted at the wrong place of the curve."""
 
 CLEARLY_BELOW = 0.5
 """A battery that takes less than this share of what it normally takes at
@@ -410,8 +428,17 @@ class PowerCurveMeasurement:
     """Collects limited and followed minutes per SoC bin and direction, and
     fits a ``PowerCurve`` per direction from them (see module docstring)."""
 
-    def __init__(self, stop_w: float = 50.0, *, drop_stop_minute: bool = False) -> None:
+    def __init__(
+        self, stop_w: float = 50.0, *, drop_stop_minute: bool = False,
+        soc_corrections: bool = False,
+    ) -> None:
         self.stop_w = stop_w
+        self.soc_corrections = soc_corrections
+        """Unlearn the last minutes when the SoC jumps against the power (a
+        battery that corrects a wrong SoC, ``_SOC_JUMP_PCT``).  Not for a
+        car, whose SoC between its reports is estimated and corrected by
+        the next report as a matter of course."""
+        self._prev_soc: tuple[datetime, float] | None = None
         self.drop_stop_minute = drop_stop_minute
         """Drop the minute a device stopped in and the one before (a car: its
         ramp down to the stop is no taper, and may begin in the minute
@@ -444,6 +471,8 @@ class PowerCurveMeasurement:
 
         *full_request*: the request is the device's full power (a car at a
         charger that is not its bottleneck, sent the most it may take)."""
+        if self.soc_corrections and soc_pct is not None and measured_w is not None:
+            self._watch_soc(ts, float(soc_pct), float(measured_w))
         last, self._last = self._last, ts
         if last is not None and (ts <= last or ts - last > _MAX_GAP):
             self._reset()
@@ -477,6 +506,28 @@ class PowerCurveMeasurement:
         m.seconds += dt
         m.kw_s += kw * dt
         m.soc_s += float(soc_pct) * dt  # type: ignore[arg-type]
+
+    def _watch_soc(self, ts: datetime, soc_pct: float, measured_w: float) -> None:
+        """Unlearn the minutes of the last ``_SOC_JUMP_WINDOW`` when the SoC
+        steps from its previous reading by ``_SOC_JUMP_PCT`` or more against
+        the power at that moment (down while charging or at rest, up while
+        discharging or at rest).  Only the step itself counts: a battery that
+        charged or discharged a long way and then rests corrects nothing."""
+        prev, self._prev_soc = self._prev_soc, (ts, soc_pct)
+        if prev is None or not (ts - _SOC_JUMP_WINDOW <= prev[0] < ts):
+            return
+        step = soc_pct - prev[1]
+        if not ((step <= -_SOC_JUMP_PCT and measured_w >= -self.stop_w)
+                or (step >= _SOC_JUMP_PCT and measured_w <= self.stop_w)):
+            return
+        self._minute = None
+        self._pending.clear()
+        self._run = self._run_since = None
+        oldest = (ts - _SOC_JUMP_WINDOW).timestamp()
+        for bins in self.bins.values():
+            for b in bins:
+                b.limited = [x for x in b.limited if x[0] < oldest]
+                b.followed = [x for x in b.followed if x[0] < oldest]
 
     def _classify(
         self, requested_w: float | None, measured_w: float | None,
@@ -612,16 +663,19 @@ def _bin_slowest(b: _Bin, direction: str) -> float | None:
 
 def _bin_limit(b: _Bin, direction: str, centre: float) -> float:
     """The mean of the bin's limited minutes, each raised to a power the
-    device delivered in at least ``MIN_LIMITED_MINUTES`` followed minutes at
-    the same SoC or one further on (higher when charging, lower when
-    discharging)."""
+    device delivered in as many followed minutes as the bin has limited ones
+    at the same SoC or one further on (higher when charging, lower when
+    discharging), and in at least ``MIN_LIMITED_MINUTES``."""
     sign = 1.0 if direction == CHARGE else -1.0
-    followed = [(sign * soc, kw) for _, kw, soc in b.followed if soc is not None]
+    followed = sorted(sign * soc for _, _, soc in b.followed if soc is not None)
+    followed_kw = [(sign * soc, kw) for _, kw, soc in b.followed if soc is not None]
+    limited = sorted(sign * (centre if soc is None else soc) for _, _, soc in b.limited)
     values = []
     for _, kw, soc in b.limited:
         at = sign * (centre if soc is None else soc) - _SAME_SOC
-        beyond = sorted(f_kw for f_soc, f_kw in followed if f_soc >= at)
-        if len(beyond) >= MIN_LIMITED_MINUTES:
-            kw = max(kw, beyond[-MIN_LIMITED_MINUTES])
+        need = max(MIN_LIMITED_MINUTES, len(limited) - bisect.bisect_left(limited, at))
+        if len(followed) - bisect.bisect_left(followed, at) >= need:
+            beyond = sorted(f_kw for f_soc, f_kw in followed_kw if f_soc >= at)
+            kw = max(kw, beyond[-need])
         values.append(kw)
     return sum(values) / len(values)
