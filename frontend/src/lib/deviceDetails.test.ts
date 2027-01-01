@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ExecutionSlot, PlanStep } from '../api'
-import { detailsLink, followSummary, learnedRedirect, learningLine, reasonSpans } from './deviceDetails'
+import { detailsLink, followSummary, learnedRedirect, learningLine, reasonLead, reasonSpans } from './deviceDetails'
 
 const NOW = new Date('2026-12-08T12:00:00Z')
 const at = (q: number) => new Date(NOW.getTime() + q * 15 * 60_000).toISOString()
@@ -91,5 +91,26 @@ describe('the learning status on a device page', () => {
       { id: 'b_forecast', status: 'fitted', model: { level_kwh: { all: 3 } } } as never,
     ])).toBe('Learned, in use')
     expect(learningLine([{ id: 'efficiency:b', kind: 'efficiency', status: 'collecting' } as never])).toBe('Still learning')
+  })
+})
+
+describe('the short form of a reason', () => {
+  it('ends at a colon or a semicolon followed by a space', () => {
+    expect(reasonLead('Charging from grid at €0.21/kWh: among the cheapest slots.')).toEqual({ text: 'Charging from grid at €0.21/kWh', cut: true })
+    expect(reasonLead('Discharging instead of buying grid energy at €0.34/kWh; worth €0.20/kWh stored.'))
+      .toEqual({ text: 'Discharging instead of buying grid energy at €0.34/kWh', cut: true })
+  })
+  it('does not end at the colon of a time', () => {
+    expect(reasonLead('Holding the charge for use from tomorrow 17:00: it is worth €0.30/kWh stored.'))
+      .toEqual({ text: 'Holding the charge for use from tomorrow 17:00', cut: true })
+  })
+  it('skips a first part that only names the state', () => {
+    expect(reasonLead('Idle: battery full (95%), stored energy used from 18:00.')).toEqual({ text: 'Battery full (95%)', cut: true })
+    expect(reasonLead('Off: predicted 24.1°C stays within 22–26 °C.')).toEqual({ text: 'Predicted 24.1°C stays within 22–26 °C', cut: true })
+  })
+  it('shows a reason without a first part whole', () => {
+    expect(reasonLead('Charging from PV surplus towards 80% by Thu 07:00.')).toEqual({ text: 'Charging from PV surplus towards 80% by Thu 07:00.', cut: false })
+    expect(reasonLead('')).toEqual({ text: '', cut: false })
+    expect(reasonLead(null)).toEqual({ text: '', cut: false })
   })
 })
