@@ -55,6 +55,7 @@ from typing import Any
 
 from . import money
 from .alerts import AlertDef, Finding, Severity, alert_key
+from .learning.power_curve import CLEARLY_BELOW
 
 CONFIGURATION_NEEDED = "configuration_needed"
 CONTROL_RELEASED = "control_released"
@@ -181,6 +182,10 @@ class ControlHealth:
     its state of charge, ``DeviceState.forced_charge_w``): nothing to follow."""
     grid_power_w: float | None = None
     """Power at the grid connection (+ = import), when known."""
+    curve_charge_w: float | None = None
+    curve_discharge_w: float | None = None
+    """What the battery's learned power curve allows at its SoC now (W,
+    magnitude); ``None``: nothing learned in that direction."""
 
 
 @dataclass(frozen=True)
@@ -611,15 +616,32 @@ class HealthChecks:
             return None
         full = c.soc_pct is not None and c.soc_pct >= c.max_soc_pct - 1.0
         empty = c.soc_pct is not None and c.soc_pct <= c.min_soc_pct + 1.0
+
+        def curve_text(verb: str, limit_w: float) -> str:
+            return (f"Nornwatt sends {sp:+.0f} W, at {c.soc_pct:.0f} % it can {verb} about "
+                    f"{round(limit_w, -1):.0f} W, the device measures {measured:+.0f} W.")
+
         if sp > 0:
             if not c.controls_charge:
                 return None
-            if measured < sp - tolerance and not full:
+            curve = c.curve_charge_w
+            if curve is not None and curve < sp:
+                # It slows down as learned: clearly less than the curve allows
+                # does not follow, also when nearly full.
+                if measured < CLEARLY_BELOW * curve and not full:
+                    return ("It charges much less than it has learned to take at this charge "
+                            f"level. {curve_text('take', curve)}")
+            elif measured < sp - tolerance and not full:
                 return f"It charges less than it was told to. {told}"
             if measured > sp + tolerance:
                 return f"It charges more than it was told to. {told}"
         elif sp < 0:
-            if measured > sp + tolerance and not empty:
+            curve = c.curve_discharge_w
+            if curve is not None and curve < -sp:
+                if measured > -CLEARLY_BELOW * curve and not empty:
+                    return ("It discharges much less than it has learned to give at this charge "
+                            f"level. {curve_text('give', curve)}")
+            elif measured > sp + tolerance and not empty:
                 return f"It discharges less than it was told to. {told}"
             if measured < sp - tolerance:
                 return f"It discharges more than it was told to. {told}"
