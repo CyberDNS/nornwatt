@@ -48,7 +48,8 @@ const sentence = computed(() => {
   // After "lost" the share and the figure carry no minus: the word says it.
   return s == null ? what.value : t('home.saving.share', { what: what.value, share: `${fmt((lost.value ? Math.abs(s) : s) * 100, 1)} %` })
 })
-const amount = computed(() => (lost.value ? fmtMoney(Math.abs(figure.value?.saved ?? 0)) : words.value.text))
+// The word under the figure says which way it went, so neither a gain nor a loss carries a sign.
+const amount = computed(() => (words.value.tone === 'gain' || lost.value ? fmtMoney(Math.abs(figure.value?.saved ?? 0)) : words.value.text))
 const baseline = computed(() => (profile.value ? t('home.saving.comparedWith', { name: backendText(profile.value.name) }) : null))
 
 // ── the curve: the saving added up day by day ──
@@ -65,7 +66,8 @@ const curve = computed(() => {
   const y = (s: number) => 3 + (CH - 6) * (1 - (s - lo) / span)
   const x = (i: number) => (i / (v.length - 1)) * CW
   const line = v.map((s, i) => `${i ? 'L' : 'M'}${px(x(i))} ${px(y(s))}`).join('')
-  return { line, area: `${line}L${CW} ${px(y(0))}L0 ${px(y(0))}Z`, zero: y(0) }
+  // The end dot is an HTML element over the chart (the SVG is stretched, a circle in it would not stay round).
+  return { line, area: `${line}L${CW} ${px(y(0))}L0 ${px(y(0))}Z`, zero: y(0), endTop: `${(y(v[v.length - 1]) / CH) * 100}%` }
 })
 </script>
 
@@ -78,14 +80,17 @@ const curve = computed(() => {
       >
         {{ amount }}
       </p>
-      <svg
-        v-if="measured && curve" class="curve" :class="toneClass(words.tone)" :viewBox="`0 0 ${CW} ${CH}`"
-        preserveAspectRatio="none" role="img" :aria-label="$t('home.saving.curveAria')" data-testid="saving-curve"
-      >
-        <line x1="0" :x2="CW" :y1="curve.zero" :y2="curve.zero" class="zero" />
-        <path :d="curve.area" class="area" />
-        <path :d="curve.line" class="line" />
-      </svg>
+      <div v-if="measured && curve" class="curvebox" :class="toneClass(words.tone)">
+        <svg
+          class="curve" :viewBox="`0 0 ${CW} ${CH}`"
+          preserveAspectRatio="none" role="img" :aria-label="$t('home.saving.curveAria')" data-testid="saving-curve"
+        >
+          <line x1="0" :x2="CW" :y1="curve.zero" :y2="curve.zero" class="zero" />
+          <path :d="curve.area" class="area" />
+          <path :d="curve.line" class="line" />
+        </svg>
+        <span class="end" :style="{ top: curve.endTop }" aria-hidden="true" data-testid="saving-curve-end" />
+      </div>
     </div>
     <p v-if="measured" class="what" data-testid="saving-sentence">{{ sentence }}</p>
     <p v-if="baseline" class="base" data-testid="saving-baseline">{{ baseline }}</p>
@@ -100,9 +105,11 @@ const curve = computed(() => {
 .amount.ok { color: var(--success); }
 .amount.bad { color: var(--destructive); }
 .amount.words { font-size: 1rem; font-weight: 500; color: var(--muted-foreground); letter-spacing: 0; }
-.curve { flex: 0 1 160px; min-width: 80px; height: 54px; overflow: visible; color: var(--muted-foreground); }
-.curve.ok { color: var(--success); }
-.curve.bad { color: var(--destructive); }
+.curvebox { position: relative; flex: 0 1 160px; min-width: 80px; height: 54px; color: var(--muted-foreground); }
+.curvebox.ok { color: var(--success); }
+.curvebox.bad { color: var(--destructive); }
+.curve { display: block; width: 100%; height: 100%; overflow: visible; }
+.end { position: absolute; right: 0; width: 9px; height: 9px; margin: -4.5px -4.5px 0 0; border-radius: 50%; background: currentColor; }
 .curve .line { fill: none; stroke: currentColor; stroke-width: 2; vector-effect: non-scaling-stroke; stroke-linejoin: round; }
 .curve .area { fill: currentColor; fill-opacity: .12; }
 .curve .zero { stroke: var(--border); vector-effect: non-scaling-stroke; }
