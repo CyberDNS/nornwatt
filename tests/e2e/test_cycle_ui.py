@@ -225,10 +225,9 @@ def test_the_heating_page_marks_it_in_the_heat_pumps_lane_and_home_does_not(serv
     _shot(page, "heating-timeline", page.get_by_test_id("device-timeline"))
     page.route("**/api/timeline/house*", lambda route: route.fulfill(json=house_timeline("short")))
     page.goto(_url(server, "/"))
-    page.get_by_role("button", name="Details", exact=True).click()  # the house timeline is under Details
-    charts = _layouts(page, "house-timeline")
-    # Nor does any line of the next 24 hours name the cycle.
-    assert "likely" not in page.get_by_test_id("day-threads").inner_text()
-    assert not any(a.startswith("likely") for c in charts for a in c["annotations"])
-    assert not any("on/off cycle" in str(h) for c in charts for h in c["hovers"])
+    # No row of Home's next 24 hours names the cycle.
+    picture = page.get_by_test_id("day-picture")
+    sync_api.expect(picture).to_be_visible()
+    assert "likely" not in picture.inner_text()
+    assert "on/off cycle" not in picture.inner_text()
     assert page.errors == []

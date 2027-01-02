@@ -241,7 +241,7 @@ def test_fresh_install_is_set_up_in_the_ui(fresh_app, fake_ha, page) -> None:
     # 4 — running: the dashboard, the meter's reading and a plan made with it.
     # ("/" alone would reopen the last page: the app remembers it.)
     page.goto(base + "/#/")
-    expect(page.get_by_test_id("today-figures")).to_be_visible()
+    expect(page.get_by_test_id("home-savings")).to_be_visible()
     expect(page.get_by_test_id("first-start")).to_have_count(0)
     deadline = time.monotonic() + 30
     while True:
@@ -262,22 +262,14 @@ def test_fresh_install_is_set_up_in_the_ui(fresh_app, fake_ha, page) -> None:
     page.get_by_test_id("plan-coming-next").get_by_test_id("details-toggle").click(timeout=20_000)
     expect(page.get_by_text("Plan made")).to_be_visible(timeout=20_000)
 
-    # Home: right now, the next 24 hours, what else runs, today in four
-    # figures; the house on its timeline and the saving of the last 3 and 7
-    # days under Details.  No separate today or price chart, no table of what
-    # happens next.
+    # Home: the saving of the last 30 days and the next 24 hours, nothing else.
     page.goto(base + "/#/")
-    expect(page.get_by_test_id("day-threads")).to_be_visible()
-    expect(page.get_by_test_id("home-also")).to_be_visible()
-    expect(page.get_by_test_id("today-figures")).to_contain_text("saved")
-    page.get_by_role("button", name="Details", exact=True).click()
-    expect(page.get_by_test_id("house-timeline")).to_be_visible()
-    expect(page.get_by_test_id("saving-windows")).to_contain_text("Saved by planning")
-    # A fresh house has measured nothing yet: one line says so, never "about even".
-    expect(page.get_by_test_id("saving-wait")).to_have_text(
+    expect(page.get_by_test_id("day-picture")).to_be_visible()
+    # A fresh house has measured nothing yet: the saving says so, never "about even".
+    expect(page.get_by_test_id("saving-amount")).to_have_text(
         re.compile(r"^(Not measured yet|Measuring since .+)$"))
-    expect(page.get_by_test_id("saving-windows")).not_to_contain_text("about even")
-    for gone in ("today-chart", "price-chart", "next-up"):
+    expect(page.get_by_test_id("home-savings")).not_to_contain_text("about even")
+    for gone in ("today-figures", "home-details", "home-also", "next-up"):
         expect(page.get_by_test_id(gone)).to_have_count(0)
 
 

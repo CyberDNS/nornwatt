@@ -32,5 +32,5 @@ export const fetchTimeline = (id: string, view: TimelineView) =>
 export const fetchGroupTimeline = (ids: string[], view: TimelineView) =>
   call<GroupTimeline>(`/api/timeline/group?devices=${ids.map(encodeURIComponent).join(',')}&view=${encodeURIComponent(view)}`)
 /** The whole house on one time axis (the Home page). */
-export const fetchHouseTimeline = (view: TimelineView) =>
-  call<TimelineData>(`/api/timeline/house?view=${encodeURIComponent(view)}`)
+export const fetchHouseTimeline = (view: TimelineView, signal?: AbortSignal) =>
+  call<TimelineData>(`/api/timeline/house?view=${encodeURIComponent(view)}`, { signal })

@@ -145,13 +145,12 @@ def test_the_cars_page_and_home_name_the_expected_car(server, page) -> None:  # 
         {"vehicle_id": "car", "label": "Family car", "expected": EXPECTED, "not_expected": None}]}
     page.route("**/api/timeline/house*", lambda route: route.fulfill(json=house))
     page.goto(f"{server}/#/")
-    # Its line of the next 24 hours: unplugged, the expected charging pale and outlined.
-    line = page.locator('[data-testid=thread][data-device="car"]')
-    sync_api.expect(line.get_by_test_id("thread-unplugged")).to_be_visible()
-    sync_api.expect(line.get_by_test_id("thread-expected")).to_have_text("expected")
-    page.get_by_role("button", name="Details", exact=True).click()
-    sync_api.expect(page.get_by_test_id("timeline-expected")).to_contain_text("Family car: Not plugged in, expected")
-    assert "Family car expected" in _dashed(page, "house-timeline")
+    # Its row of the next 24 hours: a dashed line, the expected charging pale and outlined.
+    row = page.locator('[data-testid=picture-row][data-row="car"]')
+    sync_api.expect(row.get_by_test_id("row-away")).to_have_count(1)
+    blocks = row.get_by_test_id("row-block")
+    sync_api.expect(blocks.first).to_have_class("block expected")
+    sync_api.expect(row.get_by_test_id("row-next")).to_contain_text("expected")
     _shot(page, "home-expected")
     assert page.errors == []
 

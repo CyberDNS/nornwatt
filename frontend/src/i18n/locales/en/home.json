@@ -17,35 +17,9 @@
       "fromHa": "Set up from Home Assistant",
       "fromHaHint": "Take over the grid, solar, batteries and appliances your Energy dashboard already knows, or add them by hand."
     },
-    "now": {
-      "aria": "Power flow",
-      "title": "Right now",
-      "allDevices": "All devices ›",
-      "waiting": "Waiting for the first readings…",
-      "from": "From",
-      "to": "To"
-    },
-    "house": {
-      "title": "The house",
-      "fullPlan": "Full plan ›"
-    },
     "today": {
-      "aria": "Today in figures",
-      "title": "Today",
-      "solar": "solar",
-      "used": "Used in the house",
-      "fromGrid": "From the grid",
-      "toGrid": "To the grid",
-      "ownSolarHint": "Share of the energy the house took in today that was its own solar production.",
-      "ownSolar": "own solar",
-      "cost": "cost",
-      "byTariff": "From the grid, by tariff",
       "tariffTitle": "{label} tariff",
-      "tariffFor": "for {devices}",
-      "saved": "saved",
-      "savingsLink": "Savings ›",
-      "open": "Held for later, not counted yet: {amount}",
-      "savedEarlier": "Saved by planning"
+      "tariffFor": "for {devices}"
     },
     "flow": {
       "tile": {
@@ -116,28 +90,71 @@
       "curtailed": "Held back to stay below it: {devices}",
       "minimum": "Billed at least"
     },
-    "next": {
-      "title": "The next 24 hours",
-      "plan": "Plan ›",
-      "price": "Price",
-      "priceAria": "Price now {now} per kWh; cheapest {cheapest} at {at}",
-      "priceFixedAria": "Fixed price: {now} per kWh",
-      "perKwhNow": "per kWh now",
-      "noPrice": "No price yet",
-      "cheapestAt": "{price} at {at}",
-      "expected": "expected",
-      "foldMore": "{n} more, resting | {n} more, resting",
-      "foldLess": "Show less",
-      "takes": "takes",
-      "gives": "gives",
-      "back": "back {at}",
-      "notPluggedIn": "not plugged in",
-      "nothingPlanned": "nothing planned"
+    "saving": {
+      "title": "Savings",
+      "all": "All savings ›",
+      "last": "saved in the last {n} days",
+      "lastLost": "lost in the last {n} days",
+      "since": "saved since {date}",
+      "sinceLost": "lost since {date}",
+      "share": "{what}, {share} of your electricity cost",
+      "comparedWith": "Compared with: {name}",
+      "curveAria": "How the saving added up day by day",
+      "aria": "{amount} {what}"
     },
-    "also": {
-      "title": "Also running",
-      "none": "Nothing else is drawing power.",
-      "more": "and {n} more | and {n} more"
+    "picture": {
+      "title": "The next 24 hours",
+      "plan": "Full plan ›",
+      "waiting": "Waiting for the first plan…",
+      "loading": "Waiting for the plan…",
+      "price": "Price",
+      "perKwh": "{unit} per kWh",
+      "cheapest": "cheapest hours",
+      "noPrice": "No price yet",
+      "priceAria": "Price: from {lo} to {hi} per kWh; cheapest hours from {at}",
+      "priceFlatAria": "Price: {price} per kWh",
+      "house": "House",
+      "houseSub": "expected, without cars",
+      "solar": "Solar",
+      "grid": "Grid",
+      "leftOver": "Solar left over",
+      "share": "{name} {pct}",
+      "houseAria": "House, expected without cars: {parts}",
+      "batteries": "Battery | Batteries",
+      "tomorrow": "tomorrow",
+      "moment": "Moment shown",
+      "momentNone": "none",
+      "next": {
+        "chargingUntil": "charging until {at}",
+        "charges": "charges {at}",
+        "givingUntil": "powers house until {at}",
+        "gives": "powers house {at}",
+        "coolingUntil": "cools until {at}",
+        "cools": "cools {at}",
+        "heatingUntil": "heats until {at}",
+        "heats": "heats {at}",
+        "expected": "expected {at}",
+        "notPluggedIn": "not plugged in",
+        "nothingPlanned": "nothing planned"
+      },
+      "at": {
+        "charges": "charges {power}",
+        "gives": "gives {power}",
+        "rests": "rests",
+        "away": "away",
+        "expected": "expected {power}",
+        "cools": "cools",
+        "heats": "heats",
+        "off": "off",
+        "uses": "uses {power}",
+        "solar": "solar {power}",
+        "batteries": "batteries {power}",
+        "grid": "grid {power}",
+        "leftOver": "left over {power}",
+        "with": "{what} · {level}"
+      },
+      "foldMore": "{n} more, resting | {n} more, resting",
+      "foldLess": "Show less"
     }
   }
 }

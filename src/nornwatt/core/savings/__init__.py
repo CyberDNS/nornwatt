@@ -373,9 +373,11 @@ from .reporting import (
     open_by_kind,
     open_total,
     planned_saving,
+    saved_curve,
     saved_days,
     saved_figures,
     saved_series,
+    saved_share,
     window_start,
 )
 from .samples import (
@@ -443,9 +445,11 @@ __all__ = [
     "open_by_kind",
     "open_total",
     "planned_saving",
+    "saved_curve",
     "saved_days",
     "saved_figures",
     "saved_series",
+    "saved_share",
     "settle",
     "slot_start",
     "window_start",

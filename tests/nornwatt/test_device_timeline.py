@@ -747,7 +747,32 @@ async def test_the_house_timeline_has_contiguous_segments(app, view) -> None:
         if s["step_minutes"]:
             assert {b - a for a, b in pairwise(stamps)} <= {timedelta(minutes=s["step_minutes"])}
     assert t["columns"] == ["solar_kw", "household_kw", "heating_cooling_kw", "mobility_kw", "battery_kw",
-                            "soc_pct", "import_kw", "export_kw", "price"]
+                            "soc_pct", "import_kw", "export_kw", "price",
+                            "cover_solar_kw", "cover_battery_kw", "cover_grid_kw", "solar_left_kw"]
+
+
+async def test_the_houses_consumption_ahead_is_split_by_what_covers_it(app) -> None:
+    app._last_forecast_pts = {ForecastQuantity.CONSUMPTION: [
+        ForecastPoint(timestamp=PLAN_START + timedelta(hours=h), value=0.8) for h in range(13)]}
+    t = await _house(app, "short")
+    plan = seg(t, "plan")["rows"]
+    for r in plan:
+        house = r["household_kw"] + r["heating_cooling_kw"]
+        assert r["cover_solar_kw"] + r["cover_battery_kw"] + r["cover_grid_kw"] == pytest.approx(house, abs=1e-3)
+        assert r["cover_solar_kw"] + r["solar_left_kw"] == pytest.approx(r["solar_kw"], abs=1e-3)
+    # The battery covers nothing while it charges, nor while solar already covers the house:
+    # what it gives then goes elsewhere.
+    assert plan[0]["cover_battery_kw"] == 0.0
+    assert plan[4]["battery_kw"] == -1.0 and plan[4]["solar_kw"] >= plan[4]["household_kw"]
+    assert plan[4]["cover_battery_kw"] == 0.0
+    cover = t["cover"]
+    assert datetime.fromisoformat(cover["end"]) - datetime.fromisoformat(cover["start"]) == timedelta(hours=24)
+    assert cover["solar"] + cover["battery"] + cover["grid"] == pytest.approx(1.0)
+    # The outlook's rows are split the same way.
+    for r in seg(await _house(app, "mid"), "outlook")["rows"]:
+        house = r["household_kw"] + r["heating_cooling_kw"]
+        assert r["cover_solar_kw"] + r["cover_battery_kw"] + r["cover_grid_kw"] == pytest.approx(house, abs=1e-3)
+    assert cover["house_kwh"] > 0
 
 
 async def test_the_houses_purposes_add_up_to_the_consumption(app) -> None:
