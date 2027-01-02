@@ -318,6 +318,31 @@ def test_the_summer_house_with_four_batteries_has_one_battery_row(server, phone)
     assert phone.errors == []
 
 
+def test_the_batteries_line_has_a_value_for_the_charge_and_for_a_long_discharge(server, phone) -> None:  # noqa: F811
+    expect = sync_api.expect
+    house = _house(summer=True)
+    # a charge in the morning, a sliver at noon, a discharge of several hours in the evening
+    for q, row in enumerate(house["segments"][0]["rows"]):
+        row["battery_kw"] = 1.7 if 8 <= q < 20 else 0.08 if 40 <= q < 42 else -0.88 if 64 <= q < 88 else 0.0
+    _open(phone, server, controllable=SUMMER, status=_status(batteries=4), house=house, vehicles=[], chargers=[])
+    phone.wait_for_timeout(300)
+    _shot(phone, "home-battery-values-phone.png")
+    bat = _row(phone, "batteries")
+    above = bat.locator("[data-testid=row-label][data-side=above]")
+    below = bat.locator("[data-testid=row-label][data-side=below]")
+    expect(above).to_have_count(1)
+    expect(below).to_have_count(1)
+    assert above.text_content() == "1.7 kW"
+    assert below.text_content() == "880 W"
+    # Above the line and below it, inside the chart, and the sliver has none.
+    chart = bat.locator("svg").bounding_box()
+    a, b = above.bounding_box(), below.bounding_box()
+    assert a["y"] < b["y"]
+    for box in (a, b):
+        assert box["x"] >= chart["x"] - 1 and box["x"] + box["width"] <= chart["x"] + chart["width"] + 1
+    assert phone.errors == []
+
+
 def _layout(page) -> list:
     return page.evaluate("""() => [document.documentElement.scrollHeight,
       ...[...document.querySelectorAll('.home section, [data-testid=picture-row], .home .who')]

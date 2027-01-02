@@ -163,6 +163,8 @@ export interface Block {
   end: number
   /** The largest power of the block (kW), for its label. */
   peak: number
+  /** The energy of the block (kWh): its power over its time. */
+  energy: number
 }
 
 /** The blocks of a device's power steps (kW, + = takes): a block per run of
@@ -175,15 +177,17 @@ export function blocks(steps: Step[], x: X, zero: number, up: number, down: numb
     const isUp = run[0].v > 0
     let d = `M${px(x(run[0].at))} ${zero}`
     let peak = 0
+    let energy = 0
     for (const s of run) {
       const k = Math.abs(s.v)
       peak = Math.max(peak, k)
+      energy += k * (s.end - s.at) / HOUR
       const h = (isUp ? up : down) * (0.3 + 0.7 * k / (isUp ? maxUp : maxDown))
       const yy = px(isUp ? zero - h : zero + h)
       d += `L${px(x(s.at))} ${yy}L${px(x(s.end))} ${yy}`
     }
     d += `L${px(x(run[run.length - 1].end))} ${zero}Z`
-    return { d, up: isUp, at: run[0].at, end: run[run.length - 1].end, peak }
+    return { d, up: isUp, at: run[0].at, end: run[run.length - 1].end, peak, energy }
   })
 }
 
@@ -191,6 +195,36 @@ export function blocks(steps: Step[], x: X, zero: number, up: number, down: numb
 export function kwText(kw: number): string {
   const k = Math.abs(kw)
   return k < 0.995 ? `${fmt(Math.round(k * 1000), 0)} W` : `${fmt(k, k >= 9.95 ? 0 : 1)} kW`
+}
+
+/** A value written beside its block: where it sits (px) and on which side. */
+export interface BlockLabel { x: number, up: boolean, text: string, width: number }
+
+/** The width a label takes, in px (the picture's small bold figures). */
+export const labelWidth = (text: string): number => text.length * 6.6 + 6
+
+/** Which blocks get a value, and where.  Above the line (charging) and below
+ *  it (discharging) are decided apart: each side takes its blocks with the
+ *  most energy first and skips one whose value would touch one already placed
+ *  on that side.  A block narrower than *minPx*, or with less than *minShare*
+ *  of the largest energy on its own side unless it is at least *widePx* wide
+ *  (clearly visible), is too small to need one (dragging shows it).
+ *  Values stay inside 0..*width*.  Returned in time order. */
+export function placeLabels(bl: Block[], x: X, width: number, minPx = 10, minShare = 0.1, gap = 4, widePx = 30): BlockLabel[] {
+  const top = { up: 0, down: 0 }
+  for (const b of bl) top[b.up ? 'up' : 'down'] = Math.max(top[b.up ? 'up' : 'down'], b.energy)
+  const placed: BlockLabel[] = []
+  for (const b of [...bl].sort((a, c) => c.energy - a.energy)) {
+    const px = x(b.end) - x(b.at)
+    if (px < minPx || (px < widePx && b.energy < top[b.up ? 'up' : 'down'] * minShare)) continue
+    const text = kwText(b.peak)
+    const w = labelWidth(text)
+    if (w > width) continue
+    const cx = Math.min(Math.max(x((b.at + b.end) / 2), w / 2), width - w / 2)
+    if (placed.some(p => p.up === b.up && Math.abs(p.x - cx) < (p.width + w) / 2 + gap)) continue
+    placed.push({ x: cx, up: b.up, text, width: w })
+  }
+  return placed.sort((a, c) => a.x - c.x)
 }
 
 /** Where a value pill goes beside the line at *cx*: right of it while it
