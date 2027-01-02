@@ -37,9 +37,9 @@ export function tariffRow(tariff: { label: string, devices: string[] }): { title
   const norm = (v: string) => v.toLowerCase().replace(/[\s\-_]+/g, '')
   const label = norm(tariff.label)
   const sub = tariff.devices.length && !(tariff.devices.length === 1 && norm(tariff.devices[0]) === label)
-    ? t('home.today.tariffFor', { devices: tariff.devices.join(', ') })
+    ? t('savings.today.tariffFor', { devices: tariff.devices.join(', ') })
     : null
-  return { title: t('home.today.tariffTitle', { label: tariff.label }), sub }
+  return { title: t('savings.today.tariffTitle', { label: tariff.label }), sub }
 }
 
 export function useToday() {

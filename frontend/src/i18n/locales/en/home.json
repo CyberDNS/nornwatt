@@ -17,10 +17,6 @@
       "fromHa": "Set up from Home Assistant",
       "fromHaHint": "Take over the grid, solar, batteries and appliances your Energy dashboard already knows, or add them by hand."
     },
-    "today": {
-      "tariffTitle": "{label} tariff",
-      "tariffFor": "for {devices}"
-    },
     "flow": {
       "tile": {
         "solar": "Solar",
@@ -41,24 +37,6 @@
         "consuming": "consuming",
         "idle": "idle"
       }
-    },
-    "flows": {
-      "aria": "Where the energy went",
-      "title": "Where the energy went",
-      "sub": "What the energy came from and what it went to.",
-      "today": "Today",
-      "yesterday": "Yesterday",
-      "days": "{n} day | {n} days",
-      "none": "No measurements in this period.",
-      "loading": "Loading…",
-      "hourly": "From hourly values: import and export within the same hour cancel out.",
-      "fromBatteries": "From the batteries",
-      "intoBatteries": "Into the batteries",
-      "cameFrom": "Came from",
-      "wentTo": "Went to",
-      "barAria": "{title}: {parts}",
-      "barPart": "{label} {kwh}",
-      "partTitle": "{label}: {kwh} ({share})"
     },
     "energy": {
       "produced": "Produced",

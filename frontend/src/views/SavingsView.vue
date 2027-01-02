@@ -7,8 +7,10 @@ import DetailsFold from '../components/DetailsFold.vue'
 import InfoHint from '../components/InfoHint.vue'
 import LevelsHelp from '../components/savings/LevelsHelp.vue'
 import ProfileSummary from '../components/profiles/ProfileSummary.vue'
+import EnergyFlowsPanel from '../components/savings/EnergyFlowsPanel.vue'
 import SavingsLevels from '../components/savings/SavingsLevels.vue'
 import SavingsTimeline from '../components/savings/SavingsTimeline.vue'
+import TodayEnergy from '../components/savings/TodayEnergy.vue'
 import { savingsLink } from '../lib/deviceLinks'
 import type { Figure, Open } from '../lib/savings'
 import { fmt, fmtDateTime, fmtKwh } from '../lib/format'
@@ -160,6 +162,12 @@ const figuresWait = computed(() => waitWords(figures.value))
     </div>
     </div>
 
+    <!-- Below the saving: today's energy and where the energy went (not savings views: they keep their own window). -->
+    <div class="energy-stack">
+      <TodayEnergy />
+      <EnergyFlowsPanel />
+    </div>
+
       <ProfileSummary />
       <p v-if="recomputed" class="panel-hint" style="margin:-4px 0 14px" data-testid="savings-recomputed">
         {{ $t('savings.page.recomputed', { from: fmtDateTime(recomputed.from), to: fmtDateTime(recomputed.to) }) }}
@@ -189,4 +197,6 @@ const figuresWait = computed(() => waitWords(figures.value))
 .area-figures { grid-area: figures; }
 .area-levels { grid-area: levels; }
 .open-line { margin: 10px 0 0; }
+.energy-stack { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); margin-bottom: 14px; }
+.energy-stack > * { min-width: 0; margin-bottom: 0; }
 </style>

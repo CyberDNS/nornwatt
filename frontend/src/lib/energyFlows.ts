@@ -25,8 +25,8 @@ export function splitBattery(nodes: FlowNode[], flows: Flow[]): { nodes: FlowNod
   const sources = nodes.filter(n => n.kind === 'source')
   const sinks = nodes.filter(n => n.kind === 'sink')
   const out: FlowNode[] = [...sources]
-  if (used(BATTERY_OUT)) out.push({ id: BATTERY_OUT, label: t('home.flows.fromBatteries'), kind: 'source' })
-  const into: FlowNode[] = used(BATTERY_IN) ? [{ id: BATTERY_IN, label: t('home.flows.intoBatteries'), kind: 'sink' }] : []
+  if (used(BATTERY_OUT)) out.push({ id: BATTERY_OUT, label: t('savings.flows.fromBatteries'), kind: 'source' })
+  const into: FlowNode[] = used(BATTERY_IN) ? [{ id: BATTERY_IN, label: t('savings.flows.intoBatteries'), kind: 'sink' }] : []
   // The sinks in the order of where their energy comes from (the mean place
   // of their sources), so bands cross each other as little as possible; the
   // export stays last.
