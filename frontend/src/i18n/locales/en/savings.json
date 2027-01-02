@@ -145,6 +145,39 @@
       "lost": "{amount} behind",
       "even": "About even",
       "none": "Nothing counted yet"
+    },
+    "flows": {
+      "aria": "Where the energy went",
+      "title": "Where the energy went",
+      "sub": "What the energy came from and what it went to.",
+      "today": "Today",
+      "yesterday": "Yesterday",
+      "days": "{n} day | {n} days",
+      "none": "No measurements in this period.",
+      "loading": "Loading…",
+      "hourly": "From hourly values: import and export within the same hour cancel out.",
+      "fromBatteries": "From the batteries",
+      "intoBatteries": "Into the batteries",
+      "cameFrom": "Came from",
+      "wentTo": "Went to",
+      "barAria": "{title}: {parts}",
+      "barPart": "{label} {kwh}",
+      "partTitle": "{label}: {kwh} ({share})"
+    },
+    "today": {
+      "aria": "Today in figures",
+      "title": "Today",
+      "hint": "Energy and cost since midnight. These figures are always today, whatever range is picked above.",
+      "used": "Used in the house",
+      "fromGrid": "From the grid",
+      "toGrid": "To the grid",
+      "solar": "Solar produced",
+      "ownSolar": "Own solar",
+      "ownSolarHint": "Share of the energy the house took in today that was its own solar production.",
+      "cost": "Cost",
+      "byTariff": "From the grid, by tariff",
+      "tariffTitle": "{label} tariff",
+      "tariffFor": "for {devices}"
     }
   }
 }

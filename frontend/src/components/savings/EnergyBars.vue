@@ -3,12 +3,12 @@
 // 100 %: "Came from" (solar, the batteries, the grid per tariff) over "Went
 // to" (household, heating and cooling, cars, the batteries, the grid), each
 // part labelled in kWh.
-import type { Flow, FlowNode } from '../lib/energyFlows'
+import type { Flow, FlowNode } from '../../lib/energyFlows'
 import { computed } from 'vue'
-import { chartColors } from '../stores/appearance'
-import { flowBars, nodeColor } from '../lib/energyFlows'
-import { fmt, fmtKwh } from '../lib/format'
-import { t } from '../i18n'
+import { chartColors } from '../../stores/appearance'
+import { flowBars, nodeColor } from '../../lib/energyFlows'
+import { fmt, fmtKwh } from '../../lib/format'
+import { t } from '../../i18n'
 
 const props = defineProps<{ nodes: FlowNode[], flows: Flow[] }>()
 const bars = computed(() => {
@@ -17,8 +17,8 @@ const bars = computed(() => {
   const grids = b.from.filter(p => p.id.startsWith('grid:')).map(p => p.id)
   const colored = (list: typeof b.from) => list.map(p => ({ ...p, color: nodeColor(p.id, c, grids.indexOf(p.id)) }))
   return [
-    { key: 'from', title: t('home.flows.cameFrom'), parts: colored(b.from) },
-    { key: 'to', title: t('home.flows.wentTo'), parts: colored(b.to) },
+    { key: 'from', title: t('savings.flows.cameFrom'), parts: colored(b.from) },
+    { key: 'to', title: t('savings.flows.wentTo'), parts: colored(b.to) },
   ]
 })
 </script>
@@ -27,10 +27,10 @@ const bars = computed(() => {
   <div class="energy-bars" data-testid="energy-bars">
     <div v-for="bar in bars" :key="bar.key" class="bar-block">
       <div class="bar-title">{{ bar.title }}</div>
-      <div class="bar" role="img" :aria-label="$t('home.flows.barAria', { title: bar.title, parts: bar.parts.map(p => $t('home.flows.barPart', { label: p.label, kwh: fmtKwh(p.kwh) })).join(', ') })">
+      <div class="bar" role="img" :aria-label="$t('savings.flows.barAria', { title: bar.title, parts: bar.parts.map(p => $t('savings.flows.barPart', { label: p.label, kwh: fmtKwh(p.kwh) })).join(', ') })">
         <span
           v-for="p in bar.parts" :key="p.id" class="bar-part" :style="{ flexGrow: p.share, background: p.color }"
-          :title="$t('home.flows.partTitle', { label: p.label, kwh: fmtKwh(p.kwh), share: `${fmt(p.share * 100, 0)} %` })"
+          :title="$t('savings.flows.partTitle', { label: p.label, kwh: fmtKwh(p.kwh), share: `${fmt(p.share * 100, 0)} %` })"
         />
       </div>
       <ul class="bar-legend">
