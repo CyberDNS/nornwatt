@@ -223,13 +223,14 @@
 }
 
 :root {
-  /* Height of the status bar at the bottom, including the device's safe area. */
+  /* Height of the closed bar at the bottom, including the device's safe area. */
   --statusbar-h: calc(3.75rem + var(--device-inset-bottom));
 }
 
 body {
-  /* The status bar is fixed; keep the last content clear of it. */
-  padding-bottom: var(--statusbar-h);
+  /* The bar at the bottom is fixed; keep the last content clear of it, with
+     its warning strip and while it is open (its height: layout/StatusBar). */
+  padding-bottom: var(--nowbar-h, var(--statusbar-h));
 }
 html.embed body {
   padding-bottom: 0;

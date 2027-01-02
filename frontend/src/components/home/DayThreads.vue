@@ -2,7 +2,7 @@
 import type { Component } from 'vue'
 import type { Run } from '../../lib/dayThreads'
 import type { TimelineData } from '../../lib/timeline/types'
-import { Plug, TriangleAlert, Unplug } from '@lucide/vue'
+import { Plug, Unplug } from '@lucide/vue'
 import { computed, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import { fetchHouseTimeline } from '../../api'
@@ -36,7 +36,6 @@ export interface ThreadLine {
   /** A car: its goal, or when it is expected back. */
   note: string | null
   /** A car that will miss its goal: by how much. */
-  warning: string | null
   /** A car that is not plugged in. */
   away: boolean
   active: boolean
@@ -135,7 +134,6 @@ const firstExpected = (l: ThreadLine) => l.runs.find(r => r.expected)
           <span v-if="l.place" class="place" data-testid="thread-place"><Plug :size="12" aria-hidden="true" />{{ l.place }}</span>
         </span>
         <span v-if="l.note" class="sub note-line">{{ l.note }}</span>
-        <span v-if="l.warning" class="sub note-line warning" data-testid="thread-warning"><TriangleAlert :size="12" aria-hidden="true" class="warn-icon" />{{ l.warning }}</span>
       </span>
       <span :class="['track', { away: l.away }]" aria-hidden="true">
         <span class="string" />
@@ -178,8 +176,6 @@ const firstExpected = (l: ThreadLine) => l.runs.find(r => r.expected)
 .sub b { color: var(--tone); font-weight: 650; }
 .note-line { font-size: .76rem; }
 .place { display: inline-flex; align-items: center; gap: 3px; overflow-wrap: anywhere; min-width: 0; }
-.warning { color: var(--destructive); display: block; }
-.warn-icon { display: inline; vertical-align: -1px; margin-right: 3px; }
 .icon { color: var(--muted-foreground); }
 .active .icon { color: var(--tone); }
 .price-now { grid-template-columns: 1fr; font-variant-numeric: tabular-nums; }

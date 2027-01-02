@@ -195,6 +195,16 @@ export function applianceNow(d: StatusDevice, entry?: Entry, now?: Date): Device
   })
 }
 
+/** A plugged-in car the plan cannot bring to its goal by the deadline (one
+ *  percent short or more): what it will reach and how much is missing. */
+export function carWillMiss(ev: Pick<Car, 'connected' | 'force_charge' | 'goal'>, now: Date = new Date()): string | null {
+  const expected = ev.goal?.expected_soc_pct
+  const short = ev.goal?.target_soc_pct != null && typeof expected === 'number' ? ev.goal.target_soc_pct - expected : 0
+  return ev.connected && !ev.force_charge && short >= 1
+    ? t('devices.car.willMiss', { pct: fmt(expected, 0), at: fmtWhen(ev.goal?.target_by ?? now, now), short: fmt(short, 0) })
+    : null
+}
+
 /** A car (/api/vehicles): charging, plugged in (where) or not; its charge
  *  level and target; its goal and, plugged in, the plan's next change. */
 export function carNow(ev: Car, entry?: Entry, now: Date = new Date()): DeviceNowRow {
@@ -211,12 +221,7 @@ export function carNow(ev: Car, entry?: Entry, now: Date = new Date()): DeviceNo
     : ev.goal?.target_soc_pct != null && ev.goal?.target_by
       ? t('devices.car.goal', { pct: fmt(ev.goal.target_soc_pct, 0), by: fmtWhen(ev.goal.target_by, now) })
       : null
-  // The plan cannot bring the car to its goal by the deadline.
-  const expected = ev.goal?.expected_soc_pct
-  const short = ev.goal?.target_soc_pct != null && typeof expected === 'number' ? ev.goal.target_soc_pct - expected : 0
-  const warning = ev.connected && !ev.force_charge && short >= 1
-    ? t('devices.car.willMiss', { pct: fmt(expected, 0), at: fmtWhen(ev.goal?.target_by ?? now, now), short: fmt(short, 0) })
-    : null
+  const warning = carWillMiss(ev, now)
   return {
     id: ev.vehicle_id, label: ev.label ?? ev.vehicle_id, kind: 'car', badges, active: charging,
     powerW: w, estimated: false, learning: false, maxW: kw(ev.max_charge_kw), maxOutW: null,

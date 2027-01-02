@@ -47,7 +47,8 @@ def test_power_binding_switches_between_one_and_two_entities(split_app, page) ->
     expect = sync_api.expect
 
     page.goto(base + "/#/settings/devices")
-    page.get_by_role("button", name="Grid").first.click()
+    # In the page, not the bar at the bottom ("… from grid").
+    page.get_by_role("main").get_by_role("button", name="Grid").first.click()
     page.get_by_test_id("section-sensors").get_by_role("button", name="Sensors").click()
     power = page.locator("[data-cap=power_w]")
     switch = power.get_by_role("radiogroup", name="Read from")

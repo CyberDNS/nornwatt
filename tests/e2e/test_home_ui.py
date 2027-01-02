@@ -289,27 +289,35 @@ def test_details_hold_the_rest(server, phone) -> None:  # noqa: F811
     assert phone.errors == []
 
 
-def test_a_car_that_will_miss_its_goal_says_so(server, phone) -> None:  # noqa: F811
+def test_a_car_that_will_miss_its_goal_is_a_warning_of_the_bar(server, phone) -> None:  # noqa: F811
+    """Home shows no warning in the page: a car that will miss its goal is a
+    warning of the bar at the bottom, with a way to its page."""
     expect = sync_api.expect
     short = [{**VEHICLES[0], "goal": {**VEHICLES[0]["goal"], "expected_soc_pct": 72.0}}, VEHICLES[1]]
     _open(phone, server, vehicles=short)
     car = phone.locator('[data-testid=thread][data-device="car"]')
-    warning = car.get_by_test_id("thread-warning")
-    expect(warning).to_contain_text("will miss its goal: 72 %")
-    expect(warning).to_contain_text("8 % short")
-    expect(warning.locator("svg")).to_have_count(1)
-    assert "will miss its goal" in car.get_attribute("aria-label")
-    assert "Wallbox" in car.get_attribute("aria-label")
+    expect(car).to_be_visible()
+    expect(phone.get_by_test_id("thread-warning")).to_have_count(0)
+    assert "will miss its goal" not in (car.get_attribute("aria-label") or "")
+    strip = phone.get_by_test_id("strip")
+    expect(strip).to_contain_text("Family car will miss its goal: 72 %", timeout=20_000)
+    expect(strip).to_contain_text("8 % short")
+    expect(phone.get_by_test_id("home-now")).to_be_visible()
+    expect(phone.get_by_text("All fine")).to_have_count(0)
     if SHOTS:
         Path(SHOTS).mkdir(parents=True, exist_ok=True)
-        car.screenshot(path=str(Path(SHOTS) / "home-car-will-miss-goal.png"))
+        phone.screenshot(path=str(Path(SHOTS) / "home-car-will-miss-goal-strip.png"))
+    phone.get_by_test_id("bar-toggle").click()
+    notice = phone.locator('[data-testid=bar-warning][data-notice="car-goal"]')
+    expect(notice).to_contain_text("8 % short")
+    expect(notice.get_by_role("link", name="Open")).to_have_attribute("href", "#/cars/car")
     # One percent short is not a miss yet.
     close = [{**VEHICLES[0], "goal": {**VEHICLES[0]["goal"], "expected_soc_pct": 79.5}}, VEHICLES[1]]
     phone.unroute("**/api/vehicles")
     phone.route("**/api/vehicles", lambda route: route.fulfill(json=close))
     phone.reload()
     expect(phone.locator('[data-testid=thread][data-device="car"]')).to_contain_text("80 %")
-    expect(phone.get_by_test_id("thread-warning")).to_have_count(0)
+    expect(phone.locator('[data-notice="car-goal"]')).to_have_count(0)
     assert phone.errors == []
 
 
@@ -390,7 +398,7 @@ def test_the_price_now_is_the_status_bars_price_even_when_the_plan_starts_later(
     for seg in house["segments"]:      # the plan's first step starts 10 minutes from now, at another price
         seg["rows"] = [{"t": (NOW + timedelta(minutes=10 + 15 * q)).isoformat(), "price": 0.47} for q in range(96)]
     _open(phone, server, status=status, house=house)
-    expect(phone.get_by_test_id("status-price")).to_contain_text("48.88")
+    expect(phone.get_by_test_id("status-price")).to_contain_text("48.9 ct")
     expect(phone.get_by_test_id("price-now")).to_have_text("48.88 ct")
     assert phone.errors == []
 

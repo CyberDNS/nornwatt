@@ -1,8 +1,8 @@
 // The answer line of a page: in a few words, whether everything is fine and
 // what happens next ("All fine · Battery starts charging · 02:00").  Built from
 // what the page already has loaded: the alerts, the devices and the plan's
-// next change.  Never a sentence; it does not repeat what the attention
-// banner says (a problem is told there, so the line then only says what is
+// next change.  Never a sentence; it does not repeat what the warnings of the
+// bar at the bottom say (a problem is told there, so the line then only says what is
 // next).
 import type { Status } from '../api'
 import type { Upcoming } from './comingNext'
@@ -32,7 +32,7 @@ export interface AnswerInput {
   now?: Date
 }
 
-/** What the attention banner already tells: its alerts, a configuration
+/** What the warnings of the bar at the bottom already tell: its alerts, a configuration
  *  that needs fixing and the dry run. */
 export function problemsOf(status: Status | null | undefined): number {
   return bannerAlerts(status?.alerts).length
@@ -49,7 +49,7 @@ export function answerOf({ devices, problems, next, loaded, watched = false, now
   const what = next ? nextWords(next, now)
     : watched ? t('common.answer.onlyWatched')
       : loaded ? t('common.answer.nothingPlanned') : t('common.answer.waiting')
-  // A problem is already in the attention banner and the status bar: only what is next.
+  // A problem is already among the warnings of the bar at the bottom: only what is next.
   if (problems > 0) return { tone: 'neutral', parts: [what] }
   return { tone: 'ok', parts: [t('common.answer.allFine'), what] }
 }

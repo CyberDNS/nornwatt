@@ -282,17 +282,21 @@ def test_fresh_install_is_set_up_in_the_ui(fresh_app, fake_ha, page) -> None:
 
 
 def test_broken_config_shows_its_problems_and_is_fixed_as_text(tmp_path, monkeypatch, page) -> None:
-    """A config.yaml with a YAML mistake: the app starts, the banner lists the
-    problem, the settings open the text editor, fixing it starts planning."""
+    """A config.yaml with a YAML mistake: the app starts, the bar's warnings list
+    the problem, the settings open the text editor, fixing it starts planning."""
     (tmp_path / "config.yaml").write_text("devices:\n  - id: grid\n   category: meter\n")
     with _app_in_thread(tmp_path, monkeypatch) as base:
         expect = sync_api.expect
         page.goto(base + "/")
         banner = page.locator('[data-notice="configuration-needed"]')
-        expect(banner).to_contain_text("Nothing is planned or controlled")
+        strip = page.get_by_test_id("strip")
+        expect(strip).to_contain_text("Nothing is planned or controlled")
+        expect(strip).to_contain_text("Critical")
+        strip.click()
+        notice = page.locator('[data-testid="bar-warning"][data-notice="configuration-needed"]')
         expect(page.get_by_test_id("config-problems")).to_contain_text("line 3, column 4")
 
-        banner.get_by_role("link", name="Fix in settings").click()
+        notice.get_by_role("link", name="Fix in settings").click()
         editor = page.get_by_test_id("config-text")
         expect(editor).to_be_visible()
         expect(editor.get_by_role("button", name="Go to line 3")).to_be_visible()
