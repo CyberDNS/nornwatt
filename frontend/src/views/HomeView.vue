@@ -90,7 +90,6 @@ const lines = computed<ThreadLine[]>(() => {
       : away ? (back ? t('home.next.back', { at: fmtWhen(back, now) }) : t('home.next.notPluggedIn'))
         : row?.goal ?? null
     const place = car && !away ? row?.badges.find(b => b.icon === 'plug')?.text ?? null : null
-    const warning = row?.warning ?? null
     const firstRun = runs[0]
     const next = away
       ? expectedNote(e.expected, e.not_expected, now) ?? t('home.next.notPluggedIn')
@@ -106,11 +105,10 @@ const lines = computed<ThreadLine[]>(() => {
       powerW: active && row ? row.powerW : null,
       place,
       note,
-      warning,
       away,
       active,
       runs,
-      aria: [label, lvl, place, note, warning, next].filter(Boolean).join(', '),
+      aria: [label, lvl, place, note, next].filter(Boolean).join(', '),
     }
   })
   // A guest car has its own line while it is plugged in; the plan does not control it.
@@ -118,7 +116,7 @@ const lines = computed<ThreadLine[]>(() => {
   if (g?.plugged) {
     out.push({
       id: 'guest', label: g.row.label, to: '/cars', icon: PURPOSE_ICONS.mobility, color: c.device('guest', 'car'),
-      level: null, powerW: g.row.active ? g.row.powerW : null, place: g.row.badges.find(b => b.icon === 'plug')?.text ?? null, note: null, warning: null,
+      level: null, powerW: g.row.active ? g.row.powerW : null, place: g.row.badges.find(b => b.icon === 'plug')?.text ?? null, note: null,
       away: false, active: g.row.active, runs: [],
       aria: [g.row.label, g.row.badges.map(b => b.text).join(', ')].join(', '),
     })

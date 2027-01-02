@@ -247,7 +247,7 @@
 .cfg-form .cfg-errors { margin-bottom:0; }
 .cfg-actions { display:flex; align-items:center; gap:8px; flex-wrap:wrap; background:var(--card); padding:8px 0 2px; border-top:1px solid var(--border); }
 /* above the status bar, which is fixed at the bottom */
-.cfg-actions.cfg-sticky { position:sticky; bottom:var(--statusbar-h); z-index:5; }
+.cfg-actions.cfg-sticky { position:sticky; bottom:var(--nowbar-h, var(--statusbar-h)); z-index:5; }
 .cfg-table th .cfg-req { margin-left:2px; }
 .cfg-ok { color:var(--success); font-size:.82rem; font-weight:600; }
 @media (max-width: 600px) {

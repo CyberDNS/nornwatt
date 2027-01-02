@@ -5,7 +5,6 @@ import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar'
 import { provideStatus, useStatus } from './composables/useStatus'
 import { embedFromSearch, isOn } from './deeplink'
 import AppSidebar from './layout/AppSidebar.vue'
-import AttentionBanner from './layout/AttentionBanner.vue'
 import PageHeader from './layout/PageHeader.vue'
 import StatusBar from './layout/StatusBar.vue'
 import { connectHomeAssistant } from './lib/homeassistant'
@@ -38,7 +37,6 @@ onMounted(() => {
       <AppSidebar />
       <SidebarInset class="min-w-0">
         <PageHeader />
-        <AttentionBanner />
         <div class="mx-auto w-full max-w-[1500px] flex-1 px-4 pt-4 pb-6 md:px-6">
           <RouterView />
         </div>
