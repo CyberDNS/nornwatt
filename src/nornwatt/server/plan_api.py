@@ -17,8 +17,8 @@ from ..replay.inputs import decompress as decompress_inputs
 from .field_names import NeutralJSONResponse
 from .forecast_accuracy import build_forecast_accuracy
 from .plan_inputs import _collect_forecasts, _infer_effective_horizon
+from .timeline import car_away_spans, level_is_away, next_change, plan_steps
 from .timeline import expected_json as _expected_json
-from .timeline import next_change, plan_steps
 
 if TYPE_CHECKING:
     from . import Application
@@ -287,6 +287,15 @@ def mount_plan_api(api: FastAPI, app: Application) -> None:
             if expected is not None:
                 energy_kwh = expected.current_soc_pct / 100.0 * asset.capacity_kwh
             cap_limit = asset.capacity_kwh * asset.charge_limit_soc_pct / 100.0
+            # The charge level is the plan's own (trips and charging included),
+            # none while the car is away.  Only without one (no goal of the
+            # car) it is the level measured now plus what is planned to charge,
+            # and none for a car that is not plugged in and not expected.
+            planned_soc = {f.timestep: f.ev_soc_pct.get(plan_device) for f in (plan.flows if plan else [])
+                           } if plan_device else {}
+            plan_has_levels = any(v is not None for v in planned_soc.values())
+            has_level = plan_has_levels or connected or expected is not None
+            away = car_away_spans(ev_goal)
             steps = []
             for ts in all_plan_ts:
                 intent = intent_by_ts.get(ts)
@@ -294,11 +303,15 @@ def mount_plan_api(api: FastAPI, app: Application) -> None:
                 planned_kw = intent.power_kw if intent else 0.0
                 if planned_kw > 0:
                     energy_kwh = min(cap_limit, energy_kwh + planned_kw * step_h)
+                level = (planned_soc.get(ts) if plan_has_levels
+                         else round(energy_kwh / asset.capacity_kwh * 100, 1))
+                if not has_level or level_is_away(away, ts + timedelta(hours=step_h)):
+                    level = None
                 steps.append({
                     "ts": ts.isoformat(),
                     "mode": mode,
                     "planned_kw": planned_kw,
-                    "soc_pct": round(energy_kwh / asset.capacity_kwh * 100, 1),
+                    "soc_pct": level,
                     "reason": render_reason(intent.reason, now) if intent else None,
                     "price": price_by_ts.get(ts),
                 })

@@ -429,12 +429,13 @@ async def build_timeline(
     for row, w in zip(rows, why, strict=True):
         row["reason"], row["mode"] = (w[1], w[2]) if w is not None else (None, None)
     if ev_key is not None:
-        # A car that is away: its planned charge level from its expected arrival on.
-        away_until = expected.available_from if expected is not None else None
-        for row, v in zip(rows, on_plan([(a, b, f.ev_soc_pct.get(ev_key)) for a, b, f in flow_spans], "last"),
-                          strict=True):
-            row["car_soc_pct"] = (None if away_until is not None
-                                  and datetime.fromisoformat(row["t"]) < away_until else v)
+        # The plan's level, none while the car is away (its trips, or before
+        # its expected arrival).
+        away = car_away_spans(_car_goal(app, device_id, ev_key, charger))
+        ends = plan_grid[1:] + [plan_end]
+        for row, end, v in zip(rows, ends, on_plan([(a, b, f.ev_soc_pct.get(ev_key)) for a, b, f in flow_spans],
+                                                   "last"), strict=True):
+            row["car_soc_pct"] = None if level_is_away(away, end) else v
     if pv_forecast:
         for row, v in zip(rows, on_plan([(a, b, f.pv_kw) for a, b, f in flow_spans], "mean"), strict=True):
             row["pv_forecast_kw"] = v
@@ -463,6 +464,7 @@ async def build_timeline(
     # ── outlook: in its own steps (short: the price only) ──
     if outlook:
         rows = []
+        car_away = car_away_spans(_car_goal(app, device_id, ev_key, charger)) if ev_key is not None else []
         for f in outlook:
             hours_ = f.hours or 1.0
             stop = f.timestep + timedelta(hours=hours_)
@@ -477,7 +479,8 @@ async def build_timeline(
                 row["soc_pct"] = (round(f.stored_kwh[device_id] / battery.capacity_kwh * 100, 1)
                                   if device_id in f.stored_kwh and battery.capacity_kwh else None)
             if ev_key is not None:
-                row["car_soc_pct"] = f.ev_soc_pct.get(ev_key)
+                row["car_soc_pct"] = (None if level_is_away(car_away, stop)
+                                      else f.ev_soc_pct.get(ev_key))
             if pv_forecast:
                 row["pv_forecast_kw"] = f.pv_kw
             if forecast is not None:
@@ -728,6 +731,39 @@ def _expected_goal(app: Any, vehicle_id: str) -> Any:
     it is plugged in), or None."""
     return next((g for g in getattr(app, "_last_ev_goals", ())
                  if g.asset_id == vehicle_id and getattr(g, "predicted", False)), None)
+
+
+def _car_goal(app: Any, device_id: str, ev_key: str | None, charger: bool) -> Any:
+    """The charging goal whose planned levels a timeline shows: the car's own
+    (plugged in, or its expected session), or that of the car at a charger."""
+    goals = list(getattr(app, "_last_ev_goals", ()))
+    if charger:
+        return next((g for g in goals if g.device_id == device_id and not getattr(g, "predicted", False)), None)
+    return next((g for g in goals if g.asset_id == device_id), None)
+
+
+def car_away_spans(goal: Any) -> list[tuple[datetime | None, datetime | None]]:
+    """When the plan expects the car not to be there (a start or an end
+    ``None``: unbounded): before the arrival of an expected session, and
+    on each trip of its journey (after the last departure a car that is not
+    plugged in again: for the rest of the plan)."""
+    if goal is None:
+        return []
+    out: list[tuple[datetime | None, datetime | None]] = []
+    if getattr(goal, "predicted", False) and goal.available_from is not None:
+        out.append((None, goal.available_from))
+    journey = getattr(goal, "journey", None)
+    if journey is not None:
+        out.extend(journey.away())
+    return out
+
+
+def level_is_away(spans: Sequence[tuple[datetime | None, datetime | None]], end: datetime) -> bool:
+    """Whether the car's level at *end* (the end of a plan step) is one it
+    has while away: strictly inside an interval.  The step the car arrives in
+    carries the level it has at its end, so does the one that ends when it
+    leaves."""
+    return any((lo is None or lo < end) and (hi is None or end < hi) for lo, hi in spans)
 
 
 def _vehicle_charger(app: Any, vehicle_id: str, ev_assets: list[Any]) -> str | None:
