@@ -251,6 +251,9 @@ def test_home_has_two_parts_like_the_sketch(server, phone) -> None:  # noqa: F81
         "saved in the last 30 days, 12.9 % of your electricity cost")
     expect(phone.get_by_test_id("saving-curve")).to_be_visible()
     expect(phone.get_by_test_id("saving-baseline")).to_have_text("Compared with: No battery, car charges at once")
+    # The baseline is chosen on Savings: Home's header has the title only.
+    expect(phone.get_by_test_id("page-title")).to_have_text("Home")
+    expect(phone.get_by_test_id("profile-selector")).to_have_count(0)
 
     # The rows: price, house, the battery, the cars, the cooler.
     rows = phone.get_by_test_id("picture-row")
@@ -616,6 +619,33 @@ def test_a_house_without_solar_and_battery_shows_no_empty_parts(server, phone) -
     expect(house.get_by_test_id("house-key-solar")).to_have_count(0)
     expect(house.get_by_test_id("house-key-battery")).to_have_count(0)
     expect(house.get_by_test_id("house-key-grid")).to_have_text("Grid 100 %")
+    assert phone.errors == []
+
+
+def test_home_follows_the_baseline_chosen_on_savings(server, phone) -> None:  # noqa: F811
+    """A profile stored by the Savings picker sets figure, share, curve and name on Home, with no picker there."""
+    expect = sync_api.expect
+    second = {**PROFILES["profiles"][0], "id": 2, "name": "No PV or battery", "key": "c"}
+    profiles = {"default": 1, "profiles": [*PROFILES["profiles"], second]}
+    phone.add_init_script("localStorage.setItem('nornwatt.savingsProfile', '2')")
+    asked: list[str] = []
+
+    def saving(route) -> None:
+        asked.append(route.request.url)
+        route.fulfill(json=_saving(saved=30.0, cost=100.0) if "profile=2" in route.request.url else _saving())
+
+    _open(phone, server)
+    phone.unroute("**/api/savings/profiles")
+    phone.unroute("**/api/savings?days=30*")
+    phone.route("**/api/savings/profiles", lambda route: route.fulfill(json=profiles))
+    phone.route("**/api/savings?days=30*", saving)
+    phone.reload()
+    expect(phone.get_by_test_id("saving-baseline")).to_have_text("Compared with: No PV or battery")
+    expect(phone.get_by_test_id("saving-amount")).to_have_text("+30.00 €")
+    expect(phone.get_by_test_id("saving-sentence")).to_contain_text("30.0 % of your electricity cost")
+    expect(phone.get_by_test_id("saving-curve")).to_be_visible()
+    expect(phone.get_by_test_id("profile-selector")).to_have_count(0)
+    assert any("profile=2" in url for url in asked)
     assert phone.errors == []
 
 
