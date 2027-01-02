@@ -7,7 +7,7 @@ import { RouterLink } from 'vue-router'
 import { fetchHouseTimeline } from '../../api'
 import { usePolling } from '../../composables/usePolling'
 import { t } from '../../i18n'
-import { aboveLine, atWords, bandPath, blocks, cheapLimit, foldRows, gridLine, kwText, nextWords, niceTicks, pillLeft, runsOf, stepAt, stepLine, stepsOf } from '../../lib/dayPicture'
+import { aboveLine, atWords, bandPath, blocks, cheapLimit, foldRows, gridLine, kwText, nextWords, niceTicks, pillLeft, priceTicks, runsOf, stepAt, stepLine, stepsOf, tickDecimals } from '../../lib/dayPicture'
 import { hourTicks, windowFrom } from '../../lib/dayThreads'
 import { fmt, fmtClock, fmtWhen } from '../../lib/format'
 import { priceScale, priceValue } from '../../lib/money'
@@ -149,13 +149,13 @@ const priceAxis = computed(() => {
   const lo = Math.min(...v)
   const hi = Math.max(...v)
   // Below zero the scale holds 0, so the zero line is drawn even when every price is negative.
-  const ticks = lo < 0 ? niceTicks(lo, Math.max(hi, 0), 2) : niceTicks(lo, hi, 2)
+  const ticks = priceTicks(lo, lo < 0 ? Math.max(hi, 0) : hi)
   const t0 = ticks[0]
   const t1 = ticks[ticks.length - 1]
   const y = (p: number) => 14 + (PRICE_H - 20) * (1 - (p - t0) / (t1 - t0))
   const limit = variable.value ? cheapLimit(price.value) : null
   const cheap = limit == null ? [] : runsOf(price.value, s => s.v <= limit + 1e-9)
-  return { ticks, y, lo, hi, line: stepLine(price.value, x, y), cheap: cheap.map(r => stepLine(r, x, y)), limit }
+  return { ticks, digits: tickDecimals(ticks), y, lo, hi, line: stepLine(price.value, x, y), cheap: cheap.map(r => stepLine(r, x, y)), limit }
 })
 const unit = computed(() => priceScale().unit)
 const priceText = (v: number) => `${fmt(v, priceScale().short)} ${unit.value}`
@@ -410,7 +410,7 @@ function rowPill(r: Row): string | null {
           <path v-for="(d, i) in priceAxis.cheap" :key="i" :d="d" class="price-cheap" data-testid="price-cheap" />
           <text
             v-for="(v, i) in priceAxis.ticks" :key="`t${v}`" :x="W" :y="priceAxis.y(v) - 3" text-anchor="end"
-          >{{ fmt(v, 0) }}{{ i === priceAxis.ticks.length - 1 ? ` ${unit}` : '' }}</text>
+          >{{ fmt(v, priceAxis.digits) }}{{ i === priceAxis.ticks.length - 1 ? ` ${unit}` : '' }}</text>
         </svg>
         <span v-if="pricePill" class="pill" :style="pillStyle(pricePill)" data-testid="pill">{{ pricePill }}</span>
       </div>
