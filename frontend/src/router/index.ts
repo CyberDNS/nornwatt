@@ -17,7 +17,7 @@ declare module 'vue-router' {
 }
 
 const routes: RouteRecordRaw[] = [
-  { path: '/', component: () => import('../views/HomeView.vue'), meta: { profile: true, title: () => t('nav.items.home'), nav: 'home' } },
+  { path: '/', component: () => import('../views/HomeView.vue'), meta: { title: () => t('nav.items.home'), nav: 'home' } },
   { path: '/plan', component: () => import('../views/PlanView.vue'), meta: { title: () => t('nav.items.plan'), nav: 'plan' } },
   { path: '/cars', component: () => import('../views/CarsView.vue'), meta: { title: () => t('nav.items.cars'), nav: 'cars' } },
   { path: '/cars/:vehicle', component: () => import('../views/CarView.vue'), meta: { profile: true, nav: 'cars' } },
