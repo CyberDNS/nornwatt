@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { aboveLine, atWords, blocks, cheapLimit, foldRows, gridLine, kwText, nextWords, niceTicks, pillLeft, runsOf, stepAt, stepsOf } from './dayPicture'
+import { aboveLine, atWords, blocks, cheapLimit, foldRows, gridLine, kwText, nextWords, niceTicks, pillLeft, priceTicks, runsOf, stepAt, stepsOf, tickDecimals } from './dayPicture'
 import { windowFrom } from './dayThreads'
 
 const T0 = Date.UTC(2026, 5, 1, 10, 0)
@@ -28,6 +28,26 @@ describe('the scales', () => {
     expect(niceTicks(0, 3.6, 4)).toEqual([0, 1, 2, 3, 4])
     expect(niceTicks(-5, 38, 3)).toEqual([-20, 0, 20, 40])
     expect(niceTicks(2, 2)).toEqual([2, 2.5, 3])
+  })
+
+  it('fits a price scale to the prices with about three to six round numbers', () => {
+    expect(priceTicks(27.7, 38.8)).toEqual([25, 30, 35, 40])
+    expect(priceTicks(10, 32)).toEqual([10, 15, 20, 25, 30, 35])   // 22 apart: still steps of 5
+    expect(priceTicks(10, 36)).toEqual([10, 20, 30, 40])           // wider: steps of 10
+    expect(priceTicks(30, 32)).toEqual([30, 30.5, 31, 31.5, 32])   // small range
+    expect(priceTicks(-5, 60)).toEqual([-20, 0, 20, 40, 60])       // large range, zero kept
+    expect(priceTicks(-3, 0)).toEqual([-3, -2, -1, 0])             // all negative: zero at the top
+    expect(priceTicks(1.2, 3.4)).toEqual([1, 1.5, 2, 2.5, 3, 3.5]) // major units
+    const flat = priceTicks(30, 30)
+    expect(flat[0]).toBeLessThan(30)
+    expect(flat[flat.length - 1]).toBeGreaterThan(30)
+  })
+
+  it('writes scale numbers with the decimals their step needs', () => {
+    expect(tickDecimals([25, 30, 35, 40])).toBe(0)
+    expect(tickDecimals([1, 1.5, 2])).toBe(1)
+    expect(tickDecimals([0, 0.02, 0.04])).toBe(2)
+    expect(tickDecimals([5])).toBe(0)
   })
 
   it('marks the cheapest quarter of the time, none when the price does not change', () => {

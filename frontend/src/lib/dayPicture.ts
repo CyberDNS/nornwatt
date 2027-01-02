@@ -54,6 +54,40 @@ export function niceTicks(lo: number, hi: number, count = 3): number[] {
   return out
 }
 
+/** Round steps for a price axis from *lo* to *hi*: the smallest step (1, 2 or
+ *  5 times a power of ten) that keeps the scale to *max* numbers, from the
+ *  step at or below the lowest price to the step at or above the highest.
+ *  Equal prices get a small range around them. */
+export function priceTicks(lo: number, hi: number, max = 6): number[] {
+  if (!(hi - lo > 1e-9)) {
+    const pad = Math.max(Math.abs(lo) * 0.05, 1e-3)
+    lo -= pad
+    hi += pad
+  }
+  const spread = hi - lo
+  let p = 10 ** Math.floor(Math.log10(spread / max))
+  for (let guard = 0; guard < 40; guard++, p *= 10) {
+    for (const m of [1, 2, 5]) {
+      const step = m * p
+      const from = Math.floor(lo / step + 1e-9)
+      const to = Math.ceil(hi / step - 1e-9)
+      if (to - from + 1 <= max) {
+        const out: number[] = []
+        for (let k = from; k <= to; k++) out.push(k * step)
+        return out
+      }
+    }
+  }
+  return [lo, hi]
+}
+
+/** The decimals a scale of round numbers needs to write its step: 5 → 0, 0.5 → 1, 0.02 → 2. */
+export function tickDecimals(ticks: number[]): number {
+  if (ticks.length < 2) return 0
+  const step = Math.abs(ticks[1] - ticks[0])
+  return step > 0 ? Math.min(6, Math.max(0, Math.ceil(-Math.log10(step) - 1e-9))) : 0
+}
+
 /** The highest price of the cheapest quarter of the time (a step counts
  *  with its length); null when the price does not change. */
 export function cheapLimit(steps: Step[]): number | null {
