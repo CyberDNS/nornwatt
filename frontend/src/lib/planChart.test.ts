@@ -61,6 +61,18 @@ describe('planTraces', () => {
     expect(planLayout(device, plot).yaxis).toEqual({ title: 'kW', rangemode: 'nonnegative' })
   })
 
+  it('leaves a gap in a car\'s level where it is away and draws no line without levels', () => {
+    const steps = [
+      { ts: at(10), mode: 'idle', planned_kw: 0, soc_pct: 90 },
+      { ts: at(11), mode: 'idle', planned_kw: 0, soc_pct: null },
+      { ts: at(12), mode: 'charge_from_grid', planned_kw: 11, soc_pct: 70 },
+    ]
+    const car: ControllableDevice = { ...base, category: 'vehicle', soc_pct: 90, plan: { current_mode: 'idle', steps } }
+    expect(planTraces(car).traces[1].y).toEqual([90, 90, null, 70])
+    const none = steps.map(s => ({ ...s, soc_pct: null }))
+    expect(planTraces({ ...car, plan: { current_mode: 'idle', steps: none } }).hasSoc).toBe(false)
+  })
+
   it('marks no arrival for a car that is plugged in', () => {
     const device: ControllableDevice = { ...base, category: 'vehicle', plan: { current_mode: 'idle', steps: [{ ts: at(10), mode: 'idle', planned_kw: 0 }] } }
     expect(arrivalShapes(device)).toEqual({ shapes: [], annotations: [] })

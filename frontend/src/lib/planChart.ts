@@ -72,9 +72,10 @@ export function planTraces(device: ControllableDevice): PlanTraces {
     if (arrival != null && device.expected?.from) { x.push(plotTime(device.expected.from)); y.push(device.expected.soc_pct) }
     else if (device.soc_pct != null) { x.push(xs[0]); y.push(device.soc_pct) }
     steps.forEach((s, i) => {
-      if (s.soc_pct == null || (arrival != null && new Date(end(i)).getTime() <= arrival)) return
+      if (arrival != null && new Date(end(i)).getTime() <= arrival) return
+      // No level while the car is away (a trip): a gap in the line, not a bridge.
       x.push(plotTime(end(i)))
-      y.push(s.soc_pct)
+      y.push(s.soc_pct ?? null)
     })
     traces.push({
       type: 'scatter', mode: 'lines', yaxis: 'y2', x, y,

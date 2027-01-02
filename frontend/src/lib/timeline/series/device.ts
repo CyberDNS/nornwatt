@@ -123,6 +123,19 @@ export interface SocJoin { t: string, y: number }
  *  With *join* (a car that is away), the planned line runs from the last
  *  measured level down to the expected arrival level at the expected
  *  plug-in, then on with the plan. */
+/** The level at the end of each step, with a break (null) where steps are
+ *  missing in between: a car that is away has no level, so its line has a gap
+ *  there instead of a bridge. */
+function levelsWithGaps(pts: { t: string, ms: number, y: number }[]): { x: (string)[], y: (number | null)[] } {
+  const x: string[] = [], y: (number | null)[] = []
+  pts.forEach((p, i) => {
+    const prev = pts[i - 1]
+    if (prev && new Date(p.t).getTime() > new Date(prev.t).getTime() + prev.ms) { x.push(plotTime(p.t)); y.push(null) }
+    x.push(atEnd(p)); y.push(p.y)
+  })
+  return { x, y }
+}
+
 export function socTraces(d: TimelineData, col: Column, color: string, names: LevelNames, join?: SocJoin): Trace[] {
   const { name } = names
   const out: Trace[] = []
@@ -137,10 +150,9 @@ export function socTraces(d: TimelineData, col: Column, color: string, names: Le
   const planned = points(d, 'plan', col)
   const last = measured.at(-1)
   if (planned.length) {
-    const x = planned.map(atEnd)
-    const y: (number | null)[] = planned.map(p => p.y)
+    const { x, y } = levelsWithGaps(planned)
     const joinMs = join ? new Date(join.t).getTime() : NaN
-    if (join && last && joinMs > new Date(last.t).getTime() && joinMs < new Date(planned[0].t).getTime() + planned[0].ms) {
+    if (join && last && joinMs > new Date(last.t).getTime() && joinMs <= new Date(planned[0].t).getTime() + planned[0].ms) {
       // Away: from the last measured level now to the arrival level at the plug-in.
       x.unshift(plotTime(last.t), plotTime(join.t)); y.unshift(last.y, join.y)
     }
@@ -150,8 +162,7 @@ export function socTraces(d: TimelineData, col: Column, color: string, names: Le
   }
   const ahead = points(d, 'outlook', col)
   if (ahead.length) {
-    const x = ahead.map(atEnd)
-    const y: (number | null)[] = ahead.map(p => p.y)
+    const { x, y } = levelsWithGaps(ahead)
     const lastPlanned = planned.at(-1)
     if (lastPlanned) { x.unshift(atEnd(lastPlanned)); y.unshift(lastPlanned.y) }
     out.push({ name: names.outlook, mode: 'lines', x, y, ...line('outlook'),

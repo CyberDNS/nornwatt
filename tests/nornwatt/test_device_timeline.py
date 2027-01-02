@@ -388,9 +388,10 @@ async def test_a_car_that_is_away_shows_its_expected_session_or_why_not(app) -> 
     t = await build_timeline(app, "car", "short", NOW)
     assert t["expected"]["from"] == arrival.isoformat() and t["expected"]["probability"] == 0.8
     assert t["not_expected"] is None
-    # Its charger's plan from the arrival on: no charge level before it.
+    # Its charger's plan up to the arrival: no charge level; the step that ends at it has one.
     plan = seg(t, "plan")["rows"]
-    assert all(r["car_soc_pct"] is None for r in plan[:4]) and plan[8]["car_soc_pct"] == 45.0
+    assert all(r["car_soc_pct"] is None for r in plan[:3]) and plan[3]["car_soc_pct"] == 40.0
+    assert plan[8]["car_soc_pct"] == 45.0
     assert [c["vehicle_id"] for c in _expected_cars(app)] == ["car"]  # the house timeline
     # Without one: why.
     app._last_ev_goals = []
@@ -932,3 +933,96 @@ async def test_the_group_and_the_house_carry_the_band(app) -> None:
     assert house["tariff"]["estimate"] == "spot_forecast"
     assert seg(house, "plan")["rows"][2]["price_high"] == 0.22
     assert seg(house, "outlook")["rows"][0]["price_low"] == 0.16
+
+
+# ── the car's charge level over a trip, while away ────────────────────────
+
+def _trip_goal(*, predicted: bool = False, available_from: datetime | None = None, trips: bool = True):
+    from nornwatt.assets.ev import build_goal_from_parts
+    from nornwatt.core.ev.models import EvJourney, EvTrip
+    goal = build_goal_from_parts(
+        asset_id="car", device_id="cp", capacity_kwh=80.0, max_charge_kw=11.0, min_charge_kw=4.0,
+        charge_limit_soc_pct=90.0, target_soc_pct=80.0, target_by=PLAN_START + timedelta(hours=10),
+        charge_curve=[], current_soc_pct=90.0, connected=True, now=PLAN_START)
+    journey = EvJourney(trips=(EvTrip(depart=PLAN_START + timedelta(hours=1), arrive=PLAN_START + timedelta(hours=2),
+                                      use_kwh=16.0),)) if trips else None
+    return replace(goal, journey=journey, predicted=predicted, available_from=available_from)
+
+
+def _trip_plan() -> EnergyPlan:
+    """The car's own levels: 90 %, falling on the trip 13:00–14:00, charging from 14:00."""
+    levels = [90.0] * 4 + [85.0, 80.0, 75.0, 70.0] + [75.0] + [80.0] * 15
+    plan = _plan()
+    plan.flows = [f.model_copy(update={"ev_soc_pct": {"cp": levels[k]}}) for k, f in enumerate(plan.flows)]
+    return plan
+
+
+async def _controllable_car(app) -> list[dict]:
+    app._optimizer = SimpleNamespace(step_minutes=15)
+    for a in app._ev_assets:
+        a.capacity_kwh, a.label = 80.0, "Car"
+    app._ev_force_charge = set()
+    app._disabled_chargepoints = set()
+    app._expected_why = {}
+    transport = httpx.ASGITransport(app=app._build_api(), client=("127.0.0.1", 1))
+    async with httpx.AsyncClient(transport=transport, base_url="http://ea") as c:
+        r = await c.get("/api/controllable")
+    assert r.status_code == 200, r.text
+    car = next(d for d in r.json()["devices"] if d["device_id"] == "car")
+    return car["plan"]["steps"]
+
+
+async def test_a_plugged_in_car_shows_its_level_fall_away_on_its_trip_and_rise_when_it_charges(app) -> None:
+    app._display_plan = _trip_plan()
+    app._last_ev_goals = [_trip_goal()]
+    await _measure(app, "cp", NOW - timedelta(minutes=30), 30, 0.0, 90.0)
+    steps = await _controllable_car(app)
+    levels = [s["soc_pct"] for s in steps]
+    # As planned until the car leaves (the step ending at the departure is its own),
+    # none while it is away, the level it comes home with (the step ending at the
+    # arrival), then rising while it charges.
+    assert levels[:4] == [90.0] * 4
+    assert levels[4:7] == [None] * 3
+    assert levels[7:10] == [70.0, 75.0, 80.0]
+    # The car's timeline shows the same levels.
+    for view_app_id in ("cp", "car"):
+        plan = seg(await build_timeline(app, view_app_id, "short", NOW), "plan")["rows"]
+        assert [p["car_soc_pct"] for p in plan[:10]] == levels[:10]
+
+
+async def test_an_outlook_step_inside_a_trip_has_no_level(app) -> None:
+    from nornwatt.core.ev.models import EvJourney, EvTrip
+    app._display_plan = _plan()
+    start = app._display_plan.outlook[0].timestep
+    trip = EvTrip(depart=start + timedelta(hours=1) + timedelta(minutes=30), arrive=start + timedelta(hours=3),
+                  use_kwh=10.0)
+    app._last_ev_goals = [replace(_trip_goal(), journey=EvJourney(trips=(trip,)))]
+    rows = seg(await build_timeline(app, "cp", "mid", NOW), "outlook")["rows"]
+    # Steps ending inside the trip have no level; the one ending at the arrival has.
+    assert [r["car_soc_pct"] for r in rows[:4]] == [50.0, None, 60.0, 65.0]
+
+
+async def test_an_away_car_has_no_level_before_it_is_expected_and_then_rises(app) -> None:
+    app._ev_assets = [SimpleNamespace(device_id="", asset_id="car", label="Car", capacity_kwh=80.0,
+                                      charge_limit_soc_pct=90.0)]
+    app._display_plan = _trip_plan()
+    arrival = PLAN_START + timedelta(hours=2)
+    app._last_ev_goals = [_trip_goal(predicted=True, available_from=arrival, trips=False)]
+    levels = [s["soc_pct"] for s in await _controllable_car(app)]
+    assert levels[:7] == [None] * 7
+    assert levels[7:10] == [70.0, 75.0, 80.0]
+
+
+async def test_an_away_car_without_an_expected_session_has_no_level_at_all(app) -> None:
+    app._ev_assets = [SimpleNamespace(device_id="", asset_id="car", label="Car", capacity_kwh=80.0,
+                                      charge_limit_soc_pct=90.0)]
+    app._display_plan = _trip_plan()
+    app._last_ev_goals = []
+    assert {s["soc_pct"] for s in await _controllable_car(app)} == {None}
+
+
+async def test_a_plugged_in_car_without_a_trip_keeps_its_level_as_planned(app) -> None:
+    app._display_plan = _trip_plan()
+    app._last_ev_goals = [_trip_goal(trips=False)]
+    levels = [s["soc_pct"] for s in await _controllable_car(app)]
+    assert None not in levels and levels[:4] == [90.0] * 4 and levels[7:10] == [70.0, 75.0, 80.0]

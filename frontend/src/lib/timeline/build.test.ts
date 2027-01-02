@@ -286,6 +286,48 @@ describe('chips', () => {
     expect(before.y).toEqual([45, 33, 36])
   })
 
+  it('draws an away car from its last level to the arrival when the return is on a step boundary', () => {
+    // Back at 14:00 with 30 %: the step ending then (13:45) carries the arrival level.
+    const away = data({
+      columns: ['kw', 'car_soc_pct'],
+      expected: { charger_id: 'cp', from: '2026-12-08T14:00:00+00:00', soc_pct: 30, probability: 0.8,
+        target_soc_pct: 80, target_by: '2026-12-09T06:00:00+00:00' },
+      segments: [
+        past([{ t: '2026-12-08T12:00:00+00:00', kw: 0, car_soc_pct: 45 }]),
+        plan([
+          { t: '2026-12-08T12:00:00+00:00', kw: 0, car_soc_pct: null },
+          { t: '2026-12-08T13:45:00+00:00', kw: 0, car_soc_pct: 30 },
+          { t: '2026-12-08T14:00:00+00:00', kw: 11, car_soc_pct: 33 },
+        ]),
+      ],
+    })
+    const planned = buildTimeline(away, seriesFor('charger'), {}, ctx('charger')).traces
+      .find(t => t.name === 'Planned car charge level')!
+    // No stale level at 13:45: from the last level straight to the arrival level.
+    expect(planned.x![0]).toEqual(plotTime('2026-12-08T12:00:00+00:00'))
+    expect(planned.x![1]).toEqual(plotTime('2026-12-08T14:00:00+00:00'))
+    expect(planned.y).toEqual([45, 30, 30, 33])
+  })
+
+  it('leaves a gap in a plugged-in car\'s level while it is away on a trip', () => {
+    const trip = data({
+      columns: ['kw', 'car_soc_pct'],
+      segments: [
+        past([{ t: '2026-12-08T12:00:00+00:00', kw: 0, car_soc_pct: 90 }]),
+        plan([
+          { t: '2026-12-08T12:00:00+00:00', kw: 0, car_soc_pct: 90 },
+          { t: '2026-12-08T12:15:00+00:00', kw: 0, car_soc_pct: null },
+          { t: '2026-12-08T12:30:00+00:00', kw: 0, car_soc_pct: null },
+          { t: '2026-12-08T12:45:00+00:00', kw: 11, car_soc_pct: 70 },
+        ]),
+      ],
+    })
+    const planned = buildTimeline(trip, seriesFor('charger'), {}, ctx('charger')).traces
+      .find(t => t.name === 'Planned car charge level')!
+    // 90 until the trip, a break while it is away, then the level it comes home with.
+    expect(planned.y).toEqual([90, 90, null, 70])
+  })
+
   describe('the targets of the car\'s charge plan', () => {
     // 90 % tonight (weekly), 100 % tomorrow morning (override), one after the range.
     const plans = data({
