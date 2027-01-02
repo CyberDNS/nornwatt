@@ -125,9 +125,11 @@ VEHICLES = [
 
 
 def _house(prices: list[float] | None = None, variable: bool = True, summer: bool = False,
-           battery: bool = True, solar: bool = True) -> dict:
+           battery: bool = True, solar: bool = True, meter: bool = False) -> dict:
     """The house timeline: the price, the house's consumption split by what
-    covers it (as the server splits it), the batteries."""
+    covers it (as the server splits it), the batteries; with *meter* (a power
+    charge) also everything through the meter, a car charging 3 kW from
+    quarter 40 to 44."""
     prices = prices or [0.34 - (0.12 if 8 <= q < 32 else 0.0) + 0.002 * (q % 7) for q in range(96)]
     rows = []
     for q, p in enumerate(prices):
@@ -136,11 +138,25 @@ def _house(prices: list[float] | None = None, variable: bool = True, summer: boo
         bat = (-0.42 if q < 12 else 0.0) if battery and not summer else (min(sun, 2.0) if battery else 0.0)
         from_sun = min(sun, house)
         from_bat = min(max(-bat, 0.0), house - from_sun)
-        rows.append({"t": _at(q), "price": p, "solar_kw": sun, "household_kw": house, "battery_kw": bat,
-                     "soc_pct": 62.0 if battery else None, "cover_solar_kw": from_sun, "cover_battery_kw": from_bat,
-                     "cover_grid_kw": house - from_sun - from_bat, "solar_left_kw": sun - from_sun})
+        row = {"t": _at(q), "price": p, "solar_kw": sun, "household_kw": house, "battery_kw": bat,
+               "soc_pct": 62.0 if battery else None, "cover_solar_kw": from_sun, "cover_battery_kw": from_bat,
+               "cover_grid_kw": house - from_sun - from_bat, "solar_left_kw": sun - from_sun}
+        if meter:
+            car = 3.0 if 40 <= q < 44 else 0.0
+            total = house + car + max(bat, 0.0)
+            m_sun = min(sun, total)
+            m_bat = min(max(-bat, 0.0), total - m_sun)
+            row.update(mobility_kw=car, meter_solar_kw=m_sun, meter_battery_kw=m_bat,
+                       meter_grid_kw=total - m_sun - m_bat, meter_left_kw=sun - m_sun)
+        rows.append(row)
     total = sum(r["household_kw"] for r in rows) / 4
     share = {k: sum(r[f"cover_{k}_kw"] for r in rows) / 4 / total for k in ("solar", "battery", "grid")}
+    extra = {}
+    if meter:
+        through = sum(r["meter_solar_kw"] + r["meter_battery_kw"] + r["meter_grid_kw"] for r in rows) / 4
+        extra["meter"] = {"start": _at(0), "end": _at(96), "house_kwh": through,
+                          "solar_left_kwh": sum(r["meter_left_kw"] for r in rows) / 4,
+                          **{k: sum(r[f"meter_{k}_kw"] for r in rows) / 4 / through for k in ("solar", "battery", "grid")}}
     return {"device_id": None, "view": "short", "now": NOW.isoformat(), "start": _at(0), "end": _at(96),
             "plan_end": _at(96), "outlook_end": None, "derived": False,
             "tariff": {"id": "t", "label": "Tariff", "variable": variable}, "band": None, "car_targets": [],
@@ -148,7 +164,7 @@ def _house(prices: list[float] | None = None, variable: bool = True, summer: boo
             "columns": ["price", "solar_kw", "household_kw", "battery_kw", "soc_pct", "cover_solar_kw",
                         "cover_battery_kw", "cover_grid_kw", "solar_left_kw"],
             "cover": {"start": _at(0), "end": _at(96), "house_kwh": total,
-                      "solar_left_kwh": sum(r["solar_left_kw"] for r in rows) / 4, **share},
+                      "solar_left_kwh": sum(r["solar_left_kw"] for r in rows) / 4, **share}, **extra,
             "segments": [{"kind": "plan", "start": _at(0), "end": _at(96), "step_minutes": 15, "rows": rows}]}
 
 
@@ -469,13 +485,110 @@ def test_a_guest_car_has_its_own_row_while_plugged_in(server, phone) -> None:  #
     assert phone.errors == []
 
 
-def test_a_fixed_price_has_no_cheapest_hours(server, phone) -> None:  # noqa: F811
+def _power_charges(thresholds: list[float] = (), peak: float | None = None, minimum: float = 0.0) -> dict:
+    """The status with power charges: *thresholds* (kW) and a month's peak so far."""
+    status = _status()
+    status["power_charges"] = {
+        "interval_start": NOW.isoformat(), "interval_import_kwh": 0.5, "interval_average_kw": 2.0,
+        "month": NOW.strftime("%Y-%m"), "month_peak_kw": peak or 0.0, "month_peak_at": None, "free_kw": 3.0,
+        "thresholds": [{"threshold_kw": th, "excess_per_kwh": 0.11} for th in thresholds],
+        "peaks": [] if peak is None else [{"price_per_kw_month": 4.2, "minimum_kw": minimum}],
+        "allowed_import_w": 3000, "planned_import_kw": 2.0, "curtailed": {},
+    }
+    return status
+
+
+def _bottom(page, testid: str) -> float:
+    box = page.get_by_test_id(testid).bounding_box()
+    return box["y"] + box["height"]
+
+
+def test_a_fixed_price_has_no_price_row(server, phone) -> None:  # noqa: F811
     expect = sync_api.expect
     _open(phone, server, house=_house([0.30] * 96, variable=False))
+    expect(_row(phone, "price")).to_have_count(0)
+    expect(phone.get_by_test_id("price-chart")).to_have_count(0)
+    expect(phone.get_by_test_id("picture-row")).to_have_count(5)
+    # Without a power charge the house stays as it was: without cars, solar at the bottom, no line.
+    expect(phone.get_by_test_id("house-sub")).to_have_text("expected, without cars")
+    expect(phone.get_by_test_id("house-line")).to_have_count(0)
+    expect(phone.get_by_test_id("house-key-line")).to_have_count(0)
+    assert abs(_bottom(phone, "house-solar") - _bottom(phone, "house-chart")) < 4
+    _fits(phone)
+    _shot(phone, "home-fixed-phone.png")
+    assert phone.errors == []
+
+
+@pytest.mark.parametrize("scheme", ["light", "dark"])
+def test_a_grid_limit_is_a_dashed_line_and_what_goes_above_it_is_red(server, phone, scheme) -> None:  # noqa: F811
+    expect = sync_api.expect
+    phone.emulate_media(color_scheme=scheme)
+    _open(phone, server, status=_power_charges([3.0]), house=_house([0.30] * 96, variable=False, meter=True))
+    expect(_row(phone, "price")).to_have_count(0)
+    expect(phone.get_by_test_id("power-charges")).to_have_count(0)       # no panel of its own
+    expect(phone.get_by_test_id("house-chart")).to_have_count(1)         # no second chart
+    house = _row(phone, "house")
+    expect(phone.get_by_test_id("house-sub")).to_have_text("everything, with cars")
+    expect(phone.get_by_test_id("house-key-line")).to_have_text("Grid limit 3 kW")
+    expect(phone.get_by_test_id("house-key-above")).to_have_text("Above the limit")
+    expect(phone.get_by_test_id("house-line")).to_have_count(1)
+    expect(phone.get_by_test_id("house-above")).to_have_count(1)
+    expect(house).not_to_contain_text("€")                                # no price of the charge
+    # The grid at the bottom, solar above it.
+    assert abs(_bottom(phone, "house-grid") - _bottom(phone, "house-chart")) < 4
+    assert _bottom(phone, "house-solar") < _bottom(phone, "house-chart") - 4
+    _fits(phone)
+    _shot(phone, f"home-threshold-phone-{scheme}.png")
+    # Dragging over the car's charging: what is used, from where, and how much above the limit.
+    chart = house.locator(".chart").bounding_box()
+    y = chart["y"] + chart["height"] / 2
+    x = chart["x"] + chart["width"] * 42 / 96
+    _pointer(phone, "pointerdown", x, y)
+    _pointer(phone, "pointermove", x, y)
+    pill = house.get_by_test_id("pill")
+    expect(pill).to_contain_text("uses 4.5 kW")
+    expect(pill).to_contain_text("grid 4.5 kW")
+    expect(pill).to_contain_text("1.5 kW above limit")
+    box = pill.bounding_box()
+    assert box["x"] >= 0 and box["x"] + box["width"] <= PHONE["width"]
+    _shot(phone, f"home-threshold-drag-phone-{scheme}.png")
+    assert phone.errors == []
+
+
+def test_a_grid_limit_that_is_never_reached_has_no_red(server, phone) -> None:  # noqa: F811
+    expect = sync_api.expect
+    # Both kinds at once: the lower line (the 6 kW threshold, below the 7 kW minimum peak).
+    _open(phone, server, status=_power_charges([6.0], peak=2.0, minimum=7.0),
+          house=_house([0.30] * 96, variable=False, meter=True))
+    expect(phone.get_by_test_id("house-key-line")).to_have_text("Grid limit 6 kW")
+    expect(phone.get_by_test_id("house-line")).to_have_count(1)
+    expect(phone.get_by_test_id("house-key-above")).to_have_count(0)
+    expect(phone.get_by_test_id("house-above")).to_have_count(0)
+    assert phone.errors == []
+
+
+def test_the_months_peak_is_the_line_and_a_new_peak_is_red(server, phone) -> None:  # noqa: F811
+    expect = sync_api.expect
+    # Both kinds at once: the month's peak (4.1 kW) is below the 5 kW threshold.
+    _open(phone, server, status=_power_charges([5.0], peak=4.1, minimum=2.5),
+          house=_house([0.30] * 96, variable=False, meter=True))
+    expect(phone.get_by_test_id("house-key-line")).to_have_text("Grid peak 4.1 kW")
+    expect(phone.get_by_test_id("house-key-above")).to_have_text("New peak")
+    _fits(phone)
+    _shot(phone, "home-peak-phone.png")
+    assert phone.errors == []
+
+
+def test_a_power_charge_with_a_changing_price_keeps_the_price_row(server, phone) -> None:  # noqa: F811
+    expect = sync_api.expect
+    _open(phone, server, status=_power_charges([3.0]), house=_house(meter=True))
     expect(phone.get_by_test_id("price-chart")).to_be_visible()
-    expect(phone.get_by_test_id("price-cheap")).to_have_count(0)
-    expect(_row(phone, "price")).not_to_contain_text("cheapest hours")
+    expect(phone.get_by_test_id("price-cheap").first).to_be_visible()
+    expect(phone.get_by_test_id("house-sub")).to_have_text("everything, with cars")
+    expect(phone.get_by_test_id("house-key-line")).to_have_text("Grid limit 3 kW")
     expect(phone.get_by_test_id("picture-row")).to_have_count(6)
+    _fits(phone)
+    assert phone.errors == []
 
 
 @pytest.mark.parametrize("prices", [
@@ -586,9 +699,9 @@ def test_a_failed_timeline_request_is_asked_again_soon(server, phone) -> None:  
             route.fulfill(json=_house())
     phone.route("**/api/timeline/house*", house)
     phone.goto(f"{server}/#/")
-    expect(phone.get_by_test_id("price-sub")).to_have_text("Waiting for the plan…")
+    expect(phone.get_by_test_id("picture-loading")).to_have_text("Waiting for the plan…")
     expect(phone.get_by_test_id("house-chart")).to_be_visible(timeout=2500)
-    expect(phone.get_by_test_id("price-sub")).not_to_have_text("Waiting for the plan…")
+    expect(phone.get_by_test_id("picture-loading")).to_have_count(0)
     assert len(asked) == 2
 
 
@@ -607,6 +720,6 @@ def test_a_timeline_request_that_never_answers_does_not_block_the_next(server, p
             route.fulfill(json=_house())
     phone.route("**/api/timeline/house*", house)
     phone.goto(f"{server}/#/")
-    expect(phone.get_by_test_id("price-sub")).to_have_text("Waiting for the plan…")
+    expect(phone.get_by_test_id("picture-loading")).to_have_text("Waiting for the plan…")
     phone.clock.run_for(12_000)
     expect(phone.get_by_test_id("house-chart")).to_be_visible(timeout=2000)

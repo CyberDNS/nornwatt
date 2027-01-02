@@ -57,15 +57,12 @@
     },
     "powerCharges": {
       "title": "Power charges",
-      "sub": "15-minute average import at the grid connection.",
-      "interval": "This interval (until {time})",
       "intervalEnergy": "{used} kWh of {free} kWh without charge",
       "free": "Without charge up to",
       "planned": "Planned now: {power}",
       "threshold": "Threshold",
       "excess": "+{price} per kWh above",
       "peak": "Peak this month",
-      "curtailed": "Held back to stay below it: {devices}",
       "minimum": "Billed at least"
     },
     "saving": {
@@ -93,11 +90,19 @@
       "priceFlatAria": "Price: {price} per kWh",
       "house": "House",
       "houseSub": "expected, without cars",
+      "meterSub": "everything, with cars",
       "solar": "Solar",
       "grid": "Grid",
       "leftOver": "Solar left over",
+      "gridLimit": "Grid limit {power}",
+      "gridPeak": "Grid peak {power}",
+      "aboveLimit": "Above the limit",
+      "newPeak": "New peak",
       "share": "{name} {pct}",
       "houseAria": "House, expected without cars: {parts}",
+      "meterAria": "House, everything with cars: {parts}",
+      "aboveLimitAria": "above the limit from {at}",
+      "newPeakAria": "new peak from {at}",
       "batteries": "Battery | Batteries",
       "tomorrow": "tomorrow",
       "moment": "Moment shown",
@@ -129,7 +134,9 @@
         "batteries": "batteries {power}",
         "grid": "grid {power}",
         "leftOver": "left over {power}",
-        "with": "{what} · {level}"
+        "with": "{what} · {level}",
+        "aboveLimit": "{power} above limit",
+        "abovePeak": "{power} above peak"
       },
       "foldMore": "{n} more, resting | {n} more, resting",
       "foldLess": "Show less"
