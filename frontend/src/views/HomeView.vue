@@ -8,7 +8,6 @@ import { RouterLink } from 'vue-router'
 import DayPicture from '../components/home/DayPicture.vue'
 import HomeSaving from '../components/home/HomeSaving.vue'
 import ObservingBanner from '../components/ObservingBanner.vue'
-import PowerChargeStatus from '../components/PowerChargeStatus.vue'
 import SetupChecklist from '../components/SetupChecklist.vue'
 import { useCarRows } from '../composables/useCarRows'
 import { useCars } from '../composables/useCars'
@@ -163,9 +162,6 @@ const lines = computed<PictureLine[]>(() => {
   <div v-else class="home">
     <SetupChecklist />
     <ObservingBanner />
-    <div v-if="status?.power_charges" id="power-charges">
-      <PowerChargeStatus :pc="status.power_charges" />
-    </div>
     <div class="home-flow">
       <section class="home-section" aria-labelledby="home-saving" data-testid="home-savings">
         <div class="head">
@@ -180,7 +176,7 @@ const lines = computed<PictureLine[]>(() => {
           <h2 id="home-next">{{ $t('home.picture.title') }}</h2>
           <RouterLink to="/plan" class="section-link" data-testid="home-plan-link">{{ $t('home.picture.plan') }}</RouterLink>
         </div>
-        <DayPicture :lines="lines" :batteries="batteries" :has-solar="hasSolar" :now="planNow" />
+        <DayPicture :lines="lines" :batteries="batteries" :has-solar="hasSolar" :power-charge="status?.power_charges ?? null" :now="planNow" />
       </section>
     </div>
   </div>
@@ -193,7 +189,6 @@ const lines = computed<PictureLine[]>(() => {
 .home-section h2 { font-size: 1.05rem; font-weight: 650; margin: 0; }
 .head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 10px; }
 .head .section-link { margin-left: 0; }
-#power-charges { margin-bottom: 16px; }
 .welcome { display: flex; flex-direction: column; gap: 12px; max-width: 760px; }
 .steps { display: flex; flex-direction: column; gap: 0; margin-top: 4px; }
 .steps li { display: flex; align-items: center; gap: 14px; padding: 12px 0; border-top: 1px solid var(--border); flex-wrap: wrap; }

@@ -6,7 +6,9 @@ batteries give, and the grid the rest.  What the batteries give beyond that
 goes to the cars or to the grid and covers nothing of the house; solar
 beyond it is left over (it charges a battery or a car, or is fed in).
 Home draws the expected consumption in these parts and names their shares
-over the next hours.
+over the next hours.  With a power charge Home draws everything that goes
+through the meter instead (``meter_cover``): the cars and the charging
+batteries count, too.
 """
 
 from __future__ import annotations
@@ -75,3 +77,19 @@ def cover_shares(
     share = (lambda v: v / house) if house > 1e-6 else (lambda _v: None)
     return {"house_kwh": round(house, 3), "solar_left_kwh": round(kwh["left"], 3),
             "solar": share(kwh["solar"]), "battery": share(kwh["battery"]), "grid": share(kwh["grid"])}
+
+
+def meter_cover(
+    solar_kw: float | None, household_kw: float | None, heating_kw: float | None,
+    mobility_kw: float | None, battery_kw: float | None,
+) -> Cover | None:
+    """The cover of one step of everything that goes through the meter: the
+    house with its cars (*mobility_kw*) and the batteries while they charge.
+    Solar covers it first, then what the batteries give, the grid the rest;
+    with a power charge Home draws it with the grid at the bottom, where the
+    limit is.  None without any consumption value."""
+    if household_kw is None and heating_kw is None and mobility_kw is None:
+        return None
+    charging = max(battery_kw or 0.0, 0.0)
+    rest = max(household_kw or 0.0, 0.0) + max(mobility_kw or 0.0, 0.0) + charging
+    return house_cover(solar_kw, rest, heating_kw, battery_kw)

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { atWords, blocks, cheapLimit, foldRows, kwText, nextWords, niceTicks, pillLeft, runsOf, stepAt, stepsOf } from './dayPicture'
+import { aboveLine, atWords, blocks, cheapLimit, foldRows, gridLine, kwText, nextWords, niceTicks, pillLeft, runsOf, stepAt, stepsOf } from './dayPicture'
 import { windowFrom } from './dayThreads'
 
 const T0 = Date.UTC(2026, 5, 1, 10, 0)
@@ -84,5 +84,31 @@ describe('the words', () => {
     expect(foldRows(nine).folded).toHaveLength(7)
     const one = [...Array.from({ length: 8 }, () => row(true)), row(false)]
     expect(foldRows(one).folded).toHaveLength(0)
+  })
+})
+
+describe('the grid line of a power charge', () => {
+  const pc = (thresholds: number[], peak: number | null, minimum = 0) => ({
+    month_peak_kw: peak ?? 0,
+    thresholds: thresholds.map(threshold_kw => ({ threshold_kw })),
+    peaks: peak == null ? [] : [{ minimum_kw: minimum }],
+  })
+  it('is none without a power charge', () => {
+    expect(gridLine(null)).toBeNull()
+    expect(gridLine(pc([], null))).toBeNull()
+  })
+  it('is the threshold, or the month peak but at least its minimum', () => {
+    expect(gridLine(pc([3], null))).toEqual({ kind: 'limit', kw: 3 })
+    expect(gridLine(pc([], 4.1, 2.5))).toEqual({ kind: 'peak', kw: 4.1 })
+    expect(gridLine(pc([], 1.2, 2.5))).toEqual({ kind: 'peak', kw: 2.5 })
+  })
+  it('with both kinds is the lower one', () => {
+    expect(gridLine(pc([3], 4.1))).toEqual({ kind: 'limit', kw: 3 })
+    expect(gridLine(pc([5], 4.1))).toEqual({ kind: 'peak', kw: 4.1 })
+  })
+  it('counts only what the grid has above it: just below, at and just above', () => {
+    expect(aboveLine(steps([2.99, 3, 3.9]), 3)).toEqual([{ at: T0 + 2 * H, end: T0 + 3 * H, v: expect.closeTo(0.9, 6) }])
+    expect(aboveLine(steps([3.01]), 3)).toHaveLength(1)
+    expect(aboveLine(steps([1, 2]), 3)).toEqual([])
   })
 })

@@ -775,6 +775,27 @@ async def test_the_houses_consumption_ahead_is_split_by_what_covers_it(app) -> N
     assert cover["house_kwh"] > 0
 
 
+async def test_with_a_power_charge_everything_through_the_meter_is_split_by_what_covers_it(app) -> None:
+    from nornwatt.core.power_charge import PowerCharges, PowerThreshold
+    assert "meter" not in (await _house(app, "short"))           # no power charge: nothing more
+    app._power_charges = PowerCharges(thresholds=(PowerThreshold(3.0, 0.1),))
+    app._last_forecast_pts = {ForecastQuantity.CONSUMPTION: [
+        ForecastPoint(timestamp=PLAN_START + timedelta(hours=h), value=0.8) for h in range(60)]}
+    t = await _house(app, "mid")
+    assert t["columns"][-4:] == ["meter_solar_kw", "meter_battery_kw", "meter_grid_kw", "meter_left_kw"]
+    for kind in ("plan", "outlook"):
+        for r in seg(t, kind)["rows"]:
+            # The cars and the charging batteries count, too.
+            total = (r["household_kw"] + r["heating_cooling_kw"] + (r["mobility_kw"] or 0.0)
+                     + max(r["battery_kw"] or 0.0, 0.0))
+            assert r["meter_solar_kw"] + r["meter_battery_kw"] + r["meter_grid_kw"] == pytest.approx(total, abs=1e-3)
+            assert r["meter_solar_kw"] + r["meter_left_kw"] == pytest.approx(r["solar_kw"], abs=1e-3)
+    meter = t["meter"]
+    assert meter["solar"] + meter["battery"] + meter["grid"] == pytest.approx(1.0)
+    assert meter["house_kwh"] >= t["cover"]["house_kwh"]
+    assert all(r.get("meter_grid_kw") is None for r in seg(t, "past")["rows"])
+
+
 async def test_the_houses_purposes_add_up_to_the_consumption(app) -> None:
     t = await _house(app, "short")
     for r in seg(t, "past")["rows"][-12:]:

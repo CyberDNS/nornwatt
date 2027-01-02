@@ -28,12 +28,12 @@ from __future__ import annotations
 
 from bisect import bisect_left
 from collections import defaultdict
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from ..core.device_model import DeviceCategory
-from ..core.house_cover import Cover, cover_shares, house_cover
+from ..core.house_cover import Cover, cover_shares, house_cover, meter_cover
 from ..core.models import (
     ControlIntent,
     EnergyPlan,
@@ -972,6 +972,9 @@ HOUSE_COLUMNS = (
     # Ahead: the house's consumption (without the cars) by what covers it,
     # and the solar it does not need (core/house_cover).
     "cover_solar_kw", "cover_battery_kw", "cover_grid_kw", "solar_left_kw",
+    # With a power charge: everything through the meter (cars and charging
+    # batteries too) by what covers it (core/house_cover.meter_cover).
+    "meter_solar_kw", "meter_battery_kw", "meter_grid_kw", "meter_left_kw",
 )
 #: The window ahead the shares of ``cover`` are of (Home: the next 24 hours).
 COVER_HOURS = 24
@@ -989,7 +992,10 @@ async def build_house_timeline(app: Any, view: str, now: datetime) -> dict[str, 
     consumption by what it is for (``household_kw``, ``heating_cooling_kw``,
     ``mobility_kw``), the batteries together (``battery_kw``, + = charging;
     ``soc_pct``, stored / capacity), the grid (``import_kw``, ``export_kw``)
-    and the price of the default tariff (``price``, ``price_source``).  A
+    and the price of the default tariff (``price``, ``price_source``).
+    Ahead, the house without the cars by what covers it (``cover_*``,
+    shares in ``cover``) and, with a power charge, everything through the
+    meter by what covers it (``meter_*``, shares in ``meter``).  A
     tariff a load is billed on apart from the house adds its price per row
     (``prices``, by tariff id; ``tariffs`` names them).
 
@@ -1004,6 +1010,8 @@ async def build_house_timeline(app: Any, view: str, now: datetime) -> dict[str, 
     )
     default_id = app._cfg.default_tariff_id
     own = _own_tariffs(app)
+    # A power charge: Home draws everything through the meter, the grid at the bottom.
+    meter = bool(getattr(app, "_power_charges", None))
     out: dict[str, Any] = {
         "device_id": None,
         "view": view,
@@ -1165,7 +1173,7 @@ async def build_house_timeline(app: Any, view: str, now: datetime) -> dict[str, 
     _with_price(rows, on_plan([(a, b, f.import_price) for a, b, f in flow_spans]),
                 ["estimated" if e else "day_ahead" for e in estimated])
     _with_prices(rows, {tid: on_plan(p[1]) for tid, p in own_prices.items()})
-    _with_cover(rows)
+    _with_cover(rows, meter)
     out["segments"].append({"kind": "plan", "start": _iso(plan_from), "end": _iso(plan_end),
                             "step_minutes": int(plan_step / timedelta(minutes=1)) if short else 60, "rows": rows})
 
@@ -1194,11 +1202,13 @@ async def build_house_timeline(app: Any, view: str, now: datetime) -> dict[str, 
             _with_price([row], [f.import_price], "estimated")
             _with_prices([row], {tid: [at(p[1])] for tid, p in own_prices.items()})
             rows.append(row)
-        _with_cover(rows)
+        _with_cover(rows, meter)
         out["segments"].append({"kind": "outlook", "start": _iso(outlook[0].timestep), "end": _iso(outlook_end),
                                 "step_minutes": None, "rows": rows})
     _with_price_band(app, out)
-    out["cover"] = _cover_ahead(out, now, plan_end)
+    out["cover"] = _cover_ahead(out, now, plan_end, _cover_of)
+    if meter:
+        out["meter"] = _cover_ahead(out, now, plan_end, _meter_of)
     return _finish_house(out, HOUSE_COLUMNS)
 
 
@@ -1207,15 +1217,29 @@ def _cover_of(row: dict[str, Any]) -> Cover | None:
                        row.get("heating_cooling_kw"), row.get("battery_kw"))
 
 
-def _with_cover(rows: list[dict[str, Any]]) -> None:
-    """Each row ahead with the house's consumption by what covers it."""
+def _meter_of(row: dict[str, Any]) -> Cover | None:
+    return meter_cover(row.get("solar_kw"), row.get("household_kw"), row.get("heating_cooling_kw"),
+                       row.get("mobility_kw"), row.get("battery_kw"))
+
+
+def _with_cover(rows: list[dict[str, Any]], meter: bool = False) -> None:
+    """Each row ahead with the house's consumption by what covers it and,
+    with a power charge (*meter*), everything through the meter by what
+    covers it."""
     for row in rows:
         c = _cover_of(row)
         row.update(cover_solar_kw=_r(c.solar_kw) if c else None, cover_battery_kw=_r(c.battery_kw) if c else None,
                    cover_grid_kw=_r(c.grid_kw) if c else None, solar_left_kw=_r(c.solar_left_kw) if c else None)
+        if meter:
+            m = _meter_of(row)
+            row.update(meter_solar_kw=_r(m.solar_kw) if m else None, meter_battery_kw=_r(m.battery_kw) if m else None,
+                       meter_grid_kw=_r(m.grid_kw) if m else None, meter_left_kw=_r(m.solar_left_kw) if m else None)
 
 
-def _cover_ahead(out: dict[str, Any], now: datetime, plan_end: datetime) -> dict[str, Any]:
+def _cover_ahead(
+    out: dict[str, Any], now: datetime, plan_end: datetime,
+    cover_of: Callable[[dict[str, Any]], Cover | None],
+) -> dict[str, Any]:
     """The shares solar, batteries and grid cover of the house's energy in
     the next ``COVER_HOURS`` (``core/house_cover.cover_shares``), over the
     rows of the plan and the outlook, with the window they are of."""
@@ -1233,7 +1257,7 @@ def _cover_ahead(out: dict[str, Any], now: datetime, plan_end: datetime) -> dict
                 b = datetime.fromisoformat(rows[i + 1]["t"])
             else:
                 b = datetime.fromisoformat(seg["end"]) if seg.get("end") else plan_end
-            steps.append((a, b, _cover_of(row)))
+            steps.append((a, b, cover_of(row)))
     return {"start": _iso(now), "end": _iso(end), **cover_shares(steps, now, end)}
 
 

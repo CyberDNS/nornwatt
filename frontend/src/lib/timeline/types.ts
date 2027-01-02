@@ -136,6 +136,10 @@ export interface TimelineData {
    *  uses nothing), its energy and the solar it does not need (kWh). */
   cover?: { start: string, end: string, house_kwh: number, solar_left_kwh: number,
     solar: number | null, battery: number | null, grid: number | null }
+  /** With a power charge: the same for everything that goes through the meter
+   *  (the cars and the charging batteries too). */
+  meter?: { start: string, end: string, house_kwh: number, solar_left_kwh: number,
+    solar: number | null, battery: number | null, grid: number | null }
   /** The house: the default tariff and each tariff a load is billed on apart from it. */
   tariffs?: { id: string, label: string, default: boolean, variable: boolean, devices: string[] }[]
 }

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { Step } from '../../lib/dayPicture'
+import type { PowerChargeLimits, Step } from '../../lib/dayPicture'
 import type { RowKind } from '../../lib/dayPicture'
 import type { TimelineData } from '../../lib/timeline/types'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
@@ -7,7 +7,7 @@ import { RouterLink } from 'vue-router'
 import { fetchHouseTimeline } from '../../api'
 import { usePolling } from '../../composables/usePolling'
 import { t } from '../../i18n'
-import { atWords, bandPath, blocks, cheapLimit, foldRows, kwText, nextWords, niceTicks, pillLeft, runsOf, stepAt, stepLine, stepsOf } from '../../lib/dayPicture'
+import { aboveLine, atWords, bandPath, blocks, cheapLimit, foldRows, gridLine, kwText, nextWords, niceTicks, pillLeft, runsOf, stepAt, stepLine, stepsOf } from '../../lib/dayPicture'
 import { hourTicks, windowFrom } from '../../lib/dayThreads'
 import { fmt, fmtClock, fmtWhen } from '../../lib/format'
 import { priceScale, priceValue } from '../../lib/money'
@@ -52,6 +52,8 @@ const props = defineProps<{
   /** The batteries together (null: the house has none). */
   batteries: { label: string, to: string, level: string | null, powerW: number | null } | null
   hasSolar: boolean
+  /** The power charges of the grid connection (null: none). */
+  powerCharge?: PowerChargeLimits | null
   now: Date
 }>()
 
@@ -166,14 +168,31 @@ const priceAria = computed(() => {
 })
 
 // ── the house and what covers it (the server splits it) ──
+// With a power charge the house is everything that goes through the meter
+// (the cars and the charging batteries too), the grid at the bottom where
+// its line is; without one, the house without the cars, solar at the bottom.
+const line = computed(() => gridLine(props.powerCharge))
+const meter = computed(() => !!line.value && !!house.value?.meter)
 const cover = computed(() => ahead((r) => {
-  const s = num(r.cover_solar_kw)
-  const b = num(r.cover_battery_kw)
-  const g = num(r.cover_grid_kw)
+  const [s, b, g, left] = meter.value
+    ? [num(r.meter_solar_kw), num(r.meter_battery_kw), num(r.meter_grid_kw), num(r.meter_left_kw)]
+    : [num(r.cover_solar_kw), num(r.cover_battery_kw), num(r.cover_grid_kw), num(r.solar_left_kw)]
   if (s == null && b == null && g == null) return null
-  return { solar: s ?? 0, battery: b ?? 0, grid: g ?? 0, left: num(r.solar_left_kw) ?? 0, pv: num(r.solar_kw) ?? 0 }
+  return { solar: s ?? 0, battery: b ?? 0, grid: g ?? 0, left: left ?? 0, pv: num(r.solar_kw) ?? 0 }
 }))
-const shares = computed(() => house.value?.cover ?? null)
+const shares = computed(() => (meter.value ? house.value?.meter : house.value?.cover) ?? null)
+/** What the grid has above the line per step (kW). */
+const above = computed(() => (meter.value && line.value
+  ? aboveLine(cover.value.map(s => ({ at: s.at, end: s.end, v: s.v.grid })), line.value.kw)
+  : []))
+const lineText = computed(() => (line.value
+  ? t(line.value.kind === 'peak' ? 'home.picture.gridPeak' : 'home.picture.gridLimit', { power: lineKw(line.value.kw) })
+  : ''))
+/** The line's power as a tariff names it: "3 kW", "4.1 kW". */
+function lineKw(kw: number) {
+  const whole = Math.abs(kw - Math.round(kw)) < 0.05
+  return `${fmt(kw, whole ? 0 : 1)} kW`
+}
 const pct = (v: number | null | undefined) => `${fmt((v ?? 0) * 100, 0)} %`
 const leftOver = computed(() => (shares.value?.solar_left_kwh ?? 0) > 0.05)
 const keys = computed(() => {
@@ -187,23 +206,47 @@ const keys = computed(() => {
 const HOUSE_H = 128
 const houseAxis = computed(() => {
   if (!cover.value.length) return null
-  const top = Math.max(0.5, ...cover.value.map(s => s.v.solar + s.v.battery + s.v.grid), ...cover.value.map(s => s.v.pv))
+  const m = meter.value
+  const lineKw = m && line.value ? line.value.kw : 0
+  const top = Math.max(0.5, lineKw * 1.1, ...cover.value.map(s => s.v.solar + s.v.battery + s.v.grid + (m ? s.v.left : 0)),
+    ...cover.value.map(s => s.v.pv))
   const ticks = niceTicks(0, top, 4)
   const hi = ticks[ticks.length - 1]
   const y = (v: number) => 14 + (HOUSE_H - 16) * (1 - v / hi)
-  const band = (pick: (v: { solar: number, battery: number, grid: number }) => [number, number]) =>
+  const band = (pick: (v: { solar: number, battery: number, grid: number, left: number }) => [number, number]) =>
     bandPath(cover.value.map(s => ({ at: s.at, end: s.end, v: pick(s.v) })), x, y)
+  if (m) {
+    // The grid at the bottom, then the batteries, then solar and what it has left over.
+    return {
+      ticks, y,
+      pv: leftOver.value ? band(v => [v.grid + v.battery, v.grid + v.battery + v.solar + v.left]) : '',
+      grid: band(v => [0, v.grid]),
+      battery: band(v => [v.grid, v.grid + v.battery]),
+      solar: band(v => [v.grid + v.battery, v.grid + v.battery + v.solar]),
+      above: bandPath(above.value.map(s => ({ at: s.at, end: s.end, v: [lineKw, lineKw + s.v] as [number, number] })), x, y),
+      lineY: y(lineKw),
+    }
+  }
   return {
     ticks, y,
     pv: leftOver.value ? bandPath(cover.value.map(s => ({ at: s.at, end: s.end, v: [0, s.v.pv] as [number, number] })), x, y) : '',
     solar: band(v => [0, v.solar]),
     battery: band(v => [v.solar, v.solar + v.battery]),
     grid: band(v => [v.solar + v.battery, v.solar + v.battery + v.grid]),
+    above: '',
+    lineY: null,
   }
 })
-const houseAria = computed(() => t('home.picture.houseAria', {
-  parts: keys.value.map(k => t('home.picture.share', { name: k.name, pct: pct(k.share) })).join(', '),
-}))
+const houseAria = computed(() => {
+  const parts = keys.value.map(k => t('home.picture.share', { name: k.name, pct: pct(k.share) }))
+  if (!meter.value) return t('home.picture.houseAria', { parts: parts.join(', ') })
+  parts.push(lineText.value)
+  if (above.value.length) {
+    parts.push(t(line.value?.kind === 'peak' ? 'home.picture.newPeakAria' : 'home.picture.aboveLimitAria',
+      { at: when(above.value[0].at) }))
+  }
+  return t('home.picture.meterAria', { parts: parts.join(', ') })
+})
 
 // ── the device rows ──
 interface Row extends PictureLine { batteries?: boolean }
@@ -330,6 +373,8 @@ const housePill = computed(() => {
   if (v.battery > 0.015) parts.push(t('home.picture.at.batteries', { power: kwText(v.battery) }))
   if (v.grid > 0.015) parts.push(t('home.picture.at.grid', { power: kwText(v.grid) }))
   if (v.left > 0.05) parts.push(t('home.picture.at.leftOver', { power: kwText(v.left) }))
+  const over = above.value.length && moment.value ? stepAt(above.value, moment.value.probe) : null
+  if (over) parts.push(t(line.value?.kind === 'peak' ? 'home.picture.at.abovePeak' : 'home.picture.at.aboveLimit', { power: kwText(over.v) }))
   return parts.join('\n')
 })
 function rowPill(r: Row): string | null {
@@ -346,11 +391,13 @@ function rowPill(r: Row): string | null {
     ref="root" :class="['picture', { scrub }]" data-testid="day-picture"
     @pointerdown="onDown" @pointermove="onMove" @pointerleave="onLeave"
   >
-    <!-- the price -->
-    <div class="row big" role="img" :aria-label="priceAria" data-testid="picture-row" data-row="price">
+    <p v-if="!house" class="row waiting" data-testid="picture-loading">{{ $t('home.picture.loading') }}</p>
+
+    <!-- the price, while it changes (a fixed price is in the bar) -->
+    <div v-if="house && variable" class="row big" role="img" :aria-label="priceAria" data-testid="picture-row" data-row="price">
       <div class="who">
         <span class="n">{{ $t('home.picture.price') }}</span>
-        <span class="nx" data-testid="price-sub">{{ priceAxis ? $t('home.picture.perKwh', { unit }) : house ? $t('home.picture.noPrice') : $t('home.picture.loading') }}</span>
+        <span class="nx" data-testid="price-sub">{{ priceAxis ? $t('home.picture.perKwh', { unit }) : $t('home.picture.noPrice') }}</span>
         <span v-if="priceAxis?.cheap.length" class="key"><i class="cheap" />{{ $t('home.picture.cheapest') }}</span>
       </div>
       <div class="chart" aria-hidden="true">
@@ -373,11 +420,15 @@ function rowPill(r: Row): string | null {
     <div v-if="houseAxis" class="row big" role="img" :aria-label="houseAria" data-testid="picture-row" data-row="house">
       <div class="who">
         <span class="n">{{ $t('home.picture.house') }}</span>
-        <span class="nx">{{ $t('home.picture.houseSub') }}</span>
+        <span class="nx" data-testid="house-sub">{{ meter ? $t('home.picture.meterSub') : $t('home.picture.houseSub') }}</span>
         <span v-for="k in keys" :key="k.key" class="key" :data-testid="`house-key-${k.key}`">
           <i :style="{ background: k.color }" />{{ $t('home.picture.share', { name: k.name, pct: pct(k.share) }) }}
         </span>
         <span v-if="leftOver" class="key" data-testid="house-key-left"><i class="left" />{{ $t('home.picture.leftOver') }}</span>
+        <span v-if="meter" class="key" data-testid="house-key-line"><i class="line" />{{ lineText }}</span>
+        <span v-if="above.length" class="key" data-testid="house-key-above">
+          <i class="above" />{{ line?.kind === 'peak' ? $t('home.picture.newPeak') : $t('home.picture.aboveLimit') }}
+        </span>
       </div>
       <div class="chart" aria-hidden="true">
         <svg v-if="W" :height="HOUSE_H" :viewBox="`0 0 ${W} ${HOUSE_H}`" data-testid="house-chart">
@@ -386,6 +437,11 @@ function rowPill(r: Row): string | null {
           <path :d="houseAxis.solar" :fill="colours().group('solar')" data-testid="house-solar" />
           <path :d="houseAxis.battery" :fill="colours().group('battery')" data-testid="house-battery" />
           <path :d="houseAxis.grid" class="grid-area" data-testid="house-grid" />
+          <path v-if="houseAxis.above" :d="houseAxis.above" class="above-area" data-testid="house-above" />
+          <line
+            v-if="houseAxis.lineY != null" x1="0" :x2="W" :y1="houseAxis.lineY" :y2="houseAxis.lineY"
+            class="limit-line" data-testid="house-line"
+          />
           <text
             v-for="(v, i) in houseAxis.ticks" :key="`t${v}`" :x="W" :y="houseAxis.y(v) - 3" text-anchor="end"
           >{{ fmt(v, 0) }}{{ i === houseAxis.ticks.length - 1 ? ' kW' : '' }}</text>
@@ -477,6 +533,8 @@ a.n i { display: inline-block; width: 9px; height: 9px; border-radius: 3px; marg
 .key i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 5px; }
 .key i.cheap { background: var(--success); }
 .key i.left { background: color-mix(in srgb, var(--series-solar) 25%, transparent); }
+.key i.line { width: 14px; height: 0; border-radius: 0; border-top: 2px dashed var(--foreground); vertical-align: middle; }
+.key i.above { background: var(--destructive); }
 .chart { position: relative; min-width: 0; }
 svg { display: block; width: 100%; overflow: visible; }
 svg text { fill: var(--muted-foreground); font-size: 11.5px; font-variant-numeric: tabular-nums; }
@@ -488,6 +546,8 @@ svg .lab { fill: var(--foreground); font-weight: 600; }
 .price-cheap { fill: none; stroke: var(--success); stroke-width: 4; stroke-linejoin: round; }
 .left-area { fill: var(--series-solar); fill-opacity: .2; }
 .grid-area { fill: var(--series-cover-grid); }
+.above-area { fill: var(--destructive); }
+.limit-line { stroke: var(--foreground); stroke-width: 1.5; stroke-dasharray: 6 4; }
 .base { stroke: var(--border); stroke-width: 2; }
 .base.away { stroke: var(--muted-foreground); stroke-opacity: .6; stroke-dasharray: 5 5; }
 .block { fill: var(--tone); }

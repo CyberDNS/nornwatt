@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from nornwatt.core.house_cover import Cover, cover_shares, house_cover
+from nornwatt.core.house_cover import Cover, cover_shares, house_cover, meter_cover
 from nornwatt.core.regional import site_zone
 from nornwatt.core.savings import (
     MEASURED,
@@ -102,6 +102,17 @@ def test_a_battery_feeding_a_car_covers_only_the_house() -> None:
     # The batteries give 5 kW, the house needs 1 kW: the rest goes to the car, not to the house.
     c = house_cover(0.0, 1.0, 0.0, -5.0)
     assert c == Cover(solar_kw=0.0, battery_kw=1.0, grid_kw=0.0, solar_left_kw=0.0)
+
+
+def test_through_the_meter_the_car_and_the_charging_battery_count() -> None:
+    # House 1 kW, car 2 kW, battery charging 1 kW, solar 1.5 kW: the grid brings the rest.
+    assert meter_cover(1.5, 0.8, 0.2, 2.0, 1.0) == Cover(solar_kw=1.5, battery_kw=0.0, grid_kw=2.5, solar_left_kw=0.0)
+    # A discharging battery covers the car as well, beyond the house.
+    assert meter_cover(0.0, 1.0, 0.0, 2.0, -2.5) == Cover(0.0, 2.5, 0.5, 0.0)
+    # Feeding in: what is not used is left over, nothing from the grid.
+    assert meter_cover(4.0, 1.0, 0.0, 0.0, 0.0) == Cover(1.0, 0.0, 0.0, 3.0)
+    assert meter_cover(None, None, None, 2.0, None) == Cover(0.0, 0.0, 2.0, 0.0)
+    assert meter_cover(1.0, None, None, None, 1.0) is None
 
 
 def test_no_consumption_value_has_no_cover() -> None:

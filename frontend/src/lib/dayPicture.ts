@@ -211,3 +211,30 @@ export function foldRows<T extends { steps: Step[], active: boolean }>(rows: T[]
   for (const r of rows) (r.active || r.steps.some(s => Math.abs(s.v) >= 0.03) ? shown : folded).push(r)
   return folded.length > 1 ? { shown, folded } : { shown: rows, folded: [] }
 }
+
+// ── a power charge: the grid's line and what goes above it ──
+
+/** What the power charges of the grid connection say about the status. */
+export interface PowerChargeLimits {
+  month_peak_kw: number
+  thresholds: { threshold_kw: number }[]
+  peaks: { minimum_kw: number }[]
+}
+
+/** The line the grid should stay below: a threshold ("limit") or this
+ *  month's peak so far, at least the tariff's minimum ("peak"); with both
+ *  kinds, the lower one.  Null without a power charge. */
+export function gridLine(pc: PowerChargeLimits | null | undefined): { kind: 'limit' | 'peak', kw: number } | null {
+  if (!pc) return null
+  const lines: { kind: 'limit' | 'peak', kw: number }[] = []
+  if (pc.thresholds.length) lines.push({ kind: 'limit', kw: Math.min(...pc.thresholds.map(th => th.threshold_kw)) })
+  if (pc.peaks.length) lines.push({ kind: 'peak', kw: Math.max(pc.month_peak_kw ?? 0, ...pc.peaks.map(p => p.minimum_kw ?? 0)) })
+  if (!lines.length) return null
+  return lines.reduce((a, b) => (b.kw < a.kw ? b : a))
+}
+
+/** What the grid draws above *kw* per step (kW), only the steps that do
+ *  (by more than a few watts, so a grid that sits on the line is not red). */
+export function aboveLine(grid: Step[], kw: number): Step[] {
+  return grid.filter(s => s.v - kw > 0.005).map(s => ({ ...s, v: s.v - kw }))
+}
