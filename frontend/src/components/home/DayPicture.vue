@@ -7,7 +7,7 @@ import { RouterLink } from 'vue-router'
 import { fetchHouseTimeline } from '../../api'
 import { usePolling } from '../../composables/usePolling'
 import { t } from '../../i18n'
-import { aboveLine, atWords, bandPath, blocks, cheapLimit, foldRows, gridLine, kwText, nextWords, niceTicks, pillLeft, priceTicks, runsOf, stepAt, stepLine, stepsOf, tickDecimals } from '../../lib/dayPicture'
+import { aboveLine, atWords, bandPath, blocks, cheapLimit, foldRows, gridLine, kwText, nextWords, niceTicks, pillLeft, placeLabels, priceTicks, runsOf, stepAt, stepLine, stepsOf, tickDecimals } from '../../lib/dayPicture'
 import { hourTicks, windowFrom } from '../../lib/dayThreads'
 import { fmt, fmtClock, fmtWhen } from '../../lib/format'
 import { priceScale, priceValue } from '../../lib/money'
@@ -274,7 +274,7 @@ interface Drawn {
   H: number
   zero: number
   blocks: ReturnType<typeof blocks>
-  labels: { x: number, y: number, text: string }[]
+  labels: { x: number, y: number, text: string, up: boolean }[]
 }
 const drawn = computed<Drawn[]>(() => shown.value.map((row) => {
   const steps = row.steps
@@ -288,13 +288,7 @@ const drawn = computed<Drawn[]>(() => shown.value.map((row) => {
   const bl = blocks(steps, x, zero, up, dn)
   const labels: Drawn['labels'] = []
   if (row.kind !== 'cooling' && row.kind !== 'heating') {
-    let last = -99
-    for (const b of bl) {
-      const cx = Math.min(Math.max(x((b.at + b.end) / 2), 22), W.value - 22)
-      if (cx - last <= 58) continue
-      labels.push({ x: cx, y: b.up ? tp - 4 : zero + dn + 12, text: kwText(b.peak) })
-      last = cx
-    }
+    for (const l of placeLabels(bl, x, W.value)) labels.push({ x: l.x, y: l.up ? tp - 4 : zero + dn + 12, text: l.text, up: l.up })
   }
   // The batteries' plan comes with the house timeline: nothing to say until it is there.
   const next = row.batteries && !house.value ? ''
@@ -476,7 +470,7 @@ function rowPill(r: Row): string | null {
             :class="['block', { give: !b.up, expected: d.row.away }]" data-testid="row-block"
             :data-at="new Date(b.at).toISOString()" :data-end="new Date(b.end).toISOString()" :data-up="b.up"
           />
-          <text v-for="l in d.labels" :key="l.x" :x="l.x" :y="l.y" text-anchor="middle" class="lab">{{ l.text }}</text>
+          <text v-for="l in d.labels" :key="`${l.up}${l.x}`" :x="l.x" :y="l.y" text-anchor="middle" class="lab" data-testid="row-label" :data-side="l.up ? 'above' : 'below'">{{ l.text }}</text>
         </svg>
         <span v-if="rowPill(d.row)" class="pill" :style="pillStyle(rowPill(d.row))" data-testid="pill">{{ rowPill(d.row) }}</span>
       </div>
