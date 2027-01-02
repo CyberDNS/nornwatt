@@ -269,6 +269,42 @@ def saved_figures(
     return out
 
 
+def saved_share(
+    rows: Sequence[Mapping[str, Any]], start: datetime, saved: float | None,
+) -> dict[str, Any]:
+    """What the window from *start* on cost the uncontrolled house (its
+    ledger-based cost, wear included: what the real house would have paid
+    without Nornwatt) and the settled saving *saved* as a share of it::
+
+        {"cost": € or None, "share": 0..1 or None}
+
+    No share without a saved figure or while that cost is zero or below
+    (a house that earns more than it pays has no cost to take a share of)."""
+    inside = [r for r in rows if r["slot_start"] >= start]
+    cost = sum(float(r["uncontrolled_cost"]) for r in inside) if inside else None
+    share = saved / cost if saved is not None and cost is not None and cost > 0 else None
+    return {"cost": cost, "share": share}
+
+
+def saved_curve(
+    rows: Sequence[Mapping[str, Any]], start: datetime, step_minutes: int = 15,
+    groups: AbstractSet[str] | None = None,
+) -> list[dict[str, Any]]:
+    """How the saved figure of the window from *start* on added up: per
+    local day with a record, the settled saving from *start* to the day's
+    end (``saved_series``)::
+
+        [{"date": ISO date, "saved": €}]
+
+    Its last value is the window's saved figure."""
+    out: list[dict[str, Any]] = []
+    total = 0.0
+    for day in saved_series(rows, start, step_minutes, groups)["days"]:
+        total += day["saved"]
+        out.append({"date": day["date"], "saved": round(total, 4)})
+    return out
+
+
 def saved_days(
     rows: Sequence[Mapping[str, Any]],
     start: datetime,

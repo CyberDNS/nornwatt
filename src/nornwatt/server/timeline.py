@@ -33,6 +33,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from ..core.device_model import DeviceCategory
+from ..core.house_cover import Cover, cover_shares, house_cover
 from ..core.models import (
     ControlIntent,
     EnergyPlan,
@@ -968,7 +969,12 @@ async def _pv_forecast_then(app: Any, begin: datetime, now: datetime) -> list[Sp
 HOUSE_COLUMNS = (
     "solar_kw", "household_kw", "heating_cooling_kw", "mobility_kw", "battery_kw", "soc_pct",
     "import_kw", "export_kw", "price",
+    # Ahead: the house's consumption (without the cars) by what covers it,
+    # and the solar it does not need (core/house_cover).
+    "cover_solar_kw", "cover_battery_kw", "cover_grid_kw", "solar_left_kw",
 )
+#: The window ahead the shares of ``cover`` are of (Home: the next 24 hours).
+COVER_HOURS = 24
 HOUSE_DAY_COLUMNS = (
     "solar_kwh", "household_kwh", "heating_cooling_kwh", "mobility_kwh", "charge_kwh", "discharge_kwh",
     "import_kwh", "export_kwh",
@@ -1159,6 +1165,7 @@ async def build_house_timeline(app: Any, view: str, now: datetime) -> dict[str, 
     _with_price(rows, on_plan([(a, b, f.import_price) for a, b, f in flow_spans]),
                 ["estimated" if e else "day_ahead" for e in estimated])
     _with_prices(rows, {tid: on_plan(p[1]) for tid, p in own_prices.items()})
+    _with_cover(rows)
     out["segments"].append({"kind": "plan", "start": _iso(plan_from), "end": _iso(plan_end),
                             "step_minutes": int(plan_step / timedelta(minutes=1)) if short else 60, "rows": rows})
 
@@ -1187,10 +1194,47 @@ async def build_house_timeline(app: Any, view: str, now: datetime) -> dict[str, 
             _with_price([row], [f.import_price], "estimated")
             _with_prices([row], {tid: [at(p[1])] for tid, p in own_prices.items()})
             rows.append(row)
+        _with_cover(rows)
         out["segments"].append({"kind": "outlook", "start": _iso(outlook[0].timestep), "end": _iso(outlook_end),
                                 "step_minutes": None, "rows": rows})
     _with_price_band(app, out)
+    out["cover"] = _cover_ahead(out, now, plan_end)
     return _finish_house(out, HOUSE_COLUMNS)
+
+
+def _cover_of(row: dict[str, Any]) -> Cover | None:
+    return house_cover(row.get("solar_kw"), row.get("household_kw"),
+                       row.get("heating_cooling_kw"), row.get("battery_kw"))
+
+
+def _with_cover(rows: list[dict[str, Any]]) -> None:
+    """Each row ahead with the house's consumption by what covers it."""
+    for row in rows:
+        c = _cover_of(row)
+        row.update(cover_solar_kw=_r(c.solar_kw) if c else None, cover_battery_kw=_r(c.battery_kw) if c else None,
+                   cover_grid_kw=_r(c.grid_kw) if c else None, solar_left_kw=_r(c.solar_left_kw) if c else None)
+
+
+def _cover_ahead(out: dict[str, Any], now: datetime, plan_end: datetime) -> dict[str, Any]:
+    """The shares solar, batteries and grid cover of the house's energy in
+    the next ``COVER_HOURS`` (``core/house_cover.cover_shares``), over the
+    rows of the plan and the outlook, with the window they are of."""
+    end = now + timedelta(hours=COVER_HOURS)
+    steps: list[tuple[datetime, datetime, Cover | None]] = []
+    for seg in out["segments"]:
+        if seg["kind"] == "past":
+            continue
+        rows = seg["rows"]
+        for i, row in enumerate(rows):
+            a = datetime.fromisoformat(row["t"])
+            if row.get("hours"):
+                b = a + timedelta(hours=row["hours"])
+            elif i + 1 < len(rows):
+                b = datetime.fromisoformat(rows[i + 1]["t"])
+            else:
+                b = datetime.fromisoformat(seg["end"]) if seg.get("end") else plan_end
+            steps.append((a, b, _cover_of(row)))
+    return {"start": _iso(now), "end": _iso(end), **cover_shares(steps, now, end)}
 
 
 async def _measured(app: Any, begin: datetime, now: datetime, cut: datetime) -> list[tuple[dict[str, Any], float]]:

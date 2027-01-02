@@ -65,6 +65,10 @@
   --series-import-alt: #a3302f;
   --series-saving: #008300;
   --series-neutral: #8b93a7;
+  /* Home: the part of the house the grid covers (grey, not the import red)
+     and the price line. */
+  --series-cover-grid: #aeb6c8;
+  --series-price: #7c869c;
 
   /* Colours of a meaning, not of a group or device (those are configurable:
      lib/colors.ts), chosen apart from the palette's swatches: a charge level,
@@ -138,6 +142,8 @@
   --series-import-alt: #f2a3a2;
   --series-saving: #0ca30c;
   --series-neutral: #737d96;
+  --series-cover-grid: #56617c;
+  --series-price: #7f8aa3;
 
   --series-soc: #c3cad8;
   --intent-run: #4caf7d;

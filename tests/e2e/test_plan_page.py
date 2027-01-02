@@ -328,11 +328,10 @@ def test_nothing_coming_says_so(server, page) -> None:  # noqa: F811
     sync_api.expect(page.get_by_test_id("coming-item")).to_have_count(0)
 
 
-def test_the_home_timeline_shades_the_price_range(server, page) -> None:  # noqa: F811
+def test_the_plan_timeline_shades_the_price_range(server, page) -> None:  # noqa: F811
     expect = sync_api.expect
-    page.goto(f"{server}/#/")
-    page.get_by_role("button", name="Details", exact=True).click()
-    timeline = page.get_by_test_id("house-timeline")
+    page.goto(f"{server}/#/plan")
+    timeline = page.get_by_test_id("plan-timeline")
     timeline.locator(".main-svg").first.wait_for()
     # The short view ends with the plan, before the estimated prices: the outlook has them.
     timeline.locator('button.range-btn:text-is("Mid")').click()
@@ -343,7 +342,7 @@ def test_the_home_timeline_shades_the_price_range(server, page) -> None:  # noqa
     with_band = fills.count()
     # The range is a layer like the others.
     timeline.get_by_test_id("timeline-chip-price_range").click()
-    page.wait_for_function(f"document.querySelectorAll('[data-testid=house-timeline] .fills path').length < {with_band}")
+    page.wait_for_function(f"document.querySelectorAll('[data-testid=plan-timeline] .fills path').length < {with_band}")
     assert page.errors == []
 
 

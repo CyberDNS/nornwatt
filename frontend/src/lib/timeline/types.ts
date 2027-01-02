@@ -34,6 +34,7 @@ export type Column = 'kw' | 'in_kwh' | 'out_kwh' | 'soc_pct' | 'car_soc_pct' | '
  *  the long view energy per day. */
 export type HouseColumn = 'solar_kw' | 'household_kw' | 'heating_cooling_kw' | 'mobility_kw' | 'battery_kw'
   | 'import_kw' | 'export_kw'
+  | 'cover_solar_kw' | 'cover_battery_kw' | 'cover_grid_kw' | 'solar_left_kw'
   | 'solar_kwh' | 'household_kwh' | 'heating_cooling_kwh' | 'mobility_kwh' | 'charge_kwh' | 'discharge_kwh'
   | 'import_kwh' | 'export_kwh'
 
@@ -130,6 +131,11 @@ export interface TimelineData {
   cycle?: CycleNow | null
   columns: Column[]
   segments: Segment[]
+  /** The house, ahead: the shares (0..1) of its consumption without the cars that
+   *  solar, the batteries and the grid cover in the next 24 hours (null while it
+   *  uses nothing), its energy and the solar it does not need (kWh). */
+  cover?: { start: string, end: string, house_kwh: number, solar_left_kwh: number,
+    solar: number | null, battery: number | null, grid: number | null }
   /** The house: the default tariff and each tariff a load is billed on apart from it. */
   tariffs?: { id: string, label: string, default: boolean, variable: boolean, devices: string[] }[]
 }

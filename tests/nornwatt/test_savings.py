@@ -1092,6 +1092,10 @@ class TestServerWiring:
             assert today["totals"]["open"] == pytest.approx(0.40)
             assert today["totals"]["open_by_kind"]["batteries"] == pytest.approx(0.40)
             assert week["totals"]["saved"] == pytest.approx(0.25)
+            # The window's share of what the house without Nornwatt paid, and how it added up (Home).
+            assert week["window"]["cost"] == pytest.approx(0.85)
+            assert week["window"]["share"] == pytest.approx(0.25 / 0.85)
+            assert [d["saved"] for d in week["window"]["curve"]] == [pytest.approx(0.20), pytest.approx(0.25)]
             figures = {f["days"]: f for f in today["figures"]}
             assert list(figures) == [1, 3, 7]
             assert figures[1]["saved"] == pytest.approx(today["totals"]["saved"])

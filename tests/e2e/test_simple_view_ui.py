@@ -1,6 +1,5 @@
-"""Browser test: the simple view of a main page — the answer line at the top
-and the expert figures behind the one "Details" fold at the foot of a card,
-which this browser remembers.
+"""Browser test: the simple view of Home — its two parts, Savings and the
+next 24 hours, without an answer line above them or a "Details" fold below.
 
 Needs the built frontend, Playwright 1.65.3 and its Chromium; see
 tests/conftest.py (one error when asked for, one skip under --slow).  See ``test_savings_ranges.py`` for how to run it locally.
@@ -33,14 +32,6 @@ devices:
     profile: iskra_mt175
 """
 
-# Two tariffs used today: Home's table per tariff, an expert figure.
-TARIFFS = [
-    {"tariff_id": "grid", "label": "Household", "default": True, "devices": [], "import_kwh": 3.2, "cost": 0.96},
-    {"tariff_id": "hp", "label": "Heat pump", "default": False, "devices": ["Heat pump"],
-     "import_kwh": 5.5, "cost": 1.21},
-]
-
-
 @pytest.fixture
 def app(tmp_path: Path, monkeypatch) -> Iterator[str]:
     (tmp_path / "config.yaml").write_text(CONFIG)
@@ -48,27 +39,12 @@ def app(tmp_path: Path, monkeypatch) -> Iterator[str]:
         yield base
 
 
-def _with_tariffs(route) -> None:
-    resp = route.fetch()
-    body = resp.json()
-    body["tariffs"] = TARIFFS
-    route.fulfill(response=resp, json=body)
-
-
-def test_home_answer_line_and_details(app, page) -> None:  # noqa: F811
+def test_home_has_no_answer_line_and_no_details(app, page) -> None:  # noqa: F811
+    """Home is two parts, Savings and the next 24 hours: no answer line above
+    them and no Details fold below."""
     expect = sync_api.expect
-    page.route("**/api/energy?*", _with_tariffs)
-
     page.goto(app + "/")
-    expect(page.get_by_test_id("answer-line")).to_be_visible(timeout=15_000)
-
-    # The cost by tariff is under the page's Details, closed at first.
-    toggle = page.get_by_role("button", name="Details", exact=True)
-    expect(toggle).to_be_visible()
-    expect(page.get_by_test_id("today-tariffs")).to_have_count(0)
-    toggle.click()
-    expect(page.get_by_test_id("home-details").get_by_test_id("today-tariffs")).to_contain_text("Heat pump")
-
-    # This browser remembers the open fold.
-    page.reload()
-    expect(page.get_by_test_id("home-details").get_by_test_id("today-tariffs")).to_contain_text("Heat pump")
+    expect(page.get_by_test_id("day-picture")).to_be_visible(timeout=15_000)
+    expect(page.get_by_test_id("home-savings")).to_be_visible()
+    expect(page.get_by_test_id("answer-line")).to_have_count(0)
+    expect(page.get_by_role("button", name="Details", exact=True)).to_have_count(0)

@@ -16,7 +16,9 @@ from ..core.savings import (
     NOT_MEASURED,
     open_by_kind,
     open_total,
+    saved_curve,
     saved_series,
+    saved_share,
     window_start,
 )
 from ..core.savings.bridge import bill_bridge
@@ -63,7 +65,11 @@ def mount_savings_api(api: FastAPI, app: Application) -> None:
         energy it still holds beyond the other house, not booked yet
         (``core.savings.held_money``, never part of the saved figure).  ``figures``: the
         saved figure of today, the last 3 and 7 days;
-        ``window``: that figure (with ``by_group``) for *days*."""
+        ``window``: that figure (with ``by_group``) for *days*, with what
+        the window cost the uncontrolled house (``cost``), the saving's
+        ``share`` of it (None while that cost is zero or below) and the
+        ``curve`` of how it added up (``[{date, saved}]``, the settled
+        saving from the window's start to the end of each local day)."""
         end = datetime.now(timezone.utc)
         if days is not None:
             days = max(1, min(days, 3660))
@@ -89,6 +95,12 @@ def mount_savings_api(api: FastAPI, app: Application) -> None:
         figures = app._saved_figures(all_rows, end, pid=pid)
         shown = (app._saved_figures(all_rows, end, pid=pid, windows=(days,))[0]
                  if days is not None else None)
+        if shown is not None:
+            # What the window cost the house without Nornwatt, the saving's
+            # share of it and how the saving added up day by day (Home).
+            shown = {**shown, **saved_share(all_rows, start, shown["saved"]),
+                     "curve": (saved_curve(all_rows, start, app._savings.step_minutes)
+                               if shown["saved"] is not None else [])}
         measured = (shown or {}).get("state") != NOT_MEASURED if days is not None else bool(rows)
         return {
             "start": start.isoformat(),

@@ -1,0 +1,88 @@
+import { describe, expect, it } from 'vitest'
+import { atWords, blocks, cheapLimit, foldRows, kwText, nextWords, niceTicks, pillLeft, runsOf, stepAt, stepsOf } from './dayPicture'
+import { windowFrom } from './dayThreads'
+
+const T0 = Date.UTC(2026, 5, 1, 10, 0)
+const H = 3_600_000
+const Q = 15 * 60_000
+const iso = (ms: number) => new Date(ms).toISOString()
+const w = windowFrom(T0)
+const steps = (kw: number[], from = T0, len = H) => kw.map((v, i) => ({ at: from + i * len, end: from + (i + 1) * len, v }))
+const when = (ms: number) => `${(ms - T0) / H}h`
+
+describe('the steps of timeline rows', () => {
+  it('runs each row until the next one, an outlook row for its hours, and clips to the window', () => {
+    const rows = [
+      { t: iso(T0 - Q), v: 1 }, { t: iso(T0), v: 2 }, { t: iso(T0 + Q), v: null },
+      { t: iso(T0 + 20 * H), v: 3, hours: 6 },
+    ]
+    const s = stepsOf(rows, w, r => r.v)
+    expect(s).toEqual([{ at: T0, end: T0 + Q, v: 2 }, { at: T0 + 20 * H, end: T0 + 24 * H, v: 3 }])
+    expect(stepAt(s, T0 + 21 * H)?.v).toBe(3)
+    expect(stepAt(s, T0 + 24 * H)).toBeNull()
+  })
+})
+
+describe('the scales', () => {
+  it('has round ticks holding both ends, and zero for a negative price', () => {
+    expect(niceTicks(0, 3.6, 4)).toEqual([0, 1, 2, 3, 4])
+    expect(niceTicks(-5, 38, 3)).toEqual([-20, 0, 20, 40])
+    expect(niceTicks(2, 2)).toEqual([2, 2.5, 3])
+  })
+
+  it('marks the cheapest quarter of the time, none when the price does not change', () => {
+    expect(cheapLimit(steps([30, 20, 10, 25]))).toBe(10)
+    expect(cheapLimit(steps([30, 30, 30, 30]))).toBeNull()
+    expect(cheapLimit([])).toBeNull()
+  })
+})
+
+describe('the device blocks', () => {
+  it('has one block per run of a direction, at least 30 % high', () => {
+    const b = blocks(steps([0, 2, 4, -1, 0.02]), ms => (ms - T0) / H * 10, 40, 26, 20)
+    expect(b.map(x => [x.up, x.peak])).toEqual([[true, 4], [false, 1]])
+    expect(b[0].d).toContain('L10 23.1L20 23.1')
+    expect(runsOf(steps([1, 0, 1]), s => s.v > 0)).toHaveLength(2)
+  })
+
+  it('writes a power as watts below one kilowatt', () => {
+    expect(kwText(0.42)).toBe('420 W')
+    expect(kwText(0.996)).toBe('1.0 kW')
+    expect(kwText(-3.64)).toBe('3.6 kW')
+    expect(kwText(11)).toBe('11 kW')
+  })
+
+  it('puts a value pill right of the line while it fits', () => {
+    expect(pillLeft(100, 50, 200)).toBe(108)
+    expect(pillLeft(150, 50, 200)).toBe(92)
+  })
+})
+
+describe('the words', () => {
+  it('says until when a block that holds now lasts, else when the next starts', () => {
+    expect(nextWords('car', steps([3.6, 3.6, 0]), w, when)).toBe('charging until 2h')
+    expect(nextWords('battery', steps([0, -0.4, -0.4]), w, when)).toBe('powers house 1h')
+    expect(nextWords('cooling', steps([0, 0, 1]), w, when)).toBe('cools 2h')
+    expect(nextWords('car', steps([0, 7]), w, when, true)).toBe('expected 1h')
+    expect(nextWords('car', steps([0, 0.02]), w, when)).toBeNull()
+  })
+
+  it('says what a row does at a moment', () => {
+    expect(atWords('battery', -0.42, '92 %')).toBe('gives 420 W · 92 %')
+    expect(atWords('battery', 0, '90 %')).toBe('rests · 90 %')
+    expect(atWords('car', 0, '40 %', { away: true })).toBe('away')
+    expect(atWords('car', 7, null, { away: true, expected: true })).toBe('expected 7.0 kW')
+    expect(atWords('heating', 0, '18.4 °C')).toBe('off · 18.4 °C')
+    expect(atWords('cooling', 0.3, null)).toBe('cools')
+  })
+
+  it('folds resting rows only above eight and only two or more', () => {
+    const row = (active: boolean, kw = 0) => ({ active, steps: steps([kw]) })
+    expect(foldRows(Array.from({ length: 8 }, () => row(false))).folded).toHaveLength(0)
+    const nine = [...Array.from({ length: 7 }, () => row(false)), row(true), row(false, 2)]
+    expect(foldRows(nine)).toMatchObject({ shown: [nine[7], nine[8]] })
+    expect(foldRows(nine).folded).toHaveLength(7)
+    const one = [...Array.from({ length: 8 }, () => row(true)), row(false)]
+    expect(foldRows(one).folded).toHaveLength(0)
+  })
+})

@@ -98,6 +98,12 @@ export interface Figure {
   held_by_group?: Record<string, Open>
   by_group: Record<string, number | null>
   group_states?: Record<string, FigureState>
+  /** The requested window (`window`): what it cost the house without Nornwatt,
+   *  the saving's share of that (null while it is zero or below), and the saving
+   *  from the window's start to the end of each local day. */
+  cost?: number | null
+  share?: number | null
+  curve?: { date: string, saved: number }[]
 }
 
 /** The windows' names: today, the last 3 and 7 days. */

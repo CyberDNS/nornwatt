@@ -270,7 +270,7 @@ def test_info_alerts_keep_a_quiet_number_and_no_warning(alerting_app, page) -> N
     expect(page.get_by_test_id("strip")).to_have_count(0)
     geometry = _geometry(page)
     assert geometry["cut"] == [] and geometry["barOverflow"] <= 0
-    expect(page.get_by_test_id("home-now")).to_be_visible()
+    expect(page.get_by_test_id("home-next")).to_be_visible()
     _shot(page, "bar-info-hints")
     page.get_by_test_id("bar-toggle").click()
     expect(page.get_by_test_id("bar-warnings")).to_have_count(0)
