@@ -246,10 +246,12 @@ def test_home_has_two_parts_like_the_sketch(server, phone) -> None:  # noqa: F81
     _fits(phone)
 
     # Savings: the last 30 days, the share of the cost, the curve, the baseline.
-    expect(phone.get_by_test_id("saving-amount")).to_have_text("+12.40 €")
+    expect(phone.get_by_test_id("saving-amount")).to_have_text("12.40 €")
     expect(phone.get_by_test_id("saving-sentence")).to_have_text(
         "saved in the last 30 days, 12.9 % of your electricity cost")
     expect(phone.get_by_test_id("saving-curve")).to_be_visible()
+    dot = phone.get_by_test_id("saving-curve-end").bounding_box()
+    assert dot and abs(dot["width"] - dot["height"]) < 0.5
     expect(phone.get_by_test_id("saving-baseline")).to_have_text("Compared with: No battery, car charges at once")
     # The baseline is chosen on Savings: Home's header has the title only.
     expect(phone.get_by_test_id("page-title")).to_have_text("Home")
@@ -641,7 +643,7 @@ def test_home_follows_the_baseline_chosen_on_savings(server, phone) -> None:  # 
     phone.route("**/api/savings?days=30*", saving)
     phone.reload()
     expect(phone.get_by_test_id("saving-baseline")).to_have_text("Compared with: No PV or battery")
-    expect(phone.get_by_test_id("saving-amount")).to_have_text("+30.00 €")
+    expect(phone.get_by_test_id("saving-amount")).to_have_text("30.00 €")
     expect(phone.get_by_test_id("saving-sentence")).to_contain_text("30.0 % of your electricity cost")
     expect(phone.get_by_test_id("saving-curve")).to_be_visible()
     expect(phone.get_by_test_id("profile-selector")).to_have_count(0)
@@ -654,6 +656,7 @@ def test_savings_not_measured_or_for_fewer_days(server, phone) -> None:  # noqa:
     _open(phone, server, saving=_saving(saved=None, cost=None, state="not_measured"))
     expect(phone.get_by_test_id("saving-amount")).to_have_text("Not measured yet")
     expect(phone.get_by_test_id("saving-curve")).to_have_count(0)
+    expect(phone.get_by_test_id("saving-curve-end")).to_have_count(0)
     expect(phone.get_by_test_id("saving-sentence")).to_have_count(0)
     phone.unroute("**/api/savings?days=30*")
     since = (NOW - timedelta(days=10)).isoformat()
